@@ -216,6 +216,7 @@ impl Guest for TestPlugin {
             owner: None,
             currency: Some("EUR".into()),
             account_type: Some(AccountType::CreditCard),
+            extras: Vec::new(),
         };
         match setting(&settings, "scenario") {
             "dup" => Ok(vec![account("card-1", "Card"), account("card-1", "Card again")]),
@@ -258,10 +259,12 @@ impl Guest for TestPlugin {
                             original_amount: None,
                             card_holder: None,
                             bank_reference: Some(format!("{}-1", asked.reference)),
+                            extras: Vec::new(),
                         }]
                     }),
                     range_read: asked.transactions.clone(),
                     incomplete: false,
+                    extras: Vec::new(),
                 })
             })
             .collect();

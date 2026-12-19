@@ -68,9 +68,9 @@ SPDX-License-Identifier = "CC0-1.0"
 
 # The declarations of the WASI 0.2 interfaces the plugin host provides,
 # taken (without their docs) from WASI's WIT files as wasmtime-wasi 48
-# ships them.
+# ships them, and those a compatibility plugin imports itself.
 [[annotations]]
-path = "crates/kontofux-plugin-host/wit/deps/*.wit"
+path = ["crates/kontofux-plugin-host/wit/deps/*.wit", "crates/kontofux-plugin-host/tests/worlds/*/wasi-wit/deps/*.wit"]
 precedence = "override"
 SPDX-FileCopyrightText = "The WASI contributors (https://github.com/WebAssembly/WASI)"
 SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"

@@ -14,13 +14,18 @@
 
 wit_bindgen::generate!({ path: "../../../../../plugin-api/wit/1.0", world: "plugin" });
 
+/// The WASI interfaces the standard library doesn't import itself.
+mod more_wasi {
+    wit_bindgen::generate!({ path: "wasi-wit", world: "more-wasi", generate_all });
+}
+
 use exports::kontofux::plugin::reader::Guest;
 use kontofux::plugin::host::{self, LogLevel, State, Step};
 use kontofux::plugin::http::{self, Header, Method, Request};
 use kontofux::plugin::prompts::{self, CodeChannel, Link, SecretKind};
 use kontofux::plugin::types::{
-    Account, AccountData, AccountRequest, AccountType, Balance, BookingStatus, Capabilities, Date, DateRange, Money,
-    PluginError, PluginKind, Setting, Transaction,
+    Account, AccountData, AccountRequest, AccountType, Balance, BookingStatus, Capabilities, Date, DateRange, Extra,
+    Money, PluginError, PluginKind, Setting, Transaction,
 };
 
 struct Fixture;
@@ -41,6 +46,10 @@ fn date(year: i32, month: u8, day: u8) -> Date {
 
 fn eur(minor_units: i64) -> Money {
     Money { minor_units, currency: "EUR".into() }
+}
+
+fn extra(key: &str, value: &str) -> Extra {
+    Extra { key: key.into(), value: value.into() }
 }
 
 fn some(text: &str) -> Option<String> {
@@ -86,6 +95,39 @@ fn sign_in() -> PluginError {
         }
         Err(error) => report(format!("{error:?}")),
     }
+}
+
+/// What the standard library takes from WASI: clocks, random numbers,
+/// standard input and output, the environment.
+fn wasi_functions() -> PluginError {
+    use std::collections::HashMap;
+    use std::io::{BufRead, Write};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs() > 0);
+    let started = std::time::Instant::now();
+    let mut seen: HashMap<&str, u32> = HashMap::new();
+    seen.insert("hashed", 1);
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).map(|n| n == 0);
+    let printed = writeln!(std::io::stdout(), "fixture stdout").and_then(|()| std::io::stdout().flush()).is_ok();
+    let warned = writeln!(std::io::stderr(), "fixture stderr").is_ok();
+    let arguments = std::env::args().count();
+    let variables = std::env::vars().count();
+    let elapsed = started.elapsed() < std::time::Duration::from_secs(60);
+    use more_wasi::wasi::clocks::monotonic_clock;
+    use more_wasi::wasi::random::{insecure, random};
+    let before = monotonic_clock::now();
+    let ticks = monotonic_clock::resolution() > 0 && monotonic_clock::now() >= before;
+    let waited = monotonic_clock::subscribe_duration(0);
+    waited.block();
+    let ready = waited.ready() && monotonic_clock::subscribe_instant(before).ready();
+    let random = random::get_random_bytes(16).len() == 16 && random::get_random_u64() != random::get_random_u64();
+    let insecure = insecure::get_insecure_random_bytes(8).len() == 8;
+    let _ = insecure::get_insecure_random_u64();
+    report(format!(
+        "wall={now:?} monotonic={elapsed} hashed={} stdin-empty={read:?} stdout={printed} stderr={warned} args={arguments} vars={variables} \
+         clock={ticks} ready={ready} random={random} insecure={insecure}",
+        seen.len(),
+    ))
 }
 
 fn http_function() -> PluginError {
@@ -143,6 +185,7 @@ impl Guest for Fixture {
             "prompts" => Err(prompt_functions()),
             "sign-in" => Err(sign_in()),
             "http" => Err(http_function()),
+            "wasi" => Err(wasi_functions()),
             "error" => Err(error(setting(&settings, "error"))),
             "describe" => {
                 let described = Self::describe();
@@ -169,6 +212,8 @@ impl Guest for Fixture {
                 owner: some("Erika Mustermann"),
                 currency: some("EUR"),
                 account_type: Some(AccountType::CreditCard),
+                // None is read of a listed account yet.
+                extras: vec![extra("product-name", "Fixture Gold"), extra("later-key", "for a later Kontofux")],
             },
             Account {
                 reference: "plain".into(),
@@ -179,6 +224,7 @@ impl Guest for Fixture {
                 owner: None,
                 currency: None,
                 account_type: None,
+                extras: vec![],
             },
         ])
     }
@@ -207,6 +253,16 @@ impl Guest for Fixture {
                 original_amount: Some(Money { minor_units: 6000, currency: "USD".into() }),
                 card_holder: some("Erika Mustermann"),
                 bank_reference: some("booking-1"),
+                extras: vec![
+                    extra("ultimate-party", "Example Marketplace"),
+                    extra("card-number", "4111 11** **** 1111"),
+                    extra("terminal-name", "Example Shop Terminal 3"),
+                    extra("uetr", "123e4567-e89b-12d3-a456-426614174000"),
+                    extra("charges", "1.50 EUR"),
+                    // A field's name: the field counts.
+                    extra("card-holder", "Someone Else"),
+                    extra("later-key", "for a later Kontofux"),
+                ],
             };
             let pending = Transaction {
                 booking_date: date(2026, 12, 18),
@@ -224,6 +280,7 @@ impl Guest for Fixture {
                 original_amount: None,
                 card_holder: None,
                 bank_reference: some("changes-each-time"),
+                extras: vec![],
             };
             Ok(AccountData {
                 booked_balance: request
@@ -236,6 +293,11 @@ impl Guest for Fixture {
                     .as_ref()
                     .map(|range| DateRange { start: range.start.clone(), end: range.end.clone() }),
                 incomplete: false,
+                extras: vec![
+                    extra("credit-line", "5000.00 EUR"),
+                    extra("pending-balance", "-12.00 EUR"),
+                    extra("due-date", "2027-01-15"),
+                ],
             })
         };
         Ok(accounts.iter().map(answer).collect())

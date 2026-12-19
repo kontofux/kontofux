@@ -131,21 +131,28 @@ fn version(text: &str) -> Option<(u16, u16, u16)> {
     parts.next().is_none().then_some(parsed)
 }
 
-/// The world of `worlds` a component with these imports and exports (all
-/// of them, by name) is built for. Names of other packages (WASI) are left
-/// to the caller.
-pub fn fit<'w>(worlds: &'w [World], imports: &[&str], exports: &[&str]) -> Result<Fit<'w>, WorldError> {
-    let imported: Vec<(&str, &str)> = imports.iter().filter_map(|name| split(name)).collect();
-    let exported: Vec<(&str, &str)> = exports.iter().filter_map(|name| split(name)).collect();
-    let mut versions = imported.iter().chain(&exported).map(|(_, version)| *version);
+/// The version of the plugin interface a component with these imports and
+/// exports names (as written, and its parts): one for all its plugin
+/// interfaces.
+pub fn named_version<'n>(imports: &[&'n str], exports: &[&'n str]) -> Result<(&'n str, (u16, u16, u16)), WorldError> {
+    let mut versions = imports.iter().chain(exports).filter_map(|name| split(name)).map(|(_, version)| version);
     let Some(named) = versions.next() else {
         return Err(WorldError::NotAPlugin);
     };
     if versions.any(|other| other != named) {
         return Err(WorldError::Mixed);
     }
-    let (major, minor, patch) =
-        version(named).ok_or_else(|| WorldError::Malformed(named.chars().take(32).collect()))?;
+    let parts = version(named).ok_or_else(|| WorldError::Malformed(named.chars().take(32).collect()))?;
+    Ok((named, parts))
+}
+
+/// The world of `worlds` a component with these imports and exports (all
+/// of them, by name) is built for. Names of other packages (WASI) are left
+/// to the caller.
+pub fn fit<'w>(worlds: &'w [World], imports: &[&str], exports: &[&str]) -> Result<Fit<'w>, WorldError> {
+    let imported: Vec<(&str, &str)> = imports.iter().filter_map(|name| split(name)).collect();
+    let exported: Vec<(&str, &str)> = exports.iter().filter_map(|name| split(name)).collect();
+    let (named, (major, minor, patch)) = named_version(imports, exports)?;
     let released = worlds.iter().find(|world| world.api == PluginApi { major, minor } && patch == 0);
     let Some(world) = released else {
         let newest = worlds.last().map_or((0, 0, 0), |world| (world.api.major, world.api.minor, 0));

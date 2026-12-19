@@ -68,6 +68,7 @@ extern crate self as kontofux_plugin_sdk;
 pub mod bindings;
 mod cookies;
 mod error;
+pub mod extras;
 pub mod host;
 pub mod http;
 pub mod log;

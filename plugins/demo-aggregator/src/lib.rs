@@ -66,6 +66,7 @@ fn account(reference: &str, iban: &str, name: &str, account_type: AccountType) -
         owner: Some("Demo User".into()),
         currency: Some("EUR".into()),
         account_type: Some(account_type),
+        extras: Vec::new(),
     }
 }
 
@@ -90,6 +91,7 @@ fn entry(day: Date, cents: i64, counterparty: &str, purpose: &str, reference: St
         original_amount: None,
         card_holder: None,
         bank_reference: Some(reference),
+        extras: Vec::new(),
     }
 }
 
@@ -130,6 +132,7 @@ fn read(asked: &AccountRequest, today: Date) -> Result<AccountData, PluginError>
         transactions: None,
         range_read: None,
         incomplete: false,
+        extras: Vec::new(),
     };
     if let Some(range) = &asked.transactions {
         let end = range.end.unwrap_or(today).min(today);

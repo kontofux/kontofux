@@ -149,6 +149,7 @@ fn account(account: ApiAccount) -> Account {
         owner: None,
         currency: Some(account.currency),
         account_type,
+        extras: Vec::new(),
     }
 }
 
@@ -178,6 +179,7 @@ fn transaction(entry: ApiTransaction) -> Result<Transaction, PluginError> {
         card_holder: None,
         // A pending entry's id changes once it is booked.
         bank_reference: entry.id.filter(|_| !entry.pending),
+        extras: Vec::new(),
     })
 }
 
@@ -189,6 +191,7 @@ fn read_account(client: &mut Client, asked: &AccountRequest) -> Result<AccountDa
         transactions: None,
         range_read: None,
         incomplete: false,
+        extras: Vec::new(),
     };
     if asked.balances {
         let balance: ApiBalance = get(client, &format!("{base}/balance"))?.json().map_err(outdated)?;

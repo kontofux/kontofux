@@ -101,6 +101,7 @@ pub fn account(opened: &Opened, reference: String) -> Account {
         owner: line(opened.owner_name.as_deref(), MAX_SHORT),
         currency: currency(&opened.currency).map(str::to_owned),
         account_type: account_type(opened.account_type.as_deref()),
+        extras: Vec::new(),
     }
 }
 
@@ -251,6 +252,7 @@ pub fn transaction(opened: &OpenedTransaction, listed: Listed, account_currency:
         card_holder: None,
         // A pending entry's id changes every sync: never a reference.
         bank_reference: if pending { None } else { record.and_then(entry_reference) },
+        extras: Vec::new(),
     }))
 }
 

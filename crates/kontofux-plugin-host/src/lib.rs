@@ -29,6 +29,7 @@ pub mod adapter;
 pub mod bindings;
 pub mod clock;
 pub mod egress;
+pub mod extras;
 mod imports;
 pub mod redact;
 pub mod runtime;

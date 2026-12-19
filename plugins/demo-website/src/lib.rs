@@ -71,6 +71,7 @@ fn card_payment(day: Date, index: u32, today: Date) -> Option<Transaction> {
         original_amount: in_dollars.then(|| Money::new(cents * 108 / 100, "USD")),
         card_holder: Some(if seed % 2 == 0 { "Erika Demo" } else { "Max Demo" }.into()),
         bank_reference: (!pending).then(|| format!("{CARD}-{day}-{index}")),
+        extras: Vec::new(),
     })
 }
 
@@ -84,6 +85,7 @@ fn read(asked: &AccountRequest, today: Date) -> Result<AccountData, PluginError>
         transactions: None,
         range_read: None,
         incomplete: false,
+        extras: Vec::new(),
     };
     if let Some(range) = &asked.transactions {
         let end = range.end.unwrap_or(today).min(today);
@@ -125,6 +127,7 @@ impl Plugin for DemoWebsite {
             owner: Some("Erika Demo".into()),
             currency: Some("EUR".into()),
             account_type: Some(AccountType::CreditCard),
+            extras: Vec::new(),
         }])
     }
 

@@ -41,7 +41,12 @@ use common::{code, plugin_id, signer, TestServer};
 /// "Changing the plugin interface"). Until Kontofux 0.0.8 is released, 1.0
 /// may still change: then its pin changes and its plugin is built again.
 const RELEASED: &[(&str, &str)] =
-    &[("1.0/plugin.wit", "0e6dcb33b02ad925db278e9ee01172fcdb208642059e732d676c748fbca2a941")];
+    &[("1.0/plugin.wit", "44ff0a60248e75361a9e6f7ed50190044c4f1ef32b0c2b61e7546dc1c409b55b")];
+
+/// Each released world's compatibility plugin, with its SHA-256: built once
+/// and never again (`tests/worlds/README.md`), so a plugin that changed is
+/// no longer the one that stands for its world's plugins.
+const PLUGINS: &[(&str, &str)] = &[("1.0", "1aaaf32dda6c6a0f4d6f02223e8ae507db512459402a39fd050cb762738246af")];
 
 /// The app's choice of the new login's reference.
 const LOGIN: &str = "p1.AAECAwQFBgcICQoLDA0ODw";
@@ -72,8 +77,7 @@ fn released_worlds_never_change() {
     pinned.sort();
     assert_eq!(found, pinned, "every file of a released world, and nothing else, is pinned");
     for (path, pin) in RELEASED {
-        let hash: String =
-            Sha256::digest(std::fs::read(root.join(path)).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+        let hash = sha256(&std::fs::read(root.join(path)).unwrap());
         assert_eq!(&hash, pin, "{path} changed: a released world never does; add a new world instead");
     }
 }
@@ -99,6 +103,44 @@ fn every_released_world_is_served_and_has_its_plugin() {
         let plugin = load(fixture(world.api), PluginKind::Aggregator, world.api)
             .unwrap_or_else(|e| panic!("the plugin of {} doesn't run: {e}", world.api));
         drop(plugin);
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn each_world_s_plugin_is_the_one_built_for_it() {
+    let pinned: Vec<String> = PLUGINS.iter().map(|(world, _)| (*world).to_owned()).collect();
+    let served: Vec<String> = WORLDS.iter().map(|world| world.api.to_string()).collect();
+    assert_eq!(pinned, served, "every world has its plugin pinned");
+    for (world, pin) in PLUGINS {
+        let api = PluginApi::parse(world).unwrap();
+        assert_eq!(&sha256(&fixture(api)), pin, "the plugin of {world} changed: it is never built again");
+    }
+}
+
+/// Each world's plugin imports every WASI interface the host provides and
+/// every interface of its world, so a change of the host that breaks one of
+/// them for released plugins fails here.
+#[test]
+fn each_world_s_plugin_imports_every_interface_the_host_provides() {
+    let engine = wasmtime::Engine::default();
+    for world in WORLDS {
+        let component = wasmtime::component::Component::new(&engine, fixture(world.api)).unwrap();
+        let imported: Vec<String> = component
+            .component_type()
+            .imports(&engine)
+            .map(|(name, _)| name.split('@').next().unwrap_or_default().to_owned())
+            .collect();
+        for provided in kontofux_plugin_host::wasi::PROVIDED {
+            assert!(imported.iter().any(|name| name == provided), "the plugin of {} lacks {provided}", world.api);
+        }
+        for plugin_interface in world.imports {
+            let name = format!("kontofux:plugin/{plugin_interface}");
+            assert!(imported.contains(&name), "the plugin of {} lacks {name}", world.api);
+        }
     }
 }
 
@@ -189,6 +231,19 @@ fn the_1_0_plugin_uses_the_host_s_functions() {
     assert!(events.contains(&Event::ConsentExpires { until: Date::new(2026, 12, 30).unwrap() }), "{events:?}");
     let described = setup(&mut backend, &script, &[("scenario", "describe")]).unwrap();
     assert_eq!(described, "PluginKind::Aggregator 5 true Some(400)");
+}
+
+/// What the standard library takes from WASI, and the interfaces it
+/// doesn't import itself, all as the host provides them.
+#[test]
+fn the_1_0_plugin_gets_what_the_standard_library_needs() {
+    let mut backend = plugin_1_0(PluginKind::Aggregator);
+    let found = setup(&mut backend, &ScriptedInteraction::new(), &[("scenario", "wasi")]).unwrap();
+    assert_eq!(
+        found,
+        "wall=Ok(true) monotonic=true hashed=1 stdin-empty=Ok(true) stdout=true stderr=true args=0 vars=0 \
+         clock=true ready=true random=true insecure=true"
+    );
 }
 
 #[test]
@@ -283,6 +338,11 @@ fn the_1_0_plugin_s_accounts_and_data_arrive_whole() {
     assert_eq!(card.available_balance.as_ref().unwrap().amount.minor(), 94590);
     assert_eq!(card.read_range, Some(DateRange { from: Date::new(2026, 12, 1).unwrap(), to: None }));
     assert!(!card.incomplete);
+    let eur = Currency::new("EUR").unwrap();
+    let details = &card.balance_details;
+    assert_eq!(details.get(keys::CREDIT_LINE), ExactAmount::of(Money::from_minor(500_000, eur)));
+    assert_eq!(details.get(keys::PENDING_BALANCE), ExactAmount::of(Money::from_minor(-1_200, eur)));
+    assert_eq!(details.get(keys::DUE_DATE), Date::new(2027, 1, 15));
     let [booked, pending] = &card.transactions.as_ref().unwrap()[..] else { panic!("{:?}", card.transactions) };
     assert_eq!((booked.booking_date, booked.value_date), (Date::new(2026, 12, 3).unwrap(), Date::new(2026, 12, 2)));
     assert_eq!(booked.amount.minor(), -5410);
@@ -298,6 +358,12 @@ fn the_1_0_plugin_s_accounts_and_data_arrive_whole() {
     assert_eq!(booked.booking_text.as_deref(), Some("Card payment"));
     assert_eq!(booked.bank_ref.as_deref(), Some("booking-1"));
     assert_eq!(booked.extras.text(keys::CARD_HOLDER), Some("Erika Mustermann"));
+    assert_eq!(booked.extras.text(keys::ULTIMATE_PARTY), Some("Example Marketplace"));
+    assert_eq!(booked.extras.text(keys::CARD_NUMBER), Some("4111 11** **** 1111"));
+    assert_eq!(booked.extras.text(keys::TERMINAL_NAME), Some("Example Shop Terminal 3"));
+    assert_eq!(booked.extras.text(keys::UETR), Some("123e4567-e89b-12d3-a456-426614174000"));
+    assert_eq!(booked.extras.get(keys::CHARGES), ExactAmount::of(Money::from_minor(150, eur)));
+    assert!(pending.extras.is_empty());
     let original = booked.extras.get(keys::ORIGINAL_AMOUNT).unwrap();
     assert_eq!(original, ExactAmount::of(Money::from_minor(6000, Currency::new("USD").unwrap())).unwrap());
     assert!(!pending.status.is_booked() && pending.bank_ref.is_none(), "{pending:?}");
@@ -347,14 +413,14 @@ fn renamed(version: &str) -> Vec<u8> {
 /// says, even though wasmtime would link its imports by name.
 #[test]
 fn a_plugin_of_a_later_or_unreleased_world_is_refused_when_linked() {
-    for (version, api) in [("1.1.0", (1, 1)), ("2.0.0", (2, 0)), ("1.0.1", (1, 0))] {
+    for (version, api) in [("1.1.0", (1, 1)), ("2.0.0", (2, 0))] {
         let api = PluginApi { major: api.0, minor: api.1 };
         let Err(error) = load(renamed(version), PluginKind::Aggregator, api) else { panic!("{version} loaded") };
         assert!(error.contains(version) && error.ends_with("needs a newer Kontofux"), "{version}: {error}");
-        let Err(error) = load(renamed(version), PluginKind::Aggregator, PLUGIN_API) else { panic!("{version} loaded") };
-        assert!(error.ends_with("needs a newer Kontofux"), "{version}: {error}");
     }
-    let Err(error) = load(renamed("0.1.0"), PluginKind::Aggregator, PLUGIN_API) else { panic!("0.1.0 loaded") };
+    let Err(error) = load(renamed("0.1.0"), PluginKind::Aggregator, PluginApi { major: 0, minor: 1 }) else {
+        panic!("0.1.0 loaded")
+    };
     assert!(error.contains("0.1.0") && error.ends_with("which Kontofux doesn't run"), "{error}");
 }
 
@@ -366,5 +432,11 @@ fn a_plugin_runs_only_as_the_world_its_manifest_names() {
     let Err(error) = load(fixture(PluginApi { major: 1, minor: 0 }), PluginKind::Aggregator, api) else {
         panic!("loaded")
     };
-    assert_eq!(error, "the plugin is built for the plugin interface 1.0, but its manifest says 1.1");
+    assert_eq!(error, "the plugin is built for the plugin interface 1.0.0, but its manifest says 1.1");
+    // Checked first: a later world's plugin whose manifest names this
+    // Kontofux's world is refused for that, not as needing a newer one.
+    for version in ["1.1.0", "2.0.0", "1.0.1", "0.1.0"] {
+        let Err(error) = load(renamed(version), PluginKind::Aggregator, PLUGIN_API) else { panic!("{version} loaded") };
+        assert_eq!(error, format!("the plugin is built for the plugin interface {version}, but its manifest says 1.0"));
+    }
 }

@@ -73,6 +73,23 @@ interface types {
     value: string,
   }
 
+  /// A further datum of an account or a transaction, under a key Kontofux
+  /// documents (docs/plugins.md, "Extras"): for what the records have no
+  /// field for, so a plugin can say it, and a later Kontofux read it,
+  /// without a new version of this interface.
+  ///
+  /// At most 16 per account, account data or transaction. A key is
+  /// lowercase letters, digits and `-`, at most 64 bytes; a value one line
+  /// of plain text, at most 512 bytes, in the form its key documents.
+  /// Kontofux ignores a key it doesn't know (a later one may read it), and
+  /// one its records have a field for (the field counts); a key twice, a
+  /// key that is Kontofux's own, a malformed key or an invalid value of a
+  /// known key fails the answer like an invalid field.
+  record extra {
+    key: string,
+    value: string,
+  }
+
   /// An account of the login.
   record account {
     /// The plugin's own reference to the account: stable across syncs and
@@ -88,6 +105,8 @@ interface types {
     /// ISO 4217.
     currency: option<string>,
     account-type: option<account-type>,
+    /// None are read yet (docs/plugins.md, "Extras").
+    extras: list<extra>,
   }
 
   record balance {
@@ -125,6 +144,8 @@ interface types {
     /// The provider's stable reference to the booking, if it has one
     /// (never for pending entries whose ids change).
     bank-reference: option<string>,
+    /// What else the provider says about the booking.
+    extras: list<extra>,
   }
 
   /// Days from `start` to `end` (both included); no end: up to today.
@@ -152,6 +173,9 @@ interface types {
     /// Not everything of the range could be read: never pass partial data
     /// off as complete.
     incomplete: bool,
+    /// What else the provider says about the account with its balances
+    /// (a card's credit line, the day it is charged).
+    extras: list<extra>,
   }
 
   /// Why an operation (or one account of it) failed. Kontofux words each

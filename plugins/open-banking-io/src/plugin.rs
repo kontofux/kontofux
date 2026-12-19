@@ -223,6 +223,7 @@ impl Session {
             transactions: None,
             range_read: None,
             incomplete: false,
+            extras: Vec::new(),
         };
         if asked.balances {
             (data.booked_balance, data.available_balance) = mapping::balances(account);

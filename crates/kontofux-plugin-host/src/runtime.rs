@@ -32,7 +32,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use kontofux_banking::log_forward::LogFilter;
-use kontofux_banking::plugin::{PluginCode, PluginGrant, PromptBudget};
+use kontofux_banking::plugin::{PluginApi, PluginCode, PluginGrant, PromptBudget};
 use kontofux_banking::{BankError, BankErrorKind, Operation};
 use kontofux_model::{Date, PluginId, PluginVersion, SignerId};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -153,10 +153,17 @@ pub struct PluginRuntime {
 
 /// The released world `component` is built for, or why it can't be run:
 /// a world the host doesn't run, or an import the host doesn't provide.
-pub fn check_component(engine: &Engine, component: &Component) -> Result<Fit<'static>, String> {
+/// Its manifest says the code is built for `api`, and only exactly that
+/// world runs: checked first, so a plugin of a later world whose manifest
+/// names an earlier one is refused for what it is.
+pub fn check_component(engine: &Engine, component: &Component, api: PluginApi) -> Result<Fit<'static>, String> {
     let kind = component.component_type();
     let imports: Vec<&str> = kind.imports(engine).map(|(name, _)| name).collect();
     let exports: Vec<&str> = kind.exports(engine).map(|(name, _)| name).collect();
+    let (named, parts) = world::named_version(&imports, &exports).map_err(|error| error.to_string())?;
+    if parts != (api.major, api.minor, 0) {
+        return Err(format!("the plugin is built for the plugin interface {named}, but its manifest says {api}"));
+    }
     let fit = world::fit(WORLDS, &imports, &exports).map_err(|error| error.to_string())?;
     let plugin_interface =
         |name: &str| name.starts_with(world::PACKAGE) && name[world::PACKAGE.len()..].starts_with('/');
@@ -167,6 +174,21 @@ pub fn check_component(engine: &Engine, component: &Component) -> Result<Fit<'st
         }
     }
     Ok(fit)
+}
+
+/// The released-world version `code` (a component) names, for a plugin
+/// author's tools: compiled, never run.
+pub fn built_for(code: &[u8]) -> Result<PluginApi, String> {
+    let engine = engine(&RuntimeLimits::default())?;
+    let component = Component::new(&engine, code).map_err(|e| format!("not a plugin component: {e}"))?;
+    let kind = component.component_type();
+    let imports: Vec<&str> = kind.imports(&engine).map(|(name, _)| name).collect();
+    let exports: Vec<&str> = kind.exports(&engine).map(|(name, _)| name).collect();
+    let (named, (major, minor, patch)) = world::named_version(&imports, &exports).map_err(|error| error.to_string())?;
+    if patch != 0 {
+        return Err(format!("the plugin names the plugin interface {named}, which isn't a released world"));
+    }
+    Ok(PluginApi { major, minor })
 }
 
 /// The engine every plugin runs on.
@@ -184,13 +206,7 @@ impl PluginRuntime {
         let engine = engine(&config.limits)?;
         let started = Instant::now();
         let component = Component::new(&engine, &code.code).map_err(|e| format!("not a plugin component: {e}"))?;
-        let fit = check_component(&engine, &component)?;
-        if fit.world.api != code.api {
-            return Err(format!(
-                "the plugin is built for the plugin interface {}, but its manifest says {}",
-                fit.world.api, code.api
-            ));
-        }
+        let fit = check_component(&engine, &component, code.api)?;
         // Every world of the host's major version links against its newest
         // world's bindings: a later world only adds (see `crate::world`).
         let mut linker: Linker<HostState> = Linker::new(&engine);

@@ -96,6 +96,7 @@ impl Plugin for Probe {
             owner: None,
             currency: Some("EUR".into()),
             account_type: Some(AccountType::CreditCard),
+            extras: Vec::new(),
         };
         Ok(match login.setting("scenario") {
             Some("dup") => vec![account("a"), account("a")],
@@ -113,6 +114,7 @@ impl Plugin for Probe {
                     transactions: Some(vec![]),
                     range_read: None,
                     incomplete: false,
+                    extras: Vec::new(),
                 })
             })
             .collect())

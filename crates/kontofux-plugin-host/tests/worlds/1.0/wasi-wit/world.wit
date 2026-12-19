@@ -1,0 +1,11 @@
+// The WASI interfaces the plugin host provides that the Rust standard
+// library of the fixture's toolchain doesn't import itself: imported here
+// at the standard library's version, so the compatibility plugin imports
+// every interface the host provides.
+package kontofux:fixture-wasi;
+
+world more-wasi {
+  import wasi:clocks/monotonic-clock@0.2.6;
+  import wasi:random/random@0.2.6;
+  import wasi:random/insecure@0.2.6;
+}

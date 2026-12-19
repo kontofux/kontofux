@@ -30,6 +30,7 @@ use kontofux_model::{
 use crate::bindings::plugin::kontofux::plugin::types::{self as wit, PluginError};
 use wasmtime::Store;
 
+use crate::extras;
 use crate::runtime::PluginRuntime;
 use crate::state::{CallRules, HostState};
 
@@ -142,6 +143,9 @@ fn account(account: wit::Account) -> Result<RemoteAccount, BankError> {
     if reference.is_empty() || reference.len() > MAX_ACCOUNT_REF_LEN || reference.chars().any(char::is_control) {
         return Err(backend("the plugin sent an unusable account reference"));
     }
+    // None of a listed account's extras is read yet: only checked.
+    extras::apply(extras::Of::Account, &account.extras, &mut BankExtras::builder())
+        .map_err(|problem| backend(format!("the plugin sent an invalid account: {problem}")))?;
     let remote = RemoteAccount {
         reference: AccountRef {
             backend_ref: Some(reference),
@@ -160,17 +164,20 @@ fn account(account: wit::Account) -> Result<RemoteAccount, BankError> {
     Ok(remote)
 }
 
-/// What a transaction says beyond the fields: the card holder, and the
-/// amount paid in another currency (as an amount, always positive).
+/// What a transaction says beyond the fields: the card holder, the amount
+/// paid in another currency (as an amount, always positive), and its
+/// extras ([`extras`]).
 fn transaction_extras(transaction: &wit::Transaction) -> Result<BankExtras, BankError> {
-    let mut extras = BankExtras::builder();
+    let mut builder = BankExtras::builder();
+    extras::apply(extras::Of::Transaction, &transaction.extras, &mut builder)
+        .map_err(|problem| backend(format!("the plugin sent an invalid transaction: {problem}")))?;
     // Cut to the key's limit by the builder.
-    extras.text(keys::CARD_HOLDER, transaction.card_holder.as_deref().map(str::trim).filter(|t| !t.is_empty()));
+    builder.text(keys::CARD_HOLDER, transaction.card_holder.as_deref().map(str::trim).filter(|t| !t.is_empty()));
     if let Some(original) = &transaction.original_amount {
         let original = money(original.clone())?;
-        extras.put(keys::ORIGINAL_AMOUNT, ExactAmount::of(original).map(ExactAmount::abs));
+        builder.put(keys::ORIGINAL_AMOUNT, ExactAmount::of(original).map(ExactAmount::abs));
     }
-    Ok(extras.build())
+    Ok(builder.build())
 }
 
 fn transaction(transaction: wit::Transaction) -> Result<RemoteTransaction, BankError> {
@@ -214,9 +221,13 @@ fn account_data(data: wit::AccountData) -> Result<AccountData, BankError> {
     };
     let transactions =
         data.transactions.map(|list| list.into_iter().map(transaction).collect::<Result<Vec<_>, _>>()).transpose()?;
+    let mut details = BankExtras::builder();
+    extras::apply(extras::Of::AccountData, &data.extras, &mut details)
+        .map_err(|problem| backend(format!("the plugin sent invalid account data: {problem}")))?;
     Ok(AccountData {
         booked_balance: balance(data.booked_balance)?,
         available_balance: balance(data.available_balance)?,
+        balance_details: details.build(),
         transactions,
         read_range: data.range_read.map(range).transpose()?,
         incomplete: data.incomplete,
@@ -399,6 +410,7 @@ mod tests {
             owner: None,
             currency: Some("EUR".into()),
             account_type: Some(wit::AccountType::CreditCard),
+            extras: vec![wit::Extra { key: "later".into(), value: "read by a later Kontofux".into() }],
         };
         let mapped = account(base()).unwrap();
         assert_eq!(mapped.reference.backend_ref.as_deref(), Some("acc-1"));
@@ -408,6 +420,7 @@ mod tests {
             wit::Account { reference: "a".repeat(MAX_ACCOUNT_REF_LEN + 1), ..base() },
             wit::Account { reference: "a\nb".into(), ..base() },
             wit::Account { currency: Some("euro".into()), ..base() },
+            wit::Account { extras: vec![wit::Extra { key: "Later".into(), value: "x".into() }], ..base() },
         ] {
             assert!(account(bad).is_err());
         }
@@ -431,6 +444,7 @@ mod tests {
             original_amount: None,
             card_holder: None,
             bank_reference: Some("ref-1".into()),
+            extras: vec![],
         };
         let booked = transaction(entry(wit::BookingStatus::Booked)).unwrap();
         assert_eq!(booked.bank_ref.as_deref(), Some("ref-1"));
@@ -462,9 +476,20 @@ mod tests {
             original_amount: Some(wit::Money { minor_units: -1250, currency: "USD".into() }),
             card_holder: Some(" Erika Example ".into()),
             bank_reference: None,
+            extras: vec![
+                // The field counts, not an extra of the same name.
+                wit::Extra { key: "card-holder".into(), value: "Someone Else".into() },
+                wit::Extra { key: "terminal-name".into(), value: "Coffee Shop Main St".into() },
+            ],
         };
         let mapped = transaction(entry.clone()).unwrap();
         assert_eq!(mapped.extras.text(keys::CARD_HOLDER), Some("Erika Example"));
+        assert_eq!(mapped.extras.text(keys::TERMINAL_NAME), Some("Coffee Shop Main St"));
+        let refused = wit::Transaction {
+            extras: vec![wit::Extra { key: "possible-duplicate".into(), value: "yes".into() }],
+            ..entry.clone()
+        };
+        assert!(transaction(refused).is_err(), "a key only Kontofux sets");
         let original = mapped.extras.get(keys::ORIGINAL_AMOUNT).unwrap();
         assert_eq!(original, ExactAmount::of(Money::from_minor(1250, Currency::new("USD").unwrap())).unwrap());
         assert_eq!(mapped.mandate_reference.as_deref(), Some("M-1"));
