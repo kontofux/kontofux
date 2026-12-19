@@ -29,9 +29,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
-use kontofux_banking::secret::Secret;
 use kontofux_banking::sign_in::{Cookie, Cookies, WindowEnd, WindowReply, WindowRequest};
-use kontofux_login_window::fill::{Argument, FillArguments, Filled, FILL_FUNCTION, TRIES_MS, WORLD};
+use kontofux_login_window::fill::{Argument, FillArguments, Filled, Password, FILL_FUNCTION, TRIES_MS, WORLD};
 use kontofux_login_window::policy::{self, Declared};
 use webkit6::prelude::*;
 use webkit6::{
@@ -47,7 +46,7 @@ struct SignIn {
     /// The request, without its password.
     request: WindowRequest,
     /// The password until it was filled in (or the sign-in ended).
-    password: RefCell<Option<Secret>>,
+    password: RefCell<Password>,
     declared: Declared,
     reply: RefCell<Option<WindowReply>>,
     /// The form was filled in (once).
@@ -75,7 +74,7 @@ impl SignIn {
         if self.is_over() {
             return;
         }
-        self.password.borrow_mut().take();
+        self.password.borrow_mut().wipe();
         self.reply.replace(Some(reply));
         self.main_loop.quit();
     }
@@ -93,7 +92,7 @@ pub fn run(
     certificate: Option<String>,
     main_loop: &glib::MainLoop,
 ) -> Option<WindowReply> {
-    let password = RefCell::new(request.password.take());
+    let password = RefCell::new(Password::new(request.password.take()));
     if gtk::init().is_err() {
         log::warn!("sign-in window: no display");
         return Some(WindowReply::Ended { end: WindowEnd::Unavailable, fields_missing: false });
@@ -138,7 +137,7 @@ pub fn run(
     main_loop.run();
     window.destroy();
     let reply = sign_in.reply.take();
-    sign_in.password.borrow_mut().take();
+    sign_in.password.borrow_mut().wipe();
     reply
 }
 
@@ -375,7 +374,7 @@ fn try_fill(sign_in: &Rc<SignIn>, view: &WebView, load: u64, attempt: usize) {
     }
     let arguments = {
         let password = sign_in.password.borrow();
-        let arguments = FillArguments::new(&sign_in.request, password.as_ref().map(Secret::expose));
+        let arguments = FillArguments::new(&sign_in.request, password.to_fill());
         let dictionary = glib::VariantDict::new(None);
         for (name, argument) in &arguments.arguments {
             match argument {
@@ -405,7 +404,7 @@ fn try_fill(sign_in: &Rc<SignIn>, view: &WebView, load: u64, attempt: usize) {
                 Filled::Filled => {
                     log::info!("sign-in window: filled in the form");
                     sign_in.filled.set(true);
-                    sign_in.password.borrow_mut().take();
+                    sign_in.password.borrow_mut().wipe();
                 }
                 Filled::Moved => {}
                 Filled::Missing => match (TRIES_MS.get(attempt), TRIES_MS.get(attempt + 1), weak_view.upgrade()) {

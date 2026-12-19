@@ -18,6 +18,7 @@
 //! (the value, then `input` and `change` events) and answers only
 //! "filled", "missing" or "moved": nothing of the page is read back.
 
+use kontofux_banking::secret::Secret;
 use kontofux_banking::sign_in::WindowRequest;
 
 /// The isolated script world the fill function runs in.
@@ -59,6 +60,27 @@ if (fill_password) {
 }
 return "filled";
 "#;
+
+/// The remembered password, held only until it was filled in once or
+/// the sign-in ended (wiped then: it is a `Secret`).
+#[derive(Debug, Default)]
+pub struct Password(Option<Secret>);
+
+impl Password {
+    pub fn new(password: Option<Secret>) -> Self {
+        Password(password)
+    }
+
+    /// The password to fill in, if it is still held.
+    pub fn to_fill(&self) -> Option<&str> {
+        self.0.as_ref().map(Secret::expose)
+    }
+
+    /// The form was filled in, or the sign-in ended: the password is wiped.
+    pub fn wipe(&mut self) {
+        self.0 = None;
+    }
+}
 
 /// One argument of the fill function.
 #[derive(Debug, PartialEq, Eq)]

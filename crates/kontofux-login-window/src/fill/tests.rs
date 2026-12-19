@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+use kontofux_banking::secret::Secret;
+
 use super::*;
 use crate::test_request::request;
 
@@ -67,4 +69,13 @@ fn anything_but_filled_or_moved_counts_as_a_missing_field() {
 fn the_tries_are_few_and_short() {
     assert!(TRIES_MS.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(TRIES_MS.last().is_some_and(|last| *last <= 5_000));
+}
+
+#[test]
+fn the_password_is_held_only_until_it_was_filled_in() {
+    let mut password = Password::new(Some(Secret::new("pw".into())));
+    assert_eq!(password.to_fill(), Some("pw"));
+    password.wipe();
+    assert_eq!(password.to_fill(), None);
+    assert_eq!(Password::new(None).to_fill(), None);
 }
