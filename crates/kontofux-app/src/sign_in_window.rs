@@ -10,7 +10,8 @@
 //! its answer means for the plugin, decided from the approved, signed
 //! manifest and the connection, never from the plugin (docs/architecture.md
 //! §9, "The sign-in window"). The bank service's driver runs it; a shell
-//! only starts the window's process ([`super::bank_service::BankShell::start_sign_in_window`]).
+//! only says how the window's process starts
+//! ([`crate::bank_service::BankShell::sign_in_window`]).
 //!
 //! - **What it opens**: the login the plugin named, if its approval
 //!   declares it; its start page, success address, form fields and hosts
