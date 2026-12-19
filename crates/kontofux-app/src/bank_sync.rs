@@ -312,6 +312,16 @@ impl SyncReport {
             for message in notes_text(&notes) {
                 self.failures.push(Failure { subject: name.clone(), message, bank_message: None });
             }
+            if summary.other_currency > 0 {
+                let left_out = summary.other_currency;
+                let message = ngettext(
+                    "{} booking in another currency than the account's was not imported.",
+                    "{} bookings in another currency than the account's were not imported.",
+                    count(left_out),
+                )
+                .replace("{}", &left_out.to_string());
+                self.failures.push(Failure { subject: name.clone(), message, bank_message: None });
+            }
             // What one source per account left out or marked.
             for message in crate::source_switch::sync_notes(summary.switch_left_out, summary.possible_duplicates) {
                 self.notices.push(Failure { subject: name.clone(), message, bank_message: None });
@@ -611,6 +621,21 @@ mod tests {
         report.add_account("Giro".into(), &account);
         report.add_account("Savings".into(), &ok(0));
         assert_eq!(report.payments_executed_despite, 2);
+    }
+
+    #[test]
+    fn bookings_in_another_currency_are_said_to_be_left_out() {
+        let mut report = SyncReport::default();
+        let mut account = ok(1);
+        if let Ok(summary) = &mut account.result {
+            summary.other_currency = 2;
+        }
+        report.add_account("Giro".into(), &account);
+        let [failure] = &report.failures[..] else { panic!("{:?}", report.failures) };
+        assert_eq!(failure.subject, "Giro");
+        assert!(failure.message.starts_with("2 bookings in another currency"), "{}", failure.message);
+        report.add_account("Savings".into(), &ok(0));
+        assert_eq!(report.failures.len(), 1, "only where some were");
     }
 
     #[test]

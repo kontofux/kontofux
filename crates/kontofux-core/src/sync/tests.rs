@@ -91,6 +91,23 @@ fn find<'a>(db: &'a Database, counterparty: &str) -> Vec<&'a Transaction> {
 
 // -- New transactions and duplicates ------------------------------------------
 
+/// An account holds one currency: an entry in another (a backend's error,
+/// or an account linked without knowing the bank's currency) is never
+/// stored, booked or pending, and is counted.
+#[test]
+fn entries_in_another_currency_are_left_out_and_counted() {
+    let (mut db, account) = setup();
+    let foreign = Transaction { amount: usd(-1_000), ..booked("Abroad", 0, day(12), Some("R1")) };
+    let foreign_pending = Transaction { amount: usd(-500), ..pending("Abroad pending", 0, day(19)) };
+    let entries = vec![foreign, foreign_pending, booked("Shop", -1_000, day(13), Some("R2"))];
+
+    let summary = db.apply_sync_batch(batch(account, entries)).unwrap();
+
+    assert_eq!((summary.other_currency, summary.new_transactions), (2, 1));
+    assert!(find(&db, "Abroad").is_empty() && find(&db, "Abroad pending").is_empty());
+    assert!(of_account(&db, account).iter().all(|tx| tx.amount.currency() == Currency::EUR));
+}
+
 #[test]
 fn a_first_sync_stores_everything_with_its_provenance() {
     let (mut db, account) = setup();

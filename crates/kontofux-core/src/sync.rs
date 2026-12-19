@@ -258,6 +258,10 @@ pub struct SyncSummary {
     /// those this sync marked: not one that succeeds an entry marked before
     /// (a pending entry listed again, or booked).
     pub possible_duplicates: usize,
+    /// Entries (booked or pending) in another currency than the account's,
+    /// left out: an account holds one currency, and an amount is never
+    /// converted.
+    pub other_currency: usize,
     /// A depot's movements not seen before, stored as entries.
     pub new_security_entries: usize,
     /// Of the depot's movements, those that took the place of an entry the
@@ -430,6 +434,15 @@ impl Database {
         if let Some(SyncedTransactions { from, to, mut entries, complete }) = transactions.filter(|_| !is_depot) {
             if !complete {
                 entries.retain(|entry| entry.status.is_booked());
+            }
+            let before = entries.len();
+            entries.retain(|entry| entry.amount.currency() == currency);
+            summary.other_currency = before - entries.len();
+            if summary.other_currency > 0 {
+                log::warn!(
+                    "{} entries of a sync were in another currency than their account's and were left out",
+                    summary.other_currency
+                );
             }
             // Pending entries before the days the batch is taken for stay
             // as they are, like those before its range.
