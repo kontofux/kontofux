@@ -72,6 +72,9 @@ mod imp {
 
         /// Locks before the computer suspends; see `crate::auto_lock`.
         pub(crate) sleep_watch: RefCell<Option<SleepWatch>>,
+        /// The actions disabled while a remote activation is emitted
+        /// (`crate::remote_actions`), innermost last.
+        pub(crate) remote: RefCell<Vec<crate::remote_actions::Disabled>>,
     }
 
     #[glib::object_subclass]
@@ -98,6 +101,25 @@ mod imp {
     }
 
     impl ApplicationImpl for KontofuxApplication {
+        // Remote activations (over the session bus) of actions do nothing:
+        // see `crate::remote_actions`.
+        fn before_emit(&self, platform_data: &glib::Variant) {
+            let application = self.obj();
+            let mut groups: Vec<gio::ActionMap> = vec![application.clone().upcast()];
+            groups.extend(
+                application.windows().into_iter().filter_map(|window| window.dynamic_cast::<gio::ActionMap>().ok()),
+            );
+            self.remote.borrow_mut().push(crate::remote_actions::disable_all(groups.iter()));
+            self.parent_before_emit(platform_data);
+        }
+
+        fn after_emit(&self, platform_data: &glib::Variant) {
+            self.parent_after_emit(platform_data);
+            if let Some(disabled) = self.remote.borrow_mut().pop() {
+                disabled.restore();
+            }
+        }
+
         fn startup(&self) {
             self.parent_startup();
             crate::iban_font::load_installed();

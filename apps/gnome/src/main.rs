@@ -76,6 +76,7 @@ mod plain_text;
 mod plugins_page;
 mod recipient_picker;
 mod recurring_dialog;
+mod remote_actions;
 mod report_charts;
 mod reports;
 mod reports_view;
