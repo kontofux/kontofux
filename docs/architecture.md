@@ -2875,7 +2875,11 @@ bounded functions on checked text:
   whose header is exactly a row's, with its preamble labels before it,
   decides everything (the user's profiles first, then the built-in ones);
   one that holds 75 % of the columns by name, among them its dates and
-  amounts, gives the roles by name ("similar"). Otherwise the header is the
+  amounts, gives the roles by name ("similar") if it reads the file (90 %
+  of the sampled rows map with it, and its sign rule is the one the cells
+  show), else the cells decide. `Detection::must_confirm` tells the dialog
+  to have the user confirm the columns: always, unless a profile matched
+  exactly and left nothing to ask. Otherwise the header is the
   row whose cells name the most roles (German and English words, umlauts
   written out compare equal) without a value among them, else the start of
   the dialect's run; trailing rows that aren't bookings (a total, a closing
@@ -2885,19 +2889,28 @@ bounded functions on checked text:
   few known status or direction texts, unique references) and its position
   (weak), and chosen best first, each single role once (a repeated currency
   column: the one after the amount). Date and amount columns below a
-  confidence of 50 aren't chosen, and dates whose day and month could be
-  either way round leave the format to the user. Numbers follow the cells
-  that only one format reads, else the delimiter; the sign rule follows
+  confidence of 50 aren't chosen, nor is a reference (duplicate detection
+  trusts it: only a profile or the user names one). Dates whose day and
+  month could be either way round leave the format to the user, unless a
+  dot separates them: those are read day first, as German banks write them
+  (nobody writes 12.31.2026). Numbers follow the cells that only one format
+  reads; where none decides and some read as different amounts (`1,500`)
+  the user is asked, else (whole numbers) the delimiter decides. Status
+  texts Kontofux doesn't know, an empty status cell among them, are asked
+  too. The sign rule follows
   debit and credit columns, a Soll/Haben letter, a direction column (unless
   the amounts are signed), or the running balance (a fee deducted).
   Preamble rows give the account's IBAN, period and balance by their
   labels, for this import only.
 - `mapping`: each row becomes a `RemoteTransaction` (as a sync's, so a file
   and a sync of the same bookings are duplicates), is left out by its
-  status, or fails with its row, column and reason; nothing is guessed.
+  status, or fails with its row, column and reason; nothing is guessed (an
+  amount whose sign contradicts its Soll/Haben letter or direction,
+  `-12,50 H`, fails).
   `Mapping::preview` maps the first 50 rows for the dialog,
   `Mapping::map_table` every row (on a worker) into an `ImportedAccount`
-  (the preamble's IBAN, the bookings, the newest running balance or the
+  (the preamble's IBAN, the bookings, the running balance after the newest
+  booking, in the order of time the balances themselves show, or the
   preamble's), which `kontofux_banking_app::import::table_statement` turns
   into a `ParsedStatement` of format `ImportFormat::Csv`. A reference
   several rows share is dropped from all of them.

@@ -12,11 +12,14 @@
 //!
 //! A profile (the user's first, then the built-in ones) that matches the
 //! header exactly decides everything; a similar one gives the roles by
-//! column name. Otherwise each column's role comes from its header's words
-//! (strong), how many of its cells are of the role's kind (strong) and its
-//! position (weak). A date or amount column below [`PRESELECT_CONFIDENCE`]
-//! isn't chosen: the user picks it. Nothing is guessed: dates whose day and
-//! month could be either way round leave the format to the user.
+//! column name, if it reads the file. Otherwise each column's role comes
+//! from its header's words (strong), how many of its cells are of the
+//! role's kind (strong) and its position (weak). A date or amount column
+//! below [`PRESELECT_CONFIDENCE`] isn't chosen, nor a reference: the user
+//! picks them. Nothing is guessed: dates whose day and month could be
+//! either way round leave the format to the user (dot-separated dates are
+//! day first, the German way), and so do amounts that read as different
+//! numbers with either decimal mark.
 //!
 //! Only the first [`HEADER_SEARCH_ROWS`] rows are searched for the header
 //! and only [`SAMPLE_ROWS`] rows after it are typed, so detection costs the
@@ -101,9 +104,12 @@ pub struct Detection {
     pub date_format: Option<DateFormat>,
     /// The formats the date column's cells fit, for the user to choose.
     pub date_choices: Vec<DateFormat>,
-    pub number_format: NumberFormat,
+    /// `None` when the user must choose: amounts read as different numbers
+    /// with either decimal mark (`1,500`) and no cell decides.
+    pub number_format: Option<NumberFormat>,
     /// Whether some amounts show their decimal mark; else the format
-    /// follows the delimiter (`;`: decimal comma).
+    /// follows the delimiter (`;`: decimal comma), where both read every
+    /// amount alike (whole numbers).
     pub number_format_certain: bool,
     pub sign: SignRule,
     /// Status texts and their meanings, as far as known.
@@ -121,6 +127,15 @@ pub struct Detection {
 }
 
 impl Detection {
+    /// Whether the user must look at and confirm the columns before an
+    /// import: always, unless a profile matched the header exactly and
+    /// left nothing to ask (date and number format known, every status text
+    /// known).
+    pub fn must_confirm(&self) -> bool {
+        let exact = self.profile.as_ref().is_some_and(|found| found.exact);
+        !exact || self.date_format.is_none() || self.number_format.is_none() || !self.unknown_statuses.is_empty()
+    }
+
     /// The mapping this proposes, for amounts in `currency` where the file
     /// names none.
     pub fn mapping(&self, currency: Currency, today: Date) -> Mapping {
@@ -146,13 +161,51 @@ impl Detection {
 
 /// Detects how to read `table`, recognising it by `profiles` (in the order
 /// to prefer them: the user's first). `today` reads two-digit years.
+///
+/// A profile that matches the header exactly is taken. One that is only
+/// similar is taken if it reads the file: at least [`KIND_SHARE_PERCENT`]
+/// of the sampled rows map with it, and its sign rule agrees with what the
+/// cells show; else the cells decide, as without a profile.
 pub fn detect(table: &TableRead, profiles: &[ProfileCandidate<'_>], today: Date) -> Detection {
-    let rows = &table.rows;
-    let search = rows.len().min(HEADER_SEARCH_ROWS);
-    let labels: Vec<Option<String>> = rows[..search].iter().map(row_label).collect();
-    if let Some(found) = match_profile(table, &labels, profiles) {
-        return from_profile(table, found, &labels, today);
+    let search = table.rows.len().min(HEADER_SEARCH_ROWS);
+    let labels: Vec<Option<String>> = table.rows[..search].iter().map(row_label).collect();
+    match match_profile(table, &labels, profiles) {
+        Some(found) if found.exact => from_profile(table, found, &labels, today),
+        Some(found) => {
+            let similar = from_profile(table, found, &labels, today);
+            let by_content = detect_by_content(table, &labels, today);
+            if reads_the_file(&similar, &by_content, table, today) {
+                similar
+            } else {
+                by_content
+            }
+        }
+        None => detect_by_content(table, &labels, today),
     }
+}
+
+/// Whether a similar profile's detection reads the table: most sampled
+/// rows map with it, and its sign rule is the one the cells show (signed,
+/// reversed and amount less fee can't be told apart from signed amounts).
+fn reads_the_file(similar: &Detection, by_content: &Detection, table: &TableRead, today: Date) -> bool {
+    let mapping = similar.mapping(similar.currency.unwrap_or(Currency::EUR), today);
+    let end = similar.end_row.min(similar.first_row.saturating_add(SAMPLE_ROWS)).min(table.rows.len());
+    let sample = &table.rows[similar.first_row.min(end)..end];
+    if sample.is_empty() || mapping.check().is_err() {
+        return false;
+    }
+    let read = sample.iter().filter(|row| !matches!(mapping.map_row(0, row), RowOutcome::Failed(_))).count();
+    let signs_agree = match (&similar.sign, &by_content.sign) {
+        (SignRule::Signed | SignRule::Reversed | SignRule::AmountPlusFee, SignRule::Signed) => true,
+        (SignRule::Direction { .. }, SignRule::Direction { .. }) => true,
+        (profile, content) => profile == content,
+    };
+    read * 100 >= sample.len() * KIND_SHARE_PERCENT && signs_agree
+}
+
+/// Detection without a profile: from the header's words and the cells.
+fn detect_by_content(table: &TableRead, labels: &[Option<String>], today: Date) -> Detection {
+    let rows = &table.rows;
     let header_row = find_header(table);
     let first_row = match header_row {
         Some(row) => row + 1,
@@ -200,7 +253,7 @@ pub fn detect(table: &TableRead, profiles: &[ProfileCandidate<'_>], today: Date)
         sign: SignRule::Signed,
         status_values: Vec::new(),
         unknown_statuses: Vec::new(),
-        preamble: preamble(&labels, header_row.unwrap_or(first_row), &[]),
+        preamble: preamble(labels, header_row.unwrap_or(first_row), &[]),
         currency,
         profile: None,
         reread: None,
@@ -288,7 +341,7 @@ fn from_profile(table: &TableRead, found: Found<'_>, labels: &[Option<String>], 
         columns,
         date_format: Some(profile.date_format),
         date_choices: vec![profile.date_format],
-        number_format: profile.number_format,
+        number_format: Some(profile.number_format),
         number_format_certain: true,
         sign: profile.sign.clone(),
         status_values: Vec::new(),
@@ -302,7 +355,7 @@ fn from_profile(table: &TableRead, found: Found<'_>, labels: &[Option<String>], 
         }),
         reread: None,
     };
-    detection.currency = most_named_currency(sample, &detection.columns, profile.number_format);
+    detection.currency = most_named_currency(sample, &detection.columns, Some(profile.number_format));
     if let Some(column) = position(&detection.columns, ColumnRole::Status) {
         let stats = ColumnStats::of(sample, column);
         (detection.status_values, detection.unknown_statuses) = statuses(&stats, &profile.status_values);
@@ -448,6 +501,8 @@ struct ColumnStats {
     point: usize,
     /// How many read in one of them only.
     comma_only: usize,
+    /// How many read in both, as different amounts.
+    read_differently: usize,
     point_only: usize,
     /// Cells with a digit that read as amounts in some format.
     numbers: usize,
@@ -478,6 +533,11 @@ impl ColumnStats {
             stats.point += usize::from(point);
             stats.comma_only += usize::from(comma && !point);
             stats.point_only += usize::from(point && !comma);
+            if comma && point {
+                let read = |format| parse_amount(cell, format, Currency::EUR).map(|a| a.money);
+                stats.read_differently +=
+                    usize::from(read(NumberFormat::DecimalComma) != read(NumberFormat::DecimalPoint));
+            }
             if (comma || point) && cell.contains(|c: char| c.is_ascii_digit()) {
                 stats.numbers += 1;
                 let format = if comma { NumberFormat::DecimalComma } else { NumberFormat::DecimalPoint };
@@ -733,31 +793,44 @@ fn choose_date_format(choices: &[DateFormat], stats: Option<&ColumnStats>) -> Op
 }
 
 /// The number format of the amount columns: the one more cells can only
-/// be read in; if no cell decides, the delimiter's (a decimal comma
-/// with `;` and tab, a decimal point with `,` and `|`).
-fn choose_number_format(columns: &[ColumnGuess], stats: &[ColumnStats], delimiter: Delimiter) -> (NumberFormat, bool) {
+/// be read in. If no cell decides and some read as different amounts with
+/// either mark (`1,500`: 1.50 or 1500), none: the user is asked. Else
+/// (whole numbers, which read alike) the delimiter's: a decimal comma with
+/// `;` and tab, a decimal point with `,` and `|`.
+fn choose_number_format(
+    columns: &[ColumnGuess],
+    stats: &[ColumnStats],
+    delimiter: Delimiter,
+) -> (Option<NumberFormat>, bool) {
     use ColumnRole::*;
     let money = |role: ColumnRole| matches!(role, Amount | Debit | Credit | Balance | Fee | OriginalAmount);
-    let (mut comma, mut point) = (0, 0);
+    let (mut comma, mut point, mut differ) = (0, 0, 0);
     for (column, _) in columns.iter().enumerate().filter(|(_, guess)| money(guess.role)) {
         comma += stats[column].comma_only;
         point += stats[column].point_only;
+        differ += stats[column].read_differently;
     }
     if comma > point {
-        (NumberFormat::DecimalComma, true)
+        (Some(NumberFormat::DecimalComma), true)
     } else if point > comma {
-        (NumberFormat::DecimalPoint, true)
+        (Some(NumberFormat::DecimalPoint), true)
+    } else if differ > 0 {
+        (None, false)
     } else {
         let by_delimiter = match delimiter {
             Delimiter::Semicolon | Delimiter::Tab => NumberFormat::DecimalComma,
             Delimiter::Comma | Delimiter::Pipe => NumberFormat::DecimalPoint,
         };
-        (by_delimiter, false)
+        (Some(by_delimiter), false)
     }
 }
 
 /// The currency the amount cells or the currency column name most, if any.
-fn most_named_currency(sample: &[TableRow], columns: &[ColumnGuess], format: NumberFormat) -> Option<Currency> {
+fn most_named_currency(sample: &[TableRow], columns: &[ColumnGuess], format: Option<NumberFormat>) -> Option<Currency> {
+    let formats = match format {
+        Some(format) => vec![format],
+        None => vec![NumberFormat::DecimalComma, NumberFormat::DecimalPoint],
+    };
     let column_of = |role| position(columns, role);
     let mut counts: Vec<(Currency, usize)> = Vec::new();
     let mut count = |currency: Currency| match counts.iter_mut().find(|(known, _)| *known == currency) {
@@ -773,7 +846,9 @@ fn most_named_currency(sample: &[TableRow], columns: &[ColumnGuess], format: Num
             .into_iter()
             .filter_map(column_of)
             .filter_map(|c| row.cell(c))
-            .find_map(|cell| parse_amount(cell, format, Currency::EUR).and_then(|a| a.currency))
+            .find_map(|cell| {
+                formats.iter().find_map(|f| parse_amount(cell, *f, Currency::EUR)).and_then(|a| a.currency)
+            })
         {
             count(currency);
         }
@@ -846,7 +921,7 @@ fn balance_relation(mapping: &Mapping, sample: &[TableRow]) -> Option<f64> {
         .map(|row| {
             let RowOutcome::Booking(tx) = mapping.map_row(0, row) else { return None };
             let cell = row.cell(balance)?;
-            let balance = parse_amount(cell, mapping.number_format, tx.amount.currency())?;
+            let balance = parse_amount(cell, mapping.number_format?, tx.amount.currency())?;
             Some((i128::from(tx.amount.minor()), i128::from(balance.money.minor())))
         })
         .collect();
@@ -916,6 +991,7 @@ mod tests {
     use super::*;
     use kontofux_banking::{Dialect, DialectCandidate};
     use kontofux_model::import_profile::{DateSeparator, StatusMeaning, TextEncoding};
+    use kontofux_model::ImportProfile;
 
     const TODAY: Date = Date::new(2026, 12, 19).unwrap();
 
@@ -1010,6 +1086,57 @@ mod tests {
         assert_eq!(detect(&other, &[], TODAY).reread, None, "the user chose it");
     }
 
+    fn similar_profile() -> ImportProfile {
+        ImportProfile {
+            name: "Musterbank".into(),
+            header: ["Datum", "Text", "Betrag", "Währung"].map(String::from).to_vec(),
+            preamble_labels: vec![],
+            encoding: None,
+            delimiter: None,
+            date_format: DateFormat::DayMonthYear(DateSeparator::Dot),
+            number_format: NumberFormat::DecimalComma,
+            sign: SignRule::Signed,
+            columns: vec![BookingDate, ColumnRole::Purpose, Amount, ColumnRole::Currency],
+            status_values: vec![],
+            metadata: vec![],
+        }
+    }
+
+    /// A similar profile is taken only if it reads the file, and the user
+    /// confirms it.
+    #[test]
+    fn a_similar_profile_must_read_the_file() {
+        let profile = similar_profile();
+        let origin = ProfileOrigin::Saved(1);
+        let candidates = [ProfileCandidate { origin: &origin, profile: &profile }];
+        let file = |date: &str, amount: &str, extra: &str, extra_value: &str| {
+            table(&[
+                &["Datum", "Text", "Betrag", "Währung", extra],
+                &[date, "Miete", amount, "EUR", extra_value],
+                &[date, "Brot", amount, "EUR", extra_value],
+            ])
+        };
+        let reads = detect(&file("01.12.2026", "-3,10", "Notiz", "x"), &candidates, TODAY);
+        assert_eq!(
+            reads.profile.as_ref().map(|found| (found.origin.clone(), found.exact)),
+            Some((origin.clone(), false))
+        );
+        assert!(reads.must_confirm());
+        // Its date format reads none of the dates: the cells decide.
+        let other_dates = detect(&file("2026-12-01", "-3,10", "Notiz", "x"), &candidates, TODAY);
+        assert_eq!(other_dates.profile, None);
+        assert_eq!(other_dates.date_format, Some(DateFormat::YearMonthDay(DateSeparator::Dash)));
+        // A direction column says the amounts aren't signed.
+        let direction = detect(&file("01.12.2026", "3,10", "S/H", "S"), &candidates, TODAY);
+        assert_eq!(direction.profile, None);
+        assert!(matches!(direction.sign, SignRule::Direction { .. }));
+        // An exact match with nothing open needs no confirmation.
+        let exact = table(&[&["Datum", "Text", "Betrag", "Währung"], &["01.12.2026", "Miete", "-3,10", "EUR"]]);
+        let detection = detect(&exact, &candidates, TODAY);
+        assert!(detection.profile.as_ref().is_some_and(|found| found.exact) && !detection.must_confirm());
+        assert!(detect(&exact, &[], TODAY).must_confirm(), "without a profile");
+    }
+
     /// Bookings whose texts are header words are no header.
     #[test]
     fn a_row_with_values_is_no_header() {
@@ -1058,10 +1185,23 @@ mod tests {
     fn numbers_follow_the_cells_then_the_delimiter() {
         let english = table(&[&["Date", "Amount"], &["2026-12-01", "1,234.50"], &["2026-12-02", "-3.10"]]);
         let detection = detect(&english, &[], TODAY);
-        assert_eq!((detection.number_format, detection.number_format_certain), (NumberFormat::DecimalPoint, true));
+        assert_eq!(
+            (detection.number_format, detection.number_format_certain),
+            (Some(NumberFormat::DecimalPoint), true)
+        );
         let whole = table(&[&["Date", "Amount"], &["2026-12-01", "12"], &["2026-12-02", "-3"]]);
         let detection = detect(&whole, &[], TODAY);
-        assert_eq!((detection.number_format, detection.number_format_certain), (NumberFormat::DecimalComma, false));
+        assert_eq!(
+            (detection.number_format, detection.number_format_certain),
+            (Some(NumberFormat::DecimalComma), false)
+        );
+        // 1,500 is 1.50 or 1500: asked, unless a cell decides.
+        let open = table(&[&["Datum", "Betrag"], &["01.12.2026", "1,500"], &["02.12.2026", "-2,000"]]);
+        let detection = detect(&open, &[], TODAY);
+        assert_eq!((detection.number_format, detection.number_format_certain), (None, false));
+        assert_eq!(detection.mapping(Currency::EUR, TODAY).check(), Err(crate::MappingProblem::NoNumberFormat));
+        let decided = table(&[&["Datum", "Betrag"], &["01.12.2026", "1,500"], &["02.12.2026", "-2,25"]]);
+        assert_eq!(detect(&decided, &[], TODAY).number_format, Some(NumberFormat::DecimalComma));
     }
 
     /// Only the first rows are searched for a header, however long the

@@ -49,7 +49,9 @@ pub struct Mapping {
     /// `None` until it is known (the user picks it when the dates leave
     /// the order of day and month open).
     pub date_format: Option<DateFormat>,
-    pub number_format: NumberFormat,
+    /// `None` until it is known (the user picks it when amounts read
+    /// differently with either decimal mark and none decides).
+    pub number_format: Option<NumberFormat>,
     pub sign: SignRule,
     pub status_values: Vec<StatusValue>,
     /// Which preamble rows hold what, by their labels.
@@ -67,6 +69,8 @@ pub enum MappingProblem {
     NoDateColumn,
     /// The date format isn't chosen yet.
     NoDateFormat,
+    /// The number format isn't chosen yet.
+    NoNumberFormat,
     /// No column holds the amount the sign rule reads.
     NoAmountColumn,
     /// The sign rule reads a direction column, and none is chosen.
@@ -173,6 +177,9 @@ impl Mapping {
         if self.date_format.is_none() {
             return Err(MappingProblem::NoDateFormat);
         }
+        if self.number_format.is_none() {
+            return Err(MappingProblem::NoNumberFormat);
+        }
         let amount = match self.sign {
             SignRule::DebitCredit => self.has(ColumnRole::Debit) || self.has(ColumnRole::Credit),
             _ => self.has(ColumnRole::Amount),
@@ -251,7 +258,7 @@ impl Mapping {
     /// The balance after a booking, from its row's balance column.
     fn running_balance(&self, row: &TableRow, currency: Currency) -> Option<Money> {
         let cell = row.cell(self.column_of(ColumnRole::Balance)?)?;
-        let amount = parse_amount(cell, self.number_format, currency)?;
+        let amount = parse_amount(cell, self.number_format?, currency)?;
         (amount.money.currency() == currency && amount.soll_haben.is_none()).then_some(amount.money)
     }
 
@@ -357,8 +364,9 @@ impl Mapping {
         let read = |role: ColumnRole| -> RowResult<Option<(usize, CellAmount)>> {
             let Some(column) = self.column_of(role) else { return Ok(None) };
             let Some(text) = row.cell(column).map(str::trim).filter(|text| !text.is_empty()) else { return Ok(None) };
-            let amount = parse_amount(text, self.number_format, currency)
-                .ok_or_else(|| fail(Some(column), RowProblem::InvalidAmount))?;
+            let format = self.number_format.ok_or_else(|| fail(Some(column), RowProblem::InvalidAmount))?;
+            let amount =
+                parse_amount(text, format, currency).ok_or_else(|| fail(Some(column), RowProblem::InvalidAmount))?;
             if amount.money.currency() != currency {
                 return Err(fail(Some(column), RowProblem::OtherCurrency));
             }
@@ -444,13 +452,14 @@ impl Mapping {
     /// fee, where they say something.
     fn extras(&self, row: &TableRow, amount: Money) -> BankExtras {
         let mut extras = BankExtras::builder();
+        let Some(format) = self.number_format else { return extras.build() };
         let cell =
             |role: ColumnRole| self.column_of(role).and_then(|c| row.cell(c)).map(str::trim).filter(|t| !t.is_empty());
         let original_currency = cell(ColumnRole::OriginalCurrency).and_then(parse_currency);
         if let Some(text) = cell(ColumnRole::OriginalAmount) {
             let original = original_currency
-                .and_then(|currency| parse_amount(text, self.number_format, currency))
-                .or_else(|| parse_amount(text, self.number_format, amount.currency()).filter(|a| a.currency.is_some()));
+                .and_then(|currency| parse_amount(text, format, currency))
+                .or_else(|| parse_amount(text, format, amount.currency()).filter(|a| a.currency.is_some()));
             let original = original
                 .filter(|o| original_currency.is_none_or(|c| o.money.currency() == c))
                 .and_then(|o| ExactAmount::of(o.money))
@@ -460,9 +469,7 @@ impl Mapping {
                 extras.put(keys::ORIGINAL_AMOUNT, original);
             }
         }
-        if let Some(fee) =
-            cell(ColumnRole::Fee).and_then(|text| parse_amount(text, self.number_format, amount.currency()))
-        {
+        if let Some(fee) = cell(ColumnRole::Fee).and_then(|text| parse_amount(text, format, amount.currency())) {
             if fee.money.currency() == amount.currency() && !fee.money.is_zero() && fee.soll_haben.is_none() {
                 extras.put(keys::CHARGES, ExactAmount::of(fee.money).map(ExactAmount::abs));
             }
@@ -524,10 +531,11 @@ impl Mapping {
     /// A balance row's amount (in the currency a cell names, else the
     /// mapping's) and the date its label or a cell gives.
     fn balance_in(&self, row: &TableRow) -> Option<Balance> {
+        let format = self.number_format?;
         let named = row.cells().skip(1).find_map(parse_currency);
         let currency = named.unwrap_or(self.currency);
         let amount = row.cells().skip(1).find_map(|cell| {
-            parse_amount(cell, self.number_format, currency)
+            parse_amount(cell, format, currency)
                 .filter(|a| a.soll_haben.is_none() && cell.contains(|c: char| c.is_ascii_digit()))
         })?;
         let date = row.cells().flat_map(|cell| self.dates_in(cell)).next();
@@ -574,7 +582,7 @@ impl Mapping {
             encoding: Some(table.encoding),
             delimiter: Some(table.dialect.delimiter),
             date_format: self.date_format.ok_or(MappingProblem::NoDateFormat)?,
-            number_format: self.number_format,
+            number_format: self.number_format.ok_or(MappingProblem::NoNumberFormat)?,
             sign: self.sign.clone(),
             columns,
             status_values: self.status_values.clone(),
@@ -668,7 +676,7 @@ mod tests {
             end_row: rows,
             columns: columns.to_vec(),
             date_format: Some(DateFormat::DayMonthYear(DateSeparator::Dot)),
-            number_format: NumberFormat::DecimalComma,
+            number_format: Some(NumberFormat::DecimalComma),
             sign: SignRule::Signed,
             status_values: vec![],
             metadata: vec![],
@@ -855,9 +863,10 @@ mod tests {
         let complete = mapping(&[BookingDate, Amount], 2);
         assert_eq!(complete.check(), Ok(()));
         type Breaks = fn(&mut Mapping);
-        let broken: [(Breaks, MappingProblem); 6] = [
+        let broken: [(Breaks, MappingProblem); 7] = [
             (|m| m.columns = vec![ColumnRole::Ignore, Amount], MappingProblem::NoDateColumn),
             (|m| m.date_format = None, MappingProblem::NoDateFormat),
+            (|m| m.number_format = None, MappingProblem::NoNumberFormat),
             (|m| m.columns = vec![BookingDate, Purpose], MappingProblem::NoAmountColumn),
             (
                 |m| m.sign = SignRule::Direction { outgoing: vec![], incoming: vec![] },

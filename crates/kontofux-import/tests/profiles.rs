@@ -489,7 +489,7 @@ fn the_heuristics_read_every_fixture() {
             assert_eq!(guessed.get(column), Some(role), "{name}: column {column}");
         }
         assert_eq!(detection.date_format, Some(profile.date_format), "{name}");
-        assert_eq!(detection.number_format, profile.number_format, "{name}");
+        assert_eq!(detection.number_format, Some(profile.number_format), "{name}");
         assert_eq!(detection.sign, profile.sign, "{name}");
         let matching = guessed.iter().zip(&expected).filter(|(a, b)| a == b).count();
         println!("{name}: {matching}/{} columns as the profile", expected.len());
