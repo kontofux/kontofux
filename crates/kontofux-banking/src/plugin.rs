@@ -21,10 +21,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::validate::{self, ensure, Validate};
 
-/// The version of the plugin interface (the WIT world
-/// `kontofux:plugin@0.1.0`) this build's plugin host runs. Until 1.0 the
-/// host runs exactly this minor version.
-pub const PLUGIN_API: PluginApi = PluginApi { major: 0, minor: 1 };
+/// The newest version of the plugin interface this build runs: the WIT
+/// world `kontofux:plugin@1.0.0`. Its plugin host runs every released world
+/// of the same major version up to this minor (docs/plugins.md,
+/// "Compatibility").
+pub const PLUGIN_API: PluginApi = PluginApi { major: 1, minor: 0 };
 
 /// The largest plugin code (a WebAssembly component) a host loads.
 pub const MAX_PLUGIN_CODE_LEN: usize = 32 << 20;
@@ -35,11 +36,57 @@ pub const MAX_PLUGIN_HOSTS: usize = 32;
 /// The most sign-in ways (`logins`) a plugin may declare.
 pub const MAX_PLUGIN_LOGINS: usize = 8;
 
-/// A version of the plugin interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A version of the plugin interface: the WIT world
+/// `kontofux:plugin@<major>.<minor>.0`, as a manifest's `api` names it
+/// (`"<major>.<minor>"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PluginApi {
     pub major: u16,
     pub minor: u16,
+}
+
+/// Whether this build runs plugins of a version of the plugin interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiSupport {
+    /// It does: a released world of [`PLUGIN_API`]'s major version, at most
+    /// its minor.
+    Runs,
+    /// A later world than this build knows: a newer Kontofux runs it.
+    NeedsNewerKontofux,
+    /// A world before 1.0 (never released: the interface's test versions)
+    /// or of an earlier major version this build no longer runs.
+    NoLonger,
+}
+
+impl PluginApi {
+    /// The version written `major.minor` (decimal, no leading zeros, no
+    /// sign); anything else is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let number = |part: &str| {
+            let plain =
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && (part == "0" || !part.starts_with('0'));
+            plain.then(|| part.parse::<u16>().ok()).flatten()
+        };
+        let (major, minor) = text.split_once('.')?;
+        Some(Self { major: number(major)?, minor: number(minor)? })
+    }
+
+    /// Whether this build runs plugins built for `self`.
+    pub fn support(self) -> ApiSupport {
+        if self.major == 0 || self.major < PLUGIN_API.major {
+            ApiSupport::NoLonger
+        } else if self.major > PLUGIN_API.major || self.minor > PLUGIN_API.minor {
+            ApiSupport::NeedsNewerKontofux
+        } else {
+            ApiSupport::Runs
+        }
+    }
+}
+
+impl std::fmt::Display for PluginApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
 }
 
 /// A page of the provider a plugin may have Kontofux open.
@@ -74,6 +121,9 @@ pub struct PluginCode {
     pub plugin: PluginId,
     pub signer: SignerId,
     pub version: PluginVersion,
+    /// The plugin interface its manifest says the code is built for; the
+    /// host runs the code only if it is exactly that world's.
+    pub api: PluginApi,
     pub grant: PluginGrant,
     /// The WebAssembly component, as the approved bundle holds it.
     pub code: Vec<u8>,
@@ -82,12 +132,12 @@ pub struct PluginCode {
 impl PluginCode {
     /// What a host that loaded it confirms.
     pub fn loaded(&self) -> LoadedPlugin {
-        LoadedPlugin { plugin: self.plugin.clone(), signer: self.signer, version: self.version, api: PLUGIN_API }
+        LoadedPlugin { plugin: self.plugin.clone(), signer: self.signer, version: self.version, api: self.api }
     }
 }
 
 /// What a plugin host runs, as its `Ready` names it: the client checks it
-/// is exactly the plugin it sent, on the interface it expects.
+/// is exactly the plugin it sent, on the interface its manifest names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadedPlugin {
     pub plugin: PluginId,
@@ -209,6 +259,7 @@ impl Validate for PluginCode {
     fn validate(&self) -> validate::Result {
         ensure(!self.code.is_empty(), "plugin.code", "empty")?;
         ensure(self.code.len() <= MAX_PLUGIN_CODE_LEN, "plugin.code", "too large")?;
+        ensure(self.api.support() == ApiSupport::Runs, "plugin.api", "an interface this build doesn't run")?;
         self.grant.validate()
     }
 }
@@ -323,6 +374,7 @@ mod tests {
             plugin: PluginId::new("demo").unwrap(),
             signer: SignerId::from_bytes([3; 32]),
             version: PluginVersion { major: 1, minor: 0, patch: 0 },
+            api: PLUGIN_API,
             grant: grant(),
             code: vec![0; len],
         };
@@ -331,5 +383,39 @@ mod tests {
         assert!(code(0).validate().is_err());
         assert!(code(MAX_PLUGIN_CODE_LEN + 1).validate().is_err());
         assert_eq!(code(1).loaded().api, PLUGIN_API);
+        for api in
+            [PluginApi { major: 0, minor: 1 }, PluginApi { major: 1, minor: 1 }, PluginApi { major: 2, minor: 0 }]
+        {
+            assert!(PluginCode { api, ..code(1) }.validate().is_err(), "{api}");
+        }
+    }
+
+    #[test]
+    fn an_api_is_major_dot_minor() {
+        assert_eq!(PluginApi::parse("1.0"), Some(PluginApi { major: 1, minor: 0 }));
+        assert_eq!(PluginApi::parse("12.34"), Some(PluginApi { major: 12, minor: 34 }));
+        assert_eq!(PluginApi::parse("0.1"), Some(PluginApi { major: 0, minor: 1 }));
+        for bad in
+            ["", "1", "1.", ".0", "1.0.0", "01.0", "1.00", "+1.0", "-1.0", "1.0 ", " 1.0", "1,0", "65536.0", "1.a"]
+        {
+            assert_eq!(PluginApi::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(PluginApi { major: 1, minor: 2 }.to_string(), "1.2");
+    }
+
+    /// Every minor of the newest major up to the newest runs; a later one,
+    /// or a later major, needs a newer Kontofux; the test versions before
+    /// 1.0 never run.
+    #[test]
+    fn this_build_runs_every_minor_of_its_major_up_to_its_own() {
+        let api = |major, minor| PluginApi { major, minor };
+        for minor in 0..=PLUGIN_API.minor {
+            assert_eq!(api(PLUGIN_API.major, minor).support(), ApiSupport::Runs, "{minor}");
+        }
+        assert_eq!(api(PLUGIN_API.major, PLUGIN_API.minor + 1).support(), ApiSupport::NeedsNewerKontofux);
+        assert_eq!(api(PLUGIN_API.major + 1, 0).support(), ApiSupport::NeedsNewerKontofux);
+        assert_eq!(api(0, 1).support(), ApiSupport::NoLonger);
+        assert_eq!(api(0, 0).support(), ApiSupport::NoLonger);
+        assert_eq!(PLUGIN_API, api(1, 0), "the world released with Kontofux 0.0.8");
     }
 }

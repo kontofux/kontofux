@@ -70,6 +70,7 @@ fn website() -> PluginCode {
         plugin: PluginId::new("demo-website").unwrap(),
         signer: UNSIGNED,
         version: PluginVersion { major: 0, minor: 1, patch: 0 },
+        api: kontofux_banking::plugin::PLUGIN_API,
         grant: PluginGrant {
             kind: PluginKind::Website,
             hosts: vec!["card.demo.invalid".into()],
@@ -87,6 +88,7 @@ fn aggregator() -> PluginCode {
         plugin: PluginId::new("demo-aggregator").unwrap(),
         signer: UNSIGNED,
         version: PluginVersion { major: 0, minor: 1, patch: 0 },
+        api: kontofux_banking::plugin::PLUGIN_API,
         grant: PluginGrant {
             kind: PluginKind::Aggregator,
             hosts: vec!["openbanking.demo.invalid".into()],

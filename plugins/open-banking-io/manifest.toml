@@ -6,7 +6,7 @@ id = "open-banking-io"
 name = "open-banking.io"
 version = "0.1.0"
 kind = "aggregator"
-api = "0.1"
+api = "1.0"
 code = "0000000000000000000000000000000000000000000000000000000000000000"
 # The user's own credentials.json from open-banking.io.
 credentials = "credential-bundle"

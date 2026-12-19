@@ -99,7 +99,7 @@ fn read_source(source: &Path) -> Result<Vec<u8>, InstallError> {
 /// if its manifest was read.
 fn check(bytes: &[u8], path: &Path, file_name: String, context: &ReadContext<'_>) -> Result<Listed, InstallError> {
     let mut reader = Cursor::new(bytes);
-    let head = bundle::read_head(&mut reader).map_err(|error| InstallError::Unusable(Problem::Bundle(error)))?;
+    let head = bundle::read_head(&mut reader).map_err(|error| InstallError::Unusable(Problem::of_bundle(error)))?;
     let listed = classify(&head, path, file_name, context);
     match &listed {
         Listed::Plugin(plugin) => {

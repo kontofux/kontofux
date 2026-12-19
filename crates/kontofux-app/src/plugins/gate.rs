@@ -216,6 +216,7 @@ pub fn plugin_code(launch: &PluginLaunch, code: Vec<u8>) -> PluginCode {
         plugin: launch.approval.plugin.clone(),
         signer: launch.approval.signer,
         version: launch.bundle.manifest.version,
+        api: launch.bundle.manifest.api,
         grant: grant(&launch.approval.permissions),
         code,
     }

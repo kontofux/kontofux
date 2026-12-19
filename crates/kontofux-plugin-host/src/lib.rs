@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Kontofux's plugin host: runs one plugin, a WebAssembly component of the
-//! world `kontofux:plugin@0.1.0` (`plugin-api/wit/plugin.wit`), as a
-//! banking backend behind the bank service protocol.
+//! Kontofux's plugin host: runs one plugin, a WebAssembly component of a
+//! released world of the plugin interface (`kontofux:plugin@1.0.0`,
+//! `plugin-api/wit/1.0/plugin.wit`; [`world`]), as a banking backend behind
+//! the bank service protocol.
 //!
 //! The app starts the host (`kontofux-plugin-host`, from libexecdir) for
 //! one operation of a plugin connection, only after its plugin gate let
@@ -33,6 +34,7 @@ pub mod redact;
 pub mod runtime;
 pub mod state;
 pub mod wasi;
+pub mod world;
 
 pub use adapter::PluginBackend;
 pub use runtime::{HostConfig, PluginRuntime, RuntimeLimits};

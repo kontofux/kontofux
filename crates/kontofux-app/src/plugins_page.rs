@@ -211,6 +211,7 @@ pub fn problem_text(problem: &Problem) -> String {
         Problem::NeedsKontofux(version) => {
             gettext("It needs Kontofux {version} or newer.").replace("{version}", &version.to_string())
         }
+        Problem::NeedsNewerKontofux => gettext("It needs a newer version of Kontofux."),
     }
 }
 

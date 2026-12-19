@@ -16,9 +16,12 @@
 /// the Rust standard library needs (random numbers, clocks, standard
 /// output and error as its log), no files, no sockets, no environment.
 ///
-/// Version 0.x: may change until a website plugin has proved it; the host
-/// runs exactly the version it was built for.
-package kontofux:plugin@0.1.0;
+/// Version 1.0, released with Kontofux 0.0.8 and frozen from then on: this
+/// file never changes again. A later 1.x world only adds to it, and every
+/// later Kontofux runs plugins of every released 1.x world; only a new
+/// major version of Kontofux may end that (docs/plugins.md,
+/// "Compatibility").
+package kontofux:plugin@1.0.0;
 
 /// The values plugin and host exchange.
 interface types {

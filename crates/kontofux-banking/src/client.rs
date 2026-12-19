@@ -1978,6 +1978,7 @@ mod tests {
             plugin: plugin.plugin.clone(),
             signer: plugin.signer,
             version: plugin.version,
+            api: plugin.api,
             grant: crate::plugin::PluginGrant {
                 kind: kontofux_model::PluginKind::Aggregator,
                 hosts: vec!["api.example.com".into()],

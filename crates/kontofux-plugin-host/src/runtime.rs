@@ -8,8 +8,10 @@
 //! The plugin runtime: wasmtime with the plugin world and the host's WASI
 //! subset, and nothing else.
 //!
-//! Loading compiles the component (Cranelift) and checks its imports by
-//! name and version against what the host provides ([`check_imports`]),
+//! Loading compiles the component (Cranelift), finds the released world of
+//! the plugin interface it is built for ([`crate::world`]), which must be
+//! the one its manifest names, and checks its other imports by name and
+//! version against the WASI the host provides ([`check_component`]),
 //! before anything of it runs. Each call into the plugin gets a fresh
 //! instance in a fresh store, with
 //!
@@ -41,18 +43,11 @@ use crate::bindings::wasi::WasiSubset;
 use crate::egress::{self, Destination, Egress, Resolve};
 use crate::redact::Redactor;
 use crate::state::{CallClock, CallRules, HostState, Limiter, LineBuffer, PluginLog, Stop};
+use crate::world::{self, Fit, WORLDS};
 
 /// How often the ticker advances the engine's epoch: how soon a plugin
 /// over its time is stopped.
 pub const EPOCH_TICK: Duration = Duration::from_millis(10);
-
-/// The plugin world's interfaces a plugin may import.
-const PLUGIN_IMPORTS: &[&str] = &[
-    "kontofux:plugin/types@0.1.0",
-    "kontofux:plugin/host@0.1.0",
-    "kontofux:plugin/http@0.1.0",
-    "kontofux:plugin/prompts@0.1.0",
-];
 
 /// The bounds of one call into a plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,21 +143,30 @@ impl Drop for Ticker {
 pub struct PluginRuntime {
     engine: Engine,
     pre: PluginPre<HostState>,
+    /// Its world, and the optional exports it has.
+    fit: Fit<'static>,
     info: PluginInfo,
     config: HostConfig,
     epoch: Instant,
     _ticker: Ticker,
 }
 
-/// Why a component can't be run: an import the host doesn't provide.
-pub fn check_imports(engine: &Engine, component: &Component) -> Result<(), String> {
-    for (name, _) in component.component_type().imports(engine) {
-        if !PLUGIN_IMPORTS.contains(&name) && !crate::wasi::is_provided(name) {
+/// The released world `component` is built for, or why it can't be run:
+/// a world the host doesn't run, or an import the host doesn't provide.
+pub fn check_component(engine: &Engine, component: &Component) -> Result<Fit<'static>, String> {
+    let kind = component.component_type();
+    let imports: Vec<&str> = kind.imports(engine).map(|(name, _)| name).collect();
+    let exports: Vec<&str> = kind.exports(engine).map(|(name, _)| name).collect();
+    let fit = world::fit(WORLDS, &imports, &exports).map_err(|error| error.to_string())?;
+    let plugin_interface =
+        |name: &str| name.starts_with(world::PACKAGE) && name[world::PACKAGE.len()..].starts_with('/');
+    for name in imports {
+        if !plugin_interface(name) && !crate::wasi::is_provided(name) {
             let shown: String = name.chars().take(128).collect();
             return Err(format!("the plugin imports {shown:?}, which plugins can't use"));
         }
     }
-    Ok(())
+    Ok(fit)
 }
 
 /// The engine every plugin runs on.
@@ -180,7 +184,15 @@ impl PluginRuntime {
         let engine = engine(&config.limits)?;
         let started = Instant::now();
         let component = Component::new(&engine, &code.code).map_err(|e| format!("not a plugin component: {e}"))?;
-        check_imports(&engine, &component)?;
+        let fit = check_component(&engine, &component)?;
+        if fit.world.api != code.api {
+            return Err(format!(
+                "the plugin is built for the plugin interface {}, but its manifest says {}",
+                fit.world.api, code.api
+            ));
+        }
+        // Every world of the host's major version links against its newest
+        // world's bindings: a later world only adds (see `crate::world`).
         let mut linker: Linker<HostState> = Linker::new(&engine);
         WasiSubset::add_to_linker::<HostState, HasSelf<HostState>>(&mut linker, |state| state)
             .and_then(|()| Plugin::add_to_linker::<HostState, HasSelf<HostState>>(&mut linker, |state| state))
@@ -192,11 +204,17 @@ impl PluginRuntime {
         log::debug!("plugin {} {} compiled in {:?}", code.plugin, code.version, started.elapsed());
         let ticker = Ticker::start(engine.clone())?;
         let info = PluginInfo { plugin: code.plugin, signer: code.signer, version: code.version, grant: code.grant };
-        Ok(Self { engine, pre, info, config, epoch: Instant::now(), _ticker: ticker })
+        Ok(Self { engine, pre, fit, info, config, epoch: Instant::now(), _ticker: ticker })
     }
 
     pub fn info(&self) -> &PluginInfo {
         &self.info
+    }
+
+    /// The released world the plugin is built for, and the optional
+    /// exports it has: call one only where [`Fit::offers`] says so.
+    pub fn world(&self) -> &Fit<'static> {
+        &self.fit
     }
 
     /// Runs `call` on a fresh instance for the operation `op`, under

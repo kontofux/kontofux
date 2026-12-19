@@ -131,6 +131,7 @@ pub fn code(kind: PluginKind, wasm: Vec<u8>) -> PluginCode {
         plugin: plugin_id(),
         signer: signer(),
         version: PluginVersion { major: 1, minor: 0, patch: 0 },
+        api: kontofux_banking::plugin::PLUGIN_API,
         grant: grant(kind),
         code: wasm,
     }

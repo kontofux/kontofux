@@ -102,8 +102,31 @@ pub enum Problem {
     Bundle(BundleError),
     Signature(SignatureError),
     Manifest(ManifestError),
-    /// It needs a newer Kontofux.
+    /// It needs this or a later version of Kontofux.
     NeedsKontofux(PluginVersion),
+    /// It is for a later plugin interface or bundle format than this
+    /// version knows: a newer Kontofux runs it.
+    NeedsNewerKontofux,
+}
+
+impl Problem {
+    /// The problem of a bundle that can't be read for `error`: one of a
+    /// later format needs a newer Kontofux.
+    pub fn of_bundle(error: BundleError) -> Self {
+        match error {
+            BundleError::UnknownFormat(format) if format > bundle::FORMAT => Problem::NeedsNewerKontofux,
+            error => Problem::Bundle(error),
+        }
+    }
+
+    /// The problem of a manifest refused for `error`.
+    pub fn of_manifest(error: ManifestError) -> Self {
+        match error {
+            ManifestError::NeedsNewerApi(_) => Problem::NeedsNewerKontofux,
+            ManifestError::NeedsKontofux(version) => Problem::NeedsKontofux(version),
+            error => Problem::Manifest(error),
+        }
+    }
 }
 
 /// What reading bundles depends on.
@@ -111,12 +134,6 @@ pub struct ReadContext<'a> {
     pub roots: &'a TrustRoots,
     pub registry: &'a PluginRegistry,
     pub dev_mode: bool,
-}
-
-/// This version of Kontofux, as a manifest's `min_kontofux` is compared
-/// with it.
-fn this_version() -> PluginVersion {
-    PluginVersion::parse(crate::VERSION).expect("the crate version is major.minor.patch")
 }
 
 /// Opens the regular file `path` (not a symlink) of at most
@@ -137,7 +154,7 @@ fn open_bundle(path: &Path) -> Result<File, Problem> {
 
 fn read_head_of(path: &Path) -> Result<(BufReader<File>, BundleHead), Problem> {
     let mut reader = BufReader::new(open_bundle(path)?);
-    let head = bundle::read_head(&mut reader).map_err(Problem::Bundle)?;
+    let head = bundle::read_head(&mut reader).map_err(Problem::of_bundle)?;
     Ok((reader, head))
 }
 
@@ -172,12 +189,12 @@ pub(crate) fn classify(head: &BundleHead, path: &Path, file_name: String, contex
     }
     let manifest = match manifest::parse(&head.manifest) {
         Ok(manifest) => manifest,
-        Err(error) => return unusable(Problem::Manifest(error)),
+        Err(error) => return unusable(Problem::of_manifest(error)),
     };
     if !verified.signed_for(&manifest.id, manifest.version) {
         return unusable(Problem::Signature(SignatureError::OtherPurpose));
     }
-    if let Some(needed) = manifest.about.min_kontofux.filter(|needed| *needed > this_version()) {
+    if let Some(needed) = manifest.about.min_kontofux.filter(|needed| *needed > manifest::this_version()) {
         return unusable(Problem::NeedsKontofux(needed));
     }
     let manifest_hash = head.manifest_hash();
@@ -382,6 +399,36 @@ pub(crate) mod tests {
         );
         let Listed::Plugin(plugin) = setup.read(&path, true) else { panic!() };
         assert_eq!((plugin.signer, plugin.trust), (Signer::Unsigned, Trust::Unsigned));
+    }
+
+    /// A bundle of a later plugin interface or bundle format, or a manifest
+    /// with keys of a later Kontofux, needs a newer Kontofux.
+    #[test]
+    fn a_bundle_for_a_later_interface_or_format_needs_a_newer_kontofux() {
+        let setup = Setup::new();
+        let later_api = website("example-card", "1.0.0", &code_hash(b"c")).replace("api = \"1.0\"", "api = \"1.1\"");
+        let path = setup.write("api.kfxplugin", &setup.project.bundle(later_api.as_bytes(), b"c"));
+        assert!(matches!(setup.read(&path, false), Listed::Unusable { problem: Problem::NeedsNewerKontofux, .. }));
+
+        let later_keys = website("example-card", "1.0.0", &code_hash(b"c"))
+            .replace("min_kontofux = \"0.0.8\"", "min_kontofux = \"99.0.0\"\nreviewed = true");
+        let path = setup.write("keys.kfxplugin", &setup.project.bundle(later_keys.as_bytes(), b"c"));
+        let needed = PluginVersion { major: 99, minor: 0, patch: 0 };
+        assert!(
+            matches!(setup.read(&path, false), Listed::Unusable { problem: Problem::NeedsKontofux(v), .. } if v == needed)
+        );
+
+        let mut later_format =
+            setup.project.bundle(website("example-card", "1.0.0", &code_hash(b"c")).as_bytes(), b"c");
+        later_format[bundle::MAGIC.len()] = bundle::FORMAT + 1;
+        let path = setup.write("format.kfxplugin", &later_format);
+        assert!(matches!(setup.read(&path, false), Listed::Unusable { problem: Problem::NeedsNewerKontofux, .. }));
+        later_format[bundle::MAGIC.len()] = 0;
+        let path = setup.write("zero.kfxplugin", &later_format);
+        assert!(matches!(
+            setup.read(&path, false),
+            Listed::Unusable { problem: Problem::Bundle(BundleError::UnknownFormat(0)), .. }
+        ));
     }
 
     #[test]

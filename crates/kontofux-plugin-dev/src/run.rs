@@ -410,6 +410,7 @@ fn plugin_code(manifest: &kontofux_app::plugins::Manifest, code: Vec<u8>) -> Plu
         plugin: manifest.id.clone(),
         signer: SignerId::from_bytes([0; 32]),
         version: manifest.version,
+        api: manifest.api,
         grant: kontofux_app::plugins::grant(&manifest.permissions),
         code,
     }
@@ -800,6 +801,7 @@ mod tests {
                     plugin: kontofux_model::PluginId::new("example").unwrap(),
                     signer: SignerId::from_bytes([0; 32]),
                     version: kontofux_model::PluginVersion { major: 1, minor: 0, patch: 0 },
+                    api: kontofux_banking::plugin::PLUGIN_API,
                     grant: kontofux_banking::plugin::PluginGrant {
                         kind: kontofux_model::PluginKind::Aggregator,
                         hosts: vec!["api.example.com".into()],

@@ -1334,6 +1334,7 @@ fn plugin_code(len: usize) -> crate::plugin::PluginCode {
         plugin: kontofux_model::PluginId::new("demo").unwrap(),
         signer: kontofux_model::SignerId::from_bytes([1; 32]),
         version: kontofux_model::PluginVersion { major: 1, minor: 0, patch: 0 },
+        api: crate::plugin::PLUGIN_API,
         grant: crate::plugin::PluginGrant {
             kind: kontofux_model::PluginKind::Aggregator,
             hosts: vec!["api.example.com".into()],

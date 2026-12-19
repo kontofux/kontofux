@@ -2145,7 +2145,7 @@ fn test_card_bundle_keeping(version: &str, code: &[u8], credentials: &str) -> Ve
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(PLUGIN_CODE).iter().map(|byte| format!("{byte:02x}")).collect();
     let manifest = format!(
-        "id = \"test-card\"\nname = \"Test Card\"\nversion = \"{version}\"\nkind = \"aggregator\"\napi = \"0.1\"\n\
+        "id = \"test-card\"\nname = \"Test Card\"\nversion = \"{version}\"\nkind = \"aggregator\"\napi = \"1.0\"\n\
          code = \"{digest}\"\ncredentials = \"{credentials}\"\naccount_types = [\"credit-card\"]\n\
          hosts = [\"api.example.org\"]\n\n[links]\nrenew = \"https://app.example.org/renew\"\n\n\
          [about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
@@ -2819,7 +2819,7 @@ fn test_site_bundle() -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(PLUGIN_CODE).iter().map(|byte| format!("{byte:02x}")).collect();
     let manifest = format!(
-        "id = \"demo-test-site\"\nname = \"Test Site\"\nversion = \"1.0.0\"\nkind = \"website\"\napi = \"0.1\"\n\
+        "id = \"demo-test-site\"\nname = \"Test Site\"\nversion = \"1.0.0\"\nkind = \"website\"\napi = \"1.0\"\n\
          code = \"{digest}\"\ncredentials = \"password\"\naccount_types = [\"credit-card\"]\n\
          hosts = [\"api.example.org\"]\nlogin_hosts = [\"login.example.org\"]\n\n\
          [[logins]]\nid = \"main\"\nstart = \"https://login.example.org/signin\"\n\

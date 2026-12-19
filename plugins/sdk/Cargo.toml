@@ -7,9 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-# The plugin interface lives once, in the repository's plugin-api/wit/;
-# the SDK generates its bindings from there (a git dependency checks out
-# the whole repository).
+# The plugin interface lives once, in the repository's plugin-api/wit/
+# (one folder per released world); the SDK generates its bindings from the
+# world it builds for, plugin-api/wit/1.0 (a git dependency checks out the
+# whole repository).
 
 [dependencies]
 wit-bindgen.workspace = true

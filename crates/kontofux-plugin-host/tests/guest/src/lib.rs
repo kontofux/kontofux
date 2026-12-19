@@ -10,7 +10,7 @@
 //! data unless the scenario says otherwise. Results a test inspects come
 //! back as the detail of an `other` error or in the login's state.
 
-wit_bindgen::generate!({ path: "../../../../plugin-api/wit", world: "plugin" });
+wit_bindgen::generate!({ path: "../../../../plugin-api/wit/1.0", world: "plugin" });
 
 use exports::kontofux::plugin::reader::Guest;
 use kontofux::plugin::host::{self, LogLevel, State, Step};

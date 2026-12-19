@@ -5,14 +5,16 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! The bindings wasmtime generates from the WIT: the plugin world
-//! (`plugin-api/wit`) and the host's WASI subset (`wit/`). Every import may
-//! trap, so the host can end a call that breaks the rules.
+//! The bindings wasmtime generates from the WIT: the newest released world
+//! of the plugin interface (`plugin-api/wit/<major>.<minor>/`; every world
+//! of its major version links against it, see [`crate::world`]) and the
+//! host's WASI subset (`wit/`). Every import may trap, so the host can end
+//! a call that breaks the rules.
 
-/// The plugin's world, `kontofux:plugin@0.1.0`.
+/// The plugin's world, `kontofux:plugin@1.0.0`.
 pub mod plugin {
     wasmtime::component::bindgen!({
-        path: "../../plugin-api/wit",
+        path: "../../plugin-api/wit/1.0",
         world: "plugin",
         imports: { default: trappable },
     });

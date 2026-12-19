@@ -9,8 +9,9 @@
 //!
 //! A plugin reads accounts, balances and transactions of one login, from a
 //! website or an account-information service, for Kontofux to keep. It is a
-//! WebAssembly component of the world `kontofux:plugin@0.1.0`
-//! (`plugin-api/wit/plugin.wit`), built for `wasm32-wasip2`, and runs in
+//! WebAssembly component of the world `kontofux:plugin@1.0.0`
+//! (`plugin-api/wit/1.0/plugin.wit`; its manifest says [`API`]), built for
+//! `wasm32-wasip2`, and runs in
 //! Kontofux's plugin host, which gives it nothing but this interface: HTTPS
 //! to the hosts its manifest declares ([`http`]), questions to the user in
 //! fixed kinds ([`prompt`]), its login's state ([`state`]), a log that is
@@ -56,9 +57,9 @@
 //! from recorded exchanges and its prompts from a script, so a plugin is
 //! tested with `cargo test`, without WebAssembly ([`native`]).
 //!
-//! The interface is 0.x: it may change until a website plugin has proved
-//! it, and Kontofux runs exactly the minor version it was built for
-//! (docs/plugins.md).
+//! A plugin built with this SDK keeps working with every later Kontofux:
+//! the world it is built for never changes, and a later one only adds
+//! (docs/plugins.md, "Compatibility").
 
 // The bindings name this crate by its path, as the plugin crates that
 // expand `export_plugin!` do.
@@ -80,6 +81,11 @@ pub mod url;
 
 pub use cookies::CookieJar;
 pub use money::{minor_digits, Separators};
+
+/// The plugin interface this SDK builds plugins for, as a plugin's manifest
+/// names it (`api`): the world `kontofux:plugin@1.0.0`. Every later
+/// Kontofux runs such plugins (docs/plugins.md, "Compatibility").
+pub const API: &str = "1.0";
 
 /// The values plugin and host exchange (the WIT interface `types`).
 pub mod types {
@@ -220,6 +226,12 @@ pub mod __private {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_api_is_the_world_the_bindings_come_from() {
+        let world = include_str!("../../../plugin-api/wit/1.0/plugin.wit");
+        assert!(world.contains(&format!("\npackage kontofux:plugin@{API}.0;\n")));
+    }
 
     #[test]
     fn a_login_s_settings_are_found_by_key() {

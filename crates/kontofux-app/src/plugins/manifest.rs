@@ -15,7 +15,7 @@
 //! name = "Example Card"
 //! version = "1.2.0"                # major.minor.patch
 //! kind = "website"                 # or "aggregator"
-//! api = "0.1"                      # the plugin interface it was built for
+//! api = "1.0"                      # the plugin interface it was built for
 //! code = "<SHA-256 of the code, 64 hex digits>"
 //! credentials = "password"         # "none", "password" or "credential-bundle"
 //! account_types = ["credit-card"]  # checking, savings, credit-card, loan, investment
@@ -47,7 +47,11 @@
 //! tested = "2026-12-01"            # optional
 //! ```
 //!
-//! Every field is checked; unknown fields are refused. Addresses are
+//! Every field is checked; unknown fields are refused. `api` and
+//! `about.min_kontofux` are read first: a manifest for a later plugin
+//! interface or a later Kontofux is refused as needing a newer Kontofux
+//! (it may use keys this version doesn't know) instead of as invalid.
+//! Addresses are
 //! `https://` with an exact host name (no IP literal, no wildcard, no user
 //! name) and at most port 443; a login's addresses lie on its declared hosts.
 //! Texts the user sees are single lines without control characters or
@@ -58,16 +62,13 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use kontofux_banking::plugin::{ApiSupport, PluginApi};
 use kontofux_core::plugin::{PluginCredentials, PluginId, PluginKind, PluginSettings, PluginVersion};
 use kontofux_core::text::is_invisible_format;
 use kontofux_core::{AccountType, Date, LoginPermission, PluginLinks, PluginPermissions};
 use serde::Deserialize;
 
 use super::bundle::MAX_MANIFEST_LEN;
-
-/// The plugin interface this version of Kontofux runs: the WIT world
-/// `kontofux:plugin@0.1.0`. Before 1.0 only this exact minor works.
-pub const API: &str = "0.1";
 
 /// Most hosts a plugin may reach, and most sign-in hosts.
 pub const MAX_HOSTS: usize = 16;
@@ -88,6 +89,8 @@ pub struct Manifest {
     pub id: PluginId,
     pub name: String,
     pub version: PluginVersion,
+    /// The plugin interface its code is built for, one this version runs.
+    pub api: PluginApi,
     /// The SHA-256 of the bundle's code.
     pub code_sha256: [u8; 32],
     /// What it may do (its kind, hosts, logins, links, account types and
@@ -152,6 +155,11 @@ pub enum ManifestError {
     NotText,
     /// Not TOML, an unknown or missing field, or a value of the wrong type.
     Syntax,
+    /// It is for a later plugin interface than this version runs.
+    NeedsNewerApi(PluginApi),
+    /// It needs this later version of Kontofux (`about.min_kontofux`) and
+    /// isn't a manifest this version can read.
+    NeedsKontofux(PluginVersion),
     Invalid {
         field: &'static str,
         problem: &'static str,
@@ -164,6 +172,10 @@ impl fmt::Display for ManifestError {
             ManifestError::TooLong => f.write_str("the plugin's manifest is too long"),
             ManifestError::NotText => f.write_str("the plugin's manifest is not UTF-8 text"),
             ManifestError::Syntax => f.write_str("the plugin's manifest is not a valid manifest"),
+            ManifestError::NeedsNewerApi(api) => {
+                write!(f, "the plugin is built for the plugin interface {api}, which needs a newer Kontofux")
+            }
+            ManifestError::NeedsKontofux(version) => write!(f, "the plugin needs Kontofux {version} or newer"),
             ManifestError::Invalid { field, problem } => write!(f, "the plugin's manifest: {field}: {problem}"),
         }
     }
@@ -183,6 +195,20 @@ fn ensure(condition: bool, field: &'static str, problem: &'static str) -> Result
     }
 }
 
+/// What is read of a manifest before the rest: whether this version can
+/// read it at all. Other keys are ignored here.
+#[derive(Deserialize)]
+struct Head {
+    api: String,
+    #[serde(default)]
+    about: HeadAbout,
+}
+
+#[derive(Default, Deserialize)]
+struct HeadAbout {
+    min_kontofux: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
@@ -190,7 +216,9 @@ struct Raw {
     name: String,
     version: String,
     kind: String,
-    api: String,
+    /// Read through [`Head`]; named here so that it is no unknown field.
+    #[serde(rename = "api")]
+    _api: serde::de::IgnoredAny,
     code: String,
     credentials: String,
     account_types: Vec<String>,
@@ -260,11 +288,43 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
         return Err(ManifestError::TooLong);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| ManifestError::NotText)?;
-    let raw: Raw = toml::from_str(text).map_err(|_| ManifestError::Syntax)?;
-    check(raw)
+    let head: Head = toml::from_str(text).map_err(|_| ManifestError::Syntax)?;
+    let api = interface(&head.api)?;
+    let min_kontofux = head.about.min_kontofux.as_deref().map(kontofux_version).transpose()?;
+    match toml::from_str::<Raw>(text) {
+        Ok(raw) => check(raw, api),
+        // A later Kontofux's manifest may use keys this one doesn't know.
+        Err(_) => match min_kontofux.filter(|needed| *needed > this_version()) {
+            Some(needed) => Err(ManifestError::NeedsKontofux(needed)),
+            None => Err(ManifestError::Syntax),
+        },
+    }
 }
 
-fn check(raw: Raw) -> Result<Manifest, ManifestError> {
+/// This version of Kontofux, as a manifest's `min_kontofux` is compared
+/// with it.
+pub(crate) fn this_version() -> PluginVersion {
+    PluginVersion::parse(crate::VERSION).expect("the crate version is major.minor.patch")
+}
+
+/// The plugin interface `text` names, if this version runs it.
+fn interface(text: &str) -> Result<PluginApi, ManifestError> {
+    let api = PluginApi::parse(text).ok_or(invalid("api", "not major.minor"))?;
+    match api.support() {
+        ApiSupport::Runs => Ok(api),
+        ApiSupport::NeedsNewerKontofux => Err(ManifestError::NeedsNewerApi(api)),
+        ApiSupport::NoLonger => Err(invalid(
+            "api",
+            "a plugin interface before 1.0, which no released Kontofux runs: build the plugin for 1.0",
+        )),
+    }
+}
+
+fn kontofux_version(text: &str) -> Result<PluginVersion, ManifestError> {
+    PluginVersion::parse(text).map_err(|_| invalid("about.min_kontofux", "not a version"))
+}
+
+fn check(raw: Raw, api: PluginApi) -> Result<Manifest, ManifestError> {
     let id = PluginId::new(&raw.id).map_err(|_| invalid("id", "not a plugin id"))?;
     let name = label(&raw.name, "name")?;
     let version = PluginVersion::parse(&raw.version).map_err(|_| invalid("version", "not major.minor.patch"))?;
@@ -273,7 +333,6 @@ fn check(raw: Raw) -> Result<Manifest, ManifestError> {
         "aggregator" => PluginKind::Aggregator,
         _ => return Err(invalid("kind", "neither website nor aggregator")),
     };
-    ensure(raw.api == API, "api", "a plugin interface this version doesn't run")?;
     let code_sha256 = sha256_hex(&raw.code).ok_or(invalid("code", "not a SHA-256 in hex"))?;
     let credentials = match raw.credentials.as_str() {
         "none" => PluginCredentials::None,
@@ -335,7 +394,7 @@ fn check(raw: Raw) -> Result<Manifest, ManifestError> {
 
     let about = about(&raw.about)?;
     let permissions = PluginPermissions { kind, hosts, login_hosts, logins, links, account_types, credentials };
-    Ok(Manifest { id, name, version, code_sha256, permissions, fills, settings, about })
+    Ok(Manifest { id, name, version, api, code_sha256, permissions, fills, settings, about })
 }
 
 /// A text shown as one line: not empty, at most [`MAX_LABEL_LEN`] bytes, no
@@ -481,12 +540,7 @@ fn about(raw: &RawAbout) -> Result<About, ManifestError> {
     ensure(raw.maintainers.len() <= MAX_MAINTAINERS, "about.maintainers", "too many")?;
     let maintainers =
         raw.maintainers.iter().map(|name| label(name, "about.maintainers")).collect::<Result<Vec<_>, _>>()?;
-    let min_kontofux = match &raw.min_kontofux {
-        None => None,
-        Some(version) => {
-            Some(PluginVersion::parse(version).map_err(|_| invalid("about.min_kontofux", "not a version"))?)
-        }
-    };
+    let min_kontofux = raw.min_kontofux.as_deref().map(kontofux_version).transpose()?;
     let tested = match &raw.tested {
         None => None,
         Some(date) => Some(Date::parse_iso(date).ok_or(invalid("about.tested", "not a date"))?),
@@ -505,7 +559,7 @@ pub(crate) mod tests {
 name = "Example Card"
 version = "{version}"
 kind = "website"
-api = "0.1"
+api = "1.0"
 code = "{code}"
 credentials = "password"
 account_types = ["credit-card"]
@@ -544,7 +598,7 @@ tested = "2026-12-01"
 name = "Example Service"
 version = "{version}"
 kind = "aggregator"
-api = "0.1"
+api = "1.0"
 code = "{code}"
 credentials = "credential-bundle"
 account_types = ["checking", "savings", "credit-card"]
@@ -609,19 +663,67 @@ source = "https://github.com/example/service"
 
     #[test]
     fn unknown_or_missing_fields_are_refused() {
-        assert_eq!(website_with("api = \"0.1\"\n", "api = \"0.1\"\nnetwork = \"any\"\n"), Err(ManifestError::Syntax));
-        assert_eq!(website_with("credentials = \"password\"\n", ""), Err(ManifestError::Syntax));
-        assert_eq!(website_with("required = true", "required = true\nsecret = true"), Err(ManifestError::Syntax));
+        // For this Kontofux (one for a later one would need a newer one).
+        let now =
+            website("example-card", "1.2.0", CODE).replace("min_kontofux = \"0.0.8\"", "min_kontofux = \"0.0.1\"");
+        let with = |replace: &str, with: &str| parse(now.replacen(replace, with, 1).as_bytes());
+        assert_eq!(with("api = \"1.0\"\n", "api = \"1.0\"\nnetwork = \"any\"\n"), Err(ManifestError::Syntax));
+        assert_eq!(with("credentials = \"password\"\n", ""), Err(ManifestError::Syntax));
+        assert_eq!(with("required = true", "required = true\nsecret = true"), Err(ManifestError::Syntax));
+        assert_eq!(with("api = \"1.0\"\n", ""), Err(ManifestError::Syntax), "no api");
         assert_eq!(parse(b"not toml ["), Err(ManifestError::Syntax));
         assert_eq!(parse(&[0xff, 0xfe]), Err(ManifestError::NotText));
         assert_eq!(parse(&vec![b' '; MAX_MANIFEST_LEN + 1]), Err(ManifestError::TooLong));
     }
 
     #[test]
-    fn only_this_plugin_interface_is_run() {
-        for api in ["0.2", "1.0", "0.1.0", ""] {
-            assert!(website_with("api = \"0.1\"", &format!("api = \"{api}\"")).is_err(), "{api}");
+    fn the_plugin_interface_is_one_this_version_runs() {
+        let api = |text: &str| website_with("api = \"1.0\"", &format!("api = \"{text}\""));
+        assert_eq!(api("1.0").unwrap().api, PluginApi { major: 1, minor: 0 });
+        for later in ["1.1", "1.99", "2.0", "3.4"] {
+            assert_eq!(api(later), Err(ManifestError::NeedsNewerApi(PluginApi::parse(later).unwrap())), "{later}");
         }
+        // The test versions before the release: refused, saying why.
+        for before in ["0.1", "0.2"] {
+            let Err(ManifestError::Invalid { field: "api", problem }) = api(before) else { panic!("{before}") };
+            assert!(problem.contains("before 1.0"), "{problem}");
+        }
+        for malformed in ["1", "1.0.0", "01.0", "", "one"] {
+            assert_eq!(api(malformed), Err(invalid("api", "not major.minor")), "{malformed}");
+        }
+        assert_eq!(website_with("api = \"1.0\"\n", "api = 1.0\n"), Err(ManifestError::Syntax), "not a string");
+    }
+
+    /// A manifest of a later interface or a later Kontofux may use keys this
+    /// version doesn't know: it needs a newer Kontofux, it isn't invalid.
+    /// Without either, an unknown key stays refused.
+    #[test]
+    fn a_later_manifest_needs_a_newer_kontofux_whatever_keys_it_has() {
+        let later_key = "required = true\ndocuments = [\"statements\"]";
+        let manifest = website("example-card", "1.2.0", CODE).replacen("required = true", later_key, 1);
+        let parse_with = |from: &str, to: &str| parse(manifest.replacen(from, to, 1).as_bytes());
+        assert_eq!(
+            parse_with("api = \"1.0\"", "api = \"1.1\""),
+            Err(ManifestError::NeedsNewerApi(PluginApi { major: 1, minor: 1 }))
+        );
+        let later = PluginVersion { major: 99, minor: 0, patch: 0 };
+        assert_eq!(
+            parse_with("min_kontofux = \"0.0.8\"", "min_kontofux = \"99.0.0\""),
+            Err(ManifestError::NeedsKontofux(later))
+        );
+        assert_eq!(
+            parse_with("min_kontofux = \"0.0.8\"", "min_kontofux = \"0.0.1\""),
+            Err(ManifestError::Syntax),
+            "an unknown key of this interface and Kontofux"
+        );
+        assert_eq!(
+            parse_with("min_kontofux = \"0.0.8\"", "min_kontofux = \"soon\""),
+            Err(invalid("about.min_kontofux", "not a version"))
+        );
+        // A readable manifest that needs a later Kontofux parses; the
+        // catalog says it needs one.
+        let readable = website("example-card", "1.2.0", CODE).replacen("\"0.0.8\"", "\"99.0.0\"", 1);
+        assert_eq!(parse(readable.as_bytes()).unwrap().about.min_kontofux, Some(later));
     }
 
     /// A plugin reaches exactly the hosts it names: no IP literal, no
