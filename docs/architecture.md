@@ -2988,6 +2988,64 @@ vanished meanwhile):
   completely: entries taken over or reversed are restored, and everything
   the bank sent counts as skipped.
 
+### One source per account
+
+Each Kontofux account is linked to one connection at a time, and bookings
+are never merged by their content across sources (two sources share no
+identifier, and their texts differ or are missing). When a connection
+reports an account another connection keeps up to date,
+`Database::propose_account_links` says so: `LinkedElsewhere` for an equal
+IBAN (the link's or the account's) under another connection of any
+backend, also two FinTS logins of a joint account; `MaybeLinkedElsewhere`,
+a hint, for a bank account without an IBAN with the type, currency and
+last four digits of its number of one kept elsewhere. The accounts page
+(`kontofux_app::source_switch`, `bank_setup::row_choices`) asks which should
+keep it up to date: keep the current source (the default; the bank account
+stays unlinked), switch the account (`LinkDecision::Switch`), or keep it as a
+separate account (`LinkDecision::Separate`, recorded as `Account.same_as`);
+for a hint also "This Is Another Card". A switch is refused for securities
+accounts and while a payment order of the account is `Sending` or `Unknown`
+or an order at its connection is in doubt (unless it is known to be another
+account's), `Database::switch_refusal`; its question lists what the
+account loses (from FinTS to a plugin: transfers, standing orders,
+statements, the bank's services; else its statement schedule).
+
+`Database::switch_account_source` (also through `link_bank_accounts`)
+replaces the link in one change, which the app makes with a backup before
+it (`BackupReason::BeforeSourceSwitch`) and an undo: the old connection
+keeps its other accounts and the finished orders' history; the new link
+starts fresh, with `source_start` the day after the old link's
+`synced_through` (`SwitchStart::Continue`), or a day the user chooses if it
+never fetched transactions (`SwitchStart::From`). Its syncs
+(`Database::apply_sync_batch`, `sync/overlap.rs`):
+
+- leave out (and count, `SyncSummary::left_out_before_source`) entries dated
+  before `AccountLink::keeps_bookings_from`: `SOURCE_OVERLAP_DAYS` (10)
+  before `source_start` while `AccountLink::in_source_overlap` (until the
+  link synced through `source_start + 10`), `source_start` itself after
+  that, so an older range asked for later never brings the earlier
+  source's days in twice; `sync::transaction_range` never asks for them;
+- in the overlap before `source_start`, take booked entries the usual
+  rules (with the cross-source keys) don't recognise as the account's
+  booking from another source (not one entered by hand) of the same amount
+  at most 3 days away if that is the only one and no other entry of the
+  overlap is that near to it (left out, counted as a duplicate); every
+  other one is stored and marked `POSSIBLE_DUPLICATE`
+  (`SyncSummary::possible_duplicates`), unless no booking of another
+  source is left over near the overlap (then none can be one) or it
+  succeeds a pending entry of the earlier source (that one hadn't booked
+  it);
+- from `source_start` on, take entries as for any link; pending entries of
+  the earlier source in the range are replaced by the existing rules, and
+  the user's edits move to their successor.
+
+The sync's report notes both counts per account. Switching back is the
+same procedure. An account kept twice is one account at the bank
+(`Database::bank_account_of`, `twins_of`): importing a statement for it is
+ambiguous, it is one recipient (its original) and none from itself, its
+IBAN names the original in transfers, and bookings of the two are never
+each other's other side; both count in totals, which the question warns of.
+
 ### File import (CAMT, MT940, MT942, OFX, QIF, ZIP, tables)
 
 One reader and one mapping for synced statements and files: the library's

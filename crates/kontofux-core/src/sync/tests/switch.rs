@@ -249,3 +249,49 @@ fn switching_back_keeps_both_histories_each_booking_once() {
     let counterparties: Vec<&str> = of_account(&db, account).iter().map(|tx| tx.counterparty.as_str()).collect();
     assert_eq!(counterparties, ["Rent", "Card Shop", "Gym", "Salary"]);
 }
+
+#[test]
+fn the_earlier_source_s_pending_entries_before_the_overlap_stay_as_they_are() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None), pending("Hotel", -9_000, day(8))]);
+
+    // A batch from further back than asked: its days before the overlap
+    // are left out, so they say nothing about pending entries then.
+    db.apply_sync_batch(second_batch(account, day(1), day(22), vec![booked("New", -5, day(21), None)])).unwrap();
+
+    let hotel = find(&db, "Hotel");
+    assert_eq!(hotel.len(), 1);
+    assert!(!hotel[0].status.is_booked());
+}
+
+#[test]
+fn a_pending_entry_of_the_earlier_source_is_no_booking_to_match() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None), pending("Kiosk", -300, day(15))]);
+
+    // An incomplete answer replaces no pending entry: the earlier source's
+    // stays, and the booking of the same amount is kept, not matched to it.
+    let mut incomplete = second_batch(account, day(11), day(22), vec![booked("SHOP X", -300, day(16), Some("B1"))]);
+    incomplete.transactions.as_mut().unwrap().complete = false;
+    let summary = db.apply_sync_batch(incomplete).unwrap();
+
+    assert_eq!((summary.new_transactions, summary.duplicates), (1, 0));
+    assert_eq!(marked(&db, "SHOP X"), [true]);
+    assert_eq!(find(&db, "Kiosk").len(), 1);
+}
+
+#[test]
+fn a_booking_another_entry_is_already_is_no_booking_to_match() {
+    let rent =
+        Transaction { purpose: "Miete Mai Wohnung 3 links".into(), ..booked("Hausverwaltung", -80_000, day(12), None) };
+    let (mut db, account) = switched(vec![rent.clone(), booked("Old", -100, day(18), None)]);
+
+    // The rent again, by its purpose; and a second payment of that amount
+    // two days later, which only the rent is near.
+    let entries = vec![
+        Transaction { provenance: TransactionProvenance { bank_ref: Some("B1".into()), ..Default::default() }, ..rent },
+        booked("Deposit", -80_000, day(14), Some("B2")),
+    ];
+    let summary = db.apply_sync_batch(second_batch(account, day(11), day(22), entries)).unwrap();
+
+    assert_eq!((summary.duplicates, summary.new_transactions, summary.possible_duplicates), (1, 1, 1));
+    assert_eq!(marked(&db, "Deposit"), [true]);
+}

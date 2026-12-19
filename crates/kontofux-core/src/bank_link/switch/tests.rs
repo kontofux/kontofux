@@ -131,6 +131,17 @@ fn an_account_another_connection_keeps_up_to_date_is_named_with_it() {
     assert_eq!(s.db.propose_account_links(Some(s.bank), &[remote("1", Some(IBAN))]), [LinkProposal::Linked(s.giro)]);
 }
 
+/// Another sub-account of one IBAN its own connection keeps up to date is
+/// no account kept elsewhere.
+#[test]
+fn a_sub_account_of_its_own_connection_is_not_kept_elsewhere() {
+    let mut s = setup();
+    s.db.account_links.iter_mut().find(|link| link.account_id == s.giro).unwrap().sub_account_id = Some("00".into());
+    let sub = BankAccount { sub_account_id: Some("01".into()), ..remote("3", Some(IBAN)) };
+
+    assert_eq!(s.db.propose_account_links(Some(s.bank), &[sub]), [LinkProposal::New]);
+}
+
 #[test]
 fn the_link_s_iban_or_the_account_s_names_it() {
     let mut s = setup();
@@ -332,8 +343,22 @@ fn switches_are_refused_while_an_order_at_the_old_connection_is_in_doubt() {
     connection(&mut s.db, s.bank).tracked_orders.push(in_doubt("e3", Some(999)));
     assert_eq!(check(&s.db), Some(SwitchRefusal::OrderInDoubt), "an order Kontofux doesn't have");
 
-    // At the new connection it doesn't matter.
+    // An accepted order is settled as far as the switch goes.
     connection(&mut s.db, s.bank).settled_orders.push("e3".into());
+    let accepted = TrackedOrder { status: crate::TrackedStatus::Accepted, ..in_doubt("e5", None) };
+    connection(&mut s.db, s.bank).tracked_orders.push(accepted);
+    assert_eq!(check(&s.db), None, "accepted");
+
+    // One of this account's own orders, finished in Kontofux, in doubt at
+    // the bank.
+    let own = sending_order(&mut s.db, s.giro);
+    s.db.record_payment_in_doubt(own, Timestamp(3)).unwrap();
+    s.db.resolve_unknown_payment(own, true, Timestamp(4)).unwrap();
+    connection(&mut s.db, s.bank).tracked_orders.push(in_doubt("e6", Some(own)));
+    assert_eq!(check(&s.db), Some(SwitchRefusal::OrderInDoubt), "this account's order");
+    connection(&mut s.db, s.bank).settled_orders.push("e6".into());
+
+    // At the new connection it doesn't matter.
     connection(&mut s.db, s.second).tracked_orders.push(in_doubt("e4", None));
     assert_eq!(check(&s.db), None);
 }

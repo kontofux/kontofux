@@ -385,6 +385,10 @@ fn a_switched_link_asks_from_its_overlap_and_never_earlier() {
     assert_eq!(transaction_range(&switched(Some(day(5, 20))), None, older).from, day(5, 10));
     let backfill = AccountLink { backfill_due: true, ..switched(Some(day(5, 20))) };
     assert_eq!(transaction_range(&backfill, None, options()).from, day(5, 10));
+    // A first day chosen long ago: from its overlap on, not just the last
+    // ninety days.
+    let long_ago = AccountLink { source_start: Some(day(1, 15)), ..link(None) };
+    assert_eq!(transaction_range(&long_ago, None, options()).from, day(1, 5));
     // A first day chosen after today (a clock set back) still gives a range.
     let ahead = AccountLink { source_start: Some(day(12, 1)), ..link(None) };
     assert_eq!(transaction_range(&ahead, None, options()), DateRange { from: TODAY, to: Some(TODAY) });
