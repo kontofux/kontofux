@@ -7,6 +7,118 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+This version converts your database to a new format (version 5) the first
+time it opens it, and Kontofux 0.0.7 and older can't open the converted
+file. A copy of the file as it was is kept next to it as
+`database.kfxdb.v4.bak` (see "Changed").
+
+### Added
+
+- Import CSV tables, OFX and QIF files besides CAMT, MT940 and MT942, also
+  several statements packed in a ZIP archive. For a table, **Columns**
+  shows what Kontofux found and lets you change it: the encoding and the
+  delimiter, the header row and the first booking row, the date format, how
+  amounts are written and which way the money went (a minus sign, separate
+  columns for out and in, a direction column, S or H), what each status and
+  direction text means, and what each column holds, with how sure Kontofux
+  is. A preview shows the first rows as they will be imported and every row
+  that can't be read, with its row, column and value. A QIF file whose
+  dates read either way asks for the order of day and month.
+- Import profiles: Kontofux recognises the CSV files of Sparkasse (giro and
+  credit card), ING, DKB (also the older format), N26, Deutsche Bank,
+  Consorsbank, Revolut, Wise and PayPal, and applies their settings. **Save
+  as Profile** keeps your own settings for a format, so the next file of it
+  is read without these steps. **Import Profiles** on the import's first
+  page lists them, exports one (showing first exactly what the file will
+  contain: how the format is read, never values from a file) and adds one
+  someone shared.
+- Possible duplicates: an entry of a file that looks like a booking the
+  account already has from another source (a bank synchronization,
+  another file format, entered by hand) but isn't certainly the same is
+  shown beside it under **Possible Duplicates**, with a switch to leave it
+  out or import it. One imported without your choice is marked **Possible
+  duplicate** in the transaction list and its details until you mark it
+  reviewed or edit it.
+- **Import History** in the main menu lists the files you imported, with
+  what each import did. **Remove Import** removes what an import added,
+  after saying what stays: entries you changed since, entries your bank has
+  reported since and entries a later import holds too. A backup is made
+  first, and **Undo** takes it back.
+- Plugins (optional, off until you allow them): read accounts Kontofux has
+  no built-in support for, from a website or an account service you have
+  your own access to. Preferences → **Plugins**: **Allow Plugins**, the
+  installed plugins with a switch each, **Install from File…**, **Trusted
+  Developers…** and **Forget Plugin…**. A plugin is used only if it is
+  signed by the Kontofux project or by a developer you added by
+  fingerprint, and after you approved what it may do (the hosts it sends
+  its connections' data to, its sign-in pages, the kinds of accounts it
+  reads, what it keeps); an update that asks for more asks again. Each
+  plugin runs in a sandboxed process of its own for every operation,
+  reaches only its approved hosts and gets only its own connection's data.
+  Plugin connections read balances and transactions; **New Bank
+  Connection…** then asks whether to use FinTS or a plugin.
+- Website plugins sign in through Kontofux's sign-in window every time: the
+  site's own login page in a locked-down window (only the plugin's hosts,
+  nothing kept on disk), your user name filled in; you sign in yourself,
+  second step and CAPTCHA included, and the plugin gets the session, never
+  your password. With **Remember Password** the password is filled in too,
+  once a sign-in with it worked. If the site changed so that its form
+  can't be filled in, you can still sign in by hand and are told that the
+  plugin needs an update.
+- An optional plugin for [open-banking.io](https://open-banking.io), an
+  account service that reaches many European banks through PSD2, with your
+  own (paid) account there; published, signed by the Kontofux project, in
+  the [plugins repository](https://github.com/kontofux/kontofux-plugins).
+  Account services' connections show when your bank's consent at the
+  service ends (from 14 days before, in **Bank Connections** and after a
+  synchronization), and **Renew Access** opens the service's page;
+  **Forget Credentials…** deletes the access credentials kept for one.
+- One source per account: a connection that lists an account another
+  connection already keeps up to date (for example the same checking
+  account through FinTS and through an account service) asks whether to
+  keep the current one, switch the account to the new one, or keep it as a
+  separate account. Switching says what the account loses (e.g. transfers
+  and statements when it leaves FinTS), makes a backup first and can be
+  undone; bookings from both around the switch are recognised or marked as
+  possible duplicates.
+- A transaction's details show the card holder where an account has cards
+  in several names.
+- "Which banks work" in the user guide lists common German banks and cards
+  and how Kontofux reaches them.
+- Dev mode (`--dev`) has demo plugins for trying all this without any real
+  service: a website plugin with its demo sign-in page, and an account
+  service.
+- For plugin developers ([docs/plugins.md](docs/plugins.md)): the plugin
+  interface 1.0 (`kontofux:plugin@1.0.0`), with the promise that every
+  later Kontofux runs plugins built for it; the plugin SDK, the test kit
+  with a fake host and replayed fixtures, a template, and the runner
+  `kontofux-plugin-dev` (run live, against a test server or replayed,
+  record scrubbed fixtures, pack and check bundles). The Flatpak has the
+  extension point `io.github.kontofux.Kontofux.Plugin` for plugins as
+  Flatpak extensions.
+
+### Changed
+
+- The database format is now version 5, with import records and profiles,
+  plugins and their approvals, and where each account's bookings come from.
+  Your database is converted the first time Kontofux 0.0.8 opens it, without
+  losing anything; **Kontofux 0.0.7 and older can't open the converted
+  file**. The file as it was is kept next to it as `database.kfxdb.v4.bak`
+  (for a database of an older version `database.kfxdb.v3.bak` or below),
+  and older versions of Kontofux can still open it; **Preferences →
+  Backups** lists it until you delete it. If a file of that name with other
+  contents is there already, the copy gets the next free name
+  (`database.kfxdb.v4-2.bak`, …), and the message after the conversion
+  names it.
+- Transactions, booked or pending, in another currency than the account's
+  are no longer imported or synchronized into it: they are left out and
+  counted ("… in another currency than the account's were not imported"),
+  and not added later either.
+- Backups are also made before removing an import and before an account
+  switches its connection.
+- A bank request Kontofux can't make fails at once ("Kontofux could not make
+  this request, so nothing was sent.") instead of after a wait.
+
 ## [0.0.7] - 2026-12-18
 
 This version converts your database to a new format (version 4) the first
