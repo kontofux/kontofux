@@ -219,7 +219,7 @@ impl Mapping {
                 RowOutcome::Booking(tx) => {
                     if tx.status == BookingStatus::Booked {
                         let balance = self.running_balance(row, tx.amount.currency());
-                        balances.push((tx.booking_date, transactions.len(), balance));
+                        balances.push((tx.booking_date, tx.amount, balance));
                     }
                     transactions.push(*tx);
                 }
@@ -618,13 +618,27 @@ fn forget_shared_references(transactions: &mut [RemoteTransaction]) {
 
 /// The running balance after the newest booked row: the latest booking
 /// day's, and of several rows on that day the one the file lists last in
-/// its order of time (the first if it lists the newest first).
-fn newest_balance(balances: &[(Date, usize, Option<Money>)]) -> Option<Balance> {
-    let (first, last) = (balances.first()?, balances.last()?);
-    let newest_first = first.0 > last.0;
+/// its order of time. That order is the balances' own: each follows from
+/// the one before by its amount (oldest first) or from the one after
+/// (newest first). Where they don't tell (no two balances follow from each
+/// other), the booking days do, and else the file is taken as oldest first.
+fn newest_balance(balances: &[(Date, Money, Option<Money>)]) -> Option<Balance> {
     let newest = balances.iter().map(|(date, ..)| *date).max()?;
+    let (mut oldest_first, mut newest_first) = (0usize, 0usize);
+    for pair in balances.windows(2) {
+        let [(_, a0, Some(b0)), (_, a1, Some(b1))] = pair else { continue };
+        let (a0, a1, b0, b1) =
+            (i128::from(a0.minor()), i128::from(a1.minor()), i128::from(b0.minor()), i128::from(b1.minor()));
+        oldest_first += usize::from(b1 == b0 + a1);
+        newest_first += usize::from(b0 == b1 + a0);
+    }
+    let listed_newest_first = match newest_first.cmp(&oldest_first) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => balances.first()?.0 > balances.last()?.0,
+    };
     let mut on_newest = balances.iter().filter(|(date, ..)| *date == newest);
-    let pick = if newest_first { on_newest.next() } else { on_newest.next_back() }?;
+    let pick = if listed_newest_first { on_newest.next() } else { on_newest.next_back() }?;
     pick.2.map(|amount| Balance { amount, date: Some(pick.0) })
 }
 
@@ -964,5 +978,29 @@ mod tests {
             &["02.12.2026", "1,00", "11,00"],
         ]);
         assert_eq!(m.map_table(&oldest_first).unwrap().account.data.booked_balance.unwrap().amount.minor(), 1100);
+        // All on one day: the balances tell the order.
+        let closing = |rows: &[&[&str]]| {
+            let t = table(rows);
+            let m = mapping(&[BookingDate, Amount, ColumnRole::Balance], t.rows.len());
+            m.map_table(&t).unwrap().account.data.booked_balance.unwrap().amount.minor()
+        };
+        let one_day_newest_first: &[&[&str]] = &[
+            &["D", "A", "S"],
+            &["02.12.2026", "-5,00", "6,00"],
+            &["02.12.2026", "1,00", "11,00"],
+            &["02.12.2026", "1,00", "10,00"],
+        ];
+        assert_eq!(closing(one_day_newest_first), 600);
+        let one_day_oldest_first: &[&[&str]] = &[
+            &["D", "A", "S"],
+            &["02.12.2026", "1,00", "10,00"],
+            &["02.12.2026", "1,00", "11,00"],
+            &["02.12.2026", "-5,00", "6,00"],
+        ];
+        assert_eq!(closing(one_day_oldest_first), 600);
+        // Balances that don't follow from each other: the file's last row.
+        let unrelated: &[&[&str]] =
+            &[&["D", "A", "S"], &["02.12.2026", "1,00", "50,00"], &["02.12.2026", "1,00", "70,00"]];
+        assert_eq!(closing(unrelated), 7000);
     }
 }
