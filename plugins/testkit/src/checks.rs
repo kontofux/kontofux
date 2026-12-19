@@ -364,6 +364,7 @@ mod tests {
             assert!(left_out(tx, "card-number", card), "{card}");
         }
         assert!(left_out(tx, "uetr", "123e4567e89b12d3a456426614174000"));
+        assert!(left_out(tx, "uetr", "123e4567-e89b-12d3-a456-426614174000-0000"));
         assert!(!left_out(tx, "uetr", "123e4567-e89b-12d3-a456-426614174000"));
         for amount in ["1.50", "1,50 EUR", "1.505 EUR", "1.50 eur", "-1.50 EUR", "1.50  EUR", "EUR 1.50", "1. EUR"] {
             assert!(left_out(tx, "charges", amount), "{amount}");

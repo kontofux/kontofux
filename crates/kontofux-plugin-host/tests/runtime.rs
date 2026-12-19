@@ -519,7 +519,8 @@ fn an_extra_kontofux_can_t_use_is_left_out_and_logged() {
     let logged: Vec<String> = records().into_iter().filter(|line| line.starts_with("A plugin's extra")).collect();
     assert!(logged.iter().any(|line| line.contains("charges") && line.contains("not an amount")), "{logged:?}");
     assert!(logged.iter().any(|line| line.contains("possible-duplicate")), "{logged:?}");
-    assert!(logged.iter().all(|line| !line.contains("4711") && !line.contains("4712")), "never a value: {logged:?}");
+    let all = records();
+    assert!(all.iter().all(|line| !line.contains("4711") && !line.contains("4712")), "never a value: {all:?}");
 }
 
 /// The test plugin's HTTP, through the loopback server.
