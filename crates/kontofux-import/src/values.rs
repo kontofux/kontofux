@@ -158,6 +158,20 @@ pub struct CellAmount {
     pub currency: Option<Currency>,
     /// A trailing `S` (Soll) or `H` (Haben).
     pub soll_haben: Option<SollHaben>,
+    /// Whether the text has a sign of its own (`+`, `-`, parentheses).
+    pub signed: bool,
+}
+
+impl CellAmount {
+    /// Whether the text's sign and its Soll/Haben letter contradict each
+    /// other: `-12,50 H`, `+12,50 S` (`-12,50 S` only says it twice).
+    pub fn signs_conflict(&self) -> bool {
+        match self.soll_haben {
+            Some(SollHaben::Haben) => self.money.is_negative(),
+            Some(SollHaben::Soll) => self.signed && !self.money.is_negative() && !self.money.is_zero(),
+            None => false,
+        }
+    }
 }
 
 /// The letter after an amount in a Soll/Haben notation.
@@ -220,7 +234,7 @@ pub fn parse_amount(text: &str, format: NumberFormat, currency: Currency) -> Opt
         .ok()?
         .to_minor(in_currency.exponent(), ExtraZeros::Accept)
         .ok()?;
-    Some(CellAmount { money: Money::from_minor(minor, in_currency), currency: named, soll_haben })
+    Some(CellAmount { money: Money::from_minor(minor, in_currency), currency: named, soll_haben, signed })
 }
 
 fn split_last_char(text: &str) -> Option<(&str, char)> {
@@ -573,6 +587,9 @@ mod tests {
         let haben = parse_amount("1.000,00H", De, Currency::EUR).unwrap();
         assert_eq!((haben.money.minor(), haben.soll_haben), (100_000, Some(SollHaben::Haben)));
         assert_eq!(parse_amount("12 CHF", De, Currency::EUR).unwrap().soll_haben, None);
+        let conflict = |text: &str| parse_amount(text, De, Currency::EUR).unwrap().signs_conflict();
+        assert!(conflict("-12,50 H") && conflict("+12,50 S") && conflict("(12,50) H"));
+        assert!(!conflict("-12,50 S") && !conflict("12,50 S") && !conflict("+12,50 H") && !conflict("12,50"));
         // A code that ends in S or H is no Soll/Haben letter.
         let shekel = parse_amount("12,50 ILS", De, Currency::EUR).unwrap();
         assert_eq!((shekel.currency, shekel.soll_haben), (Currency::new("ILS").ok(), None));

@@ -475,7 +475,13 @@ fn the_heuristics_read_every_fixture() {
         let found = detect(&table, &builtin_candidates(), TODAY);
         assert_eq!(detection.header_row, found.header_row, "{name}");
         let guessed: Vec<ColumnRole> = detection.columns.iter().map(|c| c.role).collect();
-        let expected: Vec<ColumnRole> = found.columns.iter().map(|c| c.role).collect();
+        // Without a profile, a reference is never preselected: duplicate
+        // detection trusts it.
+        let expected: Vec<ColumnRole> = found
+            .columns
+            .iter()
+            .map(|c| if c.role == ColumnRole::Reference { ColumnRole::Ignore } else { c.role })
+            .collect();
         let essential = |role: &ColumnRole| {
             matches!(role, ColumnRole::BookingDate | ColumnRole::Amount | ColumnRole::Debit | ColumnRole::Credit)
         };

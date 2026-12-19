@@ -270,9 +270,11 @@ impl Mapping {
         let cell = |column: usize| row.cell(column).map(str::trim).filter(|text| !text.is_empty());
         let first = |role: ColumnRole| self.column_of(role).and_then(|column| cell(column).map(|text| (column, text)));
 
-        let status = match first(ColumnRole::Status) {
+        // An empty status cell means what the mapping says it means (a
+        // status text ""), never "booked" by default.
+        let status = match self.column_of(ColumnRole::Status) {
             None => BookingStatus::Booked,
-            Some((column, text)) => match self.status_meaning(text) {
+            Some(column) => match self.status_meaning(row.cell(column).unwrap_or_default()) {
                 Some(StatusMeaning::Booked) => BookingStatus::Booked,
                 Some(StatusMeaning::Pending) => BookingStatus::Pending,
                 Some(StatusMeaning::Skip) => return Ok(None),
@@ -342,8 +344,7 @@ impl Mapping {
     }
 
     fn status_meaning(&self, text: &str) -> Option<StatusMeaning> {
-        let text = token(text);
-        self.status_values.iter().find(|value| token(&value.text) == text).map(|value| value.meaning)
+        self.status_values.iter().find(|value| same_status(&value.text, text)).map(|value| value.meaning)
     }
 
     /// The amount the account moved, by the sign rule.
@@ -409,12 +410,18 @@ impl Mapping {
                 let size = magnitude(found)?;
                 match (is(outgoing), is(incoming)) {
                     (true, false) => negate((found.0, size)),
+                    // A negative amount that the direction says came in
+                    // contradicts itself.
+                    (false, true) if found.1.money.is_negative() => Err(fail(column, RowProblem::UnknownDirection)),
                     (false, true) => Ok(size),
                     _ => Err(fail(column, RowProblem::UnknownDirection)),
                 }
             }
             SignRule::SollHabenSuffix => {
                 let found = required(read(ColumnRole::Amount)?)?;
+                if found.1.signs_conflict() {
+                    return Err(fail(Some(found.0), RowProblem::UnknownDirection));
+                }
                 let size = magnitude(found)?;
                 match found.1.soll_haben {
                     Some(SollHaben::Soll) => negate((found.0, size)),
@@ -573,6 +580,16 @@ impl Mapping {
             status_values: self.status_values.clone(),
             metadata,
         })
+    }
+}
+
+/// Whether two status texts are the same: their words compared as
+/// [`token`]s, or, for texts without any (an empty cell, a dash), the
+/// texts themselves.
+pub(crate) fn same_status(a: &str, b: &str) -> bool {
+    match (token(a), token(b)) {
+        (a_words, b_words) if !a_words.is_empty() || !b_words.is_empty() => a_words == b_words,
+        _ => a.trim() == b.trim(),
     }
 }
 
@@ -735,9 +752,16 @@ mod tests {
         assert_eq!(with(SignRule::Reversed, &amount), [Ok(-1250), Ok(300)]);
         assert_eq!(with(SignRule::AmountPlusFee, &amount), [Ok(1250), Ok(-325)], "a fee always costs");
         let direction = SignRule::Direction { outgoing: vec!["s".into()], incoming: vec!["H".into()] };
-        assert_eq!(with(direction.clone(), &amount), [Ok(-1250), Ok(300)], "the direction decides, case aside");
+        // -3,00 coming in contradicts itself.
+        let conflict = Err((Some(3), RowProblem::UnknownDirection));
+        assert_eq!(with(direction.clone(), &amount), [Ok(-1250), conflict], "the direction decides, case aside");
         let unknown = SignRule::Direction { outgoing: vec!["X".into()], incoming: vec!["H".into()] };
-        assert_eq!(with(unknown, &amount), [Err((Some(3), RowProblem::UnknownDirection)), Ok(300)]);
+        assert_eq!(with(unknown, &amount), [Err((Some(3), RowProblem::UnknownDirection)), conflict]);
+        let positive =
+            table(&[&["D", "A", "B", "C"], &["01.12.2026", "3,00", "", "H"], &["01.12.2026", "-3,00", "", "S"]]);
+        let mut m = mapping(&amount, positive.rows.len());
+        m.sign = direction;
+        assert_eq!(outcomes(&m, &positive), [Ok(300), Ok(-300)], "a sign the direction repeats");
         // Debit and credit: one side holds the amount, a zero on the other
         // doesn't count.
         let sides = [BookingDate, Debit, Credit, ColumnRole::Ignore];
@@ -752,10 +776,19 @@ mod tests {
         m.sign = SignRule::DebitCredit;
         assert_eq!(outcomes(&m, &t2), [Ok(500), Err((Some(1), RowProblem::MissingAmount)), Ok(0)]);
         // Soll/Haben letters only with their rule.
-        let t3 = table(&[&["D", "A"], &["01.12.2026", "12,50 S"], &["01.12.2026", "1,00 H"], &["01.12.2026", "1,00"]]);
+        let t3 = table(&[
+            &["D", "A"],
+            &["01.12.2026", "12,50 S"],
+            &["01.12.2026", "1,00 H"],
+            &["01.12.2026", "1,00"],
+            &["01.12.2026", "-12,50 S"],
+            &["01.12.2026", "-12,50 H"],
+            &["01.12.2026", "+12,50 S"],
+        ]);
         let mut m = mapping(&[BookingDate, Amount], t3.rows.len());
         m.sign = SignRule::SollHabenSuffix;
-        assert_eq!(outcomes(&m, &t3), [Ok(-1250), Ok(100), Err((Some(1), RowProblem::UnknownDirection))]);
+        let unknown = Err((Some(1), RowProblem::UnknownDirection));
+        assert_eq!(outcomes(&m, &t3), [Ok(-1250), Ok(100), unknown, Ok(-1250), unknown, unknown]);
     }
 
     #[test]
@@ -777,6 +810,7 @@ mod tests {
             &["01.12.2026", "3,00", "Abgelehnt"],
             &["01.12.2026", "4,00", "Unbekannt"],
             &["01.12.2026", "5,00", ""],
+            &["01.12.2026", "6,00", "-"],
         ]);
         let mut m = mapping(&[BookingDate, Amount, Status], t.rows.len());
         m.status_values = vec![
@@ -787,9 +821,18 @@ mod tests {
         let mapped = m.map_table(&t).unwrap();
         let statuses: Vec<BookingStatus> =
             mapped.account.data.transactions.unwrap().iter().map(|tx| tx.status).collect();
-        assert_eq!(statuses, [BookingStatus::Booked, BookingStatus::Pending, BookingStatus::Booked]);
+        assert_eq!(statuses, [BookingStatus::Booked, BookingStatus::Pending]);
         assert_eq!(mapped.skipped, 1);
-        assert_eq!(mapped.errors, [RowError { row: 4, column: Some(2), problem: RowProblem::UnknownStatus }]);
+        // An empty cell is asked about like any other text, never taken as
+        // booked.
+        let unknown = |row| RowError { row, column: Some(2), problem: RowProblem::UnknownStatus };
+        assert_eq!(mapped.errors, [unknown(4), unknown(5), unknown(6)]);
+        // Once the user said what it means, it is read so; a dash is
+        // another text than an empty cell.
+        m.status_values.push(StatusValue { text: String::new(), meaning: StatusMeaning::Pending });
+        let mapped = m.map_table(&t).unwrap();
+        assert_eq!(mapped.account.data.transactions.unwrap()[2].status, BookingStatus::Pending);
+        assert_eq!(mapped.errors, [unknown(4), unknown(6)]);
     }
 
     #[test]

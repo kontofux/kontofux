@@ -33,7 +33,7 @@ use kontofux_model::{Currency, Date, ImportProfile};
 use crate::header::{
     self, known_direction, known_preamble_label, known_status, preamble_label, roles_named, token, Strength,
 };
-use crate::mapping::{Mapping, RowOutcome};
+use crate::mapping::{same_status, Mapping, RowOutcome};
 use crate::matching::{Fingerprint, ProfileCandidate, ProfileOrigin};
 use crate::values::{self, parse_amount, parse_date};
 
@@ -439,6 +439,8 @@ fn trailing_non_bookings(
 #[derive(Debug, Default)]
 struct ColumnStats {
     filled: usize,
+    /// Rows whose cell is empty or missing.
+    empty: usize,
     /// Per format of [`values::date_formats`], how many cells it reads.
     dates: Vec<usize>,
     /// How many cells read as amounts with a decimal comma, a decimal point.
@@ -465,6 +467,7 @@ impl ColumnStats {
         let mut stats = ColumnStats { dates: vec![0; formats.len()], unique: true, ..ColumnStats::default() };
         let today = Date::new(2000, 1, 1).unwrap_or(Date::MIN);
         let mut seen = HashSet::new();
+        stats.empty = rows.iter().filter(|row| row.cell(column).is_none_or(|cell| cell.trim().is_empty())).count();
         for cell in rows.iter().filter_map(|row| row.cell(column)).map(str::trim).filter(|cell| !cell.is_empty()) {
             stats.filled += 1;
             for (count, format) in stats.dates.iter_mut().zip(&formats) {
@@ -779,12 +782,16 @@ fn most_named_currency(sample: &[TableRow], columns: &[ColumnGuess], format: Num
 }
 
 /// The status texts of the status column: those Kontofux or `known` (a
-/// profile's) give a meaning, and those the user must.
+/// profile's) give a meaning, and those the user must; an empty cell is
+/// one of them as the text `""`.
 fn statuses(stats: &ColumnStats, known: &[StatusValue]) -> (Vec<StatusValue>, Vec<String>) {
     let mut values: Vec<StatusValue> = known.to_vec();
     let mut unknown = Vec::new();
+    if stats.empty > 0 && !values.iter().any(|value| same_status(&value.text, "")) {
+        unknown.push(String::new());
+    }
     for text in stats.texts.iter().take(MAX_STATUS_TEXTS) {
-        if values.iter().any(|value| token(&value.text) == token(text)) {
+        if values.iter().any(|value| same_status(&value.text, text)) {
             continue;
         }
         match known_status(text) {
@@ -869,12 +876,16 @@ fn check_balance(detection: &mut Detection, table: &TableRead, today: Date) {
 }
 
 /// Date and amount columns below [`PRESELECT_CONFIDENCE`] are left for the
-/// user to pick.
+/// user to pick, and so is a reference: a column taken for one by mistake
+/// (a number every row happens to have its own of) would make duplicate
+/// detection trust it, so only a profile or the user chooses it.
 fn unselect_unsure(columns: &mut [ColumnGuess]) {
     use ColumnRole::*;
     for column in columns {
-        if matches!(column.role, BookingDate | Amount | Debit | Credit) && column.confidence < PRESELECT_CONFIDENCE {
-            column.role = Ignore;
+        let unsure =
+            matches!(column.role, BookingDate | Amount | Debit | Credit) && column.confidence < PRESELECT_CONFIDENCE;
+        if unsure || column.role == Reference {
+            (column.role, column.confidence) = (Ignore, 0);
         }
     }
 }
@@ -1033,13 +1044,14 @@ mod tests {
             &["01.12.2026", "1,00", "Gebucht"],
             &["02.12.2026", "2,00", "Vorgemerkt"],
             &["03.12.2026", "3,00", "In Prüfung"],
+            &["04.12.2026", "4,00", ""],
         ]);
         let detection = detect(&t, &[], TODAY);
         assert_eq!(roles(&detection), [BookingDate, Amount, Status]);
         let meanings: Vec<(&str, StatusMeaning)> =
             detection.status_values.iter().map(|value| (value.text.as_str(), value.meaning)).collect();
         assert_eq!(meanings, [("Gebucht", StatusMeaning::Booked), ("Vorgemerkt", StatusMeaning::Pending)]);
-        assert_eq!(detection.unknown_statuses, ["In Prüfung"]);
+        assert_eq!(detection.unknown_statuses, ["", "In Prüfung"], "an empty cell is asked about too");
     }
 
     #[test]
