@@ -158,8 +158,8 @@ pub fn answer(prompt: &Prompt) -> io::Result<(Answer, Option<TypedSecret>)> {
             }
             // Plugins send no orders.
             Prompt::PayeeVerification(_) => return Ok((Answer::Cancel, None)),
-            // The sign-in window, not a question on the terminal.
-            Prompt::SignIn(_) => return Ok((Answer::SignIn(kontofux_banking::SignInAnswer::Unavailable), None)),
+            // The sign-in window (`crate::sign_in`), never a question here.
+            Prompt::SignIn(_) => return Ok((Answer::Cancel, None)),
         };
         if prompt.accepts(&answer) {
             return Ok((answer, typed));

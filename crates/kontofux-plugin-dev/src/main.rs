@@ -28,6 +28,7 @@ mod bundle;
 mod kept;
 mod paths;
 mod run;
+mod sign_in;
 mod terminal;
 
 use std::process::ExitCode;

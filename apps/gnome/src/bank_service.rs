@@ -27,9 +27,11 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_app::bank_progress::CancelWarning;
 use kontofux_app::bank_service::{
-    bank_messages_texts, Answering, BankMessage, BankNotice, BankShell, ProgressCancel, ProgressView, Question, Reply,
+    bank_messages_texts, Answering, BankMessage, BankNotice, BankShell, HelperChannels, ProgressCancel, ProgressView,
+    Question, Reply,
 };
 use kontofux_app::host::LocalFuture;
+use kontofux_app::sign_in_window::{page_changed_texts, SignInTrust};
 use kontofux_banking::protocol::PromptId;
 use kontofux_banking::Prompt;
 
@@ -127,11 +129,16 @@ impl BankShell for GtkBankShell {
             }
             BankNotice::BankMessages(messages) => show_bank_messages(&app, &messages),
             BankNotice::StoredPinRejected => show_stored_pin_rejected(&app),
+            BankNotice::SignInPageChanged { plugin } => show_sign_in_page_changed(&app, &plugin),
             BankNotice::PaymentsReconciled { executed_despite, accepted } => {
                 tell_reconciled(&app, executed_despite, accepted);
                 Box::pin(std::future::ready(()))
             }
         }
+    }
+
+    fn start_sign_in_window(&self, trust: SignInTrust) -> Result<HelperChannels, String> {
+        crate::sign_in_window::start(trust)
     }
 
     fn operation_finished(&self) {
@@ -187,6 +194,20 @@ fn show_stored_pin_rejected(app: &KontofuxApplication) -> LocalFuture {
     );
     dialog.add_response("close", &gettext("_Close"));
     dialog.set_default_response(Some("close"));
+    show_notice(app, &dialog)
+}
+
+/// Tells the user that the sign-in page of `plugin` has changed (the plugin
+/// is out of date); resolves once closed.
+fn show_sign_in_page_changed(app: &KontofuxApplication, plugin: &str) -> LocalFuture {
+    let (heading, body) = page_changed_texts(plugin);
+    let dialog = adw::AlertDialog::new(Some(&heading), None);
+    dialog.set_heading_use_markup(false);
+    dialog.set_body_use_markup(false);
+    dialog.set_body(&body);
+    dialog.add_response("close", &gettext("_Close"));
+    dialog.set_default_response(Some("close"));
+    dialog.set_close_response("close");
     show_notice(app, &dialog)
 }
 

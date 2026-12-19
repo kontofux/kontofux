@@ -497,6 +497,22 @@ fn only_a_declared_page_is_opened_at_the_approval_s_address() {
     assert_eq!(link_address(&permissions, PluginLink::Help), Some("https://www.example.com/help"));
 }
 
+/// Only a website plugin opens the sign-in window, and only for a login
+/// its approval declares.
+#[test]
+fn only_a_declared_login_of_a_website_plugin_opens_the_sign_in_window() {
+    use kontofux_core::plugin::PluginKind;
+    let sign_in = |login: &str| Prompt::SignIn(kontofux_banking::SignInPrompt { login: login.into() });
+    let mut permissions = World::new().installed[0].manifest.permissions.clone();
+    assert_eq!(permissions.kind, PluginKind::Website);
+    assert!(prompt_permitted(&permissions, &sign_in("main")));
+    assert!(!prompt_permitted(&permissions, &sign_in("other")));
+    assert_eq!(declared_login(&permissions, "main").map(|login| login.id.as_str()), Some("main"));
+    permissions.kind = PluginKind::Aggregator;
+    assert!(!prompt_permitted(&permissions, &sign_in("main")));
+    assert_eq!(declared_login(&permissions, "main"), None);
+}
+
 /// What the host is sent comes from the approval: its permissions and
 /// signer, the approved bundle's version and the code read for it.
 #[test]

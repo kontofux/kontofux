@@ -57,6 +57,11 @@ pub const BANK_HELPER: &str = match option_env!("KONTOFUX_BANK_HELPER") {
 /// without plugin support (meson option `plugin_host`).
 pub const PLUGIN_HOST: Option<&str> = option_env!("KONTOFUX_PLUGIN_HOST");
 
+/// The sign-in window of website plugins (`kontofux-login-window`,
+/// installed to libexecdir); `None` in a build without it (meson option
+/// `login_window`).
+pub const LOGIN_WINDOW: Option<&str> = option_env!("KONTOFUX_LOGIN_WINDOW");
+
 /// Where the build installs its plugins (`<libdir>/kontofux/plugins`);
 /// `None` in a build without plugin support.
 pub const PLUGINS_DIR: Option<&str> = option_env!("KONTOFUX_PLUGINS_DIR");

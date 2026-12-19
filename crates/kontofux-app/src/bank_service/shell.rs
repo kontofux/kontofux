@@ -25,10 +25,12 @@ use kontofux_banking::protocol::PromptId;
 use kontofux_banking::{Answer, Prompt, Severity};
 
 use super::driver::ProgressCancel;
+use super::launcher::HelperChannels;
 use super::BankMessage;
 use crate::bank_progress::CancelWarning;
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::host::LocalFuture;
+use crate::sign_in_window::SignInTrust;
 
 /// The user's reply to a [`Question`], once they gave it.
 pub type Answering = Pin<Box<dyn Future<Output = Reply>>>;
@@ -64,6 +66,15 @@ pub trait BankShell {
     /// An operation and its helper have ended: what waited for that (a
     /// window that is closing) may go on.
     fn operation_finished(&self);
+
+    /// Starts the sign-in window of a website plugin
+    /// (`kontofux-login-window`, see [`crate::sign_in_window`]) trusting
+    /// `trust`, with its standard channels as the protocol: the app writes
+    /// it one request and reads its one answer. Natively inside its
+    /// sandbox (`kontofux_sandbox::login_window`), with nothing of the app
+    /// but that request. Why not, if this shell has no sign-in window or
+    /// can't start it.
+    fn start_sign_in_window(&self, trust: SignInTrust) -> Result<HelperChannels, String>;
 }
 
 /// A question of a bank operation, with what the app itself knows about
@@ -160,6 +171,10 @@ pub enum BankNotice {
     /// The bank rejected the stored PIN, which has been deleted (shown
     /// when the operation is over).
     StoredPinRejected,
+    /// The sign-in page of the plugin `plugin` lacked a field its manifest
+    /// declares: the plugin is out of date (shown when the operation is
+    /// over; see `crate::sign_in_window::page_changed_texts`).
+    SignInPageChanged { plugin: String },
     /// The backend's record settled payment orders: `executed_despite`
     /// were recorded as not executed but the bank accepted them (the user
     /// may have sent them again), `accepted` had an unknown outcome.

@@ -106,6 +106,7 @@ apps/gnome/src/settings_dialog.rs
 crates/kontofux-app/src/settings_dialog.rs
 apps/gnome/src/shortcuts.rs
 crates/kontofux-app/src/sidebar_moves.rs
+crates/kontofux-app/src/sign_in_window.rs
 apps/gnome/src/standing_orders_view.rs
 crates/kontofux-app/src/statement_fetch.rs
 crates/kontofux-app/src/statement_schedule.rs

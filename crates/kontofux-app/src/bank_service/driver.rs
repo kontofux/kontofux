@@ -103,6 +103,7 @@ use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginPermiss
 use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
 
+use self::sign_in::{OpenWindow, SignInContext};
 use super::launcher::{HelperLauncher, HelperProcess, PlatformLauncher};
 use super::progress::{InlineProgress, ProgressDisplay, ProgressHold};
 use super::shell::{BankNotice, BankShell, InlineStatus, Question};
@@ -122,6 +123,8 @@ use crate::plugins::{
     CodeError, GateContext, Listed, PluginLaunch, PluginTarget, ReadContext, TrustRoots, VerifiedPlugin,
 };
 use crate::worker;
+
+mod sign_in;
 
 /// How long the helper may take to start and answer the handshake.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -704,7 +707,14 @@ async fn run_with_pin(
         Some(run) => Some(PinContext::of_plugin(&run.code.plugin, name.as_deref())),
         None => request.connection_kind().map(|kind| PinContext::of_kind(kind, name.as_deref())),
     };
-    let active = match Active::start(service, &request, pin_context, mode, plugin) {
+    // A website plugin's sign-in fills in the connection's user name.
+    let sign_in_context = plugin
+        .as_ref()
+        .and(request.connection_kind())
+        .and_then(|kind| kind.plugin())
+        .map(|login| SignInContext { settings: login.settings.clone(), name: name.clone() });
+    let plugin_name = plugin.as_ref().map(|run| run.launch.bundle.manifest.name.clone());
+    let active = match Active::start(service, &request, pin_context, mode, plugin, sign_in_context) {
         Ok(active) => active,
         Err(detail) => return (Err(BankFailure::Unavailable(detail)), setup_pin),
     };
@@ -731,6 +741,9 @@ async fn run_with_pin(
         show_stored_pin_rejected(service, series);
     }
     show_bank_messages(service, &active.bank_messages.take(), series);
+    if let Some(plugin) = plugin_name.filter(|_| active.page_changed.get()) {
+        show_notice(service, BankNotice::SignInPageChanged { plugin }, series);
+    }
     active.shut_down().await;
     running.over = true;
     drop(running);
@@ -960,6 +973,14 @@ struct Active {
     pin_declined: Cell<bool>,
     /// The user cancelled a question other than the PIN.
     user_cancelled: Cell<bool>,
+    /// What a website plugin's sign-in needs of the connection; `None`
+    /// for other operations.
+    sign_in_context: Option<SignInContext>,
+    /// The sign-in window, while it is open.
+    sign_in_window: RefCell<Option<OpenWindow>>,
+    /// The sign-in page lacked a field the plugin declares (told once the
+    /// operation is over).
+    page_changed: Cell<bool>,
     /// Where its progress shows: its own dialog or its series' (see
     /// [`Active::shares_progress`]); `None` when the caller's own view
     /// shows it.
@@ -987,6 +1008,7 @@ impl Active {
         pin_context: Option<PinContext>,
         mode: HelperMode,
         plugin: Option<PluginRun>,
+        sign_in_context: Option<SignInContext>,
     ) -> Result<Rc<Self>, String> {
         let args = helper_arguments(request, &mode);
         let (started, session) = match &plugin {
@@ -1044,6 +1066,9 @@ impl Active {
             step: RefCell::default(),
             pin_declined: Cell::new(false),
             user_cancelled: Cell::new(false),
+            sign_in_context,
+            sign_in_window: RefCell::default(),
+            page_changed: Cell::new(false),
             display,
             scope,
             app: service.app.clone(),
@@ -1225,6 +1250,10 @@ impl Active {
             return;
         }
         self.drop_stale_secret();
+        if let Prompt::SignIn(asked) = &prompt {
+            self.sign_in(id, asked.login.clone());
+            return;
+        }
         let action =
             self.pin.borrow_mut().as_mut().map_or(PinPrompt::NotThisLogin, |pin| pin.keeper.on_prompt(&prompt));
         self.apply_pin_changes();
@@ -1322,6 +1351,7 @@ impl Active {
     }
 
     fn close_prompt(&self, id: PromptId) {
+        self.close_sign_in(Some(id));
         let asked = self.asking.borrow_mut().remove(&id);
         if asked {
             self.shell.withdraw(id);
@@ -1335,6 +1365,7 @@ impl Active {
         if self.finished.replace(true) {
             return;
         }
+        self.close_sign_in(None);
         let asked: Vec<_> = self.asking.borrow_mut().drain().collect();
         for id in asked {
             self.shell.withdraw(id);

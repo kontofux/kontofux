@@ -650,6 +650,7 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
     let filter_spec = if args.log { Some("plugin=debug".to_owned()) } else { std::env::var(LOG_ENV_VAR).ok() };
     let today = args.today.unwrap_or_else(clock::local_today);
     let from = Date::from_day_number(today.day_number() - i64::from(args.days));
+    let sign_in_settings = settings.clone();
     let kind = ConnectionKind::Plugin(PluginLogin {
         plugin: manifest.id.clone(),
         signer: SignerId::from_bytes([0; 32]),
@@ -689,6 +690,10 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
         .map_err(|e| format!("can't start the plugin's thread: {e}"))?;
     let report = loop {
         match from_worker.recv() {
+            Ok(ToMain::Prompt(Prompt::SignIn(asked))) => {
+                let answer = crate::sign_in::sign_in(&manifest, &sign_in_settings, &asked.login, &args.source);
+                let _ = to_worker.send(answer);
+            }
             Ok(ToMain::Prompt(prompt)) => {
                 let (answer, typed) = terminal::answer(&prompt).map_err(|e| format!("can't read the answer: {e}"))?;
                 if let Some(typed) = typed {

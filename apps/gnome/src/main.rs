@@ -91,6 +91,7 @@ mod shortcuts;
 mod side_by_side;
 mod sidebar_drag;
 mod sidebar_layout;
+mod sign_in_window;
 mod standing_orders_view;
 mod statement_schedule_dialog;
 mod statements_view;

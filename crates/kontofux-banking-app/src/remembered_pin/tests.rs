@@ -570,6 +570,77 @@ fn a_plugin_gets_no_stored_secret_it_did_not_declare() {
     }
 }
 
+fn website_keeper(storage: PinStorage) -> PinKeeper {
+    let website = permissions(PluginKind::Website, PluginCredentials::Password);
+    PinKeeper::for_plugin(PLUGIN_LOGIN.into(), storage, Some(&website))
+}
+
+/// The sign-in window gets a website's stored password once per
+/// operation; it is kept when the sign-in or the operation fails, and
+/// deleted only by the plugin's verdict.
+#[test]
+fn the_sign_in_window_fills_in_the_stored_password_once() {
+    let mut keeper = website_keeper(PinStorage::Stored(pin("hunter22")));
+    match keeper.sign_in_password() {
+        SignInPassword::Stored(password) => assert_eq!(password.expose(), "hunter22"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(keeper.sign_in_password(), SignInPassword::Ask { stored_rejected: false }, "once");
+    keeper.finish(Err(BankErrorKind::BadCredentials));
+    assert!(keeper.take_changes().is_empty());
+    assert!(keeper.storage().stored().is_some());
+
+    let mut keeper = website_keeper(PinStorage::Stored(pin("hunter22")));
+    let _ = keeper.sign_in_password();
+    keeper.on_event(&plugin_verdict(false));
+    assert_eq!(keeper.take_changes(), [PinChange::StoredRejected]);
+    assert!(keeper.rejection_untold());
+}
+
+/// With "Remember Password" on and nothing stored, the user types it in
+/// Kontofux's dialog first, and it is stored once the sign-in worked; not
+/// if it didn't, nor if the user unchecked the box.
+#[test]
+fn a_typed_website_password_is_stored_once_signed_in() {
+    let mut keeper = website_keeper(PinStorage::Pending);
+    assert_eq!(keeper.sign_in_password(), SignInPassword::Ask { stored_rejected: false });
+    keeper.on_sign_in_typed(&Secret::new("new-password".into()), true);
+    assert!(keeper.take_changes().is_empty(), "nothing before it worked");
+    keeper.on_signed_in();
+    assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("new-password"))]);
+
+    let mut failed = website_keeper(PinStorage::Pending);
+    let _ = failed.sign_in_password();
+    failed.on_sign_in_typed(&Secret::new("new-password".into()), true);
+    failed.finish(Err(BankErrorKind::Cancelled));
+    assert!(failed.take_changes().is_empty());
+    assert!(failed.storage().stored().is_none());
+
+    let mut unchecked = website_keeper(PinStorage::Pending);
+    let _ = unchecked.sign_in_password();
+    unchecked.on_sign_in_typed(&Secret::new("new-password".into()), false);
+    unchecked.on_signed_in();
+    assert_eq!(unchecked.take_changes(), [PinChange::Forget]);
+    assert!(!unchecked.storage().is_on());
+}
+
+/// Remembering off: the sign-in window fills in no password, and nothing
+/// is asked; only a website plugin's keeper fills anything in.
+#[test]
+fn without_remembering_nothing_is_filled_in() {
+    assert_eq!(website_keeper(PinStorage::Off).sign_in_password(), SignInPassword::Nothing);
+    let mut aggregator = plugin_keeper("hunter22", &aggregator(PluginCredentials::Password));
+    assert_eq!(aggregator.sign_in_password(), SignInPassword::Nothing);
+    aggregator.on_sign_in_typed(&Secret::new("x".into()), true);
+    aggregator.on_signed_in();
+    assert!(aggregator.take_changes().is_empty());
+    assert_eq!(stored("12345").sign_in_password(), SignInPassword::Nothing);
+    // A website plugin keeping no password gets nothing either.
+    let none = permissions(PluginKind::Website, PluginCredentials::None);
+    let mut keeper = PinKeeper::for_plugin(PLUGIN_LOGIN.into(), PinStorage::Stored(pin("hunter22")), Some(&none));
+    assert_eq!(keeper.sign_in_password(), SignInPassword::Nothing);
+}
+
 /// A bank's PIN keeper never answers a credential prompt.
 #[test]
 fn a_fints_keeper_answers_no_credential_prompt() {

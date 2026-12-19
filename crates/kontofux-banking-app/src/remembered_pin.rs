@@ -48,6 +48,14 @@
 //!   ([`Event::PinChecked`] with `accepted: false`, the plugin's
 //!   `secret-checked(rejected)`), never for a failed operation.
 //!
+//! **A website plugin's password** is never a prompt's answer: only
+//! Kontofux's sign-in window fills it in ([`PinKeeper::sign_in_password`]).
+//! The stored one is filled in at most once per operation; with
+//! remembering on and nothing stored, the user types it in Kontofux's own
+//! dialog first, and it is stored once the sign-in reached the website's
+//! "signed in" page ([`PinKeeper::on_signed_in`]). Only the plugin's
+//! verdict (`secret-checked(rejected)`) deletes it, as above.
+//!
 //! FinTS's rules above stay as they are.
 //!
 //! The keeper is free of I/O: it records the [`PinChange`]s to apply to the
@@ -85,6 +93,22 @@ enum Rules {
     /// A plugin login's secret, which answers only prompts of this kind;
     /// `None`: none at all.
     Plugin(Option<SecretKind>),
+    /// A website plugin's password: only for the sign-in window.
+    Website,
+}
+
+/// What the sign-in window fills in as the password, see
+/// [`PinKeeper::sign_in_password`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignInPassword {
+    /// The stored password.
+    Stored(Secret),
+    /// Ask the user in Kontofux's own dialog first, offering "Remember
+    /// Password" (checked); `stored_rejected`: the stored one was just
+    /// rejected (deleted), say so.
+    Ask { stored_rejected: bool },
+    /// Nothing: the user types it on the website, Kontofux never learns it.
+    Nothing,
 }
 
 /// The kind of prompt a plugin login's stored secret may answer.
@@ -112,6 +136,11 @@ impl Rules {
     /// `permissions` (`None`: no approval, so its stored secret answers
     /// nothing).
     fn of_plugin(permissions: Option<&PluginPermissions>) -> Self {
+        if permissions.is_some_and(|permissions| {
+            permissions.kind == PluginKind::Website && permissions.credentials == PluginCredentials::Password
+        }) {
+            return Rules::Website;
+        }
         let kind = permissions.and_then(|permissions| match (permissions.kind, permissions.credentials) {
             // Only the sign-in window fills in a website's password.
             (PluginKind::Website, _) | (_, PluginCredentials::None) => None,
@@ -324,6 +353,60 @@ impl PinKeeper {
         PinPrompt::Ask { remember: self.storage.is_on(), stored_rejected }
     }
 
+    /// What the sign-in window of a website plugin's login fills in as the
+    /// password: the stored one (once per operation, and only if it fits
+    /// the limit of a password), else the user's, typed in Kontofux's own
+    /// dialog first if remembering is on, else nothing. Nothing for any
+    /// other login.
+    pub fn sign_in_password(&mut self) -> SignInPassword {
+        if self.rules != Rules::Website {
+            return SignInPassword::Nothing;
+        }
+        if !self.sent_stored {
+            if let Some(stored) = self.storage.stored() {
+                let stored = stored.expose();
+                if text_fits(stored, 1, kontofux_banking::validate::MAX_SECRET_LEN as u32, false) {
+                    self.sent_stored = true;
+                    return SignInPassword::Stored(Secret::new(stored.to_owned()));
+                }
+            }
+        }
+        if !self.storage.is_on() {
+            return SignInPassword::Nothing;
+        }
+        let stored_rejected = self.stored_rejected && !self.rejection_shown;
+        self.rejection_shown |= stored_rejected;
+        SignInPassword::Ask { stored_rejected }
+    }
+
+    /// The password the user typed for the sign-in window
+    /// ([`SignInPassword::Ask`]), and their "Remember Password" choice:
+    /// kept until the sign-in worked.
+    pub fn on_sign_in_typed(&mut self, password: &Secret, remember: bool) {
+        if self.rules != Rules::Website {
+            return;
+        }
+        if remember {
+            self.change(PinChange::Remember);
+            self.typed = LoginSecret::new(password.expose().to_owned()).ok();
+        } else {
+            self.change(PinChange::Forget);
+            self.typed = None;
+        }
+    }
+
+    /// The sign-in window reached the website's "signed in" page: a
+    /// password the user typed and wants remembered is stored.
+    pub fn on_signed_in(&mut self) {
+        if self.rules != Rules::Website {
+            return;
+        }
+        if let Some(typed) = self.typed.take() {
+            self.typed_accepted = true;
+            self.change(PinChange::Accepted(typed));
+        }
+    }
+
     /// Records the user's answer to a prompt that was
     /// [`PinPrompt::Ask`]ed, with their "Remember PIN" choice.
     pub fn on_answer(&mut self, prompt: &Prompt, answer: &Answer, remember: bool) {
@@ -367,7 +450,7 @@ impl PinKeeper {
         let typed = self.typed.take();
         // A plugin's stored secret goes only by its explicit verdict.
         let outcome = match (self.rules, outcome) {
-            (Rules::Plugin(_), Err(_)) => Err(BankErrorKind::Backend),
+            (Rules::Plugin(_) | Rules::Website, Err(_)) => Err(BankErrorKind::Backend),
             (_, outcome) => outcome,
         };
         match outcome {
