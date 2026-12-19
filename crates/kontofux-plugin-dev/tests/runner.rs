@@ -136,6 +136,9 @@ fn record_args(scratch: &Scratch, server: &ApiServer, confirm: bool) -> Vec<std:
         "customer=CUST-424242".into(),
         "--record".into(),
         scratch.dir("recorded").into(),
+        // Not a setting: only scrub.toml makes a replay scrub it alike.
+        "--secret-field".into(),
+        "page".into(),
     ];
     if confirm {
         args.push("--confirm-scrubbed".into());
@@ -168,7 +171,9 @@ fn a_recording_is_scrubbed_written_when_confirmed_and_replays() {
         written.push_str(&std::fs::read_to_string(&path).unwrap());
         files += 1;
     }
-    assert_eq!(files, 6, "three sessions, the accounts, a balance, a page:\n{written}");
+    assert_eq!(files, 7, "three sessions, the accounts, a balance, a page, scrub.toml:\n{written}");
+    assert!(written.contains("secret_fields = [\"page\"]"), "{written}");
+    assert!(written.contains(&format!("&page={}", "[scrubbed]")), "{written}");
     for secret in [API_KEY, "tok-live-77", "live-session", "CUST-424242", OWNER_IBAN] {
         assert!(!written.contains(secret), "{secret} is in the fixtures:\n{written}");
     }

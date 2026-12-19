@@ -99,14 +99,17 @@ struct Replaying {
     secrets: Secrets,
     /// The settings' values (scrubbed in the recorded requests).
     values: Vec<String>,
+    /// The names scrubbed besides the default ones: the fixtures'
+    /// `scrub.toml` and `--secret-field`.
+    secret_fields: Vec<String>,
     /// What had no recorded exchange.
     missing: Mutex<Vec<String>>,
 }
 
 impl Tap for Replaying {
     fn answer(&self, request: &HttpRequest) -> Option<Result<HttpResponse, HttpError>> {
-        let normalised =
-            Scrubber::for_replay(secret_pass(&self.secrets), &self.values).request(&recorded_request(request));
+        let normalised = Scrubber::for_replay(secret_pass(&self.secrets), &self.values, &self.secret_fields)
+            .request(&recorded_request(request));
         let answer = self.replay.lock().unwrap_or_else(PoisonError::into_inner).answer(&normalised);
         Some(match answer {
             Some(response) => {
@@ -541,11 +544,12 @@ fn finish_recording(
     exchanges: Vec<Exchange>,
     secrets: &Secrets,
     settings: &[(String, String)],
+    secret_fields: &[String],
     seen: &[String],
 ) -> Result<(), String> {
     let mut values: Vec<String> = settings.iter().map(|(_, value)| value.clone()).collect();
     values.extend(recording.scrub.iter().cloned());
-    let scrubber = Scrubber::for_recording(secret_pass(secrets), &values, &recording.secret_fields);
+    let scrubber = Scrubber::for_recording(secret_pass(secrets), &values, secret_fields);
     let scrubbed: Vec<Exchange> = exchanges.iter().map(|exchange| scrubber.exchange(exchange)).collect();
     drop(exchanges);
     let findings = scrub::review(&scrubbed, seen);
@@ -562,7 +566,12 @@ fn finish_recording(
         println!("nothing written: run again with --confirm-scrubbed once the review is clean");
         return Ok(());
     }
-    let written = fixture::write_dir(&recording.dir, &scrubbed).map_err(|e| e.to_string())?;
+    let mut written = fixture::write_dir(&recording.dir, &scrubbed).map_err(|e| e.to_string())?;
+    if !secret_fields.is_empty() {
+        // A replay scrubs its requests the same way.
+        let settings = fixture::ScrubSettings { secret_fields: secret_fields.to_vec() };
+        written.push(fixture::write_scrub_settings(&recording.dir, &settings).map_err(|e| e.to_string())?);
+    }
     for path in written {
         println!("wrote {}", path.display());
     }
@@ -603,10 +612,13 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
     let (replaying, recording) = match (&args.source, &args.record) {
         (Source::Replay(dir), _) => {
             let replay = Replay::from_dir(dir).map_err(|e| e.to_string())?;
+            let mut secret_fields = replay.secret_fields().to_vec();
+            secret_fields.extend(args.secret_fields.iter().cloned());
             let tap = Arc::new(Replaying {
                 replay: Mutex::new(replay),
                 secrets: Arc::clone(&secrets),
                 values,
+                secret_fields,
                 missing: Mutex::default(),
             });
             (Some(tap), None)
@@ -697,7 +709,7 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
         println!("recorded on {today}: replay with --today {today}");
         let exchanges = std::mem::take(&mut *tapped.exchanges.lock().unwrap_or_else(PoisonError::into_inner));
         let recording = Recording { dir: dir.clone(), ..recording.clone() };
-        finish_recording(&recording, exchanges, &secrets, &args.settings, &seen_names(&report))?;
+        finish_recording(&recording, exchanges, &secrets, &args.settings, &args.secret_fields, &seen_names(&report))?;
     }
     keep_or_remove(&state_dir, args.keep_state, &report)?;
     Ok(!failed)

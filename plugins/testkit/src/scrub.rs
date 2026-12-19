@@ -18,11 +18,14 @@
 //!   also percent-encoded and in any ASCII case, with [`SCRUBBED`];
 //! - the values of the headers that carry credentials (`Authorization`,
 //!   `Cookie`, `Set-Cookie`, … [`SECRET_HEADERS`]) and of the form fields,
-//!   query parameters, JSON keys and HTML inputs named like a secret
-//!   ([`SECRET_NAME_PARTS`] anywhere in the name, [`DEFAULT_SECRET_FIELDS`]
-//!   as the whole name, and the given names), with [`SCRUBBED`], also in the
-//!   addresses of redirects (`Location`) and in JSON strings that are
-//!   addresses (query and fragment);
+//!   multipart fields, query parameters, JSON keys and HTML inputs named
+//!   like a secret ([`SECRET_NAME_PARTS`] anywhere in the name, a name
+//!   ending in `key`, [`DEFAULT_SECRET_FIELDS`] as the whole name, `code` in
+//!   queries, fragments, forms and redirects, and the given names), with
+//!   [`SCRUBBED`] (in JSON keeping the value's type: a number becomes 0, a
+//!   boolean stays, a date or time stays under a name secret only by
+//!   [`BROAD_NAME_PARTS`]), also in the addresses of redirects (`Location`)
+//!   and in JSON strings that are addresses (query and fragment);
 //! - tokens shaped like a JSON Web Token (`eyJ….….…`), with [`SCRUBBED`];
 //! - IBANs (by their check digits) and card numbers (by theirs), also the
 //!   last four digits of masked card numbers, with made-up ones that keep
@@ -101,14 +104,103 @@ pub fn normalised_name(name: &str) -> String {
     name.chars().filter(|c| !matches!(c, '_' | '-' | '.' | ' ')).flat_map(char::to_lowercase).collect()
 }
 
-/// Whether a value named `name` is a secret, by the default rules and the
-/// given names `extra` (normalised; each matches as a part too).
-fn is_secret_name(name: &str, extra: &[String]) -> bool {
+/// The parts of [`SECRET_NAME_PARTS`] that also name what isn't secret
+/// (`authenticated`, `sessionExpires`): under them a date or time is kept
+/// (but a token or other text never).
+pub const BROAD_NAME_PARTS: &[&str] = &["auth", "session"];
+
+/// How much a value's name says it is a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Secrecy {
+    No,
+    /// Only by a part of [`BROAD_NAME_PARTS`].
+    Broad,
+    Strict,
+}
+
+/// How secret a value named `name` is, by the default rules and the given
+/// names `extra` (normalised; each matches as a part too). `in_form`: in a
+/// query, a fragment or a form, where `code` is an OAuth code (in JSON it
+/// is mostly a currency's or an error's).
+fn secrecy(name: &str, extra: &[String], in_form: bool) -> Secrecy {
     let name = normalised_name(name);
-    !name.is_empty()
-        && (DEFAULT_SECRET_FIELDS.contains(&name.as_str())
-            || SECRET_NAME_PARTS.iter().any(|part| name.contains(part))
-            || extra.iter().any(|part| !part.is_empty() && name.contains(part.as_str())))
+    if name.is_empty() {
+        return Secrecy::No;
+    }
+    let strict = DEFAULT_SECRET_FIELDS.contains(&name.as_str())
+        || name.ends_with("key")
+        || (in_form && name == "code")
+        || SECRET_NAME_PARTS.iter().filter(|part| !BROAD_NAME_PARTS.contains(part)).any(|part| name.contains(part))
+        || extra.iter().any(|part| !part.is_empty() && name.contains(part.as_str()));
+    if strict {
+        Secrecy::Strict
+    } else if BROAD_NAME_PARTS.iter().any(|part| name.contains(part)) {
+        Secrecy::Broad
+    } else {
+        Secrecy::No
+    }
+}
+
+/// Whether `text` is entirely an ISO 8601 date (`2026-12-19`) or date and
+/// time (`2026-12-19T10:00:00.123+01:00`, `…Z`).
+fn is_iso_date_time(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let digits =
+        |range: std::ops::Range<usize>| bytes.get(range).is_some_and(|part| part.iter().all(u8::is_ascii_digit));
+    let number = |range: std::ops::Range<usize>| text.get(range).and_then(|part| part.parse::<u32>().ok());
+    let date = digits(0..4)
+        && bytes.get(4) == Some(&b'-')
+        && digits(5..7)
+        && bytes.get(7) == Some(&b'-')
+        && digits(8..10)
+        && number(5..7).is_some_and(|month| (1..=12).contains(&month))
+        && number(8..10).is_some_and(|day| (1..=31).contains(&day));
+    if !date {
+        return false;
+    }
+    let rest = &bytes[10..];
+    if rest.is_empty() {
+        return true;
+    }
+    if !matches!(rest[0], b'T' | b't' | b' ') {
+        return false;
+    }
+    let time = &text[11..];
+    let t = time.as_bytes();
+    let pair = |at: usize, max: u32| {
+        t.get(at..at + 2).is_some_and(|p| p.iter().all(u8::is_ascii_digit))
+            && time[at..at + 2].parse::<u32>().is_ok_and(|value| value <= max)
+    };
+    if !(pair(0, 23) && t.get(2) == Some(&b':') && pair(3, 59)) {
+        return false;
+    }
+    let mut at = 5;
+    if t.get(at) == Some(&b':') {
+        if !pair(at + 1, 60) {
+            return false;
+        }
+        at += 3;
+        if t.get(at) == Some(&b'.') {
+            let fraction = t[at + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            if fraction == 0 {
+                return false;
+            }
+            at += 1 + fraction;
+        }
+    }
+    match &t[at..] {
+        [] | [b'Z' | b'z'] => true,
+        [b'+' | b'-', zone @ ..] => {
+            let zone = std::str::from_utf8(zone).unwrap_or_default();
+            let (hours, minutes) =
+                zone.split_once(':').unwrap_or((zone.get(..2).unwrap_or(""), zone.get(2..).unwrap_or("")));
+            hours.len() == 2
+                && minutes.len() == 2
+                && hours.parse::<u32>().is_ok_and(|h| h <= 23)
+                && minutes.parse::<u32>().is_ok_and(|m| m <= 59)
+        }
+        _ => false,
+    }
 }
 
 /// Headers whose value is an address (a redirect's), scrubbed like a
@@ -217,8 +309,11 @@ impl Scrubber {
 
     /// For bringing a replayed run's requests into the recorded form: its
     /// `secrets` and its settings' `values`.
-    pub fn for_replay(secrets: SecretPass, values: &[String]) -> Self {
-        Self { secrets, values: long_enough(values), fields: Vec::new(), personal: None }
+    /// `extra_fields`: the names the recording scrubbed besides the default
+    /// ones (`scrub.toml` of the fixtures, [`crate::fixture::Replay`]).
+    pub fn for_replay(secrets: SecretPass, values: &[String], extra_fields: &[String]) -> Self {
+        let fields = extra_fields.iter().map(|f| normalised_name(f)).filter(|f| !f.is_empty()).collect();
+        Self { secrets, values: long_enough(values), fields, personal: None }
     }
 
     /// `text` with the secrets, values, IBANs and card numbers replaced.
@@ -239,14 +334,18 @@ impl Scrubber {
     }
 
     fn is_secret_field(&self, name: &str) -> bool {
-        is_secret_name(name, &self.fields)
+        self.secrecy(name, false) != Secrecy::No
+    }
+
+    fn secrecy(&self, name: &str, in_form: bool) -> Secrecy {
+        secrecy(name, &self.fields, in_form)
     }
 
     /// A form or query with the values of secret fields replaced.
     fn form(&self, form: &str) -> String {
         form.split('&')
             .map(|field| match field.split_once('=') {
-                Some((name, _)) if self.is_secret_field(&decoded(name)) => format!("{name}={SCRUBBED}"),
+                Some((name, _)) if self.secrecy(&decoded(name), true) != Secrecy::No => format!("{name}={SCRUBBED}"),
                 _ => field.to_owned(),
             })
             .collect::<Vec<_>>()
@@ -307,6 +406,8 @@ impl Scrubber {
         let trimmed = text.trim_start();
         let scrubbed = if content_type.contains("x-www-form-urlencoded") {
             self.form(&text)
+        } else if let Some(boundary) = multipart_boundary(&content_type_of(headers)) {
+            self.multipart(&text, &boundary)
         } else if content_type.contains("json") || trimmed.starts_with('{') || trimmed.starts_with('[') {
             self.json(&text).unwrap_or(text)
         } else if content_type.contains("html") || trimmed.starts_with('<') {
@@ -330,14 +431,25 @@ impl Scrubber {
         match value {
             serde_json::Value::Object(map) => {
                 for (key, entry) in map.iter_mut() {
-                    // A secret's value, but of an object or list what is
-                    // inside (`"session": {"expires": …}`).
-                    let plain = matches!(entry, serde_json::Value::String(_) | serde_json::Value::Number(_));
-                    if plain && self.is_secret_field(key) {
-                        *entry = serde_json::Value::String(SCRUBBED.to_owned());
-                        *changed = true;
-                    } else {
-                        self.json_value(entry, changed);
+                    // Scrubbed keeping its type, so a replayed plugin still
+                    // reads it: a number becomes 0, a boolean and null stay;
+                    // of an object or list what is inside is scrubbed.
+                    let secrecy = self.secrecy(key, false);
+                    match entry {
+                        _ if secrecy == Secrecy::No => self.json_value(entry, changed),
+                        serde_json::Value::Number(number) => {
+                            if number.as_i64() != Some(0) {
+                                *entry = serde_json::Value::from(0);
+                                *changed = true;
+                            }
+                        }
+                        serde_json::Value::Bool(_) | serde_json::Value::Null => {}
+                        serde_json::Value::String(text) if secrecy == Secrecy::Broad && is_iso_date_time(text) => {}
+                        serde_json::Value::String(_) => {
+                            *entry = serde_json::Value::String(SCRUBBED.to_owned());
+                            *changed = true;
+                        }
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_) => self.json_value(entry, changed),
                     }
                 }
             }
@@ -367,6 +479,48 @@ impl Scrubber {
         }
         out.push_str(rest);
         out
+    }
+
+    /// A `multipart/form-data` body with the values of its secret fields
+    /// (by each part's `name=`) replaced.
+    fn multipart(&self, text: &str, boundary: &str) -> String {
+        let delimiter = format!("--{boundary}");
+        let parts: Vec<&str> = text.split(delimiter.as_str()).collect();
+        let scrubbed: Vec<String> = parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                // Before the first delimiter and after the last ("--") is
+                // no field.
+                if index == 0 || part.starts_with("--") {
+                    return (*part).to_owned();
+                }
+                let Some(blank) = part.find("\r\n\r\n").map(|at| at + 4).or_else(|| part.find("\n\n").map(|at| at + 2))
+                else {
+                    return (*part).to_owned();
+                };
+                let head = &part[..blank];
+                let named = head
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("content-disposition:"))
+                    .and_then(|line| {
+                        attribute(&format!(" {}", line.replace(';', " ")), "name").map(|(_, name)| name.to_owned())
+                    });
+                if !named.is_some_and(|name| self.secrecy(&name, true) != Secrecy::No) {
+                    return (*part).to_owned();
+                }
+                let value = &part[blank..];
+                let ending = if value.ends_with("\r\n") {
+                    "\r\n"
+                } else if value.ends_with('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                format!("{head}{SCRUBBED}{ending}")
+            })
+            .collect();
+        scrubbed.join(delimiter.as_str())
     }
 
     fn tag(&self, tag: &str) -> String {
@@ -407,8 +561,8 @@ impl Scrubber {
     }
 }
 
-/// The value of the attribute `name` in `tag` (quoted with `"` or `'`), and
-/// where it is.
+/// The value of the attribute `name` in `tag` (quoted with `"` or `'`, or
+/// unquoted up to white space or `>`), and where it is.
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<(std::ops::Range<usize>, &'a str)> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
@@ -423,15 +577,44 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<(std::ops::Range<usize>, &'
         let value_start = tag.len() - after.len() + 1;
         let rest = &tag[value_start..];
         let skipped = rest.len() - rest.trim_start().len();
-        let quote = rest.trim_start().chars().next()?;
-        if quote != '"' && quote != '\'' {
-            continue;
-        }
-        let start = value_start + skipped + 1;
-        let end = start + tag[start..].find(quote)?;
+        let start = value_start + skipped;
+        let (start, end) = match tag[start..].chars().next()? {
+            quote @ ('"' | '\'') => (start + 1, start + 1 + tag[start + 1..].find(quote)?),
+            _ => {
+                let len = tag[start..].find(|c: char| c.is_ascii_whitespace() || c == '>').unwrap_or(tag.len() - start);
+                // `value=x/>`: the slash closes the tag.
+                let len = if tag[start..start + len].ends_with('/') && tag[start + len..].starts_with('>') {
+                    len - 1
+                } else {
+                    len
+                };
+                (start, start + len)
+            }
+        };
         return Some((start..end, &tag[start..end]));
     }
     None
+}
+
+/// The `Content-Type` of `headers`, in lowercase but for its boundary.
+fn content_type_of(headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+/// The boundary of a `multipart/form-data` content type.
+fn multipart_boundary(content_type: &str) -> Option<String> {
+    if !content_type.to_ascii_lowercase().starts_with("multipart/form-data") {
+        return None;
+    }
+    let boundary = content_type.split(';').find_map(|parameter| {
+        let (key, value) = parameter.split_once('=')?;
+        key.trim().eq_ignore_ascii_case("boundary").then(|| value.trim().trim_matches('"').to_owned())
+    })?;
+    (!boundary.is_empty()).then_some(boundary)
 }
 
 /// A credential header's value with its secret parts replaced: an

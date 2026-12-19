@@ -91,27 +91,48 @@ pub fn check_throwaway(dir: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, Str
     Ok(dir)
 }
 
+/// The buffer for this user's entry of the user database, first and at
+/// most (long entries, an LDAP user's, need more).
+const PASSWD_BUFFER: usize = 16 << 10;
+const MAX_PASSWD_BUFFER: usize = 1 << 20;
+
 /// This user's home directory as the system's user database names it
 /// (`getpwuid_r`), whatever `HOME` says.
 pub fn passwd_home() -> Option<PathBuf> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
-    let mut buffer = vec![0u8; 16 << 10];
     // SAFETY: an all-zero passwd is a valid value for getpwuid_r to fill.
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: valid pointers to `entry`, `buffer` (of its length) and
-    // `found`; getpwuid_r keeps none of them, and its strings point into
-    // `buffer`, which outlives their use below.
-    let result =
-        unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) };
+    let (result, buffer) = grown_while_too_small(PASSWD_BUFFER, MAX_PASSWD_BUFFER, |buffer| {
+        // SAFETY: valid pointers to `entry`, `buffer` (of its length) and
+        // `found`; getpwuid_r keeps none of them, and its strings point into
+        // `buffer`, which is returned and outlives their use below.
+        unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) }
+    });
     if result != 0 || found.is_null() || entry.pw_dir.is_null() {
         return None;
     }
     // SAFETY: a NUL-terminated string inside `buffer`, set by getpwuid_r.
     let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
     let dir = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
+    drop(buffer);
     dir.is_absolute().then_some(dir)
+}
+
+/// Calls `call` with a buffer of `start` bytes, and again with one twice as
+/// large while it answers `ERANGE` (too small), up to `max`: its last
+/// answer and buffer.
+fn grown_while_too_small(start: usize, max: usize, mut call: impl FnMut(&mut [u8]) -> i32) -> (i32, Vec<u8>) {
+    let mut size = start;
+    loop {
+        let mut buffer = vec![0u8; size];
+        let result = call(&mut buffer);
+        if result != libc::ERANGE || size >= max {
+            return (result, buffer);
+        }
+        size = (size * 2).min(max);
+    }
 }
 
 /// Kontofux's data directories of the users whose homes are `homes`.
@@ -166,6 +187,24 @@ mod tests {
         assert!(!kontofux_data_dirs(Path::new("/home/u"), Some(Path::new("relative")))
             .iter()
             .any(|d| d.starts_with("relative")));
+    }
+
+    #[test]
+    fn a_buffer_too_small_for_the_user_s_entry_grows_to_a_bound() {
+        let (result, buffer) =
+            grown_while_too_small(16, 1024, |buffer| if buffer.len() < 64 { libc::ERANGE } else { 0 });
+        assert_eq!((result, buffer.len()), (0, 64));
+        let mut sizes = Vec::new();
+        let (result, buffer) = grown_while_too_small(16, 100, |buffer| {
+            // Fails at once (bounded memory) if the bound were missing.
+            assert!(sizes.len() < 10, "never stops growing: {sizes:?}");
+            sizes.push(buffer.len());
+            libc::ERANGE
+        });
+        assert_eq!((result, buffer.len()), (libc::ERANGE, 100));
+        assert_eq!(sizes, [16, 32, 64, 100], "bounded");
+        let (result, _) = grown_while_too_small(16, 1024, |_| libc::EIO);
+        assert_eq!(result, libc::EIO, "other errors aren't retried");
     }
 
     #[test]

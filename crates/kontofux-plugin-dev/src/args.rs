@@ -21,7 +21,7 @@ Usage:
                           (--live | --replay <fixtures> | --test-server <127.0.0.1:port> --test-ca <ca.der>)
                           [--setting <key>=<value>]... [--days <n>] [--today <YYYY-MM-DD>] [--keep-state] [--log]
                           [--no-sandbox-i-understand]
-                          [--record <dir> [--scrub <text>]... [--secret-field <name>]... [--confirm-scrubbed]]
+                          [--secret-field <name>]... [--record <dir> [--scrub <text>]... [--confirm-scrubbed]]
 
 `manifest` prints the manifest with the component's SHA-256 as its `code`,
 ready to sign (minisign -S -m manifest.toml -t \"kontofux-plugin <id> <version>\").
@@ -50,8 +50,6 @@ pub struct Recording {
     pub dir: PathBuf,
     /// Texts to scrub besides the settings (names, places).
     pub scrub: Vec<String>,
-    /// Field names whose values are secrets, besides the usual ones.
-    pub secret_fields: Vec<String>,
     /// Write them (after the review); else nothing is written.
     pub confirmed: bool,
 }
@@ -68,6 +66,10 @@ pub struct RunArgs {
     pub today: Option<kontofux_model::Date>,
     pub source: Source,
     pub record: Option<Recording>,
+    /// Field names whose values are secrets, besides the usual ones: for a
+    /// recording (kept in its `scrub.toml`), and for a replay besides those
+    /// its fixtures' `scrub.toml` names.
+    pub secret_fields: Vec<String>,
     /// Show the plugin's own log.
     pub log: bool,
     /// Run the plugin even where no sandbox applies.
@@ -219,14 +221,25 @@ fn run(args: &mut Args) -> Result<RunArgs, String> {
         Some(_) if matches!(source, Source::Replay(_)) => {
             return Err("--record records a run that isn't replayed".into())
         }
-        Some(dir) => Some(Recording { dir, scrub, secret_fields, confirmed }),
-        None if !scrub.is_empty() || !secret_fields.is_empty() || confirmed => {
-            return Err("--scrub, --secret-field and --confirm-scrubbed go with --record".into())
-        }
+        Some(dir) => Some(Recording { dir, scrub, confirmed }),
+        None if !scrub.is_empty() || confirmed => return Err("--scrub and --confirm-scrubbed go with --record".into()),
         None => None,
     };
     let state_dir = state_dir.ok_or("run needs --state-dir <dir>, a throwaway directory for the login's state")?;
-    Ok(RunArgs { manifest, code, state_dir, keep_state, settings, days, today, source, record, log, without_sandbox })
+    Ok(RunArgs {
+        manifest,
+        code,
+        state_dir,
+        keep_state,
+        settings,
+        days,
+        today,
+        source,
+        record,
+        secret_fields,
+        log,
+        without_sandbox,
+    })
 }
 
 #[cfg(test)]
@@ -269,15 +282,10 @@ mod tests {
         let recorded =
             run(&["--live", "--record", "r", "--scrub", "Erika", "--secret-field", "sid", "--confirm-scrubbed"])
                 .unwrap();
-        assert_eq!(
-            recorded.record,
-            Some(Recording {
-                dir: "r".into(),
-                scrub: vec!["Erika".into()],
-                secret_fields: vec!["sid".into()],
-                confirmed: true
-            })
-        );
+        assert_eq!(recorded.record, Some(Recording { dir: "r".into(), scrub: vec!["Erika".into()], confirmed: true }));
+        assert_eq!(recorded.secret_fields, ["sid"]);
+        let replayed = run(&["--replay", "f", "--secret-field", "tenant"]).unwrap();
+        assert_eq!(replayed.secret_fields, ["tenant"], "a replay takes them too");
         assert!(run(&["--replay", "f", "--record", "r"]).is_err());
         assert!(run(&["--live", "--scrub", "x"]).is_err());
         assert!(run(&["--live", "--confirm-scrubbed"]).is_err());

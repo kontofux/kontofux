@@ -514,7 +514,9 @@ impl Host for Installed {
             body: request.body.clone(),
         };
         let values: Vec<String> = inner.settings.iter().map(|setting| setting.value.clone()).collect();
-        let normalised = Scrubber::for_replay(literal_secrets(&inner.operation.secrets), &values).request(&recorded);
+        let extra = inner.replay.secret_fields().to_vec();
+        let normalised =
+            Scrubber::for_replay(literal_secrets(&inner.operation.secrets), &values, &extra).request(&recorded);
         let Some(response) = inner.replay.answer(&normalised) else {
             let method = crate::fixture::method_name(normalised.method);
             inner.violate(format!("no recorded exchange for {method} {}", normalised.url));

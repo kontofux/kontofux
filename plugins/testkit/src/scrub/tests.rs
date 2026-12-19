@@ -84,7 +84,7 @@ fn secret_fields_of_forms_queries_json_and_html_are_replaced() {
     let scrubbed: serde_json::Value = serde_json::from_slice(&scrubber.body(&[], json)).unwrap();
     assert_eq!(scrubbed["auth"]["refresh_token"], SCRUBBED);
     assert_eq!(scrubbed["auth"]["expires"], 3600);
-    assert_eq!(scrubbed["list"][0]["token"], SCRUBBED);
+    assert_eq!(scrubbed["list"][0]["token"], 0, "a number stays one");
     assert_eq!(scrubbed["user"], "demo");
     assert!(scrubbed["pin"].is_null());
     let untouched = br#"{ "user": "demo" }"#;
@@ -171,7 +171,8 @@ fn a_replayed_request_takes_the_recorded_form() {
         body: Some(b"user=demo&password=fake%20one&remember=1".to_vec()),
         ..live
     };
-    let normalised = Scrubber::for_replay(literal_secrets(&["fake one".into()]), &["demo".into()]).request(&replayed);
+    let normalised =
+        Scrubber::for_replay(literal_secrets(&["fake one".into()]), &["demo".into()], &[]).request(&replayed);
     assert_eq!((normalised.url, normalised.body), (recorded.url, recorded.body));
 }
 
@@ -317,7 +318,7 @@ fn tokens_in_redirects_and_addresses_are_scrubbed() {
 #[test]
 fn tokens_shaped_like_a_jwt_are_scrubbed_everywhere() {
     let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLXZhbHVl";
-    for scrubber in [recording(&[], &[]), Scrubber::for_replay(literal_secrets(&[]), &[])] {
+    for scrubber in [recording(&[], &[]), Scrubber::for_replay(literal_secrets(&[]), &[], &[])] {
         assert_eq!(scrubber.text(&format!("a {jwt} b")), format!("a {SCRUBBED} b"));
         assert_eq!(scrubber.text(&format!("x{jwt}")), format!("x{jwt}"), "part of a longer word");
         assert_eq!(scrubber.text("eyJ alone"), "eyJ alone");
@@ -341,4 +342,107 @@ fn the_review_finds_tokens() {
     assert_eq!(kinds("filler AAAAAAAAAAAAAAAAAAAAAAAAAAAAA1 end"), []);
     assert_eq!(kinds("ids 0A0B0C0D0E0F0G0H0I0J0K0L0M0N0P0Q0R0S0T"), []);
     assert_eq!(kinds("ids 1A2B3C4D5E6F7G8H9I1J2K3L4M5N6P7Q8R9S1T"), [Kind::Token], "the same, not made up");
+}
+
+/// Scrubbing keeps a JSON value's type, so a replayed plugin still reads
+/// it; under names that are secret only by `auth` or `session`, dates and
+/// times stay.
+#[test]
+fn json_values_keep_their_type() {
+    let scrubber = recording(&[], &[]);
+    let json = br#"{"sessionExpires": "2026-12-19T10:00:00Z", "authDate": "2026-12-19", "sessionId": "s-77",
+        "sessionTimeout": 900, "authenticated": true, "tokenExpires": "2026-12-19T10:00:00Z", "authCount": 0,
+        "session_started": "2026-12-19 10:00:00.5+01:00", "authNote": "2026-12-19 later"}"#;
+    let scrubbed: serde_json::Value = serde_json::from_slice(&scrubber.body(&[], json)).unwrap();
+    assert_eq!(scrubbed["sessionExpires"], "2026-12-19T10:00:00Z");
+    assert_eq!(scrubbed["authDate"], "2026-12-19");
+    assert_eq!(scrubbed["session_started"], "2026-12-19 10:00:00.5+01:00");
+    assert_eq!(scrubbed["sessionId"], SCRUBBED);
+    assert_eq!(scrubbed["authNote"], SCRUBBED, "not a date as a whole");
+    assert_eq!(scrubbed["sessionTimeout"], 0);
+    assert_eq!(scrubbed["authenticated"], true);
+    assert_eq!(scrubbed["tokenExpires"], SCRUBBED, "a token's name keeps no text, a date neither");
+    for (text, date) in [
+        ("2026-12-19", true),
+        ("2026-12-19T23:59", true),
+        ("2026-12-19t10:00:00.123456-0530", true),
+        ("2026-13-19", false),
+        ("2026-12-19T24:00", false),
+        ("2026-12-19T10:00:00.", false),
+        ("2026-12-19T10:00+0", false),
+        ("20261219", false),
+    ] {
+        assert_eq!(is_iso_date_time(text), date, "{text}");
+    }
+}
+
+#[test]
+fn names_ending_in_key_are_secret() {
+    let scrubber = recording(&[], &[]);
+    for name in ["Ocp-Apim-Subscription-Key", "client_key", "appKey", "currencykey"] {
+        let headers = scrubber.headers(&headers(&[(name, "v-1")]));
+        assert_eq!(headers[0].1, SCRUBBED, "{name}");
+        assert!(scrubber.url(&format!("https://api.example.com/?{name}=v")).ends_with(&format!("{name}={SCRUBBED}")));
+    }
+    assert_eq!(
+        scrubber.url("https://api.example.com/?keyboard=de&keys=3"),
+        "https://api.example.com/?keyboard=de&keys=3"
+    );
+}
+
+/// An OAuth code is scrubbed where it travels, not where `code` names a
+/// currency or an error.
+#[test]
+fn a_code_is_secret_in_queries_forms_and_redirects_only() {
+    let scrubber = recording(&[], &[]);
+    assert_eq!(
+        scrubber.url("https://app.example.com/cb?code=abc&state=1"),
+        format!("https://app.example.com/cb?code={SCRUBBED}&state=1")
+    );
+    let location = scrubber.headers(&headers(&[("Location", "https://app.example.com/cb#code=abc")]));
+    assert_eq!(location[0].1, format!("https://app.example.com/cb#code={SCRUBBED}"));
+    let form = headers(&[("Content-Type", "application/x-www-form-urlencoded")]);
+    assert_eq!(scrubber.body(&form, b"grant_type=x&code=abc"), format!("grant_type=x&code={SCRUBBED}").into_bytes());
+    let json = br#"{"currency": {"code": "EUR"}, "error": {"code": 42}}"#;
+    assert_eq!(scrubber.body(&[], json), json.to_vec(), "JSON's codes stay");
+}
+
+#[test]
+fn unquoted_attributes_and_multipart_fields_are_scrubbed() {
+    let scrubber = recording(&[], &[]);
+    let html = headers(&[("content-type", "text/html")]);
+    let page = "<input type=hidden name=csrf_token value=abc123><input name=user value=demo/><meta name=csrf-token content=xyz><input name=token value=t-1/>";
+    let scrubbed = String::from_utf8(scrubber.body(&html, page.as_bytes())).unwrap();
+    assert_eq!(
+        scrubbed,
+        format!(
+            "<input type=hidden name=csrf_token value={SCRUBBED}><input name=user value=demo/><meta name=csrf-token content={SCRUBBED}><input name=token value={SCRUBBED}/>"
+        )
+    );
+    let multipart = headers(&[("Content-Type", "multipart/form-data; boundary=\"XyZ\"")]);
+    let body = "--XyZ\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\ndemo\r\n--XyZ\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nhunter2!\r\n--XyZ\r\nContent-Disposition: form-data; name=code\r\n\r\nabc\r\n--XyZ--\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nan epilogue, no field\r\n";
+    let scrubbed = String::from_utf8(scrubber.body(&multipart, body.as_bytes())).unwrap();
+    assert_eq!(
+        scrubbed,
+        format!("--XyZ\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\ndemo\r\n--XyZ\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{SCRUBBED}\r\n--XyZ\r\nContent-Disposition: form-data; name=code\r\n\r\n{SCRUBBED}\r\n--XyZ--\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nan epilogue, no field\r\n")
+    );
+}
+
+/// The names a recording scrubbed besides the default ones scrub a replay
+/// too.
+#[test]
+fn a_replay_scrubs_the_recording_s_extra_names() {
+    let request = RecordedRequest {
+        method: Method::Get,
+        url: "https://api.example.com/x?tenant=a-1&page=2".into(),
+        headers: vec![],
+        body: None,
+    };
+    let recorded = Scrubber::for_recording(literal_secrets(&[]), &[], &["Tenant".into()]).request(&request);
+    assert_eq!(recorded.url, format!("https://api.example.com/x?tenant={SCRUBBED}&page=2"));
+    let replayed = RecordedRequest { url: "https://api.example.com/x?tenant=b-2&page=2".into(), ..request };
+    let normalised = Scrubber::for_replay(literal_secrets(&[]), &[], &["tenant".into()]).request(&replayed);
+    assert_eq!(normalised.url, recorded.url);
+    let without = Scrubber::for_replay(literal_secrets(&[]), &[], &[]).request(&replayed);
+    assert_ne!(without.url, recorded.url);
 }

@@ -54,6 +54,7 @@ impl Plugin for Probe {
                 state::store(&state::State::json(2, &format!("after {before:?}"))?)
             }
             "undeclared" => client_get("https://evil.example.com/"),
+            "tenant" => client_get("https://api.example.com/x?client_ref=t-9&page=1"),
             "header" => Request::get("https://api.example.com/x").header("Host", "evil.example.com").pipe_send(),
             "password" => prompt::secret(SecretKind::Password, None).map(drop).map_err(|e| other(format!("{e:?}"))),
             "codes" => {
@@ -332,4 +333,25 @@ fn errors_of_requests_become_the_plugin_s() {
     let _ = PromptError::Cancelled;
     assert_eq!(PluginError::from(kontofux_plugin_sdk::http::HttpError::TimedOut), PluginError::Network);
     assert_eq!(PluginError::from(kontofux_plugin_sdk::http::HttpError::Cancelled), PluginError::Cancelled);
+}
+
+/// The names a recording scrubbed besides the default ones (its
+/// `scrub.toml`) scrub the replayed requests too.
+#[test]
+fn a_replay_scrubs_the_names_its_recording_scrubbed() {
+    let recorded = || {
+        kontofux_plugin_testkit::Replay::new(vec![exchange(
+            Method::Get,
+            "https://api.example.com/x?client_ref=[scrubbed]&page=1",
+            None,
+            200,
+            &[],
+            "ok",
+        )])
+    };
+    let scrubbing = host("tenant").replay(recorded().with_secret_fields(vec!["client_ref".into()]));
+    assert_eq!(scrubbing.setup::<Probe>(), Ok(()));
+    assert!(scrubbing.violations().is_empty(), "{:?}", scrubbing.violations());
+    let without = host("tenant").replay(recorded());
+    assert!(without.setup::<Probe>().is_err(), "unscrubbed, the request has no recorded exchange");
 }

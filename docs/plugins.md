@@ -221,14 +221,26 @@ A request is answered by the first unused exchange of its method, address
 and body; each exchange answers once. Before matching, a request is brought
 into the form recorded fixtures have: the run's secrets become
 `[redacted]`; the login's settings and the values of fields named like a
-secret become `[scrubbed]` (in a form, a query or fragment, a JSON body; a
-JSON body is then written compactly with its keys sorted). A name is like a
-secret when, in lowercase and without `_`, `-` and `.`, it contains token,
-secret, password, passwd, session, auth, apikey, privatekey, csrf, xsrf,
-cookie, bearer, jwt, credential or signature (`accessToken`,
-`X-Session-Token`, `private_key`), or is pin, tan, otp, pass, pwd, key, sid
-or sig. So a request body in a fixture reads like
-`{"api_key":"[scrubbed]","customer":"[scrubbed]"}`.
+secret become `[scrubbed]` (in a form, a multipart form, a query or
+fragment, a JSON body, an HTML input or meta tag; a JSON body is then
+written compactly with its keys sorted). A name is like a secret when, in
+lowercase and without `_`, `-` and `.`, it contains token, secret,
+password, passwd, session, auth, apikey, privatekey, csrf, xsrf, cookie,
+bearer, jwt, credential or signature (`accessToken`, `X-Session-Token`,
+`private_key`), ends in key (`appKey`, `Ocp-Apim-Subscription-Key`), or is
+pin, tan, otp, pass, pwd, key, sid or sig; in a query, a fragment, a form
+and a redirect's address also `code` (OAuth's; in JSON it names a currency
+or an error). In JSON a value keeps its type: a number becomes `0`, a
+boolean or null stays, and under a name that is secret only by auth or
+session (`sessionExpires`) a date or time stays too. The names given with
+`--secret-field` are kept in the fixture directory's `scrub.toml`
+(`secret_fields = [...]`, never an exchange), and a replay scrubs its
+requests by them too.
+
+Not scrubbed by these rules: tokens in an address's path
+(`/session/abc123/`) and in inline scripts. The review flags them (a long,
+varied run of letters and digits, a JSON Web Token's shape); scrub them with
+`--scrub` or by hand.
 
 **Prefer made-up fixtures.** Before committing a recorded one, remove or
 replace:

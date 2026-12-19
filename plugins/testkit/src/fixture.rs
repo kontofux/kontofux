@@ -212,8 +212,9 @@ pub fn to_text(exchange: &Exchange) -> String {
     toml::to_string(&File { request, response }).expect("a fixture is plain TOML")
 }
 
-/// The exchanges in `dir`: its regular `*.toml` files, in the order of
-/// their names (symbolic links are not followed).
+/// The exchanges in `dir`: its regular `*.toml` files but
+/// [`SCRUB_SETTINGS`], in the order of their names (symbolic links are not
+/// followed).
 pub fn read_dir(dir: &Path) -> Result<Vec<Exchange>, FixtureError> {
     let entries = fs::read_dir(dir).map_err(|e| FixtureError::Io(dir.to_owned(), e))?;
     let mut paths = Vec::new();
@@ -221,7 +222,8 @@ pub fn read_dir(dir: &Path) -> Result<Vec<Exchange>, FixtureError> {
         let entry = entry.map_err(|e| FixtureError::Io(dir.to_owned(), e))?;
         let path = entry.path();
         let regular = entry.file_type().map_err(|e| FixtureError::Io(path.clone(), e))?.is_file();
-        if regular && path.extension().is_some_and(|extension| extension == "toml") {
+        let settings = path.file_name().is_some_and(|name| name == SCRUB_SETTINGS);
+        if regular && !settings && path.extension().is_some_and(|extension| extension == "toml") {
             paths.push(path);
             if paths.len() > MAX_EXCHANGES {
                 return Err(FixtureError::TooMany);
@@ -279,17 +281,79 @@ pub fn write_dir(dir: &Path, exchanges: &[Exchange]) -> Result<Vec<PathBuf>, Fix
 pub struct Replay {
     exchanges: Vec<Exchange>,
     used: Vec<bool>,
+    /// The names the recording scrubbed besides the default ones.
+    secret_fields: Vec<String>,
+}
+
+/// The file of a fixture directory that says how its exchanges were
+/// scrubbed: `secret_fields = ["…"]`, the names given to
+/// `kontofux-plugin-dev --record --secret-field`, so a replay brings its
+/// requests into the same form.
+pub const SCRUB_SETTINGS: &str = "scrub.toml";
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrubSettings {
+    #[serde(default)]
+    pub secret_fields: Vec<String>,
+}
+
+/// The scrub settings of the fixture directory `dir` (none if it has no
+/// [`SCRUB_SETTINGS`]).
+pub fn read_scrub_settings(dir: &Path) -> Result<ScrubSettings, FixtureError> {
+    let path = dir.join(SCRUB_SETTINGS);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ScrubSettings::default()),
+        Err(e) => return Err(FixtureError::Io(path, e)),
+        Ok(metadata) if !metadata.is_file() => return Err(FixtureError::Invalid(path, "not a regular file".into())),
+        Ok(_) => {}
+    }
+    let mut text = String::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(64 << 10).read_to_string(&mut text))
+        .map_err(|e| FixtureError::Io(path.clone(), e))?;
+    toml::from_str(&text).map_err(|e| FixtureError::Invalid(path, e.message().to_owned()))
+}
+
+/// Writes `settings` into the fixture directory `dir`, never replacing a
+/// file.
+pub fn write_scrub_settings(dir: &Path, settings: &ScrubSettings) -> Result<PathBuf, FixtureError> {
+    let path = dir.join(SCRUB_SETTINGS);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let text = toml::to_string(settings).expect("plain TOML");
+    let mut file = options.open(&path).map_err(|e| FixtureError::Io(path.clone(), e))?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| FixtureError::Io(path.clone(), e))?;
+    Ok(path)
 }
 
 impl Replay {
     pub fn new(exchanges: Vec<Exchange>) -> Self {
         let used = vec![false; exchanges.len()];
-        Self { exchanges, used }
+        Self { exchanges, used, secret_fields: Vec::new() }
+    }
+
+    /// The same, the recording having scrubbed also the fields named
+    /// `secret_fields`.
+    #[must_use]
+    pub fn with_secret_fields(mut self, secret_fields: Vec<String>) -> Self {
+        self.secret_fields = secret_fields;
+        self
+    }
+
+    /// The names the recording scrubbed besides the default ones.
+    pub fn secret_fields(&self) -> &[String] {
+        &self.secret_fields
     }
 
     /// The exchanges of the fixture directory `dir` ([`read_dir`]).
+    /// With the directory's [`SCRUB_SETTINGS`].
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, FixtureError> {
-        read_dir(dir.as_ref()).map(Self::new)
+        let dir = dir.as_ref();
+        let settings = read_scrub_settings(dir)?;
+        Ok(Self::new(read_dir(dir)?).with_secret_fields(settings.secret_fields))
     }
 
     /// The response of the first unused exchange whose method, address
@@ -429,6 +493,13 @@ mod tests {
         fs::write(dir.join("notes.txt"), "not a fixture").unwrap();
         assert_eq!(read_dir(&dir).unwrap(), exchanges);
         assert!(matches!(write_dir(&dir, &exchanges), Err(FixtureError::Io(..))), "never replaces a file");
+        assert_eq!(read_scrub_settings(&dir).unwrap(), ScrubSettings::default());
+        let settings = ScrubSettings { secret_fields: vec!["x-tenant".into()] };
+        write_scrub_settings(&dir, &settings).unwrap();
+        assert!(write_scrub_settings(&dir, &settings).is_err(), "never replaces it");
+        let replay = Replay::from_dir(&dir).unwrap();
+        assert_eq!(replay.secret_fields(), ["x-tenant"]);
+        assert_eq!(read_dir(&dir).unwrap(), exchanges, "the settings are no exchange");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
