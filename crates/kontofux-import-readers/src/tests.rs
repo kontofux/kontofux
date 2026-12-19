@@ -14,7 +14,7 @@ use std::io::{Cursor, Write};
 
 use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::{AccountData, ImportedAccount, SupportedOperations, SupportedTanKinds};
-use kontofux_banking::{DateOrder, EncodingSource, ReadHints};
+use kontofux_banking::{DateOrder, Dialect, EncodingSource, ReadHints};
 use kontofux_model::import_profile::{Delimiter, TextEncoding};
 use zip::write::SimpleFileOptions;
 use zip::CompressionMethod;
@@ -136,6 +136,22 @@ fn hints_change_how_a_table_is_read() {
     assert_eq!((asked.encoding, asked.encoding_source), (TextEncoding::Iso8859_15, EncodingSource::Requested));
     assert!(asked.delimiter_requested);
     assert_eq!(asked.rows[1].cells().collect::<Vec<_>>(), ["Müller", "1;EUR"]);
+}
+
+/// Quoted empty lines (DKB writes them around its preamble) are blank in
+/// the quoted split but rows of the unquoted one: the candidates' runs
+/// count different rows, and the table is still read.
+#[test]
+fn quoted_empty_lines_dont_make_a_table_unreadable() {
+    let text =
+        "\"\"\n\"Girokonto\";\"DE89370400440532013000\"\n\"\"\n\"Kontostand vom 19.12.2026:\";\"1,00 €\"\n\"\"\n\
+\"Datum\";\"Text\";\"Betrag\"\n\"18.12.26\";\"Strom\";\"-84,00\"\n\"15.12.26\";\"Gehalt\";\"2.345,67\"\n";
+    let table = table(read_bytes(text.as_bytes()));
+    assert_eq!(table.dialect, Dialect { delimiter: Delimiter::Semicolon, quoted: true });
+    assert_eq!(table.rows.len(), 5);
+    let unquoted =
+        table.candidates.iter().find(|c| !c.dialect.quoted && c.dialect.delimiter == Delimiter::Semicolon).unwrap();
+    assert!(unquoted.run_start + unquoted.run_len > 5, "{unquoted:?}");
 }
 
 #[test]

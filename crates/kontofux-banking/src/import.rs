@@ -110,7 +110,11 @@ pub struct DialectCandidate {
     pub score: u16,
     /// How many cells the rows of that run have.
     pub columns: u16,
-    /// Where that run starts (a row index): where a header may be.
+    /// Where that run starts (a row index): where a header may be. The
+    /// index is of the rows as this dialect splits them, so only the run
+    /// of the dialect a table was read with ([`TableRead::dialect`]) is
+    /// one of [`TableRead::rows`]: another dialect may count rows the
+    /// chosen one leaves out as blank (a quoted empty line).
     pub run_start: u32,
     /// How many rows it has.
     pub run_len: u32,
@@ -259,12 +263,17 @@ impl TableSize {
 }
 
 impl TableRead {
-    /// What only the whole table can show: every candidate's run lies
-    /// within its rows. Checked once the rows that travel ahead of the
-    /// response are back in it.
+    /// What only the whole table can show: the run of the dialect it was
+    /// read with lies within its rows (the other candidates' runs are of
+    /// their own splits, see [`DialectCandidate::run_start`]). Checked once
+    /// the rows that travel ahead of the response are back in it.
     pub fn check_runs(&self) -> validate::Result {
         let rows = self.rows.len() as u64;
-        let within = self.candidates.iter().all(|c| u64::from(c.run_start) + u64::from(c.run_len) <= rows);
+        let within = self
+            .candidates
+            .iter()
+            .filter(|c| c.dialect == self.dialect)
+            .all(|c| u64::from(c.run_start) + u64::from(c.run_len) <= rows);
         ensure(within, "table.candidates", "a run beyond the rows")
     }
 }
@@ -403,6 +412,12 @@ mod tests {
         assert_eq!(read.check_runs(), Ok(()));
         read.candidates[0].run_start = 1;
         assert!(read.check_runs().is_err());
+        // Another dialect's run counts the rows of its own split, which
+        // may be more.
+        let mut other = read.candidates[0];
+        other.dialect = Dialect { delimiter: Delimiter::Semicolon, quoted: false };
+        read.candidates = vec![DialectCandidate { run_start: 0, ..read.candidates[0] }, other];
+        assert_eq!(read.check_runs(), Ok(()));
         read.candidates[0].run_start = u32::MAX;
         assert!(read.validate().is_err(), "beyond any table");
     }

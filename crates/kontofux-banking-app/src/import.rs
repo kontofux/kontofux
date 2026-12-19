@@ -39,6 +39,15 @@ pub fn to_parsed_statements(file: ImportedFile) -> Vec<ParsedStatement> {
     file.accounts.into_iter().map(|account| to_parsed_statement(account, format)).collect()
 }
 
+/// A table file's bookings, as the app mapped its cells
+/// (`kontofux_import::Mapping::map_table`), as the statement to import:
+/// every entry marked as imported from a table of `format`
+/// ([`ImportFormat::Csv`] or [`ImportFormat::Spreadsheet`]), through the
+/// same conversion as a sync's.
+pub fn table_statement(mapped: ImportedAccount, format: ImportFormat) -> ParsedStatement {
+    to_parsed_statement(mapped, format)
+}
+
 fn to_parsed_statement(imported: ImportedAccount, format: ImportFormat) -> ParsedStatement {
     let ImportedAccount { account, bic, currency, owner, data } = imported;
     let transactions = data
@@ -155,6 +164,15 @@ mod tests {
         };
         assert_eq!(source(FileFormat::Camt), TransactionSource::FileImport(ImportFormat::Camt));
         assert_eq!(source(FileFormat::Mt942), TransactionSource::FileImport(ImportFormat::Mt940));
+    }
+
+    #[test]
+    fn a_mapped_table_becomes_a_statement_of_its_format() {
+        let statement = table_statement(imported(vec![remote("BREF-1", BookingStatus::Pending)]), ImportFormat::Csv);
+        let tx = &statement.transactions[0];
+        assert_eq!(tx.provenance.source, TransactionSource::FileImport(ImportFormat::Csv));
+        assert_eq!(tx.status, BookingStatus::Pending);
+        assert_eq!(statement.closing_balance, Some(Money::from_minor(95_750, Currency::EUR)));
     }
 
     #[test]

@@ -13,6 +13,9 @@ publish.workspace = true
 # database (the helper's tests/dependencies.rs checks it), nor read a file
 # itself.
 [dependencies]
+# The table the helper read (`TableRead`) and the neutral bookings mapped
+# from it (`ImportedAccount`, `RemoteTransaction`).
+kontofux-banking = { path = "../kontofux-banking" }
 kontofux-model = { path = "../kontofux-model" }
 serde = { workspace = true, features = ["derive"] }
 # Profile files. Parsing only: no writer, no `unbounded` (its parser keeps
@@ -20,5 +23,9 @@ serde = { workspace = true, features = ["derive"] }
 toml = { version = "1.1.2", default-features = false, features = ["std", "serde", "parse"] }
 
 [dev-dependencies]
-# Mutation tests of the profile file parser (tests/robustness.rs).
+# Mutation tests of the profile file parser and the detectors
+# (tests/robustness.rs).
 kontofux-fuzz = { path = "../kontofux-fuzz" }
+# The fixtures are read as the bank helper reads files (tests/profiles.rs).
+# A test-only cycle: the readers link this crate for profile files.
+kontofux-import-readers = { path = "../kontofux-import-readers" }

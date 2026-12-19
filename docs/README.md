@@ -17,6 +17,8 @@ For contributors:
   format and versioning, the bank helper and its protocol, TAN handling,
   sync and duplicate detection, payments, how to replace the banking
   backend.
+- [Import profiles](import-profiles.md) — the built-in profiles of banks'
+  table files, how to add one with a made-up sample file.
 - [Threat model](threat-model.md) — assets, attackers, trust boundaries,
   mitigations, the helper's sandbox, residual risks.
 - [Contributing](../CONTRIBUTING.md) and [security policy](../SECURITY.md).

@@ -146,6 +146,20 @@ impl Database {
         id
     }
 
+    /// Changes the user's import profile `id` to `profile`, preselecting
+    /// `last_account` (kept only if the account exists). Returns whether it
+    /// existed.
+    pub fn update_import_profile(&mut self, id: u64, profile: ImportProfile, last_account: Option<u64>) -> bool {
+        let last_account = last_account.filter(|&account| self.account(account).is_some());
+        match self.import_profiles.iter_mut().find(|saved| saved.id == id) {
+            Some(saved) => {
+                (saved.profile, saved.last_account) = (profile, last_account);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Deletes the user's import profile `id`. The records of imports that
     /// used it keep naming it. Returns whether it existed.
     pub fn remove_import_profile(&mut self, id: u64) -> bool {
@@ -300,5 +314,19 @@ mod tests {
         let ids: Vec<u64> = database.import_profiles().iter().map(|saved| saved.id).collect();
         assert_eq!(ids, [second]);
         assert!(database.add_import_profile(sample_import_profile(), None) > second, "ids are not reused");
+    }
+
+    #[test]
+    fn a_profile_is_changed_in_place() {
+        let mut database = database_with_accounts(1);
+        let id = database.add_import_profile(sample_import_profile(), None);
+        let renamed = ImportProfile { name: "Andere Bank".into(), ..sample_import_profile() };
+        assert!(database.update_import_profile(id, renamed.clone(), Some(1)));
+        let saved = database.import_profile(id).unwrap();
+        assert_eq!((&saved.profile, saved.last_account), (&renamed, Some(1)));
+        assert!(database.update_import_profile(id, renamed.clone(), Some(9)));
+        assert_eq!(database.import_profile(id).unwrap().last_account, None, "no such account");
+        assert!(!database.update_import_profile(id + 1, renamed, None));
+        assert_eq!(database.import_profiles().len(), 1);
     }
 }

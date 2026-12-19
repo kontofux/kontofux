@@ -1,0 +1,5 @@
+"Booking Date","Value Date","Partner Name","Partner Iban","Type","Payment Reference","Account Name","Amount (EUR)","Original Amount","Original Currency","Exchange Rate"
+"2026-12-18","2026-12-18","Stadtwerke Musterstadt","DE02120300000000202051","Direct Debit","Abschlag Strom Dezember","Hauptkonto","-84.0","","",""
+"2026-12-15","2026-12-15","Musterfirma GmbH","DE02100100100006820101","Income","Gehalt Dezember 2026","Hauptkonto","2345.67","","",""
+"2026-12-12","2026-12-12","MUSTER SHOP ONLINE","","Presentment","","Hauptkonto","-23.04","-25.0","USD","1.085"
+"2026-12-10","2026-12-10","Erika Mustermann","DE75512108001245126199","Outgoing Transfer","Miete Januar","Hauptkonto","-750.0","","",""

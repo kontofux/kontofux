@@ -281,7 +281,7 @@ const SIGN_RULES: [(SignRule, &str); 5] = [
     (SignRule::SollHabenSuffix, "soll-haben-suffix"),
     (SignRule::AmountPlusFee, "amount-plus-fee"),
 ];
-const COLUMN_ROLES: [(ColumnRole, &str); 23] = [
+const COLUMN_ROLES: [(ColumnRole, &str); 25] = [
     (ColumnRole::Ignore, "ignore"),
     (ColumnRole::BookingDate, "booking-date"),
     (ColumnRole::ValueDate, "value-date"),
@@ -305,6 +305,8 @@ const COLUMN_ROLES: [(ColumnRole, &str); 23] = [
     (ColumnRole::OriginalAmount, "original-amount"),
     (ColumnRole::OriginalCurrency, "original-currency"),
     (ColumnRole::CardHolder, "card-holder"),
+    (ColumnRole::Payer, "payer"),
+    (ColumnRole::Payee, "payee"),
 ];
 const STATUS_MEANINGS: [(StatusMeaning, &str); 3] =
     [(StatusMeaning::Booked, "booked"), (StatusMeaning::Pending, "pending"), (StatusMeaning::Skip, "skip")];

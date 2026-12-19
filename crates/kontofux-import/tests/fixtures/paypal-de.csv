@@ -1,0 +1,5 @@
+"Datum","Uhrzeit","Zeitzone","Name","Typ","Status","Währung","Brutto","Entgelt","Netto","Absender E-Mail-Adresse","Empfänger E-Mail-Adresse","Transaktionscode","Zugehöriger Transaktionscode","Guthaben","Auswirkung auf Guthaben"
+"18.12.2026","10:15:00","MEZ","Muster Shop GmbH","Handyzahlung","Abgeschlossen","EUR","-29,99","0,00","-29,99","erika.mustermann@example.org","shop@example.com","1AB23456CD789012E","","-29,99","Soll"
+"18.12.2026","10:15:01","MEZ","","Bankgutschrift auf PayPal-Konto","Abgeschlossen","EUR","29,99","0,00","29,99","","erika.mustermann@example.org","2BC34567DE890123F","1AB23456CD789012E","0,00","Haben"
+"19.12.2026","08:00:00","MEZ","Max Mustermann","Zahlung erhalten","Abgeschlossen","EUR","50,00","-1,70","48,30","max@example.org","erika.mustermann@example.org","3CD45678EF901234G","","48,30","Haben"
+"19.12.2026","09:30:00","MEZ","Muster Verlag","Allgemeine Zahlung","Ausstehend","EUR","-12,00","0,00","-12,00","erika.mustermann@example.org","verlag@example.com","4DE56789FG012345H","","48,30","Soll"

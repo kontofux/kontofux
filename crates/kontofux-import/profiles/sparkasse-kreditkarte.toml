@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Niklas Hoffmann
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written from documented facts (column names, delimiters, formats), never
+# from another project's profile files: see ../NOTICE. Not yet checked
+# against a real file (no `verified`); the fixture is made up.
+
+# The card statement; "Belegdatum" (the day of the purchase) is read as the
+# value date.
+format = "kontofux-import-profile"
+format_version = 1
+id = "sparkasse-kreditkarte"
+name = "Sparkasse Kreditkarte"
+version = 1
+sources = ["Sparkasse credit card CSV export: column list from public user reports, see NOTICE"]
+encoding = "iso-8859-15"
+delimiter = ";"
+date_format = "dd.mm.yy"
+number_format = "decimal-comma"
+sign = "signed"
+columns = [
+    "card-holder", "value-date", "booking-date", "original-amount", "original-currency", "ignore", "amount",
+    "currency", "purpose", "purpose", "reference", "ignore", "ignore", "ignore", "ignore", "ignore",
+]
+
+[match]
+header = [
+    "Umsatz getätigt von", "Belegdatum", "Buchungsdatum", "Originalbetrag", "Originalwährung", "Umrechnungskurs",
+    "Buchungsbetrag", "Buchungswährung", "Transaktionsbeschreibung", "Transaktionsbeschreibung Zusatz",
+    "Buchungsreferenz", "Gebührenschlüssel", "Länderkennzeichen", "BAR-Entgelt+Buchungsreferenz",
+    "AEE+Buchungsreferenz", "Abrechnungskennzeichen",
+]

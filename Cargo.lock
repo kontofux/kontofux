@@ -1105,7 +1105,9 @@ dependencies = [
 name = "kontofux-import"
 version = "0.0.7"
 dependencies = [
+ "kontofux-banking",
  "kontofux-fuzz",
+ "kontofux-import-readers",
  "kontofux-model",
  "serde",
  "toml",

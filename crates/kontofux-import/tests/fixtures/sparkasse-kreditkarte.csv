@@ -1,0 +1,5 @@
+"Umsatz getätigt von";"Belegdatum";"Buchungsdatum";"Originalbetrag";"Originalwährung";"Umrechnungskurs";"Buchungsbetrag";"Buchungswährung";"Transaktionsbeschreibung";"Transaktionsbeschreibung Zusatz";"Buchungsreferenz";"Gebührenschlüssel";"Länderkennzeichen";"BAR-Entgelt+Buchungsreferenz";"AEE+Buchungsreferenz";"Abrechnungskennzeichen"
+"Erika Mustermann";"12.12.26";"14.12.26";"-25,00";"USD";"1,0850";"-23,04";"EUR";"MUSTER SHOP ONLINE";"Fremdwährungsumsatz";"KK-2026-0001";"";"US";"";"";""
+"Erika Mustermann";"15.12.26";"16.12.26";"-12,90";"EUR";"";"-12,90";"EUR";"BUCHHANDLUNG MUSTERSTADT";"";"KK-2026-0002";"";"DE";"";"";""
+"Max Mustermann";"16.12.26";"17.12.26";"-45,60";"EUR";"";"-45,60";"EUR";"RESTAURANT MUSTERHAUS";"";"KK-2026-0003";"";"DE";"";"";""
+"Erika Mustermann";"18.12.26";"18.12.26";"150,00";"EUR";"";"150,00";"EUR";"ZAHLUNG DANKE";"";"KK-2026-0004";"";"";"";"";""

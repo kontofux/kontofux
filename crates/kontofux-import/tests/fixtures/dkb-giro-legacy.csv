@@ -1,0 +1,11 @@
+"Kontonummer:";"DE89370400440532013000 / Girokonto";
+
+"Von:";"01.12.2026";
+"Bis:";"19.12.2026";
+"Kontostand vom 19.12.2026:";"1.234,56 EUR";
+
+"Buchungstag";"Wertstellung";"Buchungstext";"Auftraggeber / Begünstigter";"Verwendungszweck";"Kontonummer";"BLZ";"Betrag (EUR)";"Gläubiger-ID";"Mandatsreferenz";"Kundenreferenz";
+"18.12.2026";"18.12.2026";"Lastschrift";"Stadtwerke Musterstadt";"Abschlag Strom Dezember";"DE02120300000000202051";"BYLADEM1001";"-84,00";"DE98ZZZ09999999999";"M-2026-0042";"E2E-STROM-1226";
+"15.12.2026";"15.12.2026";"Gutschrift";"Musterfirma GmbH";"Gehalt Dezember 2026";"DE02100100100006820101";"PBNKDEFFXXX";"2.345,67";"";"";"";
+"10.12.2026";"10.12.2026";"Überweisung";"Erika Mustermann";"Miete Januar";"DE75512108001245126199";"SOGEDEFFXXX";"-750,00";"";"";"";
+"Abschluss";"";

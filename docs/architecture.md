@@ -60,7 +60,7 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-banking-app` | The app's side of online banking, on the database: planning and applying sync, payments and their orders, the backend's tracked orders, electronic statements, imported statement files, login states, account services, remembered PINs. App only. |
 | `kontofux-banking-fints` | Implements `BankBackend` with the kontofux-fints library: the library's state per login as `BackendState`, challenges as prompts, prepared and submitted orders, the order record, statement mapping (sync and file import), the HTTPS connector (dev mode: the demo bank only). |
 | `kontofux-banking-demo` | Dev mode's offline demo backend: implements `BankBackend` without any bank (PIN, Verification of Payee from a built-in table, TAN or approval, accepted orders that go nowhere), for the demo database's connection only. No banking library, no network. |
-| `kontofux-import` | The import of table files, pure and portable: for now the profile file format (`profile`, TOML), which the helper parses for profile files the user imports. The helper links it, so it never depends on `kontofux-core`. |
+| `kontofux-import` | The import of table files, pure and portable (§9 "File import"): detection of a table's header, column roles, formats and sign rule (`detect`), recognition by profiles (`matching`; the built-in ones in `profiles/`, `builtin`), the mapping of rows to neutral bookings with per-row errors (`mapping`), the profile file format (`profile`, TOML), which the helper parses for profile files the user imports, and the export of the user's profiles (`export`). The helper links it, so it never depends on `kontofux-core`. |
 | `kontofux-import-readers` | The readers of imported files, linked only by the bank helper (§9 "File import"): `WithFileReaders`, which wraps the helper's backend and answers `ImportFile` itself (passing camt and MT94x on to it), the text encodings (`text`), tables (`table`: CSV dialects, rows as plain text cells), QIF, OFX and ZIP bundles of statement files (`bundle`). Bounded on every axis; no file access, no network. |
 | `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter (with `--demo-offline`: the offline demo backend). The only place that picks a backend. |
 | `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). |
@@ -2851,13 +2851,58 @@ corrected a guess. The answer is a `FileContent`:
   every non-blank row as one string with its cells' end offsets. Cells are
   plain single lines (≤ 4 KiB, cut with "…"); a table has ≤ 200 000 rows,
   ≤ 64 cells per row (padding beyond is dropped), ≤ 4 M cells and ≤ 32 MiB
-  of text. The app detects the header and maps the columns (`kontofux-import`);
-  until that page exists the dialog offers to name a statement format, as
-  for a file of no known format (`kontofux_app::import_dialog::read_outcome`).
-  The rows travel only ahead of the response; the app checks the whole
-  table and that every candidate's run lies within its rows.
+  of text. The app detects the header and maps the columns (`kontofux-import`,
+  below); until the dialog's columns page exists it offers to name a
+  statement format, as for a file of no known format
+  (`kontofux_app::import_dialog::read_outcome`). The rows travel only ahead
+  of the response; the app checks the whole table and that the run of the
+  dialect it was read with lies within its rows (another candidate's run
+  counts the rows of its own split).
 - `Profile(ImportProfile)`: a profile file (≤ 64 KiB, `kontofux_import::profile`'s
   strict TOML schema, `ImportProfile::check`).
+
+A table's cells are mapped in the app by `kontofux-import`, total and
+bounded functions on checked text:
+
+- `detect` (once per reading, on the first 64 rows and a sample of 500
+  after the header, so its cost doesn't grow with the file): a profile
+  whose header is exactly a row's, with its preamble labels before it,
+  decides everything (the user's profiles first, then the built-in ones);
+  one that holds 75 % of the columns by name, among them its dates and
+  amounts, gives the roles by name ("similar"). Otherwise the header is the
+  row whose cells name the most roles (German and English words, umlauts
+  written out compare equal) without a value among them, else the start of
+  the dialect's run; trailing rows that aren't bookings (a total, a closing
+  line) are a footer. Each column's role is scored from its header's words
+  (strong), the share of its cells of the role's kind (strong: dates in one
+  format, amounts, IBANs with valid check digits, BICs, currency codes, a
+  few known status or direction texts, unique references) and its position
+  (weak), and chosen best first, each single role once (a repeated currency
+  column: the one after the amount). Date and amount columns below a
+  confidence of 50 aren't chosen, and dates whose day and month could be
+  either way round leave the format to the user. Numbers follow the cells
+  that only one format reads, else the delimiter; the sign rule follows
+  debit and credit columns, a Soll/Haben letter, a direction column (unless
+  the amounts are signed), or the running balance (a fee deducted).
+  Preamble rows give the account's IBAN, period and balance by their
+  labels, for this import only.
+- `mapping`: each row becomes a `RemoteTransaction` (as a sync's, so a file
+  and a sync of the same bookings are duplicates), is left out by its
+  status, or fails with its row, column and reason; nothing is guessed.
+  `Mapping::preview` maps the first 50 rows for the dialog,
+  `Mapping::map_table` every row (on a worker) into an `ImportedAccount`
+  (the preamble's IBAN, the bookings, the newest running balance or the
+  preamble's), which `kontofux_banking_app::import::table_statement` turns
+  into a `ParsedStatement` of format `ImportFormat::Csv`. A reference
+  several rows share is dropped from all of them.
+- Profiles: `Mapping::to_profile` keeps the header's names, the roles,
+  formats and rules, status and direction texts, and only the preamble
+  labels Kontofux knows (a preamble row may start with a name); `export`
+  writes one as a profile file and refuses any text that looks like data
+  (an IBAN, an amount, a date, an e-mail address, four digits in a row).
+  The built-in profiles (`crates/kontofux-import/profiles/`, see
+  `docs/import-profiles.md`) are trusted data compiled into the app, each
+  tested against a made-up sample file.
 
 Spreadsheets (XLSX, ODS, XLS) and PDF files are recognised and refused as
 `Unsupported`. Whatever the readers return passes the protocol's validation

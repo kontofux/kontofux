@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Niklas Hoffmann
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written from documented facts (column names, delimiters, formats), never
+# from another project's profile files: see ../NOTICE. Not yet checked
+# against a real file (no `verified`); the fixture is made up.
+
+# "Währung" comes twice: after the balance and after the amount.
+format = "kontofux-import-profile"
+format_version = 1
+id = "ing-giro"
+name = "ING"
+version = 1
+sources = ["ING Germany CSV export (Umsatzanzeige): layout as documented by beancount-ing (MIT), see NOTICE"]
+encoding = "windows-1252"
+delimiter = ";"
+date_format = "dd.mm.yyyy"
+number_format = "decimal-comma"
+sign = "signed"
+columns = ["booking-date", "value-date", "counterparty", "booking-text", "purpose", "balance", "ignore", "amount", "currency"]
+
+[match]
+header = ["Buchung", "Valuta", "Auftraggeber/Empfänger", "Buchungstext", "Verwendungszweck", "Saldo", "Währung", "Betrag", "Währung"]
+preamble_labels = ["Umsatzanzeige", "IBAN"]
+
+[[metadata]]
+label = "IBAN"
+field = "iban"
+
+[[metadata]]
+label = "Zeitraum"
+field = "period"
+
+[[metadata]]
+label = "Saldo"
+field = "balance"

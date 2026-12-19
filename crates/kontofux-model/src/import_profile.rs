@@ -199,8 +199,8 @@ pub enum SignRule {
     Direction { outgoing: Vec<String>, incoming: Vec<String> },
     /// The amount ends in "S" (Soll, money out) or "H" (Haben, money in).
     SollHabenSuffix,
-    /// The signed amount and the [`ColumnRole::Fee`] together are what the
-    /// account moved.
+    /// The signed amount less the [`ColumnRole::Fee`] is what the account
+    /// moved: a fee always costs, whichever sign the file gives it.
     AmountPlusFee,
 }
 
@@ -235,6 +235,11 @@ pub enum ColumnRole {
     OriginalAmount,
     OriginalCurrency,
     CardHolder,
+    /// Who paid: the counterparty of money coming in (a file with separate
+    /// payer and payee columns names the account holder in the other).
+    Payer,
+    /// Who was paid: the counterparty of money going out.
+    Payee,
 }
 
 /// One text of a [`ColumnRole::Status`] column and what it means.

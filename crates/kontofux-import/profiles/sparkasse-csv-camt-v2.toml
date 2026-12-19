@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Niklas Hoffmann
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written from documented facts (column names, delimiters, formats), never
+# from another project's profile files: see ../NOTICE. Not yet checked
+# against a real file (no `verified`); the fixture is made up.
+
+format = "kontofux-import-profile"
+format_version = 1
+id = "sparkasse-csv-camt-v2"
+name = "Sparkasse (CSV-CAMT V2)"
+version = 1
+sources = ["Sparkasse online banking export \"CSV-CAMT V2\": column list as published in a public gist (MIT), see NOTICE"]
+encoding = "iso-8859-15"
+delimiter = ";"
+date_format = "dd.mm.yy"
+number_format = "decimal-comma"
+sign = "signed"
+columns = [
+    "ignore", "booking-date", "value-date", "booking-text", "purpose", "creditor-id", "mandate-reference",
+    "end-to-end-reference", "ignore", "ignore", "ignore", "counterparty", "counterparty-iban", "counterparty-bic",
+    "amount", "currency", "status",
+]
+
+[match]
+header = [
+    "Auftragskonto", "Buchungstag", "Valutadatum", "Buchungstext", "Verwendungszweck", "Glaeubiger ID",
+    "Mandatsreferenz", "Kundenreferenz (End-to-End)", "Sammlerreferenz", "Lastschrift Ursprungsbetrag",
+    "Auslagenersatz Ruecklastschrift", "Beguenstigter/Zahlungspflichtiger", "Kontonummer/IBAN", "BIC (SWIFT-Code)",
+    "Betrag", "Waehrung", "Info",
+]
+
+[[status]]
+text = "Umsatz gebucht"
+meaning = "booked"
+
+[[status]]
+text = "Umsatz vorgemerkt"
+meaning = "pending"

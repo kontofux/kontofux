@@ -1071,6 +1071,8 @@ pub(crate) mod tests {
             Role::OriginalAmount,
             Role::OriginalCurrency,
             Role::CardHolder,
+            Role::Payer,
+            Role::Payee,
         ];
         let full = ImportProfile {
             name: "Every Column".to_string(),
