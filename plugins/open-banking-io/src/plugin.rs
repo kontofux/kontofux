@@ -72,8 +72,13 @@ impl Session {
         let secret = Zeroizing::new(prompt::secret(SecretKind::CredentialBundle, None).map_err(prompt_failed)?);
         let credentials = match Credentials::parse(&secret) {
             Ok(credentials) => credentials,
-            // Usable with another plugin: not a refused secret.
-            Err(error @ CredentialsError::OtherServer) => return Err(PluginError::Other(error.to_string())),
+            // Not refused by anyone, and maybe usable with another
+            // plugin: no verdict, nothing sent. The user is told the
+            // credentials weren't accepted; the log says why.
+            Err(error @ CredentialsError::OtherServer) => {
+                log::info(&error.to_string());
+                return Err(PluginError::BadCredentials);
+            }
             Err(error) => {
                 log::info(&error.to_string());
                 prompt::secret_checked(false);
@@ -108,20 +113,38 @@ impl Session {
         Ok(())
     }
 
-    fn references(&self) -> Vec<String> {
-        identity::references(&self.accounts)
+    /// The accounts' references; one several would share is the live
+    /// one's (see [`identity::references`]).
+    fn references(&self, consents: &Consents) -> Vec<String> {
+        identity::references(&self.accounts, |account| {
+            !account.needs_reconnect && consents.of_account(&account.id) != Consent::Ended
+        })
     }
 
-    /// Keeps the references of the accounts listed now, and `resolved`.
-    fn keep(&self, resolved: &[(String, String)]) -> Result<(), PluginError> {
-        let current: Vec<(String, String)> =
-            self.references().into_iter().zip(&self.accounts).map(|(reference, a)| (reference, a.id.clone())).collect();
-        Kept::store(&current, resolved)
+    /// Keeps the references of the accounts listed now, `resolved`, and
+    /// the earlier ones of accounts still listed.
+    fn keep(&self, consents: &Consents, resolved: &[(String, String)]) -> Result<(), PluginError> {
+        let current: Vec<(String, String)> = self
+            .references(consents)
+            .into_iter()
+            .zip(&self.accounts)
+            .map(|(reference, account)| (reference, account.id.clone()))
+            .collect();
+        Kept::load().merged(&current, resolved).store()
     }
 
-    /// The consents behind the accounts, as of `today`.
+    /// The consents behind the accounts, as of `today`; best effort: if
+    /// they can't be read, none is said to end (an account's own
+    /// `needsReconnect` still counts).
     fn consents(&mut self, today: Date) -> Result<Consents, PluginError> {
-        Ok(Consents::of(&self.api.connections()?, today))
+        match self.api.connections() {
+            Ok(connections) => Ok(Consents::of(&connections, today)),
+            Err(PluginError::Cancelled) => Err(PluginError::Cancelled),
+            Err(error) => {
+                log::info(&format!("the consents couldn't be read ({error:?}); none is said to end"));
+                Ok(Consents::default())
+            }
+        }
     }
 
     /// The session uid of the account `id`, for a sync.
@@ -206,22 +229,30 @@ impl Session {
         }
         let Some(range) = asked.transactions else { return Ok(data) };
         let end = range.end.unwrap_or(today).min(today);
-        let mut transactions = Vec::new();
-        if range.start <= end {
-            data.incomplete = self.read_transactions(&account.id, range.start, end, today, &mut transactions)?;
+        if range.start > end {
+            // Days after today: nothing read, and nothing claimed read.
+            data.transactions = Some(Vec::new());
+            data.range_read = Some(DateRange { start: end, end: Some(end) });
+            data.incomplete = true;
+            return Ok(data);
         }
+        let mut transactions = Vec::new();
+        let currency = mapping::currency(&account.currency).map(str::to_owned);
+        data.incomplete =
+            self.read_transactions(&account.id, currency.as_deref(), (range.start, end), today, &mut transactions)?;
         data.transactions = Some(transactions);
         data.range_read = Some(DateRange { start: range.start, end: Some(end) });
         Ok(data)
     }
 
-    /// The transactions of the account `id` from `from` to `to`, and its
-    /// pending entries, into `found`; whether some couldn't be read.
+    /// The transactions of the account `id` (in `currency`, if known) of
+    /// the days `(from, to)`, and its pending entries, into `found`;
+    /// whether some couldn't be read.
     fn read_transactions(
         &mut self,
         id: &str,
-        from: Date,
-        to: Date,
+        currency: Option<&str>,
+        (from, to): (Date, Date),
         today: Date,
         found: &mut Vec<Transaction>,
     ) -> Result<bool, PluginError> {
@@ -249,8 +280,13 @@ impl Session {
                     if listed == Listed::Booked && !entry.id.is_empty() && !seen.insert(entry.id.clone()) {
                         continue;
                     }
-                    let opened = wire::map_transaction(key, entry).map_err(|error| decryption_failed(&error))?;
-                    match mapping::transaction(&opened, listed) {
+                    // One entry that doesn't open is left out, not the
+                    // account (the key opened the account list).
+                    let Ok(opened) = wire::map_transaction(key, entry) else {
+                        unreadable += 1;
+                        continue;
+                    };
+                    match mapping::transaction(&opened, listed, currency) {
                         Mapped::Entry(transaction) => found.push(*transaction),
                         Mapped::NoBooking => {}
                         Mapped::Unreadable => unreadable += 1,
@@ -292,18 +328,17 @@ impl Plugin for OpenBankingIo {
 
     fn setup(_login: &Login) -> Result<(), PluginError> {
         let session = Session::sign_in()?;
-        session.keep(&[])
+        session.keep(&Consents::default(), &[])
     }
 
     fn refresh_accounts(_login: &Login) -> Result<Vec<Account>, PluginError> {
         let mut session = Session::sign_in()?;
         let today = host::today();
+        // No consent's end is said here: this lists every bank's
+        // accounts, linked or not; a fetch says it for those it reads.
         let consents = session.consents(today)?;
-        if let Some(until) = consents.ending_soon(session.accounts.iter().map(|a| a.id.as_str()), today) {
-            host::consent_expires(until);
-        }
-        session.keep(&[])?;
-        let references = session.references();
+        session.keep(&consents, &[])?;
+        let references = session.references(&consents);
         Ok(session
             .accounts
             .iter()
@@ -319,7 +354,7 @@ impl Plugin for OpenBankingIo {
 
         // Which listed account each request names, by the service's id.
         let kept = Kept::load();
-        let references = session.references();
+        let references = session.references(&consents);
         let resolver = Resolver::new(&session.accounts, &references, &kept);
         let mut resolved = Vec::new();
         let mut targets: Vec<Result<String, PluginError>> = Vec::with_capacity(accounts.len());
@@ -368,7 +403,7 @@ impl Plugin for OpenBankingIo {
             });
             results.push(result);
         }
-        session.keep(&resolved)?;
+        session.keep(&consents, &resolved)?;
         if !results.is_empty() && results.iter().all(Result::is_err) {
             // Only a failure of all of them fails the call.
             return Err(results.swap_remove(0).err().unwrap_or(PluginError::NotFound));

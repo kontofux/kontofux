@@ -163,6 +163,7 @@ pub struct Tx {
     pub debtor: Option<&'static str>,
     pub text: Option<&'static str>,
     pub raw: Option<Value>,
+    pub currency: &'static str,
 }
 
 impl Tx {
@@ -177,6 +178,7 @@ impl Tx {
             debtor: None,
             text: Some("Example purpose"),
             raw: None,
+            currency: "EUR",
         }
     }
 
@@ -196,7 +198,7 @@ impl Tx {
         json!({
             "id": self.id,
             "amount": 0,
-            "currency": "EUR",
+            "currency": self.currency,
             "creditDebitIndicator": self.indicator,
             "status": self.status,
             "bookingDate": self.booking,

@@ -126,7 +126,11 @@ impl Api {
         log::debug(&format!("{what}: HTTP {}", response.status));
         match response.status {
             200..=299 => Ok(response),
-            401 | 403 => Err(PluginError::BadCredentials),
+            // Only a refused key is bad credentials (its verdict deletes the
+            // stored bundle); a refusal of a known key (a suspended account,
+            // an empty wallet) is a block, judged nothing.
+            401 => Err(PluginError::BadCredentials),
+            403 => Err(PluginError::AccessBlocked),
             404 => Err(PluginError::NotFound),
             429 => Err(PluginError::RateLimited(retry_after(&response))),
             500..=599 => Err(PluginError::ServiceUnavailable),
@@ -181,7 +185,8 @@ impl Api {
         log::debug(&format!("a sync of {} accounts: HTTP {}", items.len(), response.status));
         match response.status {
             200..=299 => read(&response, "a sync"),
-            401 | 403 => Err(PluginError::BadCredentials),
+            401 => Err(PluginError::BadCredentials),
+            403 => Err(PluginError::AccessBlocked),
             500..=599 => Err(PluginError::ServiceUnavailable),
             _ => {
                 let problem: Problem = serde_json::from_slice(&response.body).unwrap_or_default();

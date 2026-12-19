@@ -36,8 +36,8 @@ const MAX_KEPT: usize = 1000;
 /// The reference the account `account` would have alone.
 fn own_reference(account: &Account) -> String {
     let compact = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
-    if let Some(iban) = account.iban.as_deref().map(compact).filter(|iban| !iban.is_empty()) {
-        return format!("iban:{}", iban.to_ascii_uppercase());
+    if let Some(iban) = account.iban.as_deref().and_then(iban) {
+        return format!("iban:{iban}");
     }
     if let Some(number) = account.bban.as_deref().map(compact).filter(|number| !number.is_empty()) {
         let mut hash = Sha256::new();
@@ -52,26 +52,39 @@ fn own_reference(account: &Account) -> String {
     id_reference(&account.id)
 }
 
+/// `text` as an IBAN: at most 34 letters and digits once spaces are
+/// taken out, upper-case; `None` if it is something else.
+pub fn iban(text: &str) -> Option<String> {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let plain = (1..=34).contains(&compact.len()) && compact.bytes().all(|b| b.is_ascii_alphanumeric());
+    plain.then(|| compact.to_ascii_uppercase())
+}
+
 fn id_reference(id: &str) -> String {
     format!("id:{id}")
 }
 
 /// The references of `accounts`, in their order: unique within the login.
-pub fn references(accounts: &[Account]) -> Vec<String> {
+/// A reference several accounts would share (the same IBAN under an
+/// ended and a renewed connection) is the one `live` account's; the others
+/// get `id:`, and all of them do when none or several are live.
+pub fn references(accounts: &[Account], live: impl Fn(&Account) -> bool) -> Vec<String> {
     let own: Vec<String> = accounts.iter().map(own_reference).collect();
-    let mut seen = HashSet::new();
-    let repeated: HashSet<&String> = own.iter().filter(|reference| !seen.insert(*reference)).collect();
+    let mut sharing: HashMap<&String, Vec<usize>> = HashMap::new();
+    for (index, reference) in own.iter().enumerate() {
+        sharing.entry(reference).or_default().push(index);
+    }
     own.iter()
-        .zip(accounts)
-        .map(
-            |(reference, account)| {
-                if repeated.contains(reference) {
-                    id_reference(&account.id)
-                } else {
-                    reference.clone()
-                }
-            },
-        )
+        .enumerate()
+        .map(|(index, reference)| {
+            let holders = &sharing[reference];
+            let live_holders: Vec<usize> = holders.iter().copied().filter(|i| live(&accounts[*i])).collect();
+            if holders.len() == 1 || live_holders == [index] {
+                reference.clone()
+            } else {
+                id_reference(&accounts[index].id)
+            }
+        })
         .collect()
 }
 
@@ -92,18 +105,24 @@ impl Kept {
             .unwrap_or_default()
     }
 
-    /// Keeps the references `current` gives the accounts listed now, and
-    /// the earlier ones of `resolved` (found through the state), at most
-    /// [`MAX_KEPT`].
-    pub fn store(current: &[(String, String)], resolved: &[(String, String)]) -> Result<(), PluginError> {
-        let mut accounts: Vec<(String, String)> = current.to_vec();
-        for pair in resolved {
-            if !accounts.iter().any(|(reference, _)| *reference == pair.0) {
+    /// What to keep: the references `current` gives the accounts listed
+    /// now, then the earlier ones of `resolved` (found through the state),
+    /// then those this state kept of accounts still listed; each reference
+    /// once, the newest first, at most [`MAX_KEPT`].
+    pub fn merged(&self, current: &[(String, String)], resolved: &[(String, String)]) -> Kept {
+        let listed: HashSet<&str> = current.iter().map(|(_, id)| id.as_str()).collect();
+        let earlier = self.accounts.iter().filter(|(_, id)| listed.contains(id.as_str()));
+        let mut accounts: Vec<(String, String)> = Vec::new();
+        for pair in current.iter().chain(resolved).chain(earlier) {
+            if accounts.len() < MAX_KEPT && !accounts.iter().any(|(reference, _)| *reference == pair.0) {
                 accounts.push(pair.clone());
             }
         }
-        accounts.truncate(MAX_KEPT);
-        state::store(&State::json(STATE_FORMAT, &Kept { accounts })?)
+        Kept { accounts }
+    }
+
+    pub fn store(&self) -> Result<(), PluginError> {
+        state::store(&State::json(STATE_FORMAT, self)?)
     }
 
     /// The service's id the reference `reference` last named.
@@ -163,24 +182,61 @@ mod tests {
         }
     }
 
+    fn references_all(accounts: &[Account]) -> Vec<String> {
+        references(accounts, |_| true)
+    }
+
+    #[test]
+    fn an_iban_collision_names_the_live_account_only() {
+        let ended = account("old", Some("DE09000000000000000001"), None);
+        let renewed = account("new", Some("DE09000000000000000001"), None);
+        let live = |a: &Account| a.id == "new";
+        assert_eq!(references(&[ended.clone(), renewed.clone()], live), ["id:old", "iban:DE09000000000000000001"]);
+        assert_eq!(references(&[ended.clone(), renewed.clone()], |_| true), ["id:old", "id:new"], "both live");
+        assert_eq!(references(&[ended, renewed], |_| false), ["id:old", "id:new"], "none live");
+    }
+
+    #[test]
+    fn only_a_plain_iban_is_one() {
+        assert_eq!(iban(" de09 0000 0000 0000 0000 01 ").as_deref(), Some("DE09000000000000000001"));
+        assert_eq!(iban(&"D".repeat(35)), None);
+        assert_eq!(iban("DE09\u{0}000"), None);
+        assert_eq!(iban("DE09-0000"), None);
+        assert_eq!(iban(""), None);
+        let odd = account("1", Some("DE09-0000"), Some("4000 XXXX XXXX 0002"));
+        assert!(references_all(&[odd])[0].starts_with("h:"), "the next rule");
+    }
+
+    #[test]
+    fn earlier_references_of_accounts_still_listed_are_kept() {
+        let kept = Kept {
+            accounts: vec![("h:old".into(), "1".into()), ("h:gone".into(), "9".into()), ("id:1".into(), "1".into())],
+        };
+        let merged = kept.merged(&[("id:1".into(), "1".into())], &[("h:x".into(), "1".into())]);
+        assert_eq!(
+            merged.accounts,
+            [("id:1".to_owned(), "1".to_owned()), ("h:x".into(), "1".into()), ("h:old".into(), "1".into())]
+        );
+    }
+
     #[test]
     fn an_iban_names_the_account_whatever_the_service_s_id() {
-        let before = references(&[account("1", Some("de09 0000 0000 0000 0000 01"), None)]);
-        let after = references(&[account("2", Some("DE09000000000000000001"), None)]);
+        let before = references_all(&[account("1", Some("de09 0000 0000 0000 0000 01"), None)]);
+        let after = references_all(&[account("2", Some("DE09000000000000000001"), None)]);
         assert_eq!(before, ["iban:DE09000000000000000001"]);
         assert_eq!(before, after);
     }
 
     #[test]
     fn a_card_is_named_by_its_bank_and_number() {
-        let card = |id: &str, number: &str| references(&[account(id, None, Some(number))]);
+        let card = |id: &str, number: &str| references_all(&[account(id, None, Some(number))]);
         assert_eq!(card("1", "4000 XXXX XXXX 0002"), card("2", "4000XXXXXXXX0002"));
         assert_ne!(card("1", "4000 XXXX XXXX 0002"), card("1", "4000 XXXX XXXX 0003"));
         assert!(card("1", "4000 XXXX XXXX 0002")[0].starts_with("h:"));
         assert!(!card("1", "4000 XXXX XXXX 0002")[0].contains("0002"), "the number isn't in it");
         let mut other_bank = account("1", None, Some("4000 XXXX XXXX 0002"));
         other_bank.aspsp_name = "Other Bank".into();
-        assert_ne!(references(&[other_bank]), card("1", "4000 XXXX XXXX 0002"));
+        assert_ne!(references_all(&[other_bank]), card("1", "4000 XXXX XXXX 0002"));
     }
 
     #[test]
@@ -191,14 +247,14 @@ mod tests {
             account("3", None, None),
             account("4", Some("DE09000000000000000001"), None),
         ];
-        assert_eq!(references(&listed)[..3], ["id:1", "id:2", "id:3"]);
-        assert_eq!(references(&listed)[3], "iban:DE09000000000000000001");
+        assert_eq!(references_all(&listed)[..3], ["id:1", "id:2", "id:3"]);
+        assert_eq!(references_all(&listed)[3], "iban:DE09000000000000000001");
     }
 
     #[test]
     fn an_earlier_reference_finds_its_account_through_the_state() {
         let listed = [account("new", None, None), account("other", Some("DE09000000000000000001"), None)];
-        let references = references(&listed);
+        let references = references_all(&listed);
         let kept = Kept { accounts: vec![("h:0123".into(), "new".into())] };
         let resolver = Resolver::new(&listed, &references, &kept);
         assert_eq!(resolver.find("iban:DE09000000000000000001"), Some((1, false)));

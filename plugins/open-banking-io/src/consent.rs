@@ -74,7 +74,9 @@ impl Consents {
         let soon = today.add_days(NOTE_DAYS)?;
         ids.into_iter()
             .filter_map(|id| match self.of_account(id) {
-                Consent::Live(Some(until)) if until <= soon => Some(until),
+                // The service says it still works past its day: nothing to
+                // say (it would read as ended while it works).
+                Consent::Live(Some(until)) if until <= soon && until >= today => Some(until),
                 _ => None,
             })
             .min()
@@ -141,5 +143,12 @@ mod tests {
         assert_eq!(consents.ending_soon(["b"], day(19)), None, "15 days ahead");
         assert_eq!(consents.ending_soon(["b"], day(20)), Date::new(2027, 1, 3), "14 days ahead");
         assert_eq!(consents.ending_soon(["ended", "unlisted"], day(19)), None);
+    }
+
+    #[test]
+    fn a_consent_the_service_says_works_past_its_day_ends_nothing() {
+        let consents = Consents::of(&[connection("2026-12-18T16:00:00.000Z", "Active", Some(true), &["a"])], day(19));
+        assert_eq!(consents.of_account("a"), Consent::Live(Some(day(18))));
+        assert_eq!(consents.ending_soon(["a"], day(19)), None);
     }
 }

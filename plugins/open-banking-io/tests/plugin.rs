@@ -41,6 +41,7 @@ fn asked(reference: &str) -> AccountRequest {
 fn clean(host: &FakeHost) {
     assert!(host.violations().is_empty(), "{:?}", host.violations());
     assert!(host.unused_exchanges().is_empty(), "{:?}", host.unused_exchanges());
+    assert_no_secret_leaked(host, "");
 }
 
 fn giro_ref() -> String {
@@ -114,13 +115,57 @@ fn an_account_keeps_its_reference_when_the_user_connects_its_bank_again() {
     assert_eq!(references(&before), references(&after));
 }
 
+/// Refreshing lists every bank's accounts, linked or not: what it would
+/// say of their consents isn't the linked accounts' (a fetch says that).
 #[test]
-fn a_consent_ending_within_two_weeks_is_said() {
+fn refreshing_the_accounts_says_no_consent_s_end() {
     let soon = connection("2026-12-30T16:00:00.000Z", true, &[Acc::giro().id]);
-    let later = connection("2027-01-10T16:00:00.000Z", true, &[Acc::savings().id]);
-    let host = host_for(1, vec![support::accounts(&[Acc::giro(), Acc::savings()]), connections(vec![later, soon])]);
+    let host = host_for(1, vec![support::accounts(&[Acc::giro()]), connections(vec![soon])]);
     host.refresh_accounts::<OpenBankingIo>().unwrap();
-    assert_eq!(host.consent_expires(), Some(day(12, 30)));
+    clean(&host);
+    assert_eq!(host.consent_expires(), None);
+}
+
+#[test]
+fn a_reference_kept_from_an_earlier_listing_still_finds_its_account() {
+    // Listed with its card number (h:), then without (id:): Kontofux may
+    // still ask by the first reference.
+    let first = host_for(1, vec![support::accounts(&[Acc::card()]), connections_live()]);
+    let reference = first.refresh_accounts::<OpenBankingIo>().unwrap()[0].reference.clone();
+    assert!(reference.starts_with("h:"));
+    let mut numberless = Acc::card();
+    numberless.bban = None;
+    let state = first.stored_state().unwrap();
+    let second = host_for(1, vec![support::accounts(&[numberless.clone()]), connections_live()])
+        .state(state.format, &state.data);
+    assert!(second.refresh_accounts::<OpenBankingIo>().unwrap()[0].reference.starts_with("id:"));
+    let state = second.stored_state().unwrap();
+    let card = Acc::card();
+    let mut exchanges = fetch_start(&[numberless], &[(card.id, "uid-card-1")]);
+    exchanges.push(page(card.id, "2026-11-19", "2026-12-19", 0, &[], 0, &[]));
+    let fetch = host_for(1, exchanges).state(state.format, &state.data);
+    assert!(fetch.fetch::<OpenBankingIo>(&[asked(&reference)]).unwrap()[0].is_ok());
+    clean(&fetch);
+}
+
+#[test]
+fn an_iban_under_an_ended_and_a_renewed_connection_names_the_renewed_one() {
+    let mut ended = Acc::giro();
+    ended.id = "33333333-0000-4000-8000-000000000009";
+    ended.needs_reconnect = true;
+    let renewed = Acc::giro();
+    let listed = vec![ended.clone(), renewed.clone()];
+    let exchanges = vec![
+        support::accounts(&listed),
+        connections_live(),
+        synced(&[(renewed.id, "uid-giro-1")]),
+        support::accounts(&listed),
+        page(renewed.id, "2026-11-19", "2026-12-19", 0, &[], 0, &[]),
+    ];
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    clean(&host);
+    assert!(results[0].is_ok(), "{:?}", results[0]);
 }
 
 // -- Credentials -----------------------------------------------------------------
@@ -172,11 +217,20 @@ fn a_bundle_without_its_parts_is_refused_before_anything_is_sent() {
 fn a_bundle_for_another_server_is_sent_nowhere() {
     let staging = bundle_with(API_KEY, &private_key_text(), "https://api.staging.open-banking.io");
     let (host, outcome) = refused_with(&staging, vec![]);
-    let Err(PluginError::Other(text)) = &outcome else { panic!("{outcome:?}") };
-    assert!(text.contains("another server"), "{text}");
+    assert_eq!(outcome, Err(PluginError::BadCredentials), "the user is told it wasn't accepted");
     assert!(host.requests().is_empty());
     assert!(host.secret_checks().is_empty(), "the bundle itself may be fine");
-    assert_no_secret_leaked(&host, text);
+    assert!(host.logs().iter().any(|(_, line)| line.contains("another server")), "the log says why");
+    assert_no_secret_leaked(&host, "");
+}
+
+#[test]
+fn a_refusal_of_a_known_key_is_a_block_and_judges_nothing() {
+    let refused = get_answer("/api/accounts", 403, json!({ "error": "forbidden" }), vec![]);
+    let (host, outcome) = refused_with(&bundle(), vec![refused]);
+    assert_eq!(outcome, Err(PluginError::AccessBlocked));
+    assert!(host.secret_checks().is_empty(), "the stored bundle stays");
+    assert_no_secret_leaked(&host, "");
 }
 
 #[test]
@@ -403,6 +457,85 @@ fn an_original_amount_is_only_one_in_another_currency() {
 }
 
 #[test]
+fn a_transaction_in_another_currency_than_its_account_s_is_left_out() {
+    let giro = Acc::giro();
+    let mut dollars = Tx::debit("t-9", "2026-12-02", "10.00", "Example Shop");
+    dollars.currency = "USD";
+    let mut exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    exchanges.push(page(giro.id, "2026-11-19", "2026-12-19", 0, &[dollars, salary()], 2, &[]));
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    clean(&host);
+    let data = results[0].as_ref().unwrap();
+    let found = data.transactions.as_ref().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].amount.currency, "EUR");
+    assert!(data.incomplete);
+}
+
+#[test]
+fn an_entry_that_doesn_t_open_is_left_out_not_the_account() {
+    let giro = Acc::giro();
+    let mut exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    let mut listed = page(giro.id, "2026-11-19", "2026-12-19", 0, &[salary(), rent()], 2, &[]);
+    let mut body: serde_json::Value = serde_json::from_slice(&listed.response.body).unwrap();
+    // Another key's envelope: its tag doesn't hold.
+    body["items"][0]["enc"] = serde_json::Value::String(seal::seal(&seal::key("someone else").public_key(), b"{}"));
+    listed.response.body = body.to_string().into_bytes();
+    exchanges.push(listed);
+    let host = host_for(1, exchanges);
+    let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]).unwrap();
+    clean(&host);
+    let data = results[0].as_ref().unwrap();
+    assert_eq!(data.transactions.as_ref().unwrap().len(), 1);
+    assert!(data.incomplete);
+}
+
+#[test]
+fn days_after_today_are_an_empty_read_never_claimed_complete() {
+    let giro = Acc::giro();
+    let exchanges = fetch_start(&[Acc::giro()], &[(giro.id, "uid-giro-1")]);
+    let host = host_for(1, exchanges);
+    let future = AccountRequest {
+        reference: giro_ref(),
+        balances: true,
+        transactions: Some(DateRange { start: day(12, 24), end: None }),
+    };
+    let results = host.fetch::<OpenBankingIo>(&[future]).unwrap();
+    clean(&host);
+    let data = results[0].as_ref().unwrap();
+    assert_eq!(data.transactions.as_deref(), Some(&[][..]));
+    let range = data.range_read.unwrap();
+    assert!(range.end.is_some_and(|end| range.start <= end), "a valid range");
+    assert!(data.incomplete);
+}
+
+#[test]
+fn unreadable_consents_end_nothing_and_an_account_s_reconnect_still_counts() {
+    for answer in [
+        get_answer("/api/connections", 404, json!({ "error": "not found" }), vec![]),
+        get_answer("/api/connections", 200, json!({ "connections": "of another form" }), vec![]),
+    ] {
+        let mut savings = Acc::savings();
+        savings.needs_reconnect = true;
+        let giro = Acc::giro();
+        let exchanges = vec![
+            support::accounts(&[Acc::giro(), savings.clone()]),
+            answer,
+            synced(&[(giro.id, "uid-giro-1")]),
+            support::accounts(&[Acc::giro(), savings]),
+            page(giro.id, "2026-11-19", "2026-12-19", 0, &[], 0, &[]),
+        ];
+        let host = host_for(1, exchanges);
+        let results = host.fetch::<OpenBankingIo>(&[asked(&giro_ref()), asked(&savings_ref())]).unwrap();
+        clean(&host);
+        assert!(results[0].is_ok());
+        assert_eq!(results[1], Err(PluginError::ConsentExpired));
+        assert_eq!(host.consent_expires(), None);
+    }
+}
+
+#[test]
 fn an_upcoming_entry_without_a_date_is_dated_by_its_sync() {
     let giro = Acc::giro();
     let undated = Tx { booking: None, ..Tx::debit("p-1", "", "9.99", "Example Shop").status("PDNG") };
@@ -562,6 +695,16 @@ fn a_bank_that_throttles_one_account_fails_only_that_one() {
     assert_eq!(results[1], Err(PluginError::RateLimited(None)));
     let syncs = host.requests().iter().filter(|r| r.url.ends_with("/api/sync")).count();
     assert_eq!(syncs, 1, "never retried");
+}
+
+#[test]
+fn a_sync_the_service_refuses_for_the_account_is_a_block() {
+    let giro = Acc::giro();
+    let refused = sync(&[(giro.id, "uid-giro-1")], 403, json!({ "error": "forbidden" }));
+    let host = host_for(1, vec![support::accounts(&[Acc::giro()]), connections_live(), refused]);
+    assert_eq!(host.fetch::<OpenBankingIo>(&[asked(&giro_ref())]), Err(PluginError::AccessBlocked));
+    clean(&host);
+    assert_eq!(host.secret_checks(), [true], "the key was taken: nothing else judged");
 }
 
 #[test]

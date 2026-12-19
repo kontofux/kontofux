@@ -65,7 +65,7 @@ fn purpose(text: &str) -> String {
 }
 
 /// An ISO 4217 code.
-fn currency(code: &str) -> Option<&str> {
+pub fn currency(code: &str) -> Option<&str> {
     let code = code.trim();
     (code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())).then_some(code)
 }
@@ -91,7 +91,7 @@ pub fn account(opened: &Opened, reference: String) -> Account {
     let name = [&opened.display_name, &opened.account_name, &opened.product]
         .into_iter()
         .find_map(|name| line(name.as_deref(), MAX_SHORT));
-    let iban = line(opened.iban.as_deref(), MAX_SHORT).map(|iban| iban.replace(' ', "").to_ascii_uppercase());
+    let iban = opened.iban.as_deref().and_then(crate::identity::iban);
     Account {
         reference,
         account_number: if iban.is_none() { line(opened.bban.as_deref(), MAX_SHORT) } else { None },
@@ -195,8 +195,10 @@ fn day(entry: &OpenedEntry) -> Option<Date> {
         .find_map(|day| day.as_deref().and_then(Date::parse_iso))
 }
 
-/// The transaction `opened` of the list `listed`.
-pub fn transaction(opened: &OpenedTransaction, listed: Listed) -> Mapped {
+/// The transaction `opened` of the list `listed`, of an account in
+/// `account_currency` (if known): one in another currency can't be the
+/// account's booking as it is (an amount is never converted).
+pub fn transaction(opened: &OpenedTransaction, listed: Listed, account_currency: Option<&str>) -> Mapped {
     let entry = &opened.transaction;
     let Some(status) = status(listed, entry.status.as_deref()) else {
         return Mapped::NoBooking;
@@ -210,6 +212,9 @@ pub fn transaction(opened: &OpenedTransaction, listed: Listed) -> Mapped {
     let Some(amount) = money(&entry.amount, &entry.currency) else {
         return Mapped::Unreadable;
     };
+    if account_currency.is_some_and(|account| account != amount.currency) {
+        return Mapped::Unreadable;
+    }
     let Some(magnitude) = amount.minor_units.checked_abs() else {
         return Mapped::Unreadable;
     };
@@ -234,7 +239,7 @@ pub fn transaction(opened: &OpenedTransaction, listed: Listed) -> Mapped {
         amount: Money::new(if debit { -magnitude } else { magnitude }, &amount.currency),
         status,
         counterparty_name: line(name.as_deref(), MAX_SHORT),
-        counterparty_iban: line(iban.as_deref(), MAX_SHORT).map(|iban| iban.replace(' ', "").to_ascii_uppercase()),
+        counterparty_iban: iban.as_deref().and_then(crate::identity::iban),
         counterparty_bic: line(bic.as_deref(), MAX_SHORT),
         purpose: text,
         end_to_end_reference: None,
