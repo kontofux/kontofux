@@ -33,9 +33,11 @@
 //!
 //! The sign-in window of website plugins can't use a deny-list seccomp
 //! filter (WebKit starts processes) or file-system Landlock (WebKit's
-//! bubblewrap must set up namespaces): [`login_window_landlock`] and
-//! [`login_proxy_landlock`] are its network-only policies. Nothing uses
-//! them yet.
+//! bubblewrap must set up namespaces): [`login_window_landlock`] is its
+//! network-only policy, and bubblewrap around it ([`crate::login_window`])
+//! restricts its files. Its proxy and demo-page threads start before it
+//! restricts itself and take their own, stricter domains
+//! ([`login_proxy_restrictions`], [`login_demo_restrictions`]).
 
 mod name_service;
 
@@ -270,6 +272,15 @@ impl Restrictions {
         let seccomp = seccomp::restrict_syscalls(&self.seccomp())?;
         Ok(Applied { landlock, seccomp })
     }
+
+    /// [`Self::apply`] for a thread that serves a socket it was given,
+    /// already listening: it may accept connections on it
+    /// ([`SeccompPolicy::accepting`]), never bind or listen.
+    pub fn apply_serving(&self) -> Result<Applied, HardeningError> {
+        let landlock = landlock::restrict_self(&self.landlock)?;
+        let seccomp = seccomp::restrict_syscalls(&self.seccomp().accepting())?;
+        Ok(Applied { landlock, seccomp })
+    }
 }
 
 /// Landlock of the sign-in window of website plugins: TCP only to its own
@@ -280,11 +291,26 @@ pub fn login_window_landlock(proxy_port: u16) -> landlock::Policy {
     landlock::Policy::network_only().restrict_tcp([proxy_port])
 }
 
-/// Landlock of the sign-in window's proxy thread, its own domain (applied
-/// in that thread, which the window starts before it restricts itself):
-/// TCP only to HTTPS and DNS.
-pub fn login_proxy_landlock() -> landlock::Policy {
-    landlock::Policy::network_only().restrict_tcp(HTTPS_AND_DNS.iter().copied())
+/// Landlock and seccomp of the sign-in window's proxy thread, its own
+/// domain (applied in that thread, which the window starts before it
+/// restricts itself): it reads only what a resolving client reads
+/// ([`SYSTEM_READABLE`]), writes nothing, and connects only to `ports`
+/// (HTTPS and DNS, [`HTTPS_AND_DNS`], or dev mode's loopback server); Unix
+/// sockets only if this system resolves names through one.
+pub fn login_proxy_restrictions(ports: &[u16], name_resolution_needs_unix_sockets: bool) -> Restrictions {
+    let landlock = SYSTEM_READABLE
+        .iter()
+        .fold(landlock::Policy::new(), |policy, path| policy.allow_read(*path))
+        .restrict_tcp(ports.iter().copied());
+    let sockets = if name_resolution_needs_unix_sockets { Sockets::IpAndUnix } else { Sockets::Ip };
+    Restrictions { landlock, sockets }
+}
+
+/// Landlock and seccomp of the sign-in window's demo-page thread (dev
+/// mode): it only answers on the socket it was given; it reads and writes
+/// no file, connects nowhere and creates no socket.
+pub fn login_demo_restrictions() -> Restrictions {
+    Restrictions { landlock: landlock::Policy::new().restrict_tcp([]), sockets: Sockets::None }
 }
 
 #[cfg(test)]
@@ -462,8 +488,53 @@ mod tests {
     }
 
     #[test]
-    fn the_sign_in_window_reaches_only_its_proxy_and_the_proxy_only_https_and_dns() {
+    fn the_sign_in_window_reaches_only_its_proxy_and_the_proxy_only_its_ports() {
         assert_eq!(login_window_landlock(41_234), landlock::Policy::network_only().restrict_tcp([41_234]));
-        assert_eq!(login_proxy_landlock(), landlock::Policy::network_only().restrict_tcp([443, 53]));
+        let proxy = login_proxy_restrictions(HTTPS_AND_DNS, false);
+        assert_eq!(proxy.landlock, allow_list_with(&[53, 443]));
+        assert_eq!(proxy.sockets, Sockets::Ip);
+        assert_eq!(login_proxy_restrictions(&[4443], true).landlock, allow_list_with(&[4443]));
+        assert_eq!(login_proxy_restrictions(&[4443], true).sockets, Sockets::IpAndUnix);
+        let demo = login_demo_restrictions();
+        assert_eq!(demo.landlock, landlock::Policy::new().restrict_tcp([]));
+        assert_eq!(demo.sockets, Sockets::None);
+    }
+
+    /// In a thread of its own (as in the window), the proxy's domain lets
+    /// it connect only to its ports and read no user file, and leaves the
+    /// rest of the process alone.
+    #[test]
+    fn the_proxy_thread_s_domain_binds_only_that_thread() {
+        let allowed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (allowed_port, other_addr) = (allowed.local_addr().unwrap().port(), other.local_addr().unwrap());
+        let dir = std::env::temp_dir().join(format!("kontofux-proxy-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user_file = dir.join("user-file.txt");
+        std::fs::write(&user_file, b"the user's data").unwrap();
+        let in_thread = {
+            let user_file = user_file.clone();
+            std::thread::spawn(move || {
+                let applied = login_proxy_restrictions(&[allowed_port], false).apply().unwrap();
+                let enforced = matches!(applied.landlock, LandlockStatus::Enforced { .. })
+                    && matches!(applied.seccomp, SeccompStatus::Enforced);
+                let to_allowed = std::net::TcpStream::connect(("127.0.0.1", allowed_port)).is_ok();
+                let to_other = std::net::TcpStream::connect(other_addr).is_ok();
+                (enforced, to_allowed, to_other, std::fs::read(&user_file).is_ok())
+            })
+            .join()
+            .unwrap()
+        };
+        let outside = std::net::TcpStream::connect(other_addr).is_ok() && std::fs::read(&user_file).is_ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (enforced, to_allowed, to_other, read_user_file) = in_thread;
+        if !enforced {
+            assert!(!crate::tests_require_sandbox(), "Landlock or seccomp isn't enforced here");
+            return;
+        }
+        assert!(to_allowed, "its own port");
+        assert!(!to_other, "another port");
+        assert!(!read_user_file, "a user's file");
+        assert!(outside, "the rest of the process is unrestricted");
     }
 }

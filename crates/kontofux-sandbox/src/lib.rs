@@ -24,6 +24,8 @@
 //!   and 2.
 //! - [`address`]: which IP addresses a process connecting for a plugin may
 //!   reach (only globally routable ones).
+//! - [`login_window`]: how the sign-in window of website plugins is
+//!   started (bubblewrap's arguments, its environment).
 //!
 //! Landlock and seccomp restrictions apply to the calling thread and the
 //! threads it starts afterwards, so a process applies them before it starts
@@ -36,6 +38,7 @@
 
 pub mod address;
 pub mod landlock;
+pub mod login_window;
 pub mod policy;
 pub mod seccomp;
 pub mod stdio;
