@@ -311,8 +311,9 @@ pub struct NewConnection {
 }
 
 /// Applies the link decisions for the accounts of the stored connection
-/// `connection_id`, all or nothing (see [`link_accounts_with`]); `None`
-/// while locked.
+/// `connection_id`, all or nothing: with a backup before it and undoable if
+/// an account switches its source, else as any change. `None` while
+/// locked.
 pub fn link_accounts(
     app: &App,
     connection_id: u64,
