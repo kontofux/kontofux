@@ -3,7 +3,7 @@
 A plugin lets Kontofux read accounts, balances and transactions from a
 website or an account-information service it has no built-in support for.
 Plugins are optional add-ons: Kontofux builds and runs without any, the user
-turns them on under Settings → Plugins ("Allow Plugins" is off by default,
+turns them on under Preferences → Plugins ("Allow Plugins" is off by default,
 and each plugin has its own switch), and a plugin that is off is never
 started and gets nothing.
 
@@ -65,6 +65,14 @@ range, its own secret (as the answer to its prompt), and what it fetches.
   clears it (renewed meanwhile; refreshing the accounts doesn't count, as
   it lists unlinked ones too). An account that fails with
   `consent-expired` offers the same page after the sync.
+
+A plugin's prompts are worded by Kontofux, with at most a one-line message
+of the plugin's own. `prompts.open-link(link)` asks the user "Open Page?"
+with the reason (renew the consent, revoke it, the plugin's help) and the
+address of the manifest's `renew`, `revoke` or `help` link; only these
+three can be opened, and only if the manifest declares them (an undeclared
+one ends the operation). The page opens in the user's browser only on
+**Open**; Cancel answers `cancelled`.
 
 ### The sign-in window
 
@@ -198,6 +206,7 @@ plugin can have the licence you choose):
 | `plugins/testkit` (`kontofux-plugin-testkit`) | `FakeHost`: runs a plugin natively in `cargo test`, with the plugin host's rules and limits, scripted prompt answers, replayed HTTP fixtures, its state; `fixture` (the fixture format and replay); `scrub` (scrubbing and the review of recorded fixtures) |
 | `plugins/template` | a plugin to start from, against a made-up bank API, with made-up fixtures and its tests |
 | `plugins/demo-website`, `plugins/demo-aggregator` | dev mode's demo plugins ([Dev mode](#dev-mode)) |
+| `plugins/open-banking-io` | the open-banking.io plugin, developed here until it moves to the plugins repository ([Official plugins](#official-plugins)) |
 
 `crates/kontofux-plugin-dev` is the runner (`kontofux-plugin-dev`): part of
 Kontofux's own workspace (GPL-3.0-or-later, it links the plugin host), for
@@ -549,11 +558,90 @@ nothing else the key signed passes for the plugin. `pack` checks the bundle
 as Kontofux reads it; `pack --unsigned` makes a bundle for dev mode (it sets
 the code's hash itself).
 
-Publish the bundle (e.g. as a release asset) with its source; users install
-it with "Install from File…" or put it in `~/.local/share/kontofux/plugins/`.
-Updates: a strictly higher version of the same signer that asks for no new
-permission is approved by itself; anything else asks the user. Kontofux
-never downloads plugins or checks for updates itself.
+Publish the bundle (e.g. as a release asset) with its source, and your
+key's fingerprint where users can check it (your website, the repository's
+README): `sed -n 2p my.pub | base64 -d | sha256sum` prints it, the way
+Kontofux shows it, in groups of four.
+
+How users get it:
+
+- **Install from File…** (Preferences → Plugins): Kontofux reads the file
+  (a regular file, at most the bundle's bounds), checks it as it checks
+  every bundle and copies it into the user's plugin folder
+  (`plugins/` in Kontofux's data directory) as an owner-only file named
+  `<id>-<version>-<first 12 hex digits of its SHA-256>.kfxplugin`; it never
+  replaces a file there (a different file of that name is an error; the
+  same bytes count as installed). A bundle of a developer the user doesn't
+  trust yet is copied unread (named after the chosen file and its hash) and
+  listed by its fingerprint until the user adds the key under Trusted
+  Developers; there is deliberately no "trust this key" shortcut from a
+  bundle. Unsigned bundles are refused outside dev mode.
+- **A Flatpak extension** of `io.github.kontofux.Kontofux.Plugin`
+  ([below](#flatpak-extensions)), which updates with the app.
+- Copying a bundle into the plugin folder by hand works too; it is checked
+  the same way.
+
+Then the user approves it: Kontofux shows its name, version, kind and
+signer, what it may do (the hosts it sends data to, its sign-in pages, the
+account types it reads, the secret it keeps, the links it may offer), its
+licence and source. Updates: a strictly higher version of the same signer
+that asks for no new permission is approved by itself; anything else asks
+the user, showing only what it adds. Kontofux never downloads plugins or
+checks for updates itself.
+
+### Flatpak extensions
+
+The Flatpak has the extension point `io.github.kontofux.Kontofux.Plugin`
+at `/app/plugins` (one subdirectory per extension, never downloaded or
+kept by Flatpak on its own). An extension is nothing but a signed bundle:
+Kontofux reads the `*.kfxplugin` files directly in each extension's
+directory and checks them like any other, so an extension can't do more
+than the same file installed by hand. Its manifest installs the release
+asset, checked by its SHA-256, and compiles nothing (the Flatpak SDK has no
+`wasm32-wasip2`):
+
+```json
+{
+    "id": "io.github.kontofux.Kontofux.Plugin.MyBank",
+    "runtime": "io.github.kontofux.Kontofux",
+    "runtime-version": "stable",
+    "sdk": "org.gnome.Sdk//50",
+    "build-extension": true,
+    "separate-locales": false,
+    "appstream-compose": false,
+    "build-options": { "prefix": "/app/plugins/MyBank" },
+    "modules": [{
+        "name": "my-bank",
+        "buildsystem": "simple",
+        "build-commands": [
+            "install -Dm644 my-bank-1.0.0.kfxplugin ${FLATPAK_DEST}/my-bank-1.0.0.kfxplugin"
+        ],
+        "sources": [{
+            "type": "file",
+            "url": "https://github.com/…/releases/download/v1.0.0/my-bank-1.0.0.kfxplugin",
+            "sha256": "…"
+        }]
+    }]
+}
+```
+
+Build it with `flatpak-builder --default-branch=stable` (the app's branch)
+into the repository users get Kontofux from, or as a bundle
+(`flatpak build-bundle --runtime …`). The Kontofux project publishes its
+own plugins as release assets; extensions of them in Kontofux's Flatpak
+repository may follow.
+
+### Official plugins
+
+The plugins the Kontofux project publishes, signed with its key, live in
+their own repository,
+[kontofux/kontofux-plugins](https://github.com/kontofux/kontofux-plugins):
+each plugin with its tests, built in CI and signed there by a separate job
+that only runs for a release tag after a maintainer's approval
+([Releasing](releasing.md#the-plugin-signing-key)). Kontofux itself ships
+no plugin; this repository keeps only the SDK, the test kit, the template
+and the demo plugins (and, until 0.0.8 is released, the open-banking.io
+plugin under development).
 
 ### Review checklist
 

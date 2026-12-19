@@ -30,6 +30,7 @@ user's TAN device.
 | Library state per login (access state: FinTS system id, bank and user parameters, TAN method, account list; a pending challenge; the order record: orders about to be sent and accepted ones) | one record per login inside the encrypted database; sent to the helper with a request on that login and held there in memory only, returned as bytes (durably at checkpoints before an order leaves) | needed to talk to the bank; reveals bank relationships; the order record keeps a payment from being sent twice |
 | Payment integrity | payment orders in the database; requests to the helper | a wrong payee, amount or a payment sent twice costs money |
 | The user's other files | home directory | a compromised helper must not reach them |
+| Plugin access: a website's remembered password (only if the user turns on "Remember Password"), an account service's access credentials, the sessions and other state a plugin keeps | inside the encrypted database on the connection; handed only to that connection's plugin host (the credentials, as the answer to its prompt) or, for the password, only to the sign-in window | access to the user's accounts at that website or service |
 | Kontofux's FinTS product registration number | built into the bank helper, obfuscated (docs/building.md); sent to the bank in every dialog | not to be published: banks admit software by it; it is sent in the clear, so obfuscation, no secrecy, and never shown or logged (scrubbed from bank texts) |
 
 ## 3. Attackers
@@ -50,6 +51,11 @@ user's TAN device.
    (aws-lc, glibc).
 6. **The user's own mistakes**: a wrong IBAN, a payee whose name doesn't
    match, a payment retried after an unclear outcome.
+7. **A plugin, or the website or service it talks to**: a plugin is code
+   nobody reviewed for this machine, even when its developer is trusted; a
+   forged, tampered or swapped plugin file tries to pass for an approved
+   one; a website or service sends crafted answers, like a bank server
+   (attacker 1).
 
 ## 4. Components and trust boundaries
 
@@ -98,6 +104,16 @@ on the toolkit.
   used depends on the bank's server.
 - **B4 – disk**: the database and blobs are encrypted and authenticated;
   `settings.xml` is plain and holds nothing secret.
+- **B5 – app ↔ plugin host ↔ provider**: plugins are optional and off by
+  default. A plugin file is used only if its signature is valid with a key
+  the user trusts and the user approved exactly its permissions (the hosts
+  it reaches, its sign-in pages, the kinds of accounts, the secret it
+  keeps); its code runs in the plugin host, a sandboxed process of its own
+  per operation (§6), which gives it its own connection's data only and
+  treats everything it returns like the helper treats a bank's answer:
+  validated, bounded, plain text. The app checks the host's answers again
+  (B2's rules). A website plugin signs in only in the sign-in window, a
+  process of its own with no Kontofux data (§6).
 
 ## 5. Threats and mitigations
 
@@ -159,6 +175,7 @@ on the toolkit.
 |---|---|
 | Vulnerable or malicious crates | Few, widely used dependencies; versions pinned in `Cargo.lock`, built with `--locked`; `cargo deny check` in CI (`deny.toml`; RustSec advisories weekly and before every release, the rest on every change): advisories (incl. unmaintained, yanked), licenses compatible with GPL-3.0-or-later, crates.io only (the kontofux-fints library is a path dependency, pinned to a commit in the Flatpak), no second TLS stack or crypto provider (OpenSSL, native-tls, ring banned), duplicates reported. Third-party GitHub Actions are pinned to commit ids. The library, rustls and aws-lc are linked into the helper only (`crates/kontofux-bank-helper/tests/dependencies.rs`). The Flatpak builds offline from the locked, checksummed crates. |
 | Vulnerable C code | aws-lc (compiled from the locked `aws-lc-sys` sources) runs in the sandboxed helper only; glibc's resolver and name service modules come with distribution / Flatpak runtime updates (GTK in the app is outside this model). |
+| A forged, tampered or swapped plugin file (also from a Flatpak extension) | A bundle's signature is checked with the key it carries over the manifest's raw bytes before the manifest is parsed, and its trusted comment must name that manifest's id and version; only the project's built-in key and keys the user added by fingerprint are trusted (minisign's key id is never an identity), and another signer's bundle is listed by file name and fingerprint only, unparsed. A plugin is its id *and* signer: a bundle of the same id by another signer is a conflict, never an update, until the user forgets the approved one (which removes its connections' states and secrets). The manifest names the code's SHA-256; before each start the bundle is read again and must be the approved manifest with exactly that code. A newer version asking for more, an older one, or the same version with other content needs the user's approval again. Only regular `*.kfxplugin` files are read, never through a symlink; **Install from File** reads the chosen file bounded, checks it like the catalog, and copies it as a new owner-only file under a name of its own (`<id>-<version>-<hash>.kfxplugin`), never replacing a file. A Flatpak extension is only another directory of bundles, checked the same way. Unsigned bundles are read only in dev mode. |
 | A tampered or forged release, updates from a forged repository | Releases are built only by the release workflow on a GitHub-hosted runner, from a tag the maintainer signs, after the checks and the maintainer's approval (environment `release`); every release file has a `SHA256SUMS` line and a build-provenance attestation of that workflow and tag, which the publishing repository verifies before it signs the bundle into the Flatpak repository. Each bundle carries the repository's public key, so the update source it adds checks signatures. The FinTS product registration exists only as that environment's secret and in the release bundle (docs/releasing.md). |
 
 ### User mistakes (attacker 6)
@@ -401,7 +418,10 @@ isn't affected.
   shows its error without loading the form page again, then accepts a
   password the user typed into a field of its own, can still make a
   mistyped password be stored (it is then rejected and replaced the next
-  time the plugin reports it wrong).
+  time the plugin reports it wrong). A page can also keep the edit signal
+  from arriving (stopping the input event in its capture phase, or
+  replacing the field with one of its own), with the same outcome: a
+  mistyped password may be stored.
 - **TLS** is WebKit's own (GnuTLS through glib-networking, the system's
   trust store): a documented exception to "rustls only" (§5). Dev mode
   reaches only the window's own demo page (on loopback, its certificate
@@ -412,7 +432,7 @@ What the window can reach, per mode:
 
 | | Natively (inside bubblewrap) | In the Flatpak |
 |---|---|---|
-| Files | what bubblewrap shows: `/usr`, the allow-listed parts of `/etc` and `/sys`, the GPU, the display's socket, its private `/tmp`; no home directory, no Kontofux data, no `/run` | Landlock's allow list: `/usr` and `/app` (with their programs), `/etc`, `/sys`, `/proc`, `/run/host` (the host's fonts and icons), `/run/udev`, `/tmp`, `/dev/shm`, its private directory, the GPU; nothing of the home directory, where Kontofux's data is, nor of the rest of `/run`: not the runtime directory with Kontofux's decrypted copies of opened documents, not the document portal's files (tested in the Flatpak-like mode; not yet in a Flatpak build: O5). Connecting to the display's and the bus's sockets needs no read right |
+| Files | what bubblewrap shows: `/usr`, the allow-listed parts of `/etc` and `/sys`, the GPU, the display's socket, its private `/tmp`; no home directory, no Kontofux data, no `/run` | Landlock's allow list: `/usr` and `/app` (with their programs), `/etc`, `/sys`, `/proc`, `/run/host` (the host's fonts and icons), `/run/udev`, `/tmp`, `/dev/shm`, its private directory, the GPU; nothing of the home directory, where Kontofux's data is, nor of the rest of `/run`: not the runtime directory with Kontofux's decrypted copies of opened documents, not the document portal's files (tested in the Flatpak-like mode; not yet in a Flatpak build). Connecting to the display's and the bus's sockets needs no read right |
 | Network | a network namespace of its own: only its own loopback, so no address, no UDP, none of the host's abstract Unix sockets; the proxy only over its Unix socket | the app's network: TCP only to its forwarder's port, but to **any address** on that port number, and **UDP unrestricted** (Landlock has no UDP rules) |
 | Unix sockets | pathname sockets it can see: the display's, the proxy's | pathname sockets it can see, **the session bus among them** (WebKit needs it for the Flatpak portal that sandboxes its web processes): it can talk to the portals and to the app's own bus name as the app; actions activated over the bus do nothing in Kontofux |
 | Other processes | none outside its PID namespace; Landlock: no ptrace, no memory reading, no signals (ABI 6) | the app and its other processes are visible; Landlock: no ptrace, no memory reading, no signals (ABI 6) |
@@ -578,11 +598,25 @@ Not wiped, by design or out of reach (residual):
   can); on Wayland only its own window. In the Flatpak it can also send
   data to any address on its forwarder's port number and by UDP, and use
   the session bus as the app (the portals; Kontofux's own actions ignore
-  remote activation). The file-system allow list there is untested in a
-  Flatpak build (O5).
+  remote activation, all but Quit, which GNOME Shell's menu sends and which
+  only ends Kontofux as closing its window would). The file-system allow
+  list there is untested in a Flatpak build.
 - In the Flatpak the window is not yet started in a sandbox of its own
   (`flatpak-spawn --sandbox --no-network`): whether WebKit's own portal
-  sandbox still works inside one is untested (O5).
+  sandbox still works inside one is untested.
+- An approved plugin can send its connection's data, and what it reads, to
+  the hosts the user approved for it: that is what it is for. A plugin of a
+  trusted developer that turns malicious reaches nothing else (no other
+  connection, no file, no other host), but its own connection's accounts
+  and transactions it can misreport or leak there.
+- An account service's plugin (the open-banking.io plugin) relies on the
+  service: the service receives the user's bank data from the bank under
+  the consent the user gave it there, and keeps amounts, names and texts
+  encrypted to the user's key, which only the user's credentials file
+  holds. Kontofux keeps that file in the encrypted database and hands it
+  only to that plugin, in the plugin host; the plugin sends the service
+  only the API key and its requests, and decrypts the answers in the host.
+  The service, its terms and what it keeps are outside Kontofux's control.
 - A website plugin gets the session's cookies, with which it can do on the
   site whatever the user could while the session lasts; it never gets the
   password. The site receives the remembered password through the fill
@@ -619,6 +653,15 @@ Not wiped, by design or out of reach (residual):
   you think an old password became known, delete the backups that still
   open with it ("Delete Backups With Another Password…") and your copies.
   Keep copies outside the computer somewhere safe.
+- Plugins are off until you allow them. Install plugins only from
+  developers you trust, and take a developer's fingerprint from the
+  developer (their website), never from the plugin file or a message. Read
+  what a plugin asks for before approving it: it can send its
+  connection's data to the hosts it lists. Plugins by the Kontofux project
+  are trusted without asking.
+- A plugin's sign-in window shows the website's own page and its address:
+  check the address before you type anything. Kontofux fills in only what
+  you chose to remember there.
 - Keep the system (or the Flatpak runtime) and Kontofux updated: the
   trusted certificates, glibc and the kernel (Landlock, seccomp) are part
   of the protection.

@@ -16,7 +16,10 @@
 #   1. Regenerate cargo-sources.json from Cargo.lock with
 #      flatpak-cargo-generator.py from flatpak-builder-tools at the commit
 #      pinned below (fetched once into _flatpak/), or with the generator
-#      given by --generator (--keep-sources: use the existing file).
+#      given by --generator (--keep-sources: use the existing file). Only
+#      Cargo.lock: the plugin workspaces (plugins/ and the plugin host's
+#      test plugins) have lockfiles of their own and are never built in
+#      the Flatpak, which installs plugins only as signed bundles.
 #   2. Check that flatpak-builder and the runtime, SDK and SDK extensions
 #      named in the manifest are installed; --install-missing-from installs
 #      the missing ones without updating installed ones, the Rust SDK

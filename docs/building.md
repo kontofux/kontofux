@@ -118,6 +118,11 @@ looks for the build's own plugins. Unsigned plugins run only in dev mode
 (`kontofux --dev`); this is for trying the demo plugins
 ([plugins](plugins.md#dev-mode)). It needs the plugin host.
 
+`-Dplugin_extensions_dir=/app/plugins` (an absolute directory; empty by
+default) makes Kontofux also read the bundles in each subdirectory of it:
+the Flatpak's extension point for plugins ([Plugins in the
+Flatpak](#plugins-in-the-flatpak)). Other builds don't need it.
+
 `cargo build --workspace` / `cargo test --workspace` is enough for
 day-to-day work (without `--workspace`, cargo builds only the portable
 crates, the workspace's `default-members`; see
@@ -353,13 +358,49 @@ The Flatpak asks only for what it needs:
 | `--device=dri` | hardware-accelerated rendering |
 | `--system-talk-name=org.freedesktop.login1` | locking the database before the computer suspends (logind's `PrepareForSleep` signal) |
 
+Plugins, their host and the sign-in window add no permission: plugins
+reach their hosts through the network permission above, and the sign-in
+window's web process uses the portal that every Flatpak app may talk to.
+
 There is no filesystem permission: the app's data lives in its own
 `~/.var/app/io.github.kontofux.Kontofux/`, statement files to import and
 statements to save are chosen through the file chooser portal (the document
 portal grants access to exactly that file), and statements are opened in the
 user's PDF viewer through the OpenURI portal, which passes the viewer the
 temporary decrypted copy. The bank helper runs inside the same sandbox,
-installed as `/app/libexec/kontofux-bank-helper`, and writes no files.
+installed as `/app/libexec/kontofux-bank-helper`, and writes no files; so
+do the plugin host (`/app/libexec/kontofux-plugin-host`) and the sign-in
+window of website plugins (`/app/libexec/kontofux-login-window`, with
+WebKitGTK from the GNOME runtime, whose web process runs in Flatpak's own
+sub-sandbox through the portal). Plugins need no permission of their own.
+
+### Plugins in the Flatpak
+
+The Flatpak contains no plugin: the Rust SDK extension has no
+`wasm32-wasip2` target, so no plugin is compiled in a Flatpak build
+(`-Dplugins=[]`), and `cargo-sources.json` covers only `Cargo.lock` (the
+plugin host's and the sign-in window's crates; `plugins/` has a lockfile of
+its own and isn't built). Plugins come as signed bundles:
+
+- installed by the user with Preferences → Plugins → **Install from File…**
+  (into `~/.var/app/io.github.kontofux.Kontofux/data/kontofux/plugins/`), or
+- as Flatpak extensions of the extension point
+  `io.github.kontofux.Kontofux.Plugin`, mounted at `/app/plugins/<name>/`
+  (the manifest's `add-extensions`; `-Dplugin_extensions_dir=/app/plugins`
+  tells Kontofux to read there). An extension only installs a signed
+  bundle ([plugins](plugins.md#flatpak-extensions)).
+
+To try the plugin parts of a Flatpak build without a real service, build
+the demo plugins natively (`meson setup _build -Dplugins=demo-website,demo-aggregator`,
+`ninja -C _build install`; the unsigned bundles land in
+`_install/lib/<arch>/kontofux/plugins/`), start the Flatpak in dev mode
+(`flatpak run io.github.kontofux.Kontofux --dev`), allow plugins and install
+a demo bundle from that folder with **Install from File…** (unsigned
+bundles are accepted only in dev mode), approve it and add a connection
+with it. The sign-in window then shows the demo login page it serves
+itself; `KONTOFUX_LOG=kontofux::sign_in_window=debug,kontofux_login_window=debug`
+in the environment (`flatpak run --env=…`) logs what the window was denied,
+if it fails.
 
 ### Updating the runtime
 

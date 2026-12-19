@@ -2549,6 +2549,25 @@ a bundle of another.
   at most 256 per directory. Before the code is handed out it is read again
   and must be the approved manifest's and the code that manifest names
   (`load_code`).
+- **Directories** (`paths::PluginDirs`): the build's own
+  (`<libdir>/kontofux/plugins`, meson), each plugin extension's (the
+  subdirectories of the extensions directory, meson option
+  `plugin_extensions_dir`: the Flatpak's `/app/plugins`, extension point
+  `io.github.kontofux.Kontofux.Plugin`; real directories only, by name, at
+  most 64, listed on the worker that reads the bundles), then the user's
+  (`plugins/` in the data directory). Where a bundle lies gives it no
+  trust: every one is checked the same way.
+- **Install** (`plugins::install`): the chosen file is opened as a regular
+  file, read bounded and classified like the catalog does (the code's hash
+  checked for a parsed manifest); unsigned bundles are refused outside dev
+  mode, another signer's are copied unread. The copy is a new owner-only
+  file in the user's directory (`write_new_private_file`: temporary file,
+  fsync, a rename that never replaces, directory fsync; never through a
+  symlinked directory), named `<id>-<version>-<hash>.kfxplugin` (an unread
+  one after the chosen file and its hash); the same bytes count as
+  installed, another file of that name is an error. Only files right in
+  the user's directory can be removed. Copies and the cleanup of an
+  interrupted install's temporary files hold one process-wide lock.
 - **Approval** (`approval`, stored in the encrypted database, §2
   "plugins"): one signer and one kind per id; a bundle of another signer
   is a conflict, one of another kind (website, aggregator) a new plugin,
@@ -4183,4 +4202,12 @@ is never enabled. Failures reach the journal through their error's
   portal for imports and saved statements, OpenURI portal for viewing). The
   bank helper lands in `/app/libexec` (Meson's default libexecdir) and needs
   no extra permission: it writes no files and uses the network permission
-  the app already has.
+  the app already has. So do the plugin host and the sign-in window
+  (`-Dplugin_host=enabled -Dlogin_window=enabled`; WebKitGTK comes with the
+  GNOME runtime, and its web process uses Flatpak's own sub-sandbox through
+  the portal). No in-tree plugin is built (`-Dplugins=[]`: the SDK
+  extension has no `wasm32-wasip2`); plugins come as signed bundles, from a
+  file or as extensions of the extension point
+  `io.github.kontofux.Kontofux.Plugin` at `/app/plugins`
+  (`-Dplugin_extensions_dir=/app/plugins`; subdirectories, not downloaded
+  or kept on their own), which only install a bundle.
