@@ -689,8 +689,11 @@ keys! {
     /// Of a plugin connection: the version of the plugin that last served
     /// it. Added by the app only.
     PLUGIN_VERSION = 242: Text in [];
-    /// Of a transaction: it came from a new source of its account in the
-    /// days before the source took over, and no booking of the old source
-    /// matched it, so it may be one of those twice. Added by the app only.
+    /// Of a transaction: it may be a booking its account has from another
+    /// source as well. An import brought it while a booking of another
+    /// source looked the same and nobody decided whether it is, or it came
+    /// from a new source of its account in the days before the source took
+    /// over and no booking of the old source matched it. Added by the app
+    /// only.
     POSSIBLE_DUPLICATE = 243: Flag in [];
 }

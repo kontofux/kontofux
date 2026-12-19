@@ -8,8 +8,12 @@
 //! Applying an imported account statement to the database: its
 //! transactions, merged like a sync's, and its closing balance.
 
-use crate::sync::BankStatement;
-use crate::{Database, Date, Money, Timestamp, Transaction};
+use std::collections::HashSet;
+
+use super::duplicates::{DuplicateDecisions, PossibleCheck, PossibleDuplicate};
+use super::records::{ImportCounts, ProfileUsed};
+use crate::sync::{BankStatement, Merge};
+use crate::{Database, Date, ImportFormat, ImportedIn, Money, Timestamp, Transaction};
 
 /// One account statement of an imported file, as the banking backend read
 /// it (camt, MT940, MT942): a file may hold several, of several accounts.
@@ -69,6 +73,12 @@ pub struct ImportSummary {
     /// Of those stored, the ones that learned something the statement says
     /// about them.
     pub completed: usize,
+    /// New entries that may be a booking the account has from another
+    /// source (`crate::import::duplicates`). Those not left out are among
+    /// `imported`.
+    pub possible_duplicates: usize,
+    /// Of the possible duplicates, those left out as the user decided.
+    pub left_out: usize,
     /// Entries of the file that couldn't be imported (see
     /// [`ParsedStatement::skipped_entries`]).
     pub skipped_entries: usize,
@@ -86,7 +96,131 @@ pub struct ImportSummary {
     pub balance_updated: bool,
 }
 
+impl ImportSummary {
+    /// Entries not seen before that aren't possible duplicates either.
+    pub fn certainly_new(&self) -> usize {
+        self.imported.saturating_sub(self.possible_duplicates.saturating_sub(self.left_out))
+    }
+}
+
+/// One statement of a file, and the account it goes to.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportPart<'a> {
+    /// The statement's position in the file: possible duplicates and the
+    /// user's decisions about them name it.
+    pub position: usize,
+    pub statement: &'a ParsedStatement,
+    pub account_id: u64,
+}
+
+/// What an import of a file is recorded as ([`crate::ImportBatch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRecord {
+    /// For display only.
+    pub file_name: String,
+    pub format: ImportFormat,
+    /// How a table file was read.
+    pub profile: Option<ProfileUsed>,
+}
+
+/// What [`Database::import_parts`] and [`Database::import_file`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportOutcome {
+    /// The record of the import, if one was made.
+    pub batch: Option<u64>,
+    /// For each part, in their order.
+    pub summaries: Vec<ImportSummary>,
+    /// The possible duplicates found, imported or left out as `decisions`
+    /// said; in the order of the parts and their entries.
+    pub possible_duplicates: Vec<PossibleDuplicate>,
+}
+
 impl Database {
+    /// Imports `parts` of a file, each like [`Self::import_transactions`],
+    /// with possible duplicates imported or left out as `decisions` say
+    /// (`crate::import::duplicates`): one the user didn't decide about is
+    /// imported and noted (`keys::POSSIBLE_DUPLICATE`). Makes no record of
+    /// the import: for a preview on a copy ([`Self::account_snapshot`]);
+    /// what the user imports goes through [`Self::import_file`]. A part
+    /// for an account that doesn't exist is left out.
+    pub fn import_parts(
+        &mut self,
+        parts: &[ImportPart<'_>],
+        decisions: &DuplicateDecisions,
+        today: Date,
+        now: Timestamp,
+    ) -> ImportOutcome {
+        self.import_into_batch(None, parts, decisions, today, now)
+    }
+
+    /// [`Self::import_parts`] as the import the user made: recorded as an
+    /// [`crate::ImportBatch`] (also if it brought nothing new), which its
+    /// new transactions name (`TransactionProvenance::import_batch`), so
+    /// that it can be removed again ([`Self::remove_import`]). No record if
+    /// no part goes to an account that exists.
+    pub fn import_file(
+        &mut self,
+        record: &ImportRecord,
+        parts: &[ImportPart<'_>],
+        decisions: &DuplicateDecisions,
+        today: Date,
+        now: Timestamp,
+    ) -> ImportOutcome {
+        let accounts: Vec<u64> =
+            parts.iter().map(|part| part.account_id).filter(|&id| self.account(id).is_some()).collect();
+        if accounts.is_empty() {
+            return self.import_parts(parts, decisions, today, now);
+        }
+        let ImportRecord { file_name, format, profile } = record;
+        let batch =
+            self.record_import_batch(now, file_name, *format, profile.clone(), accounts, ImportCounts::default());
+        let outcome = self.import_into_batch(Some(batch), parts, decisions, today, now);
+        let sum = |count: fn(&ImportSummary) -> usize| {
+            let total = outcome.summaries.iter().map(count).fold(0usize, usize::saturating_add);
+            u32::try_from(total).unwrap_or(u32::MAX)
+        };
+        let counts = ImportCounts {
+            added: sum(|summary| summary.imported.saturating_add(summary.replaced_pending)),
+            known: sum(|summary| summary.skipped_duplicates),
+            skipped: sum(|summary| summary.left_out),
+            unreadable: sum(|summary| summary.skipped_entries),
+        };
+        if let Some(recorded) = self.import_batches.iter_mut().find(|recorded| recorded.id == batch) {
+            recorded.counts = counts;
+        }
+        outcome
+    }
+
+    fn import_into_batch(
+        &mut self,
+        batch: Option<u64>,
+        parts: &[ImportPart<'_>],
+        decisions: &DuplicateDecisions,
+        today: Date,
+        now: Timestamp,
+    ) -> ImportOutcome {
+        let mut outcome = ImportOutcome { batch, ..ImportOutcome::default() };
+        let mut taken = HashSet::new();
+        for part in parts {
+            if self.account(part.account_id).is_none() {
+                outcome.summaries.push(ImportSummary::default());
+                continue;
+            }
+            let mut check = PossibleCheck {
+                statement: part.position,
+                entries: Vec::new(),
+                decisions,
+                taken: &mut taken,
+                found: Vec::new(),
+                left_out: 0,
+            };
+            let summary = self.import_statement(part.statement, part.account_id, batch, &mut check, today, now);
+            outcome.possible_duplicates.append(&mut check.found);
+            outcome.summaries.push(summary);
+        }
+        outcome
+    }
+
     /// Imports `statement`'s transactions into the account `account_id` —
     /// chosen by the caller, either from [`Self::match_import_account`]'s
     /// suggestion or picked by the user when that wasn't conclusive.
@@ -119,10 +253,32 @@ impl Database {
     ///
     /// Finally, sent payment orders whose booking the statement brought are
     /// reconciled ([`Database::reconcile_payment_orders`], at `now`).
+    ///
+    /// Possible duplicates (`crate::import::duplicates`) are imported and
+    /// noted; no record of the import is made. For tests and the merge of
+    /// statement files alone: an import the user makes goes through
+    /// [`Self::import_file`].
     pub fn import_transactions(
         &mut self,
         statement: &ParsedStatement,
         account_id: u64,
+        today: Date,
+        now: Timestamp,
+    ) -> ImportSummary {
+        let part = ImportPart { position: 0, statement, account_id };
+        let outcome = self.import_parts(&[part], &DuplicateDecisions::default(), today, now);
+        outcome.summaries.first().copied().unwrap_or_default()
+    }
+
+    /// [`Self::import_transactions`] as a part of an import: its new
+    /// transactions name `batch`, and possible duplicates go as `check`
+    /// says.
+    fn import_statement(
+        &mut self,
+        statement: &ParsedStatement,
+        account_id: u64,
+        batch: Option<u64>,
+        check: &mut PossibleCheck<'_>,
         today: Date,
         now: Timestamp,
     ) -> ImportSummary {
@@ -131,12 +287,20 @@ impl Database {
         // one the user may not have meant): it is left out and counted,
         // never stored with a wrong currency.
         let account_currency = self.account(account_id).map(|account| account.currency());
-        let (transactions, other_currency): (Vec<Transaction>, Vec<Transaction>) = statement
-            .transactions
-            .iter()
-            .cloned()
-            .partition(|tx| account_currency.is_none_or(|currency| tx.amount.currency() == currency));
-        let merged = self.merge_transactions(account_id, transactions, None);
+        let mut other_currency = 0;
+        let mut transactions = Vec::with_capacity(statement.transactions.len());
+        for (index, tx) in statement.transactions.iter().enumerate() {
+            if account_currency.is_some_and(|currency| tx.amount.currency() != currency) {
+                other_currency += 1;
+                continue;
+            }
+            let mut tx = tx.clone();
+            // What a file says is never taken for membership in an import.
+            tx.provenance.import_batch = batch.map(ImportedIn::new);
+            transactions.push(tx);
+            check.entries.push(index);
+        }
+        let merged = self.merge_transactions(account_id, transactions, None, Merge::Import(check));
 
         let mut balance_updated = false;
         if let Some(account) = self.account_mut(account_id) {
@@ -173,7 +337,9 @@ impl Database {
             replaced_pending: merged.successors,
             skipped_duplicates: merged.duplicates,
             completed: merged.completed,
-            skipped_entries: statement.skipped_entries + other_currency.len(),
+            possible_duplicates: check.found.len(),
+            left_out: check.left_out,
+            skipped_entries: statement.skipped_entries + other_currency,
             reconciled_payments: reconciled.matched.len(),
             payments_executed_despite: reconciled.executed_despite.len(),
             balance_updated,

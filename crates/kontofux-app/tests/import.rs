@@ -16,7 +16,10 @@ use std::time::Duration;
 
 use kontofux_app::import_dialog::{FileAccount, ImportPlan, NewAccountDraft, Target};
 use kontofux_app::undo::UndoOutcome;
-use kontofux_core::{BackupKind, BackupReason, Currency, Date, Money, ParsedStatement, Transaction};
+use kontofux_core::{
+    BackupKind, BackupReason, Currency, Date, DuplicateDecision, ImportFormat, ImportRecord, Money, ParsedStatement,
+    Transaction,
+};
 
 use support::Fixture;
 
@@ -40,13 +43,28 @@ fn statement(entries: usize) -> ParsedStatement {
     ParsedStatement { iban: Some(IBAN.into()), transactions: days.map(entry).collect(), ..ParsedStatement::default() }
 }
 
+fn record() -> ImportRecord {
+    ImportRecord { file_name: "statement.xml".into(), format: ImportFormat::Camt, profile: None }
+}
+
+fn giro(fixture: &Fixture) -> u64 {
+    let find = |db: &kontofux_core::Database| {
+        db.account_groups.iter().flat_map(|g| &g.accounts).find(|account| account.name == "Giro").map(|a| a.id)
+    };
+    fixture.app.with_database(find).flatten().expect("the account Giro")
+}
+
+fn purposes(fixture: &Fixture) -> Vec<String> {
+    fixture.app.with_database(|db| db.transactions.iter().map(|tx| tx.purpose.clone()).collect()).unwrap()
+}
+
 /// The import of `statement` into a new account "Giro" in a new group
 /// "Sparkasse".
 fn into_new_account(fixture: &Fixture, statement: ParsedStatement) -> ImportPlan {
     let details = FileAccount::of(&[&statement]);
     let draft = fixture.app.with_database(|db| NewAccountDraft::suggested(db, details, Some("Sparkasse"), &[]));
     let draft = NewAccountDraft { name: "Giro".into(), ..draft.unwrap() };
-    ImportPlan { statements: vec![statement], groups: vec![vec![0]], targets: vec![Target::New(draft)] }
+    ImportPlan::new(vec![statement], vec![vec![0]], vec![Target::New(draft)], record())
 }
 
 fn backups(fixture: &Fixture) -> usize {
@@ -107,4 +125,81 @@ fn an_import_that_changes_nothing_has_nothing_to_undo() {
 
     assert!(undo.is_some() && nothing.is_none());
     assert_eq!((result.summary.imported, result.summary.skipped_duplicates), (0, 2));
+}
+
+#[test]
+fn an_import_is_recorded_and_can_be_removed_and_the_removal_undone() {
+    let fixture = Fixture::unlocked("import-remove");
+    let (result, _) = fixture.app.import_statements(&into_new_account(&fixture, statement(3)), TODAY).unwrap();
+    let batch = result.batch.expect("recorded");
+    let recorded = fixture.app.with_database(|db| db.import_batch(batch).cloned()).flatten().unwrap();
+    assert_eq!((recorded.file_name.as_str(), recorded.counts.added), ("statement.xml", 3));
+    let edited = fixture.app.with_database(|db| db.transactions.iter().next().unwrap().id).unwrap();
+    fixture.app.mutate(kontofux_app::change::Change::Ledger, |db| {
+        db.transaction_mut(edited).unwrap().comment = Some("mine".into())
+    });
+    fixture.recorder.forget();
+
+    let (removal, undo) = fixture.app.remove_import(batch).expect("unlocked").unwrap();
+
+    assert_eq!((removal.removed.len(), removal.changed.as_slice()), (2, &[edited][..]));
+    assert_eq!(purposes(&fixture), ["rent 1"]);
+    assert_eq!(fixture.recorder.heard().last().map(String::as_str), Some("changed Ledger"));
+    assert_eq!(fixture.app.undo(undo.expect("undoable")), UndoOutcome::Restored);
+    assert_eq!(purposes(&fixture), ["rent 1", "rent 2", "rent 3"]);
+}
+
+#[test]
+fn removing_an_import_whose_entries_all_stay_has_nothing_to_undo() {
+    let fixture = Fixture::unlocked("import-remove-kept");
+    let (result, _) = fixture.app.import_statements(&into_new_account(&fixture, statement(1)), TODAY).unwrap();
+    let batch = result.batch.unwrap();
+    fixture.app.mutate(kontofux_app::change::Change::Ledger, |db| {
+        db.transaction_mut(db.transactions.iter().next().unwrap().id).unwrap().checkmark = true;
+    });
+
+    let (removal, undo) = fixture.app.remove_import(batch).unwrap().unwrap();
+
+    assert_eq!((removal.removed.len(), removal.kept(), undo), (0, 1, None));
+    assert!(fixture.app.remove_import(4242).is_none(), "no such import");
+}
+
+#[test]
+fn a_possible_duplicate_the_user_skips_is_not_imported() {
+    let fixture = Fixture::unlocked("import-possible");
+    fixture.app.import_statements(&into_new_account(&fixture, statement(1)), TODAY).unwrap();
+    let id = giro(&fixture);
+    // The same rent, made by hand: no reference or text ties them.
+    let by_hand = Transaction {
+        counterparty: "Landlord".into(),
+        purpose: "Miete".into(),
+        ..statement(1).transactions[0].clone()
+    };
+    fixture.app.mutate(kontofux_app::change::Change::Ledger, |db| {
+        db.add_transaction(id, Transaction { booking_date: Date::new(2026, 11, 20).unwrap(), ..by_hand }).unwrap()
+    });
+    let mut plan = ImportPlan { targets: vec![Target::Existing(id)], ..into_new_account(&fixture, statement(0)) };
+    let mut later = statement(1);
+    later.transactions[0].purpose = "rent December".into();
+    later.transactions[0].booking_date = Date::new(2026, 11, 21).unwrap();
+    later.transactions[0].provenance.source = kontofux_core::TransactionSource::FileImport(ImportFormat::Camt);
+    plan.statements = vec![later];
+    let snapshot = fixture.app.with_database(|db| db.account_snapshot(id)).flatten().unwrap();
+    let preview = kontofux_app::import_dialog::preview_import(
+        &mut { snapshot },
+        &[(0, plan.statements[0].clone())],
+        id,
+        &plan.decisions,
+        TODAY,
+        kontofux_core::Timestamp(0),
+    );
+    let [candidate] = preview.possible_duplicates[..] else { panic!("{:?}", preview.possible_duplicates) };
+    plan.decisions.decide(&candidate, DuplicateDecision::Skip);
+
+    let (result, _) = fixture.app.import_statements(&plan, TODAY).unwrap();
+
+    assert_eq!((result.summary.imported, result.summary.left_out), (0, 1));
+    assert!(!purposes(&fixture).contains(&"rent December".to_owned()));
+    let recorded = fixture.app.with_database(|db| db.import_batch(result.batch.unwrap()).cloned()).flatten().unwrap();
+    assert_eq!(recorded.counts.skipped, 1);
 }

@@ -14,6 +14,7 @@ paths-ignore:
   # Other modules behind `#[cfg(test)]`.
   - apps/gnome/src/change_ratchet.rs
   - apps/gnome/src/display_test.rs
+  - crates/kontofux-core/src/import/file_tests.rs
   - crates/kontofux-core/src/robustness.rs
   - crates/kontofux-core/src/test_util.rs
   # Test helpers behind the features `test-support` and `testing`, which only

@@ -276,7 +276,9 @@ impl Database {
     /// counter never hands one out again.
     pub(crate) fn ids_still_named(&self, entity: Entity) -> Box<dyn Iterator<Item = u64> + '_> {
         match entity {
-            Entity::ImportBatch => Box::new(self.transactions.iter().filter_map(|tx| tx.provenance.import_batch)),
+            Entity::ImportBatch => Box::new(
+                self.transactions.iter().filter_map(|tx| tx.provenance.import_batch.map(|imported| imported.batch)),
+            ),
             Entity::ImportProfile => Box::new(self.import_batches.iter().filter_map(|batch| match batch.profile {
                 Some(ProfileUsed::Saved(id)) => Some(id),
                 Some(ProfileUsed::BuiltIn { .. }) | None => None,

@@ -11,7 +11,7 @@
 //! database's [`ParsedStatement`]s, through the same conversion as a sync
 //! ([`crate::sync::to_transaction`]), so a file and a sync of the same
 //! bookings produce the same transactions and are recognised as duplicates
-//! of each other. Applied with [`kontofux_core::Database::import_transactions`].
+//! of each other. Applied with [`kontofux_core::Database::import_file`].
 
 use crate::sync::sync_statement;
 use kontofux_core::{ImportFormat, ParsedStatement, TransactionSource};
@@ -30,13 +30,18 @@ pub fn request(format: Option<FileFormat>, data: Vec<u8>) -> Request {
 /// entries are pending (the backend reports them so); every entry is
 /// marked as imported from a file of its format.
 pub fn to_parsed_statements(file: ImportedFile) -> Vec<ParsedStatement> {
-    let format = match file.format {
+    let format = import_format(file.format);
+    file.accounts.into_iter().map(|account| to_parsed_statement(account, format)).collect()
+}
+
+/// How the database names a file format (MT942 is a kind of MT940).
+pub fn import_format(format: FileFormat) -> ImportFormat {
+    match format {
         FileFormat::Camt => ImportFormat::Camt,
         FileFormat::Mt940 | FileFormat::Mt942 => ImportFormat::Mt940,
         FileFormat::Ofx => ImportFormat::Ofx,
         FileFormat::Qif => ImportFormat::Qif,
-    };
-    file.accounts.into_iter().map(|account| to_parsed_statement(account, format)).collect()
+    }
 }
 
 /// A table file's bookings, as the app mapped its cells

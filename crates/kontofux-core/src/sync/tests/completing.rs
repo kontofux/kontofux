@@ -281,7 +281,7 @@ fn completing_a_huge_history_stays_quick() {
         let count = again.len();
         let held = db.clone();
         let started = Instant::now();
-        let outcome = db.merge_transactions(1, again, None);
+        let outcome = db.merge_transactions(1, again, None, crate::sync::Merge::Sync);
         let took = started.elapsed();
         eprintln!("{what}: {count} of {}: {took:?}, {outcome:?}", db.transactions.len());
         assert!(took < limit, "{what}: {took:?}");

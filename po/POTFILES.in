@@ -65,6 +65,7 @@ crates/kontofux-app/src/i18n.rs
 apps/gnome/src/iban_rows.rs
 apps/gnome/src/import_dialog.rs
 crates/kontofux-app/src/import_dialog.rs
+crates/kontofux-app/src/import_history.rs
 apps/gnome/src/order_review.rs
 crates/kontofux-app/src/order_review.rs
 apps/gnome/src/overview.rs

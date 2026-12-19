@@ -318,9 +318,9 @@ pub(crate) mod tests {
                 transaction(2, TransactionSource::FileImport(ImportFormat::Camt)),
                 transaction(3, TransactionSource::FileImport(ImportFormat::Mt940)),
                 transaction(4, TransactionSource::BankSync { connection_id: 1 }),
-                imported(5, ImportFormat::Csv, Some(1)),
-                imported(6, ImportFormat::Qif, Some(3)),
-                imported(7, ImportFormat::Ofx, Some(2)),
+                imported(5, ImportFormat::Csv, Some(ImportedIn::new(1))),
+                imported(6, ImportFormat::Qif, Some(ImportedIn { batch: 3, edited: true, reported_by_bank: false })),
+                imported(7, ImportFormat::Ofx, Some(ImportedIn { batch: 2, edited: false, reported_by_bank: true })),
                 imported(8, ImportFormat::Spreadsheet, None),
             ]
             .into(),

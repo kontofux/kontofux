@@ -38,7 +38,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 use kontofux_banking::FileFormat;
 use kontofux_banking_app::import as file_import;
-use kontofux_core::{AccountType, Database, ImportAccountMatch, ImportSummary, ParsedStatement};
+use kontofux_core::{AccountType, Database, DuplicateDecisions, ImportAccountMatch, ImportRecord, ParsedStatement};
 
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
@@ -49,8 +49,8 @@ use kontofux_app::account_dialog::ACCOUNT_TYPES;
 use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates::{self};
 use kontofux_app::import_dialog::{
-    add_summary, apply_import, choice_at, choice_position, currency_hint, draft_problem_text, format_name,
-    group_description, group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_text,
+    apply_import, choice_at, choice_position, currency_hint, draft_problem_text, format_name, group_description,
+    group_statements, hint, hint_text, import_accounts, initial_choice, offered_match, preview_import, preview_text,
     read_limited, read_outcome, result_text, statement_title, Choice, FileAccount, ImportPlan, NewAccountDraft,
     ReadOutcome, Target,
 };
@@ -207,6 +207,10 @@ struct Import {
     account_groups: Vec<String>,
     number_format: kontofux_core::NumberFormat,
     import_button: RefCell<Option<gtk::Button>>,
+    /// The chosen file's name, for the record of the import.
+    file_name: RefCell<String>,
+    /// What the import of the file read is recorded as.
+    record: RefCell<Option<ImportRecord>>,
     statements: RefCell<Vec<ParsedStatement>>,
     /// Indices into `statements`, one group per account (see
     /// [`group_statements`]); `rows` has one entry per group.
@@ -264,6 +268,8 @@ impl Import {
             account_groups,
             number_format: app.settings().number_format(),
             import_button: RefCell::default(),
+            file_name: RefCell::default(),
+            record: RefCell::default(),
             statements: RefCell::default(),
             groups: RefCell::default(),
             rows: RefCell::default(),
@@ -318,6 +324,8 @@ impl Import {
             self.show_error(&gettext("Only local files can be imported."));
             return;
         };
+        *self.file_name.borrow_mut() =
+            path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         self.set_busy(true);
         let data = gio::spawn_blocking(move || read_limited(&path))
             .await
@@ -378,6 +386,9 @@ impl Import {
         match read_outcome(format, read) {
             ReadOutcome::Statements(file) => {
                 let format = file.format;
+                let file_name = self.file_name.borrow().clone();
+                *self.record.borrow_mut() =
+                    Some(ImportRecord { file_name, format: file_import::import_format(format), profile: None });
                 self.set_busy(false);
                 self.show_statements(&app, format, file_import::to_parsed_statements(file));
             }
@@ -615,8 +626,8 @@ impl Import {
                 },
             })
             .collect();
-        let plan =
-            ImportPlan { statements: self.statements.borrow().clone(), groups: self.groups.borrow().clone(), targets };
+        let record = self.record.borrow().clone()?;
+        let plan = ImportPlan::new(self.statements.borrow().clone(), self.groups.borrow().clone(), targets, record);
         let ready = self.app.upgrade().and_then(|app| app.with_database(|db| plan.is_ready_in(db)));
         (complete && ready == Some(true)).then_some(plan)
     }
@@ -646,10 +657,11 @@ impl Import {
         let row = &rows[index];
         let generation = row.generation.get() + 1;
         row.generation.set(generation);
-        let statements: Vec<ParsedStatement> = {
+        let statements: Vec<(usize, ParsedStatement)> = {
             let all = self.statements.borrow();
-            self.groups.borrow()[index].iter().map(|&i| all[i].clone()).collect()
+            self.groups.borrow()[index].iter().map(|&i| (i, all[i].clone())).collect()
         };
+        let Some(record) = self.record.borrow().clone() else { return };
         // What the statements are imported into: a copy of the chosen
         // account, or a new account like the import would create.
         let target = match choice_at(row.combo.selected(), &self.accounts) {
@@ -675,19 +687,20 @@ impl Import {
             let today = dates::today();
             let summary = gio::spawn_blocking(move || {
                 let now = kontofux_core::Timestamp::now();
+                // Until the user can decide about possible duplicates, every
+                // one is imported (and counted as such).
+                let decisions = DuplicateDecisions::default();
                 match target {
                     Some((mut snapshot, account_id)) => {
-                        let mut total = ImportSummary::default();
-                        for statement in &statements {
-                            add_summary(&mut total, &snapshot.import_transactions(statement, account_id, today, now));
-                        }
-                        total
+                        preview_import(&mut snapshot, &statements, account_id, &decisions, today, now).summary
                     }
                     None => {
                         let mut empty = Database::default();
                         let draft = NewAccountDraft::suggested(&empty, details, None, &[]);
                         let all = vec![(0..statements.len()).collect()];
-                        apply_import(&mut empty, &statements, &all, &[Target::New(draft)], today, now).summary
+                        let statements = statements.into_iter().map(|(_, statement)| statement).collect();
+                        let plan = ImportPlan::new(statements, all, vec![Target::New(draft)], record);
+                        apply_import(&mut empty, &plan, today, now).summary
                     }
                 }
             })

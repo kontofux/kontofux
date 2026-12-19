@@ -963,7 +963,7 @@ The model knows *protocols*, not *implementations*:
 ### Transaction provenance and duplicate detection
 
 `TransactionProvenance { source, bank_ref, external_id, fingerprint,
-origin_account_id }`:
+origin_account_id, import_batch }`:
 
 - `source`: `Manual`, `FileImport(Camt | Mt940)`, `BankSync { connection_id }`.
 - `bank_ref`: the source's own stable reference, the **primary** dedup key.
@@ -980,6 +980,12 @@ origin_account_id }`:
   account, so that account's next data still recognises it (and the moved
   transaction doesn't count as the new account's own booking). Cleared
   when the origin account is deleted (account ids are reused).
+- `import_batch`: `ImportedIn { batch, edited, reported_by_bank }`, the
+  import of a file that brought the transaction in (§9 "Possible duplicates
+  and Remove Import"); `edited` once the user changed
+  it through `Database::update_transaction`, `reported_by_bank` once a bank
+  sync recognised it as one of its bookings. Set only by the import itself,
+  never taken from a file or a sync.
 
 Fingerprint scheme **fp1** (`fingerprint.rs`, frozen): BLAKE2s-256 over a
 domain-separated, length-prefixed encoding of booking date, amount (minor
@@ -2936,12 +2942,13 @@ One dialog (`apps/gnome/src/import_dialog.rs`):
    named after the bank. A file without a balance offers to enter today's.
    Nothing is created before Import: `App::import_statements` creates the
    accounts, their groups and the entries as one change, with one backup
-   and one undo (also for a file without entries). A preview per statement (new / already
-   imported / completed with more details / provisional replaced) runs `import_transactions` on
-   `Database::account_snapshot` (that account only) on a worker thread.
-3. Import (`Database::import_transactions`) applies the same merge as a
+   and one undo (also for a file without entries). A preview per statement (new / possible
+   duplicates / already imported / completed with more details / provisional replaced) runs
+   `Database::import_parts` on `Database::account_snapshot` (that account only) on a worker
+   thread (`kontofux_app::import_dialog::preview_import`).
+3. Import (`Database::import_file`, through `apply_import`) applies the same merge as a
    sync (no range, so only superseded or clearly succeeded provisional
-   entries are replaced), saves, and shows a summary. A statement's closing
+   entries are replaced), records the import, saves, and shows a summary. A statement's closing
    balance is taken unless the account has a newer one (dates after the
    import day count as missing; without a closing date the balance is taken
    only if the account's has no date either).
@@ -3025,6 +3032,43 @@ their module documentation):
 - Account: by IBAN, else bank code and number (a camt `Othr/Id` written
   `BLZ/number` is split, and is never an IBAN); closing and available
   balance.
+
+### Possible duplicates and Remove Import
+
+Beyond the merge's own layers (bank reference, fingerprint and occurrence,
+cross-source keys, deleted bookings), an import looks for possible
+duplicates (`kontofux-core/src/import/duplicates.rs`): a new entry of the
+file and a booked transaction of the account from another source (a bank
+sync, another file format, an entry made by hand) that no entry is
+recognised as, with the same amount and booking dates at most three days
+apart (or one's booking date the other's value date). They are paired one
+to one (also across the statements of one file), a similar counterparty
+first, then the nearest date; a pair is strong if neither side has another
+candidate and the counterparties are similar or the dates equal. The
+preview lists them (`ImportOutcome::possible_duplicates`, each naming the
+statement, the entry and the stored transaction); the user's
+`DuplicateDecisions` (strong ones preselected "Skip") go with the import,
+and a decision counts only for the very pair it was made for. An entry the
+user skips is left out (`ImportCounts::skipped`), and the stored booking
+stays as it is: the bank-synced row stays the reference. One nobody decided
+about is imported, noted with `keys::POSSIBLE_DUPLICATE`: nothing is left
+out unseen.
+
+Every import is recorded (`Database::import_file` → `ImportBatch`, also
+when it brought nothing new), and its new transactions name it
+(`ImportedIn`). "Remove Import" (`Database::import_removal` says what it
+would do, `remove_import` does it; `App::remove_import` as one change with
+an undo) removes the import's transactions that are still as it stored
+them. It keeps those the user worked on (`ImportRemoval::changed`: edited,
+moved, a category, transfer mark, comment, reviewed mark, attachment or a
+chosen depot link, or other content than the fingerprint's) and those a
+bank sync reported since (`reported_by_bank`: the next sync would not bring
+them back). The removed ones are not remembered as deleted, so the file can
+be imported again; their links (a payment order's match, a depot entry's
+automatic link) go as with a deletion. The record goes when nothing of the
+import is left. What the import changed beyond its own transactions stays:
+details it completed, a balance it took over, payments it recognised,
+pending entries its bookings replaced.
 
 ### Electronic statements
 

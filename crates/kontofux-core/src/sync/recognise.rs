@@ -95,13 +95,22 @@ impl<'a> Bookings<'a> {
     }
 }
 
+/// What [`recognise`] found.
+#[derive(Debug)]
+pub(super) struct Recognised {
+    /// What each entry is.
+    pub entries: Vec<Entry>,
+    /// The stored transactions (by index) that an entry is or may be.
+    pub stored: HashSet<usize>,
+}
+
 /// What each entry of `incoming` is among `bookings`; `earlier` if an
 /// earlier version read some of them.
 pub(super) fn recognise(
     bookings: &Bookings<'_>,
     incoming: &[Transaction],
     earlier: Option<&EarlierReading<'_>>,
-) -> Vec<Entry> {
+) -> Recognised {
     let known = KnownKeys::of(bookings);
     let mut cross_source = CrossSource::new(bookings, incoming);
     let mut by_reference = vec![false; incoming.len()];
@@ -140,7 +149,14 @@ pub(super) fn recognise(
     for slot in found.iter().flatten().flat_map(Found::slots) {
         *entries.entry(*slot).or_default() += 1;
     }
-    found
+    let stored = entries
+        .keys()
+        .filter_map(|slot| match slot {
+            Slot::Stored(index) => Some(*index),
+            Slot::Dismissed(_) => None,
+        })
+        .collect();
+    let entries = found
         .into_iter()
         .zip(text_lost)
         .zip(by_reference)
@@ -153,7 +169,8 @@ pub(super) fn recognise(
             }
             Some(_) => Entry::Known,
         })
-        .collect()
+        .collect();
+    Recognised { entries, stored }
 }
 
 /// Duplicate-detection keys of the stored transactions of one account, and

@@ -927,6 +927,14 @@ impl Database {
 
         transaction.id = id;
         transaction.account_id = account_id;
+        // A transaction an import brought in stays its import's, and is the
+        // user's work once changed: removing the import keeps it.
+        transaction.provenance.import_batch = old.provenance.import_batch;
+        if transaction != **old {
+            if let Some(imported) = &mut transaction.provenance.import_batch {
+                imported.edited = true;
+            }
+        }
         self.transactions.replace(index, transaction);
         self.commit_balances(staged);
         self.match_depot_payments();
@@ -987,12 +995,22 @@ impl Database {
     /// error is returned and nothing changes. Unknown ids are ignored.
     /// Returns how many transactions were removed.
     pub fn remove_transactions(&mut self, ids: &HashSet<u64>) -> Result<usize, MoneyError> {
+        self.remove_transactions_remembering(ids, true)
+    }
+
+    /// [`Self::remove_transactions`]; the bookings among them are
+    /// remembered as deleted only if `remember`.
+    pub(crate) fn remove_transactions_remembering(
+        &mut self,
+        ids: &HashSet<u64>,
+        remember: bool,
+    ) -> Result<usize, MoneyError> {
         let mut staged = Vec::new();
         for tx in self.transactions.iter().filter(|tx| ids.contains(&tx.id) && moves_balance(tx)) {
             self.stage_balance_change(&mut staged, tx.account_id, tx.amount, BalanceEffect::Remove)?;
         }
         let removed = self.transactions.extract(|tx| ids.contains(&tx.id));
-        for tx in &removed {
+        for tx in removed.iter().filter(|_| remember) {
             self.dismiss(tx);
         }
         self.commit_balances(staged);

@@ -95,12 +95,13 @@ use std::sync::Arc;
 use complete::{completed, inherit};
 pub(crate) use earlier::mark as mark_read_earlier;
 use earlier::EarlierReading;
-use recognise::{cross_key_texts, recognise, Bookings, Entry};
+use recognise::{cross_key_texts, recognise, Bookings, Entry, Recognised};
 pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::extras::{keys, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
+use crate::import::duplicates::{self, DuplicateDecision, PossibleCheck, PossibleDuplicate};
 use crate::{
     AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
 };
@@ -264,6 +265,18 @@ impl fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
+/// Where the bookings [`Database::merge_transactions`] merges come from.
+pub(crate) enum Merge<'a, 'b> {
+    /// A bank sync. A stored transaction an import brought in that an entry
+    /// turns out to be stands for the bank's booking from now on
+    /// ([`crate::ImportedIn::reported_by_bank`]).
+    Sync,
+    /// A statement file: entries that may be bookings of another source are
+    /// paired with them and imported as the user decided
+    /// (`crate::import::duplicates`).
+    Import(&'a mut PossibleCheck<'b>),
+}
+
 /// The result of merging a batch of bookings into an account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MergeOutcome {
@@ -370,12 +383,13 @@ impl Database {
             }
             for entry in &mut entries {
                 entry.provenance.source = TransactionSource::BankSync { connection_id };
+                entry.provenance.import_batch = None;
                 entry.category_id = None;
                 entry.transfer = None;
                 entry.comment = None;
                 entry.checkmark = false;
             }
-            let outcome = self.merge_transactions(account_id, entries, complete.then_some(from));
+            let outcome = self.merge_transactions(account_id, entries, complete.then_some(from), Merge::Sync);
             summary.new_transactions = outcome.inserted - outcome.successors;
             summary.updated_pending = outcome.successors;
             summary.duplicates = outcome.duplicates;
@@ -466,12 +480,13 @@ impl Database {
     /// replaces only those a booked entry of `incoming` supersedes. A
     /// stored pending entry that `incoming` still lists as pending (by its
     /// fingerprint) is never superseded by a booking of the same batch:
-    /// the batch says it is still open.
+    /// the batch says it is still open. `merge` says where they come from.
     pub(crate) fn merge_transactions(
         &mut self,
         account_id: u64,
         mut incoming: Vec<Transaction>,
         pending_window: Option<Date>,
+        merge: Merge<'_, '_>,
     ) -> MergeOutcome {
         prepare(&mut incoming, account_id);
         let mut outcome = MergeOutcome::default();
@@ -502,10 +517,46 @@ impl Database {
             stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
             dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
         };
-        let entries = recognise(&bookings, &incoming, earlier.as_ref());
+        let Recognised { entries, stored: recognised } = recognise(&bookings, &incoming, earlier.as_ref());
+        let mut check = match merge {
+            Merge::Import(check) => Some(check),
+            Merge::Sync => None,
+        };
+        let possible = match &mut check {
+            Some(check) => possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken),
+            None => vec![None; incoming.len()],
+        };
+        drop(bookings);
+        if check.is_none() {
+            self.note_reported_by_bank(&recognised);
+        }
         let own_iban = account.as_ref().and_then(|account| account.iban.as_deref());
         let first_inserted = self.transactions.len();
-        for (mut tx, entry) in incoming.into_iter().zip(entries) {
+        for (position, ((mut tx, entry), possible)) in incoming.into_iter().zip(entries).zip(possible).enumerate() {
+            if let (Some(check), Some((existing, confidence))) = (&mut check, possible) {
+                check.taken.insert(existing);
+                let candidate = PossibleDuplicate {
+                    statement: check.statement,
+                    entry: check.entries[position],
+                    existing,
+                    confidence,
+                };
+                check.found.push(candidate);
+                match check.decisions.decision(&candidate) {
+                    Some(DuplicateDecision::Skip) => {
+                        check.left_out += 1;
+                        continue;
+                    }
+                    Some(DuplicateDecision::Import) => {}
+                    // Imported, so that nothing is left out the user didn't
+                    // see, and noted, so that it can be found.
+                    None => {
+                        let mut extras = tx.extras.edit();
+                        extras.mark(keys::POSSIBLE_DUPLICATE, true);
+                        tx.extras = extras.build();
+                    }
+                }
+            }
             if entry != Entry::New {
                 outcome.duplicates += 1;
                 if let Entry::Is { index, text_lost } = entry {
@@ -574,6 +625,19 @@ impl Database {
         outcome
     }
 
+    /// Notes on the stored transactions at `indices` that an import brought
+    /// in that a bank sync has reported them as well
+    /// ([`crate::ImportedIn::reported_by_bank`]).
+    fn note_reported_by_bank(&mut self, indices: &HashSet<usize>) {
+        for &index in indices {
+            if self.transactions[index].provenance.import_batch.is_some_and(|imported| !imported.reported_by_bank) {
+                if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
+                    imported.reported_by_bank = true;
+                }
+            }
+        }
+    }
+
     /// Moves what the user added to the replaced pending entry `old`, and
     /// what only it said about the payment, onto the transaction at `index`
     /// that succeeds it.
@@ -618,7 +682,7 @@ impl Database {
     }
 
     /// Whether the user added anything to `tx`.
-    fn has_user_data(&self, tx: &Transaction) -> bool {
+    pub(crate) fn has_user_data(&self, tx: &Transaction) -> bool {
         tx.category_id.is_some()
             || tx.transfer.is_some()
             || tx.comment.is_some()
@@ -626,6 +690,55 @@ impl Database {
             || self.attachments.iter().any(|attachment| attachment.transaction_id == Some(tx.id))
             || self.has_depot_decision(tx.id)
     }
+}
+
+/// For each entry of `incoming`, the stored transaction (by id) it may be
+/// as a possible duplicate, and how sure that is: only for new entries
+/// (`entries`), and only booked transactions of another source than the
+/// entry's that no entry is (`recognised`) and that no entry of the same
+/// import was paired with before (`taken`).
+fn possible_duplicates(
+    bookings: &Bookings<'_>,
+    incoming: &[Transaction],
+    entries: &[Entry],
+    recognised: &HashSet<usize>,
+    taken: &HashSet<u64>,
+) -> Vec<Option<(u64, duplicates::DuplicateConfidence)>> {
+    let mut result = vec![None; incoming.len()];
+    // The entries of a file share their source; any that didn't would be
+    // paired among their own source's.
+    let mut sources: Vec<TransactionSource> = Vec::new();
+    for (tx, _) in incoming.iter().zip(entries).filter(|(_, entry)| **entry == Entry::New) {
+        if !sources.contains(&tx.provenance.source) {
+            sources.push(tx.provenance.source);
+        }
+    }
+    let mut paired: HashSet<u64> = HashSet::new();
+    for source in sources {
+        let stored: Vec<&Transaction> = bookings
+            .stored
+            .iter()
+            .filter(|(index, tx)| {
+                tx.status.is_booked()
+                    && tx.provenance.source != source
+                    && !recognised.contains(index)
+                    && !taken.contains(&tx.id)
+                    && !paired.contains(&tx.id)
+            })
+            .map(|(_, tx)| *tx)
+            .collect();
+        let positions: Vec<usize> = (0..incoming.len())
+            .filter(|&i| entries[i] == Entry::New && incoming[i].provenance.source == source)
+            .collect();
+        let new: Vec<&Transaction> = positions.iter().map(|&i| &incoming[i]).collect();
+        for (position, found) in positions.into_iter().zip(duplicates::pair(&stored, &new)) {
+            if let Some((index, confidence)) = found {
+                paired.insert(stored[index].id);
+                result[position] = Some((stored[index].id, confidence));
+            }
+        }
+    }
+    result
 }
 
 /// Whether `tx` is a provisional pending entry: one from a bank sync or a

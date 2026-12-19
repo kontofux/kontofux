@@ -286,7 +286,28 @@ pub struct TransactionProvenance {
     /// The import ([`crate::ImportBatch`]) that brought it in, if it came
     /// from a file imported since Kontofux 0.0.8. Stays when that import's
     /// record is pruned.
-    pub import_batch: Option<u64>,
+    pub import_batch: Option<ImportedIn>,
+}
+
+/// The import that brought a transaction in, and what since makes it more
+/// than that import's: "Remove Import" (`Database::remove_import`) keeps a
+/// transaction that is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedIn {
+    /// The [`crate::ImportBatch`]'s id.
+    pub batch: u64,
+    /// The user edited it since (`Database::update_transaction`).
+    pub edited: bool,
+    /// A bank sync reported the same booking since: it stands for the
+    /// bank's booking now, which the next sync wouldn't bring back.
+    pub reported_by_bank: bool,
+}
+
+impl ImportedIn {
+    /// A transaction the import `batch` brings in now.
+    pub fn new(batch: u64) -> Self {
+        ImportedIn { batch, edited: false, reported_by_bank: false }
+    }
 }
 
 /// A booking from a bank sync or statement file that the user deleted.

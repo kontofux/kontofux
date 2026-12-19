@@ -367,7 +367,7 @@ fn recognised_on(db: &Database, account: u64, entries: &[Transaction], threads: 
     prepare(&mut incoming, account);
     let bookings = Bookings { stored: db.transactions.iter().enumerate().collect(), dismissed: Vec::new() };
     let earlier = EarlierReading::of(db.account(account).unwrap()).unwrap().on(threads);
-    recognise(&bookings, &incoming, Some(&earlier))
+    recognise(&bookings, &incoming, Some(&earlier)).entries
 }
 
 /// Many entries are searched on several threads: with the same result as
@@ -500,7 +500,7 @@ fn many_new_entries_are_tried_quickly() {
                 .collect();
             let mut merged = db.clone();
             let started = Instant::now();
-            let outcome = merged.merge_transactions(account, entries, None);
+            let outcome = merged.merge_transactions(account, entries, None, crate::sync::Merge::Sync);
             let took = started.elapsed();
             eprintln!("{what}: {count} new, code {code:?}: {took:?}");
             assert_eq!(outcome.inserted, count);

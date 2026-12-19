@@ -13,15 +13,18 @@
 // guessed. A new account is prefilled from the file (`FileAccount`,
 // `NewAccountDraft`) and created only by the import itself: the accounts,
 // their groups and the entries are one change with one backup and one undo
-// (`App::import_statements`). Also the texts of the preview, the
-// statements and the result.
+// (`App::import_statements`), recorded for the import history
+// (`kontofux_core::ImportBatch`). Possible duplicates of bookings from other
+// sources are imported or left out as the user decided
+// (`ImportPlan::decisions`); one the user wasn't asked about is imported.
+// Also the texts of the preview, the statements and the result.
 
 use std::io::Read;
 
 use kontofux_banking::{BankErrorKind, FileContent, FileFormat, ImportedFile, RequestProblem, Response};
 use kontofux_core::{
-    sepa, AccountType, BackupReason, Currency, Database, Date, ImportAccountMatch, ImportSummary, Money,
-    ParsedStatement, Timestamp, MAX_IMPORT_FILE_LEN,
+    sepa, AccountType, BackupReason, Currency, Database, Date, DuplicateDecisions, ImportAccountMatch, ImportPart,
+    ImportRecord, ImportSummary, Money, ParsedStatement, PossibleDuplicate, Timestamp, MAX_IMPORT_FILE_LEN,
 };
 
 use crate::application::App;
@@ -397,6 +400,8 @@ pub fn add_summary(total: &mut ImportSummary, summary: &ImportSummary) {
     total.completed += summary.completed;
     total.skipped_entries += summary.skipped_entries;
     total.replaced_pending += summary.replaced_pending;
+    total.possible_duplicates += summary.possible_duplicates;
+    total.left_out += summary.left_out;
     total.reconciled_payments += summary.reconciled_payments;
     total.payments_executed_despite += summary.payments_executed_despite;
 }
@@ -407,6 +412,11 @@ pub struct ImportResult {
     pub summary: ImportSummary,
     /// The names of the accounts it created.
     pub created: Vec<String>,
+    /// The record of the import (`None` if nothing went anywhere).
+    pub batch: Option<u64>,
+    /// The possible duplicates it found, named by the statements' indices
+    /// in [`ImportPlan::statements`].
+    pub possible_duplicates: Vec<PossibleDuplicate>,
 }
 
 impl ImportResult {
@@ -416,20 +426,14 @@ impl ImportResult {
     }
 }
 
-/// Imports the statements of each group of `groups` (indices into
-/// `statements`, see [`group_statements`]) into its target (`targets[i]`
-/// for `groups[i]`): a new account is created once for its group, also for
-/// statements without entries.
-pub fn apply_import(
-    db: &mut Database,
-    statements: &[ParsedStatement],
-    groups: &[Vec<usize>],
-    targets: &[Target],
-    today: Date,
-    now: Timestamp,
-) -> ImportResult {
+/// Imports as `plan` says: the statements of each of its groups into the
+/// group's target (a new account is created once for its group, also for
+/// statements without entries), as one import of the file
+/// (`Database::import_file`).
+pub fn apply_import(db: &mut Database, plan: &ImportPlan, today: Date, now: Timestamp) -> ImportResult {
     let mut result = ImportResult::default();
-    for (members, target) in groups.iter().zip(targets) {
+    let mut parts = Vec::new();
+    for (members, target) in plan.groups.iter().zip(&plan.targets) {
         let account_id = match target {
             Target::Skip => continue,
             Target::Existing(id) if db.account(*id).is_some() => *id,
@@ -439,9 +443,43 @@ pub fn apply_import(
                 draft.create(db, today)
             }
         };
-        for statement in members.iter().filter_map(|&index| statements.get(index)) {
-            add_summary(&mut result.summary, &db.import_transactions(statement, account_id, today, now));
+        for &position in members {
+            if let Some(statement) = plan.statements.get(position) {
+                parts.push(ImportPart { position, statement, account_id });
+            }
         }
+    }
+    if parts.is_empty() {
+        return result;
+    }
+    let outcome = db.import_file(&plan.file, &parts, &plan.decisions, today, now);
+    for summary in &outcome.summaries {
+        add_summary(&mut result.summary, summary);
+    }
+    result.batch = outcome.batch;
+    result.possible_duplicates = outcome.possible_duplicates;
+    result
+}
+
+/// What importing `statements` (each with its index in the file) into the
+/// account `account_id` would do, as previewed on `snapshot`
+/// (`Database::account_snapshot`), which it changes.
+pub fn preview_import(
+    snapshot: &mut Database,
+    statements: &[(usize, ParsedStatement)],
+    account_id: u64,
+    decisions: &DuplicateDecisions,
+    today: Date,
+    now: Timestamp,
+) -> ImportResult {
+    let parts: Vec<ImportPart> = statements
+        .iter()
+        .map(|(position, statement)| ImportPart { position: *position, statement, account_id })
+        .collect();
+    let outcome = snapshot.import_parts(&parts, decisions, today, now);
+    let mut result = ImportResult { possible_duplicates: outcome.possible_duplicates, ..ImportResult::default() };
+    for summary in &outcome.summaries {
+        add_summary(&mut result.summary, summary);
     }
     result
 }
@@ -453,9 +491,25 @@ pub struct ImportPlan {
     pub statements: Vec<ParsedStatement>,
     pub groups: Vec<Vec<usize>>,
     pub targets: Vec<Target>,
+    /// What the import is recorded as.
+    pub file: ImportRecord,
+    /// The user's decisions about possible duplicates, which name the
+    /// statements by their index in `statements`.
+    pub decisions: DuplicateDecisions,
 }
 
 impl ImportPlan {
+    /// The import of `statements`, `groups` of them into `targets`, recorded
+    /// as `file`, with no decision about possible duplicates made yet.
+    pub fn new(
+        statements: Vec<ParsedStatement>,
+        groups: Vec<Vec<usize>>,
+        targets: Vec<Target>,
+        file: ImportRecord,
+    ) -> Self {
+        ImportPlan { statements, groups, targets, file, decisions: DuplicateDecisions::default() }
+    }
+
     /// Whether Import can be pressed: something goes somewhere, and every
     /// new account can be created.
     pub fn is_ready(&self) -> bool {
@@ -485,19 +539,13 @@ impl App {
     pub fn import_statements(&self, plan: &ImportPlan, today: Date) -> Option<(ImportResult, Option<UndoToken>)> {
         let imported = self.with_backup(BackupReason::BeforeImport, |app| {
             app.mutate_with_undo(Change::Ledger, |db| {
-                Ok::<_, std::convert::Infallible>(apply_import(
-                    db,
-                    &plan.statements,
-                    &plan.groups,
-                    &plan.targets,
-                    today,
-                    Timestamp::now(),
-                ))
+                Ok::<_, std::convert::Infallible>(apply_import(db, plan, today, Timestamp::now()))
             })
         });
         let Some(Ok((result, token))) = imported else { return None };
         if result.changed_nothing() {
-            // Nothing worth undoing: don't keep the copy for it.
+            // Nothing worth undoing (only the record of the import, which
+            // says so): don't keep the copy for it.
             self.forget_undo(token);
             return Some((result, None));
         }
@@ -569,8 +617,23 @@ pub fn import_accounts(database: &Database) -> Vec<(u64, String)> {
 /// What an import into an existing account would do.
 pub fn preview_text(summary: &ImportSummary) -> String {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let mut parts = vec![ngettext("{n} new entry", "{n} new entries", count(summary.imported))
-        .replace("{n}", &summary.imported.to_string())];
+    let new = summary.certainly_new();
+    let mut parts = vec![ngettext("{n} new entry", "{n} new entries", count(new)).replace("{n}", &new.to_string())];
+    let possible = summary.possible_duplicates.saturating_sub(summary.left_out);
+    if possible > 0 {
+        // Translators: entries that may be bookings Kontofux has from
+        // another source (a bank synchronization, another file).
+        parts.push(
+            ngettext("{n} possible duplicate", "{n} possible duplicates", count(possible))
+                .replace("{n}", &possible.to_string()),
+        );
+    }
+    if summary.left_out > 0 {
+        parts.push(
+            ngettext("{n} duplicate left out", "{n} duplicates left out", count(summary.left_out))
+                .replace("{n}", &summary.left_out.to_string()),
+        );
+    }
     if summary.skipped_duplicates > 0 {
         parts.push(
             ngettext("{n} already imported", "{n} already imported", count(summary.skipped_duplicates))
@@ -753,6 +816,24 @@ mod tests {
     const IBAN: &str = "DE89370400440532013000";
     const TODAY: Date = Date::new(2026, 11, 16).unwrap();
 
+    fn plan(statements: Vec<ParsedStatement>, groups: Vec<Vec<usize>>, targets: Vec<Target>) -> ImportPlan {
+        let file = ImportRecord {
+            file_name: "statement.xml".into(),
+            format: kontofux_core::ImportFormat::Camt,
+            profile: None,
+        };
+        ImportPlan::new(statements, groups, targets, file)
+    }
+
+    fn apply(
+        db: &mut Database,
+        statements: &[ParsedStatement],
+        groups: &[Vec<usize>],
+        targets: &[Target],
+    ) -> ImportResult {
+        apply_import(db, &plan(statements.to_vec(), groups.to_vec(), targets.to_vec()), TODAY, Timestamp(0))
+    }
+
     fn accounts() -> Vec<(u64, String)> {
         vec![(4, "Giro (Bank)".into()), (9, "Savings (Bank)".into())]
     }
@@ -845,8 +926,7 @@ mod tests {
         let euro_account =
             database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
         let dollar_account = database.add_account("Bank", "Dollars".into(), AccountType::Checking, Money::zero(usd));
-        let plan =
-            |target| ImportPlan { statements: vec![euros.clone()], groups: vec![vec![0]], targets: vec![target] };
+        let plan = |target| plan(vec![euros.clone()], vec![vec![0]], vec![target]);
         assert!(plan(Target::Existing(euro_account)).is_ready_in(&database));
         assert!(!plan(Target::Existing(dollar_account)).is_ready_in(&database));
         assert!(plan(Target::Existing(dollar_account)).is_ready(), "only the database tells");
@@ -1012,7 +1092,7 @@ mod tests {
             group: " Bank ".into(),
             ..NewAccountDraft::suggested(&db, file, None, &[])
         };
-        let result = apply_import(&mut db, &[statement], &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+        let result = apply(&mut db, &[statement], &[vec![0]], &[Target::New(draft)]);
 
         assert_eq!(result.created, ["Giro"]);
         let account = db.account_groups.iter().find(|g| g.name == "Bank").unwrap().accounts[0].clone();
@@ -1038,7 +1118,7 @@ mod tests {
         let balance = Money::from_minor(250_000, Currency::EUR);
         let draft = NewAccountDraft { balance: Some(balance), ..NewAccountDraft::suggested(&db, file, None, &[]) };
 
-        apply_import(&mut db, &[statement_with_iban()], &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+        apply(&mut db, &[statement_with_iban()], &[vec![0]], &[Target::New(draft)]);
 
         let account = db.account_groups[0].accounts[0].clone();
         assert_eq!((account.balance, account.balance_date), (balance, Some(TODAY)), "its bookings are part of it");
@@ -1052,7 +1132,7 @@ mod tests {
         let groups = group_statements(&statements);
         let draft = NewAccountDraft::suggested(&db, details(&statements[0]), None, &[]);
 
-        let result = apply_import(&mut db, &statements, &groups, &[Target::New(draft)], TODAY, Timestamp(0));
+        let result = apply(&mut db, &statements, &groups, &[Target::New(draft)]);
 
         let accounts: Vec<u64> = db.account_groups.iter().flat_map(|g| &g.accounts).map(|a| a.id).collect();
         assert_eq!((accounts.len(), result.summary.imported), (1, 2));
@@ -1073,7 +1153,7 @@ mod tests {
         };
         let targets = [draft("Giro"), draft("Savings")];
 
-        let result = apply_import(&mut db, &statements, &groups, &targets, TODAY, Timestamp(0));
+        let result = apply(&mut db, &statements, &groups, &targets);
 
         assert_eq!(db.account_groups.len(), 1);
         assert_eq!(db.account_groups[0].name, "Commerzbank");
@@ -1086,7 +1166,7 @@ mod tests {
         let empty = ParsedStatement { iban: Some(IBAN.into()), ..ParsedStatement::default() };
         let draft = NewAccountDraft::suggested(&db, details(&empty), None, &[]);
 
-        let result = apply_import(&mut db, &[empty], &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+        let result = apply(&mut db, &[empty], &[vec![0]], &[Target::New(draft)]);
 
         assert!(!result.changed_nothing(), "to be undone like any other");
         assert_eq!(result_text(&result), "Created “DE89 3704 0044 0532 0130 00” · 0 new entries");
@@ -1100,7 +1180,7 @@ mod tests {
         let statements = [statement(Some(IBAN), 1, "rent")];
         let draft = NewAccountDraft::suggested(&db, details(&statements[0]), None, &[]);
 
-        apply_import(&mut db, &statements, &[vec![0]], &[Target::New(draft)], TODAY, Timestamp(0));
+        apply(&mut db, &statements, &[vec![0]], &[Target::New(draft)]);
 
         assert_eq!(db.account_groups.iter().flat_map(|g| &g.accounts).count(), 2, "the user asked for a new one");
         assert!(db.transactions.iter().all(|tx| tx.account_id != existing));
@@ -1110,7 +1190,7 @@ mod tests {
     fn import_waits_for_a_name_and_a_group_and_for_something_to_import() {
         let db = Database::default();
         let draft = NewAccountDraft::suggested(&db, FileAccount::default(), None, &[]);
-        let plan = |targets| ImportPlan { statements: vec![], groups: vec![], targets };
+        let plan = |targets| plan(vec![], vec![], targets);
         assert!(plan(vec![Target::New(draft.clone())]).is_ready());
         assert!(!plan(vec![Target::Skip]).is_ready());
         let unnamed = NewAccountDraft { name: "  ".into(), ..draft.clone() };
@@ -1126,6 +1206,8 @@ mod tests {
             imported: 3,
             skipped_duplicates: 1,
             completed: 0,
+            possible_duplicates: 0,
+            left_out: 0,
             replaced_pending: 0,
             skipped_entries: 0,
             reconciled_payments: 0,
@@ -1133,6 +1215,15 @@ mod tests {
             balance_updated: true,
         };
         assert_eq!(preview_text(&summary), "3 new entries · 1 already imported");
+        // Possible duplicates aren't counted as new; those left out aren't
+        // imported at all.
+        let possible = ImportSummary { possible_duplicates: 2, ..summary };
+        assert_eq!(preview_text(&possible), "1 new entry · 2 possible duplicates · 1 already imported");
+        let decided = ImportSummary { imported: 2, possible_duplicates: 2, left_out: 1, ..summary };
+        assert_eq!(
+            preview_text(&decided),
+            "1 new entry · 1 possible duplicate · 1 duplicate left out · 1 already imported"
+        );
         assert_eq!(preview_text(&ImportSummary { skipped_duplicates: 0, ..summary }), "3 new entries");
         let with_pending = ImportSummary { replaced_pending: 2, ..summary };
         assert!(preview_text(&with_pending).ends_with("2 pending entries replaced"));
@@ -1140,7 +1231,7 @@ mod tests {
         assert!(preview_text(&with_skipped).ends_with("1 entry skipped (no booking or no date)"));
         let with_payment = ImportSummary { reconciled_payments: 1, ..summary };
         assert!(preview_text(&with_payment).ends_with("1 sent payment recognised"));
-        let result = |summary| ImportResult { summary, created: vec![] };
+        let result = |summary| ImportResult { summary, ..ImportResult::default() };
         let completing = ImportSummary { imported: 0, skipped_duplicates: 4, completed: 2, ..summary };
         assert_eq!(
             result_text(&result(completing)),

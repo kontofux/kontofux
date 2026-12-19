@@ -93,15 +93,17 @@ pub use database::{
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use import::{
-    ImportAccountMatch, ImportBatch, ImportCounts, ImportSummary, ParsedStatement, ProfileUsed, SavedImportProfile,
-    MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN, MAX_IMPORT_FILE_NAME_LEN,
+    DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch, ImportCounts,
+    ImportOutcome, ImportPart, ImportRecord, ImportRemoval, ImportSummary, ParsedStatement, PossibleDuplicate,
+    ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN, MAX_IMPORT_FILE_NAME_LEN,
+    POSSIBLE_DUPLICATE_DAYS,
 };
 pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
     Account, AccountGroup, AccountLink, AccountServices, AccountType, Attachment, AttachmentKind, Availability,
     BackendId, BackendIdError, BackendState, BankConnection, BlobId, ConnectionKind, Date, DismissedBooking,
-    DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat,
+    DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat, ImportedIn,
     InstantStatus, LeadDays, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderEvent, PaymentOrderKind,
     PaymentOrderState, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
     StandingOrderSuspension, StatementInfo, StatementRecord, Timestamp, TrackedOrder, TrackedStatus, Transaction,

@@ -1,0 +1,204 @@
+/* import/removal/tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use super::*;
+use crate::reports::{CategoryColor, CategoryPlacement, CategoryRole, TransferMark};
+use crate::{
+    AccountType, Attachment, AttachmentKind, BlobId, BlobKey, Currency, Date, DuplicateDecisions, ImportFormat,
+    ImportPart, ImportRecord, Money, ParsedStatement, Timestamp, TransactionProvenance, TransactionSource,
+};
+
+const TODAY: Date = Date::new(2026, 11, 16).unwrap();
+const NOW: Timestamp = Timestamp(1_790_000_000);
+
+fn entry(party: &str, minor: i64) -> Transaction {
+    Transaction {
+        counterparty: party.into(),
+        purpose: format!("{party} purpose"),
+        amount: Money::from_minor(minor, Currency::EUR),
+        booking_date: Date::new(2026, 5, 4).unwrap(),
+        provenance: TransactionProvenance {
+            source: TransactionSource::FileImport(ImportFormat::Csv),
+            ..TransactionProvenance::default()
+        },
+        ..Transaction::default()
+    }
+}
+
+fn import(db: &mut Database, account: u64, parties: &[&str]) -> u64 {
+    let entries = parties.iter().zip(1..).map(|(party, minor)| entry(party, -minor)).collect();
+    let file = ParsedStatement { transactions: entries, ..ParsedStatement::default() };
+    let record = ImportRecord { file_name: "export.csv".into(), format: ImportFormat::Csv, profile: None };
+    let part = ImportPart { position: 0, statement: &file, account_id: account };
+    db.import_file(&record, &[part], &DuplicateDecisions::default(), TODAY, NOW).batch.unwrap()
+}
+
+fn setup() -> (Database, u64) {
+    let mut db = Database::default();
+    let account = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+    (db, account)
+}
+
+fn id_of(db: &Database, party: &str) -> u64 {
+    db.transactions.iter().find(|tx| tx.counterparty == party).unwrap().id
+}
+
+fn parties(db: &Database) -> Vec<&str> {
+    db.transactions.iter().map(|tx| tx.counterparty.as_str()).collect()
+}
+
+#[test]
+fn only_that_import_s_unchanged_transactions_go_and_the_record_with_them() {
+    let (mut db, account) = setup();
+    db.add_transaction(account, Transaction { counterparty: "By hand".into(), ..Transaction::default() }).unwrap();
+    let first = import(&mut db, account, &["A", "B"]);
+    let second = import(&mut db, account, &["C"]);
+
+    let removal = db.remove_import(first).unwrap().unwrap();
+
+    assert_eq!(removal.removed.len(), 2);
+    assert_eq!(removal.kept(), 0);
+    assert_eq!(parties(&db), ["By hand", "C"]);
+    assert!(db.import_batch(first).is_none(), "nothing of it is left");
+    assert!(db.import_batch(second).is_some());
+}
+
+#[test]
+fn what_the_user_worked_on_stays() {
+    let (mut db, account) = setup();
+    let other = db.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
+    let names = ["edited", "category", "transfer", "comment", "reviewed", "attachment", "moved", "renamed", "plain"];
+    let batch = import(&mut db, account, &names);
+    let [edited, attachment, moved, plain] = ["edited", "attachment", "moved", "plain"].map(|name| id_of(&db, name));
+    let mut changed = db.transaction(edited).unwrap().clone();
+    changed.value_date = Some(Date::new(2026, 5, 5).unwrap());
+    db.update_transaction(edited, account, changed).unwrap();
+    let category =
+        db.add_category(CategoryPlacement::TopLevel(CategoryRole::Spending), "Pets", CategoryColor::Brown).unwrap();
+    let marks = [
+        ("category", &(|tx: &mut Transaction| tx.category_id = Some(category)) as &dyn Fn(&mut Transaction)),
+        ("transfer", &|tx| tx.transfer = Some(TransferMark::NotTransfer)),
+        ("comment", &|tx| tx.comment = Some("mine".into())),
+        ("reviewed", &|tx| tx.checkmark = true),
+        // Not through `update_transaction`: seen by its content.
+        ("renamed", &|tx| tx.counterparty = "Renamed by hand".into()),
+    ];
+    for (name, mark) in marks {
+        let id = id_of(&db, name);
+        mark(db.transaction_mut(id).unwrap());
+    }
+    db.attachments.push(Attachment {
+        id: 1,
+        kind: AttachmentKind::Receipt,
+        account_id: None,
+        transaction_id: Some(attachment),
+        file_name: "receipt.pdf".into(),
+        media_type: "application/pdf".into(),
+        size: 1,
+        content_hash: [0; 32],
+        blob_id: BlobId([0; 16]),
+        blob_key: BlobKey::from_bytes(&[0; 32]),
+        statement: None,
+        created_at: Timestamp(0),
+    });
+    // Not through `update_transaction` either: seen by the account.
+    db.transaction_mut(moved).unwrap().account_id = other;
+
+    let preview = db.import_removal(batch).unwrap();
+    let removal = db.remove_import(batch).unwrap().unwrap();
+
+    assert_eq!(removal, preview, "the preview says what it does");
+    assert_eq!(removal.removed, [plain]);
+    assert_eq!(removal.changed.len(), names.len() - 1);
+    let mut kept = parties(&db);
+    kept.sort_unstable();
+    let mut expected: Vec<&str> = names.iter().copied().filter(|name| *name != "plain").collect();
+    expected.iter_mut().filter(|name| **name == "renamed").for_each(|name| *name = "Renamed by hand");
+    expected.sort_unstable();
+    assert_eq!(kept, expected);
+    assert!(db.import_batch(batch).is_some(), "its kept transactions still name it");
+}
+
+#[test]
+fn what_the_bank_reported_since_stays() {
+    let (mut db, account) = setup();
+    let batch = import(&mut db, account, &["Verein", "Kiosk"]);
+    let verein = id_of(&db, "Verein");
+    db.transaction_mut(verein).unwrap().provenance.import_batch =
+        Some(crate::ImportedIn { reported_by_bank: true, ..crate::ImportedIn::new(batch) });
+
+    let removal = db.remove_import(batch).unwrap().unwrap();
+
+    assert_eq!((removal.reported_by_bank, removal.changed.len(), removal.removed.len()), (vec![verein], 0, 1));
+    assert_eq!(parties(&db), ["Verein"]);
+}
+
+#[test]
+fn removed_entries_are_not_remembered_so_the_file_can_be_imported_again() {
+    let (mut db, account) = setup();
+    let batch = import(&mut db, account, &["A", "B"]);
+    db.remove_import(batch).unwrap();
+
+    assert!(db.dismissed_bookings.is_empty());
+    let again = import(&mut db, account, &["A", "B"]);
+    assert_eq!(parties(&db), ["A", "B"]);
+    assert_eq!(db.import_batch(again).unwrap().counts.added, 2);
+}
+
+#[test]
+fn links_to_removed_transactions_go_with_them() {
+    let (mut db, account) = setup();
+    let batch = import(&mut db, account, &["A"]);
+    let a = id_of(&db, "A");
+    let mut order = crate::PaymentOrder::sample(1, crate::PaymentOrderKind::Transfer, None, Vec::new());
+    order.set_account_for_tests(account);
+    order.set_matched_for_tests(Some(a));
+    db.payment_orders.push(order);
+    db.raise_counters_behind();
+
+    db.remove_import(batch).unwrap();
+
+    assert_eq!(db.payment_orders[0].matched_transaction_id(), None);
+    assert!(db.consistency_report().is_clean(), "{:?}", db.consistency_report());
+}
+
+#[test]
+fn an_import_can_be_removed_after_the_database_was_saved_and_opened_again() {
+    let (mut db, account) = setup();
+    let batch = import(&mut db, account, &["A", "B"]);
+    let edited = id_of(&db, "B");
+    let mut tx = db.transaction(edited).unwrap().clone();
+    tx.purpose = "my words".into();
+    db.update_transaction(edited, account, tx).unwrap();
+
+    let encoded = crate::schema::encode(&db).unwrap();
+    let mut reopened = crate::schema::decode(crate::schema::CURRENT_VERSION, &encoded).unwrap();
+    let removal = reopened.remove_import(batch).unwrap().unwrap();
+
+    assert_eq!((removal.removed.len(), removal.changed, removal.reported_by_bank), (1, vec![edited], vec![]));
+    assert_eq!(parties(&reopened), ["B"]);
+}
+
+#[test]
+fn an_unknown_import_is_none_and_changes_nothing() {
+    let (mut db, account) = setup();
+    import(&mut db, account, &["A"]);
+    let before = db.clone();
+    assert_eq!(db.import_removal(42), None);
+    assert_eq!(db.remove_import(42), Ok(None));
+    assert_eq!(db, before);
+}
+
+#[test]
+fn an_import_that_added_nothing_goes_from_the_history_when_removed() {
+    let (mut db, account) = setup();
+    import(&mut db, account, &["A"]);
+    let empty = import(&mut db, account, &["A"]);
+    assert_eq!(db.remove_import(empty).unwrap().unwrap(), ImportRemoval::default());
+    assert!(db.import_batch(empty).is_none());
+    assert_eq!(parties(&db), ["A"]);
+}

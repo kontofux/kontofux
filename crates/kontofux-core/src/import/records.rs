@@ -39,7 +39,7 @@ pub struct ImportBatch {
     /// How a table file was read; `None` for the other formats and for a
     /// mapping the user didn't save.
     pub profile: Option<ProfileUsed>,
-    /// The accounts it brought transactions into, ascending.
+    /// The accounts it went into, ascending.
     pub accounts: Vec<u64>,
     pub counts: ImportCounts,
 }
@@ -274,7 +274,10 @@ mod tests {
         let batch = record(&mut database, vec![1]);
         assert!(batch > named);
         let imported = crate::Transaction {
-            provenance: crate::TransactionProvenance { import_batch: Some(batch), ..Default::default() },
+            provenance: crate::TransactionProvenance {
+                import_batch: Some(crate::ImportedIn::new(batch)),
+                ..Default::default()
+            },
             ..crate::Transaction::default()
         };
         database.add_transaction(1, imported).unwrap();

@@ -14,18 +14,24 @@
 //! ([`Database::import_transactions`], [`statement`]), which shares the
 //! sync's duplicate detection.
 
+pub(crate) mod duplicates;
 mod records;
+mod removal;
 mod statement;
 
 use crate::bank_link::normalize_account_number;
 use crate::sepa::normalize_iban;
 use crate::{Account, AccountGroup, Database, Transactions};
 
+pub use duplicates::{
+    DuplicateConfidence, DuplicateDecision, DuplicateDecisions, PossibleDuplicate, POSSIBLE_DUPLICATE_DAYS,
+};
 pub use kontofux_model::MAX_IMPORT_FILE_LEN;
 pub use records::{
     ImportBatch, ImportCounts, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_NAME_LEN,
 };
-pub use statement::{ImportSummary, ParsedStatement};
+pub use removal::ImportRemoval;
+pub use statement::{ImportOutcome, ImportPart, ImportRecord, ImportSummary, ParsedStatement};
 
 /// Which existing account a statement belongs to — see
 /// [`Database::match_import_account`].
@@ -139,6 +145,9 @@ impl Database {
         })
     }
 }
+
+#[cfg(test)]
+mod file_tests;
 
 #[cfg(test)]
 mod tests {
