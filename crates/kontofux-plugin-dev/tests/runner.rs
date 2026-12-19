@@ -90,6 +90,7 @@ fn the_state_is_kept_only_when_asked_owner_only() {
     // the setup's exchange is left).
     let output = runner(&scratch, &os(&replay_args(&scratch, &template_fixtures(), "2026-12-19")), KEYS);
     let shown = text(&output);
+    assert_eq!(output.status.code(), Some(1), "an exchange left unused fails a replay: {shown}");
     assert!(shown.contains("set up: skipped"), "{shown}");
     assert!(shown.contains("unused recorded exchange: POST https://api.example.com/v1/session"), "{shown}");
     assert!(!file.exists(), "without --keep-state the kept state is removed");

@@ -231,10 +231,12 @@ fn what_the_plugin_host_refuses_is_refused_and_noted() {
     // A secret of a kind it didn't declare.
     let password = host("password");
     assert_eq!(detail(password.setup::<Probe>()), "PromptError::NotAllowed");
-    // A website plugin never gets a secret.
-    let website = FakeHost::new(Grant::website(&["login.example.com"], &["main"])).setting("scenario", "session");
-    assert!(detail(website.setup::<Probe>()).contains("NotAllowed"));
+    // A website plugin never gets a secret, not even the password it
+    // declares (only the sign-in window gets it).
+    let website = FakeHost::new(Grant::website(&["login.example.com"], &["main"])).setting("scenario", "password");
+    assert_eq!(detail(website.setup::<Probe>()), "PromptError::NotAllowed");
     assert_eq!(website.violations().len(), 1);
+    assert_eq!(website.unused_answers(), 0);
 }
 
 #[test]

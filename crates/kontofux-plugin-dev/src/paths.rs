@@ -171,4 +171,21 @@ mod tests {
         assert!(check_throwaway(&link.join("deeper"), &forbidden).is_err());
         std::fs::remove_dir_all(&home).unwrap();
     }
+
+    /// A data directory that is itself a link (moved to another disk):
+    /// where it points is refused too.
+    #[cfg(unix)]
+    #[test]
+    fn where_a_linked_data_directory_points_is_refused() {
+        let home = temp("moved");
+        let forbidden = kontofux_data_dirs(&home, None);
+        let moved = home.join("other-disk/kontofux");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(home.join(".local/share")).unwrap();
+        std::os::unix::fs::symlink(&moved, home.join(".local/share/kontofux")).unwrap();
+        assert!(check_throwaway(&moved.join("state"), &forbidden).is_err());
+        assert!(check_throwaway(&home.join("other-disk"), &forbidden).is_err());
+        assert!(check_throwaway(&home.join("other-disk/elsewhere"), &forbidden).is_ok());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }
