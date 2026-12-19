@@ -40,7 +40,7 @@ impl Plugin for Probe {
                 let mut client = Client::new().default_header("Accept", "application/json");
                 let key = prompt::secret(SecretKind::CredentialBundle, Some("Your key"))
                     .map_err(|e| other(format!("{e:?}")))?;
-                let response = client.send(Request::post("https://api.example.com/login").form(&[("key", &key)]))?;
+                let response = client.send(Request::post("https://api.example.com/login").form(&[("value", &key)]))?;
                 let response = response.check_status()?;
                 if response.text()? != "welcome" {
                     return Err(other("not welcome"));
@@ -179,7 +179,7 @@ fn a_session_replays_with_its_secret_redacted_and_its_cookies_kept() {
         exchange(
             Method::Post,
             "https://api.example.com/login",
-            Some("key=[redacted]"),
+            Some("value=[redacted]"),
             303,
             &[("Location", "/welcome"), ("Set-Cookie", "s=[scrubbed]; Path=/; Secure")],
             "",

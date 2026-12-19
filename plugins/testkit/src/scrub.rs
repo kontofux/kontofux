@@ -19,7 +19,11 @@
 //! - the values of the headers that carry credentials (`Authorization`,
 //!   `Cookie`, `Set-Cookie`, … [`SECRET_HEADERS`]) and of the form fields,
 //!   query parameters, JSON keys and HTML inputs named like a secret
-//!   ([`DEFAULT_SECRET_FIELDS`] and the given names), with [`SCRUBBED`];
+//!   ([`SECRET_NAME_PARTS`] anywhere in the name, [`DEFAULT_SECRET_FIELDS`]
+//!   as the whole name, and the given names), with [`SCRUBBED`], also in the
+//!   addresses of redirects (`Location`) and in JSON strings that are
+//!   addresses (query and fragment);
+//! - tokens shaped like a JSON Web Token (`eyJ….….…`), with [`SCRUBBED`];
 //! - IBANs (by their check digits) and card numbers (by theirs), also the
 //!   last four digits of masked card numbers, with made-up ones that keep
 //!   their length: the same original always becomes the same replacement,
@@ -50,7 +54,8 @@ pub const SCRUBBED: &str = "[scrubbed]";
 /// occurrence of a short string would mangle the rest.
 pub const MIN_VALUE_LEN: usize = 4;
 
-/// Headers whose values are credentials.
+/// Headers whose values are credentials (besides those whose names have
+/// a part of [`SECRET_NAME_PARTS`]).
 pub const SECRET_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -62,34 +67,53 @@ pub const SECRET_HEADERS: &[&str] = &[
     "x-xsrf-token",
 ];
 
-/// Field names (form fields, query parameters, JSON keys, HTML inputs)
-/// whose values are taken for secrets, in any case.
-pub const DEFAULT_SECRET_FIELDS: &[&str] = &[
+/// Parts of a name (of a form field, query parameter, JSON key, HTML input
+/// or header) that make its value a secret, wherever they are in it: the
+/// name is compared in lowercase, without `_`, `-`, `.` and spaces, so
+/// `accessToken`, `X-Session-Token` and `private_key` all match. Over-
+/// scrubbing costs only a look at the fixture; a token left in costs more.
+pub const SECRET_NAME_PARTS: &[&str] = &[
+    "token",
+    "secret",
     "password",
     "passwd",
-    "pass",
-    "pwd",
-    "pin",
-    "otp",
-    "tan",
-    "token",
-    "access_token",
-    "refresh_token",
-    "id_token",
-    "client_secret",
-    "api_key",
-    "apikey",
-    "secret",
+    "passwort",
     "session",
-    "session_id",
-    "sessionid",
+    "auth",
+    "apikey",
+    "privatekey",
     "csrf",
-    "csrf_token",
-    "csrf-token",
-    "_csrf",
     "xsrf",
-    "authenticity_token",
+    "cookie",
+    "bearer",
+    "jwt",
+    "credential",
+    "signature",
 ];
+
+/// Short names whose values are secrets only as the whole name (as a part
+/// they would match too much: `pin` in `shipping`).
+pub const DEFAULT_SECRET_FIELDS: &[&str] = &["pin", "tan", "otp", "pass", "pwd", "key", "sid", "sig"];
+
+/// `name` as names are compared: lowercase, without `_`, `-`, `.` and
+/// spaces.
+pub fn normalised_name(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, '_' | '-' | '.' | ' ')).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a value named `name` is a secret, by the default rules and the
+/// given names `extra` (normalised; each matches as a part too).
+fn is_secret_name(name: &str, extra: &[String]) -> bool {
+    let name = normalised_name(name);
+    !name.is_empty()
+        && (DEFAULT_SECRET_FIELDS.contains(&name.as_str())
+            || SECRET_NAME_PARTS.iter().any(|part| name.contains(part))
+            || extra.iter().any(|part| !part.is_empty() && name.contains(part.as_str())))
+}
+
+/// Headers whose value is an address (a redirect's), scrubbed like a
+/// request's.
+const ADDRESS_HEADERS: &[&str] = &["location", "content-location", "refresh"];
 
 /// Replaces the run's secrets in a text (all the forms it knows).
 pub type SecretPass = Box<dyn Fn(&str) -> String>;
@@ -187,21 +211,19 @@ impl Scrubber {
     /// those given), and the fields `extra_fields` besides the default
     /// ones.
     pub fn for_recording(secrets: SecretPass, values: &[String], extra_fields: &[String]) -> Self {
-        let mut fields: Vec<String> = DEFAULT_SECRET_FIELDS.iter().map(|f| (*f).to_owned()).collect();
-        fields.extend(extra_fields.iter().map(|f| f.to_ascii_lowercase()));
+        let fields = extra_fields.iter().map(|f| normalised_name(f)).filter(|f| !f.is_empty()).collect();
         Self { secrets, values: long_enough(values), fields, personal: Some(RefCell::default()) }
     }
 
     /// For bringing a replayed run's requests into the recorded form: its
     /// `secrets` and its settings' `values`.
     pub fn for_replay(secrets: SecretPass, values: &[String]) -> Self {
-        let fields = DEFAULT_SECRET_FIELDS.iter().map(|f| (*f).to_owned()).collect();
-        Self { secrets, values: long_enough(values), fields, personal: None }
+        Self { secrets, values: long_enough(values), fields: Vec::new(), personal: None }
     }
 
     /// `text` with the secrets, values, IBANs and card numbers replaced.
     pub fn text(&self, text: &str) -> String {
-        let mut text = (self.secrets)(text);
+        let mut text = replace_jwts(&(self.secrets)(text));
         for value in &self.values {
             for form in encodings(value) {
                 text = replace_ignoring_case(&text, &form, SCRUBBED);
@@ -217,8 +239,7 @@ impl Scrubber {
     }
 
     fn is_secret_field(&self, name: &str) -> bool {
-        let name = name.to_ascii_lowercase();
-        self.fields.contains(&name)
+        is_secret_name(name, &self.fields)
     }
 
     /// A form or query with the values of secret fields replaced.
@@ -232,13 +253,27 @@ impl Scrubber {
             .join("&")
     }
 
-    /// An address with its query's secret fields replaced.
+    /// An address with its query's and fragment's secret fields replaced.
     pub fn url(&self, url: &str) -> String {
-        let url = self.text(url);
-        match url.split_once('?') {
+        self.address_fields(&self.text(url))
+    }
+
+    /// The secret fields of an address's query and fragment (`#access_token=…`)
+    /// replaced.
+    fn address_fields(&self, url: &str) -> String {
+        let (rest, fragment) = match url.split_once('#') {
+            Some((rest, fragment)) => (rest, Some(fragment)),
+            None => (url, None),
+        };
+        let mut out = match rest.split_once('?') {
             Some((base, query)) => format!("{base}?{}", self.form(query)),
-            None => url,
+            None => rest.to_owned(),
+        };
+        if let Some(fragment) = fragment {
+            out.push('#');
+            out.push_str(&self.form(fragment));
         }
+        out
     }
 
     pub fn headers(&self, headers: &[(String, String)]) -> Vec<(String, String)> {
@@ -248,6 +283,8 @@ impl Scrubber {
                 let lower = name.to_ascii_lowercase();
                 let value = if SECRET_HEADERS.contains(&lower.as_str()) || self.is_secret_field(&lower) {
                     scrub_credential_header(&lower, value)
+                } else if ADDRESS_HEADERS.contains(&lower.as_str()) {
+                    self.url(value)
                 } else {
                     self.text(value)
                 };
@@ -293,7 +330,10 @@ impl Scrubber {
         match value {
             serde_json::Value::Object(map) => {
                 for (key, entry) in map.iter_mut() {
-                    if self.is_secret_field(key) && !entry.is_null() {
+                    // A secret's value, but of an object or list what is
+                    // inside (`"session": {"expires": …}`).
+                    let plain = matches!(entry, serde_json::Value::String(_) | serde_json::Value::Number(_));
+                    if plain && self.is_secret_field(key) {
                         *entry = serde_json::Value::String(SCRUBBED.to_owned());
                         *changed = true;
                     } else {
@@ -302,6 +342,14 @@ impl Scrubber {
                 }
             }
             serde_json::Value::Array(items) => items.iter_mut().for_each(|item| self.json_value(item, changed)),
+            // An address (a redirect, the next page): its secret fields.
+            serde_json::Value::String(text) if text.starts_with("https://") || text.starts_with("http://") => {
+                let scrubbed = self.address_fields(text);
+                if scrubbed != *text {
+                    *text = scrubbed;
+                    *changed = true;
+                }
+            }
             _ => {}
         }
     }
@@ -415,6 +463,81 @@ fn scrub_credential_header(name: &str, value: &str) -> String {
         }
         _ => SCRUBBED.to_owned(),
     }
+}
+
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// A JSON Web Token's shape at the start of `text` (`eyJ…`, three
+/// base64url parts joined by dots, the last may be empty): its length.
+pub(crate) fn jwt_at(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if !text.starts_with("eyJ") {
+        return None;
+    }
+    let mut index = 0;
+    for part in 0..3 {
+        let start = index;
+        while index < bytes.len() && is_token_char(bytes[index]) {
+            index += 1;
+        }
+        if part < 2 && (index == start || bytes.get(index) != Some(&b'.')) {
+            return None;
+        }
+        if part < 2 {
+            index += 1;
+        }
+    }
+    (index >= 20).then_some(index)
+}
+
+/// `text` with every token shaped like a JSON Web Token replaced.
+fn replace_jwts(text: &str) -> String {
+    if !text.contains("eyJ") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut at, mut copied) = (0, 0);
+    while let Some(found) = text[at..].find("eyJ") {
+        let start = at + found;
+        let bounded = start == 0 || !is_token_char(text.as_bytes()[start - 1]);
+        match jwt_at(&text[start..]).filter(|_| bounded) {
+            Some(len) => {
+                out.push_str(&text[copied..start]);
+                out.push_str(SCRUBBED);
+                at = start + len;
+                copied = at;
+            }
+            None => at = start + 3,
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Bits per character of `run`'s characters (Shannon entropy).
+fn entropy(run: &[u8]) -> f64 {
+    let mut counts = [0u32; 256];
+    for byte in run {
+        counts[usize::from(*byte)] += 1;
+    }
+    let len = run.len() as f64;
+    counts.iter().filter(|count| **count > 0).map(|count| f64::from(*count) / len).map(|p| -p * p.log2()).sum()
+}
+
+/// The longest token-like run (letters, digits, `_`, `-`) that is taken
+/// for a key or a session token: at least this long, of both letters and
+/// digits, varied enough, and not mostly zeros (made-up numbers).
+const MIN_TOKEN_LEN: usize = 20;
+const MIN_TOKEN_ENTROPY: f64 = 3.0;
+
+pub(crate) fn looks_like_token(run: &[u8]) -> bool {
+    run.len() >= MIN_TOKEN_LEN
+        && run.iter().any(u8::is_ascii_alphabetic)
+        && run.iter().any(u8::is_ascii_digit)
+        && run.iter().filter(|b| **b == b'0').count() * 2 < run.len()
+        && entropy(run) >= MIN_TOKEN_ENTROPY
 }
 
 fn mod97(text: &str) -> Option<u32> {
@@ -677,6 +800,9 @@ pub enum Kind {
     LongNumber,
     Email,
     Phone,
+    /// A key or token: a JSON Web Token's shape, or a long, varied run
+    /// of letters and digits.
+    Token,
     /// A name or text seen in the run (an account's owner, a
     /// counterparty, a setting).
     Seen,
@@ -694,6 +820,7 @@ impl fmt::Display for Kind {
             Kind::Phone => "phone number",
             Kind::Seen => "seen in the run",
             Kind::NotText => "not text, not checked",
+            Kind::Token => "token or key",
         })
     }
 }
@@ -802,6 +929,22 @@ fn review_text(text: &str, seen: &[String]) -> Vec<(Kind, String)> {
                 continue;
             }
         }
+        if is_token_char(bytes[at]) && (at == 0 || !is_token_char(bytes[at - 1])) {
+            if let Some(len) = jwt_at(&text[at..]) {
+                found.push((Kind::Token, excerpt(text, at..at + len)));
+                at += len;
+                continue;
+            }
+            let run = bytes[at..].iter().take_while(|b| is_token_char(**b)).count();
+            // A run of digits only is a number (below).
+            if run >= MIN_TOKEN_LEN && bytes[at..at + run].iter().any(u8::is_ascii_alphabetic) {
+                if looks_like_token(&bytes[at..at + run]) {
+                    found.push((Kind::Token, excerpt(text, at..at + run)));
+                }
+                at += run;
+                continue;
+            }
+        }
         if let Some(range) = email_at(text, at) {
             found.push((Kind::Email, excerpt(text, range)));
         } else if let Some(range) = phone_at(text, at) {
@@ -831,9 +974,10 @@ fn review_text(text: &str, seen: &[String]) -> Vec<(Kind, String)> {
 }
 
 /// What in `exchanges` still looks personal: IBANs and masked card
-/// numbers that aren't made up, long numbers, e-mail addresses (but at the
-/// example domains), phone numbers, the texts `seen` in the run, and bodies
-/// that couldn't be checked.
+/// numbers that aren't made up, long numbers, keys and tokens (a JSON Web
+/// Token's shape, long varied runs of letters and digits), e-mail
+/// addresses (but at the example domains), phone numbers, the texts `seen`
+/// in the run, and bodies that couldn't be checked.
 pub fn review(exchanges: &[Exchange], seen: &[String]) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (index, exchange) in exchanges.iter().enumerate() {

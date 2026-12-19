@@ -261,6 +261,8 @@ pub struct HostState {
     pub(crate) redactor: Redactor,
     pub(crate) budget: PromptBudget,
     pub(crate) log: PluginLog,
+    /// The consent's end was logged in this call.
+    pub(crate) consent_logged: bool,
     /// A secret was handed out in this call (its verdict may follow).
     pub(crate) secret_handed_out: bool,
     pub(crate) clock: CallClock,

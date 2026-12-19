@@ -236,27 +236,52 @@ struct Work {
     locale: String,
     log_filter: LogFilter,
     online: Reach,
+    /// Run even without any sandbox (`--no-sandbox-i-understand`).
+    without_sandbox: bool,
+    /// Restricts the plugin's thread ([`restrict`]; tests pass another).
+    sandbox: fn(&Reach) -> Applied,
     kind: ConnectionKind,
     kept: Option<Kept>,
     from: Date,
 }
 
+/// What the sandbox of the plugin's thread came to: Landlock and seccomp
+/// enforced, or why it failed.
+type Applied = Result<(bool, bool), String>;
+
 /// Restricts the calling thread (and the threads it starts) as the plugin
-/// host restricts itself; says what applied.
-fn restrict(reach: &Reach) -> String {
+/// host restricts itself; what applied.
+fn restrict(reach: &Reach) -> Applied {
     let restrictions = PLUGIN_HOST.restrictions(reach, false);
-    match restrictions.apply() {
-        Ok(applied) => {
-            let landlock = matches!(applied.landlock, LandlockStatus::Enforced { .. });
-            let seccomp = matches!(applied.seccomp, SeccompStatus::Enforced);
-            match (landlock, seccomp) {
-                (true, true) => "Landlock and seccomp".into(),
-                (true, false) => "Landlock only (no seccomp here)".into(),
-                (false, true) => "seccomp only (no Landlock here)".into(),
-                (false, false) => "none (neither Landlock nor seccomp here)".into(),
-            }
-        }
-        Err(e) => format!("none ({e})"),
+    restrictions
+        .apply()
+        .map(|applied| {
+            (
+                matches!(applied.landlock, LandlockStatus::Enforced { .. }),
+                matches!(applied.seccomp, SeccompStatus::Enforced),
+            )
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// Whether the plugin may run under `applied`, and what to say about it:
+/// not without any sandbox (a failure, or neither Landlock nor seccomp),
+/// unless the developer said `--no-sandbox-i-understand`.
+fn judge(applied: Applied, without_sandbox: bool) -> Result<String, String> {
+    let none = match applied {
+        Ok((true, true)) => return Ok("Landlock and seccomp".into()),
+        Ok((true, false)) => return Ok("Landlock only (no seccomp here)".into()),
+        Ok((false, true)) => return Ok("seccomp only (no Landlock here)".into()),
+        Ok((false, false)) => "neither Landlock nor seccomp applies here".to_owned(),
+        Err(e) => format!("the sandbox failed: {e}"),
+    };
+    if without_sandbox {
+        Ok(format!("NONE ({none}; run anyway: --no-sandbox-i-understand)"))
+    } else {
+        Err(format!(
+            "no sandbox for the plugin's thread ({none}): the plugin doesn't run. \
+             To run it anyway, unprotected, pass --no-sandbox-i-understand"
+        ))
     }
 }
 
@@ -266,12 +291,12 @@ fn state_of(op: &Operation) -> Option<BackendState> {
 
 /// The worker: sandbox, load, set up, read accounts, fetch.
 fn work(work: Work, to_main: Sender<ToMain>, answers: Receiver<Answer>) {
-    let sandbox = restrict(&work.online);
+    let judged = judge((work.sandbox)(&work.online), work.without_sandbox);
     let answers = Rc::new(answers);
     let relay = || Box::new(Relay { to_main: to_main.clone(), answers: Rc::clone(&answers) });
     let backend_id = work.code.plugin.backend_id();
     let mut report = Report {
-        sandbox,
+        sandbox: judged.clone().unwrap_or_else(|_| "none".into()),
         login: String::new(),
         set_up: None,
         accounts: None,
@@ -279,6 +304,11 @@ fn work(work: Work, to_main: Sender<ToMain>, answers: Receiver<Answer>) {
         state: None,
         failed_to_start: None,
     };
+    if let Err(refused) = judged {
+        report.failed_to_start = Some(refused);
+        let _ = to_main.send(ToMain::Done(Box::new(report)));
+        return;
+    }
     let config = HostConfig {
         limits: RuntimeLimits::default(),
         http: egress::Limits::default(),
@@ -605,10 +635,15 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
         locale: clock::locale(|name| std::env::var(name).ok()),
         log_filter: LogFilter::from_spec(filter_spec.as_deref()).0,
         online: reach,
+        without_sandbox: args.without_sandbox,
+        sandbox: restrict,
         kind,
         kept,
         from,
     };
+    if args.without_sandbox {
+        eprintln!("WARNING: --no-sandbox-i-understand: if no sandbox applies, the plugin runs UNPROTECTED");
+    }
     if matches!(args.source, Source::Live) {
         eprintln!(
             "running {} {} against its live hosts: {}",
@@ -693,4 +728,88 @@ fn keep_or_remove(dir: &Path, keep: bool, report: &Report) -> Result<(), String>
     let path = kept::save(dir, &kept)?;
     eprintln!("kept the login's state in {} (not encrypted: delete it when you are done)", path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_runs_only_under_a_sandbox_unless_the_developer_says_otherwise() {
+        assert_eq!(judge(Ok((true, true)), false), Ok("Landlock and seccomp".into()));
+        assert!(judge(Ok((true, false)), false).is_ok());
+        assert!(judge(Ok((false, true)), false).is_ok());
+        for none in [Ok((false, false)), Err("blocked".to_owned())] {
+            let refused = judge(none.clone(), false).unwrap_err();
+            assert!(refused.contains("--no-sandbox-i-understand"), "{refused}");
+            let anyway = judge(none, true).unwrap();
+            assert!(anyway.starts_with("NONE"), "{anyway}");
+        }
+    }
+
+    /// Where nothing restricts the plugin's thread, the plugin isn't even
+    /// loaded (its code here isn't one) and the run fails.
+    #[test]
+    fn without_a_sandbox_the_plugin_is_not_loaded() {
+        let run = |without_sandbox: bool| {
+            let work_order = Work {
+                code: PluginCode {
+                    plugin: kontofux_model::PluginId::new("example").unwrap(),
+                    signer: SignerId::from_bytes([0; 32]),
+                    version: kontofux_model::PluginVersion { major: 1, minor: 0, patch: 0 },
+                    grant: kontofux_banking::plugin::PluginGrant {
+                        kind: kontofux_model::PluginKind::Aggregator,
+                        hosts: vec!["api.example.com".into()],
+                        credentials: kontofux_model::PluginCredentials::None,
+                        logins: vec![],
+                        links: vec![],
+                    },
+                    code: b"not a component".to_vec(),
+                },
+                destination: Destination::Offline,
+                tap: None,
+                today: Date::new(2026, 12, 19).unwrap(),
+                locale: "en".into(),
+                log_filter: LogFilter::from_spec(None).0,
+                online: Reach::Offline,
+                without_sandbox,
+                sandbox: |_| Ok((false, false)),
+                kind: ConnectionKind::Plugin(PluginLogin {
+                    plugin: kontofux_model::PluginId::new("example").unwrap(),
+                    signer: SignerId::from_bytes([0; 32]),
+                    settings: PluginSettings::default(),
+                }),
+                kept: None,
+                from: Date::new(2026, 11, 19).unwrap(),
+            };
+            let (to_main, from_worker) = mpsc::channel();
+            let (_to_worker, answers) = mpsc::channel();
+            work(work_order, to_main, answers);
+            match from_worker.recv().unwrap() {
+                ToMain::Done(report) => report,
+                _ => panic!("the report first"),
+            }
+        };
+        let refused = run(false);
+        assert!(refused.failed());
+        assert!(
+            refused.failed_to_start.as_deref().is_some_and(|why| why.contains("no sandbox")),
+            "{:?}",
+            refused.failed_to_start
+        );
+        let anyway = run(true);
+        assert!(anyway.sandbox.starts_with("NONE"));
+        assert!(
+            anyway.failed_to_start.as_deref().is_some_and(|why| why.contains("not a plugin component")),
+            "loaded (and found no component): {:?}",
+            anyway.failed_to_start
+        );
+    }
+
+    /// The runner links the app's library: its tests run in dev mode, as
+    /// every crate's that uses it (its `test-support` feature).
+    #[test]
+    fn tests_run_in_dev_mode() {
+        assert!(kontofux_app::dev_mode::is_dev_mode());
+    }
 }

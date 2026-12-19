@@ -20,6 +20,7 @@ Usage:
   kontofux-plugin-dev run <manifest.toml> <component.wasm> --state-dir <dir>
                           (--live | --replay <fixtures> | --test-server <127.0.0.1:port> --test-ca <ca.der>)
                           [--setting <key>=<value>]... [--days <n>] [--today <YYYY-MM-DD>] [--keep-state] [--log]
+                          [--no-sandbox-i-understand]
                           [--record <dir> [--scrub <text>]... [--secret-field <name>]... [--confirm-scrubbed]]
 
 `manifest` prints the manifest with the component's SHA-256 as its `code`,
@@ -27,7 +28,8 @@ ready to sign (minisign -S -m manifest.toml -t \"kontofux-plugin <id> <version>\
 `run` sets the login up (or takes the state kept in --state-dir), reads its
 accounts and their last --days days (30). --live reaches the plugin's hosts
 on the internet; --replay answers from fixtures and reaches nothing (give it
-the --today the fixtures were recorded on).
+the --today the fixtures were recorded on). The plugin runs only where its
+thread can be sandboxed, unless --no-sandbox-i-understand.
 See docs/plugins.md.";
 
 /// Where a run's requests go.
@@ -68,6 +70,8 @@ pub struct RunArgs {
     pub record: Option<Recording>,
     /// Show the plugin's own log.
     pub log: bool,
+    /// Run the plugin even where no sandbox applies.
+    pub without_sandbox: bool,
 }
 
 /// How a bundle is signed.
@@ -163,6 +167,7 @@ fn run(args: &mut Args) -> Result<RunArgs, String> {
     let code = args.path("the component")?;
     let (mut state_dir, mut keep_state, mut settings, mut days, mut log) = (None, false, Vec::new(), 30, false);
     let mut today = None;
+    let mut without_sandbox = false;
     let (mut live, mut replay, mut test_server, mut test_ca) = (false, None, None, None);
     let (mut record, mut scrub, mut secret_fields, mut confirmed) = (None, Vec::new(), Vec::new(), false);
     while let Some(option) = args.next() {
@@ -189,6 +194,7 @@ fn run(args: &mut Args) -> Result<RunArgs, String> {
                 today = Some(kontofux_model::Date::parse_iso(&text).ok_or("--today takes a day, YYYY-MM-DD")?);
             }
             "--log" => log = true,
+            "--no-sandbox-i-understand" => without_sandbox = true,
             "--live" => live = true,
             "--replay" => replay = Some(PathBuf::from(args.value("--replay")?)),
             "--test-server" => test_server = Some(text(args.value("--test-server")?)?),
@@ -220,7 +226,7 @@ fn run(args: &mut Args) -> Result<RunArgs, String> {
         None => None,
     };
     let state_dir = state_dir.ok_or("run needs --state-dir <dir>, a throwaway directory for the login's state")?;
-    Ok(RunArgs { manifest, code, state_dir, keep_state, settings, days, today, source, record, log })
+    Ok(RunArgs { manifest, code, state_dir, keep_state, settings, days, today, source, record, log, without_sandbox })
 }
 
 #[cfg(test)]
@@ -283,6 +289,8 @@ mod tests {
             run(&["--live", "--setting", "user=demo", "--setting", "empty=", "--days", "90", "--keep-state"]).unwrap();
         assert_eq!(parsed.settings, [("user".into(), "demo".into()), ("empty".into(), String::new())]);
         assert_eq!((parsed.days, parsed.keep_state, parsed.log, parsed.today), (90, true, false, None));
+        assert!(!parsed.without_sandbox, "never by default");
+        assert!(run(&["--live", "--no-sandbox-i-understand"]).unwrap().without_sandbox);
         let pinned = run(&["--replay", "f", "--today", "2026-12-19"]).unwrap();
         assert_eq!(pinned.today, kontofux_model::Date::new(2026, 12, 19));
         assert!(run(&["--replay", "f", "--today", "19.12.2026"]).is_err());

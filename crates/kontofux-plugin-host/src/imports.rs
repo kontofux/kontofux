@@ -90,7 +90,10 @@ impl host::Host for HostState {
 
     fn consent_expires(&mut self, until: Date) -> wasmtime::Result<()> {
         // The app has no note for it yet (it comes with the aggregator
-        // plugin): the host's own log says it.
+        // plugin): the host's own log says it, once per call.
+        if std::mem::replace(&mut self.consent_logged, true) {
+            return Ok(());
+        }
         log::info!(
             "the plugin says its consent at the provider ends on {}-{:02}-{:02}",
             until.year,

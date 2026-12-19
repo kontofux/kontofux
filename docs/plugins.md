@@ -15,6 +15,10 @@ The plugin interface is **0.x**: it may change until a website plugin has
 proved it, and Kontofux runs exactly the minor version it was built for
 (`api = "0.1"`).
 
+The world `kontofux:plugin@0.1.0` is not final until Kontofux 0.0.8 is
+released: until then it still changes without a new version number (build
+against the release's tag). From then on, every change gets a new version.
+
 ## What a plugin is
 
 A plugin is a WebAssembly component of the world `kontofux:plugin@0.1.0`
@@ -66,8 +70,10 @@ Each failure is a `plugin-error` Kontofux words for the user: `outdated`
 (the site changed: "Update the plugin, or import a file meanwhile"),
 `human-check-required`, `consent-expired`, `rate-limited(seconds)`,
 `service-unavailable`, `bad-credentials`, `access-blocked`, `network`,
-`cancelled`, `not-found`. `other(text)` is for the plugin's log only (at
-most 1 KiB, one line, no secrets): the user sees "the plugin failed". A
+`cancelled`, `not-found`. `other(text)` is for the plugin's log only
+(dropped unless the user names the plugin, redacted, made one line and cut
+to the log's length; never put a secret or account data in it): the user
+sees "the plugin failed". A
 plugin that can't read all of a range says so (`incomplete`); it never
 passes partial data off as complete.
 
@@ -215,9 +221,13 @@ A request is answered by the first unused exchange of its method, address
 and body; each exchange answers once. Before matching, a request is brought
 into the form recorded fixtures have: the run's secrets become
 `[redacted]`; the login's settings and the values of fields named like a
-secret (password, pin, tan, token, api_key, …) become `[scrubbed]` (in a
-form, a query, a JSON body; a JSON body is then written compactly with its
-keys sorted). So a request body in a fixture reads like
+secret become `[scrubbed]` (in a form, a query or fragment, a JSON body; a
+JSON body is then written compactly with its keys sorted). A name is like a
+secret when, in lowercase and without `_`, `-` and `.`, it contains token,
+secret, password, passwd, session, auth, apikey, privatekey, csrf, xsrf,
+cookie, bearer, jwt, credential or signature (`accessToken`,
+`X-Session-Token`, `private_key`), or is pin, tan, otp, pass, pwd, key, sid
+or sig. So a request body in a fixture reads like
 `{"api_key":"[scrubbed]","customer":"[scrubbed]"}`.
 
 **Prefer made-up fixtures.** Before committing a recorded one, remove or
@@ -260,8 +270,11 @@ A run sets the login up (or takes the state kept in `--state-dir`), reads
 its accounts and the last `--days` (30) of each. Prompts come on the
 terminal (secrets without echo; a credential bundle as `@file`). The state
 directory is a throwaway one: the runner refuses Kontofux's data
-directories (native, Flatpak and old ones), anything inside them and
-anything that holds them. The state is written only with `--keep-state`,
+directories (native, Flatpak and old ones, of the home `HOME` names and of
+the one the user database names), anything inside them and anything that
+holds them. The plugin runs only where its thread can be sandboxed
+(Landlock or seccomp); `--no-sandbox-i-understand` runs it unprotected
+elsewhere. The state is written only with `--keep-state`,
 owner-only and **not encrypted**, and removed by a run without it. A replay
 fails when a request has no fixture or a fixture was not used. The
 sign-in window comes with a later version of Kontofux; until then
@@ -272,9 +285,9 @@ the run's exchanges, scrubs them (the secrets typed in the run, in every
 form the plugin host's log redaction knows; the settings and each
 `--scrub <text>`; credential headers, `Set-Cookie`; fields named like a
 secret, and each `--secret-field <name>`; IBANs and card numbers, which
-become made-up ones), then lists what still looks personal (IBANs, masked
-card numbers, long numbers, e-mail addresses, phone numbers, the names seen
-in the run). It writes them only with `--confirm-scrubbed`, never replacing
+become made-up ones; tokens shaped like a JSON Web Token), then lists what
+still looks personal (IBANs, masked card numbers, long numbers, keys and
+tokens, e-mail addresses, phone numbers, the names seen in the run). It writes them only with `--confirm-scrubbed`, never replacing
 a file. Scrubbing is a best effort: read every fixture before you commit
 it.
 

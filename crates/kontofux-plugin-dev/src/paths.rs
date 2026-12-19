@@ -91,14 +91,49 @@ pub fn check_throwaway(dir: &Path, forbidden: &[PathBuf]) -> Result<PathBuf, Str
     Ok(dir)
 }
 
-/// Kontofux's data directories of this user, from `HOME` and
-/// `XDG_DATA_HOME`; none can be told without `HOME`, so then every
-/// directory is refused.
+/// This user's home directory as the system's user database names it
+/// (`getpwuid_r`), whatever `HOME` says.
+pub fn passwd_home() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buffer = vec![0u8; 16 << 10];
+    // SAFETY: an all-zero passwd is a valid value for getpwuid_r to fill.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: valid pointers to `entry`, `buffer` (of its length) and
+    // `found`; getpwuid_r keeps none of them, and its strings point into
+    // `buffer`, which outlives their use below.
+    let result =
+        unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) };
+    if result != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: a NUL-terminated string inside `buffer`, set by getpwuid_r.
+    let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
+    let dir = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
+    dir.is_absolute().then_some(dir)
+}
+
+/// Kontofux's data directories of the users whose homes are `homes`.
+pub fn data_dirs_of(homes: &[PathBuf], xdg_data_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = homes.iter().flat_map(|home| kontofux_data_dirs(home, xdg_data_home)).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// Kontofux's data directories of this user: of the home `HOME` names and
+/// of the one the user database names (a changed `HOME` doesn't hide the
+/// real one), with `XDG_DATA_HOME`. Without either home every directory is
+/// refused.
 pub fn this_user_s_data_dirs() -> Result<Vec<PathBuf>, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
-    let home = home.ok_or("HOME isn't set to an absolute path: can't tell where Kontofux's data is")?;
+    let from_env = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+    let homes: Vec<PathBuf> = from_env.into_iter().chain(passwd_home()).collect();
+    if homes.is_empty() {
+        return Err("neither HOME nor the user database names a home: can't tell where Kontofux's data is".into());
+    }
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    Ok(kontofux_data_dirs(&home, xdg.as_deref()))
+    Ok(data_dirs_of(&homes, xdg.as_deref()))
 }
 
 #[cfg(test)]
@@ -131,6 +166,17 @@ mod tests {
         assert!(!kontofux_data_dirs(Path::new("/home/u"), Some(Path::new("relative")))
             .iter()
             .any(|d| d.starts_with("relative")));
+    }
+
+    #[test]
+    fn the_user_database_s_home_counts_too() {
+        let home = passwd_home().expect("this user has a home in the user database");
+        assert!(home.is_absolute());
+        let dirs = data_dirs_of(&[PathBuf::from("/made/up/home"), home.clone()], None);
+        assert!(dirs.contains(&PathBuf::from("/made/up/home/.local/share/kontofux")));
+        assert!(dirs.contains(&home.join(".local/share/kontofux")));
+        assert!(dirs.contains(&home.join(".var/app/io.github.kontofux.Kontofux")));
+        // Computed only: nothing of the real home is touched.
     }
 
     #[test]

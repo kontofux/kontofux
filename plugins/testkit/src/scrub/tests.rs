@@ -229,3 +229,116 @@ fn the_review_lets_made_up_data_pass() {
         Exchange { response: RecordedResponse { body: vec![0xff, 0xfe], ..original.response.clone() }, ..original };
     assert_eq!(review(&[binary], &[]).iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), [Kind::NotText]);
 }
+
+/// Every way the review found a token's name to be written: camel case,
+/// snake case, prefixed, as a header.
+#[test]
+fn names_with_a_secret_part_are_scrubbed_in_any_spelling() {
+    let scrubber = recording(&[], &[]);
+    let keys = [
+        "accessToken",
+        "refreshToken",
+        "sessionToken",
+        "authToken",
+        "idToken",
+        "jwt",
+        "bearer",
+        "secret_key",
+        "private_key",
+        "Password",
+        "user_passwd",
+        "X-CSRF",
+        "apiKey",
+        "clientCredentials",
+        "pin",
+        "key",
+    ];
+    for key in keys {
+        let json = format!(r#"{{"{key}": "v-1", "user": "demo", "amount": "12.00"}}"#);
+        let scrubbed: serde_json::Value = serde_json::from_slice(&scrubber.body(&[], json.as_bytes())).unwrap();
+        assert_eq!(scrubbed[key], SCRUBBED, "JSON key {key}");
+        assert_eq!((scrubbed["user"].as_str(), scrubbed["amount"].as_str()), (Some("demo"), Some("12.00")), "{key}");
+        let query = scrubber.url(&format!("https://api.example.com/x?{key}=v-1&page=2"));
+        assert_eq!(query, format!("https://api.example.com/x?{key}={SCRUBBED}&page=2"), "query {key}");
+        let form = headers(&[("Content-Type", "application/x-www-form-urlencoded")]);
+        assert_eq!(
+            scrubber.body(&form, format!("{key}=v-1&currency=EUR").as_bytes()),
+            format!("{key}={SCRUBBED}&currency=EUR").into_bytes(),
+            "form {key}"
+        );
+    }
+    // Short names only as the whole name.
+    let kept = scrubber.url("https://api.example.com/x?shipping=1&keyboard=de&tank=2");
+    assert_eq!(kept, "https://api.example.com/x?shipping=1&keyboard=de&tank=2");
+    // An object named like a secret keeps its form; its secrets go.
+    let nested: serde_json::Value = serde_json::from_slice(
+        &scrubber.body(&[], br#"{"session": {"expires": 3600, "id": "s-1", "token": "t"}, "authenticated": true}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        (nested["session"]["expires"].as_i64(), nested["session"]["token"].as_str()),
+        (Some(3600), Some(SCRUBBED))
+    );
+    assert_eq!(nested["authenticated"], true);
+}
+
+#[test]
+fn headers_with_a_secret_part_are_scrubbed() {
+    let scrubber = recording(&[], &[]);
+    for name in
+        ["X-Session-Token", "X-Access-Token", "X-Amz-Security-Token", "x_auth_key", "X-Client-Secret", "Session-Id"]
+    {
+        let scrubbed = scrubber.headers(&headers(&[(name, "v-123456"), ("Accept", "text/html")]));
+        assert_eq!(scrubbed, headers(&[(name, SCRUBBED), ("Accept", "text/html")]), "{name}");
+    }
+}
+
+#[test]
+fn tokens_in_redirects_and_addresses_are_scrubbed() {
+    let scrubber = recording(&[], &[]);
+    let scrubbed = scrubber.headers(&headers(&[
+        ("Location", "https://app.example.com/callback?code_verifier=x&state=ok#access_token=abc&token_type=bearer"),
+        ("Content-Location", "/next?session_id=9"),
+    ]));
+    assert_eq!(
+        scrubbed[0].1,
+        format!(
+            "https://app.example.com/callback?code_verifier=x&state=ok#access_token={SCRUBBED}&token_type={SCRUBBED}"
+        )
+    );
+    assert_eq!(scrubbed[1].1, format!("/next?session_id={SCRUBBED}"));
+    let json =
+        br#"{"next": "https://api.example.com/page?cursor=2&sessionToken=abc", "name": "https://example.com/?a=b"}"#;
+    let scrubbed: serde_json::Value = serde_json::from_slice(&scrubber.body(&[], json)).unwrap();
+    assert_eq!(scrubbed["next"], format!("https://api.example.com/page?cursor=2&sessionToken={SCRUBBED}"));
+    assert_eq!(scrubbed["name"], "https://example.com/?a=b");
+}
+
+#[test]
+fn tokens_shaped_like_a_jwt_are_scrubbed_everywhere() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLXZhbHVl";
+    for scrubber in [recording(&[], &[]), Scrubber::for_replay(literal_secrets(&[]), &[])] {
+        assert_eq!(scrubber.text(&format!("a {jwt} b")), format!("a {SCRUBBED} b"));
+        assert_eq!(scrubber.text(&format!("x{jwt}")), format!("x{jwt}"), "part of a longer word");
+        assert_eq!(scrubber.text("eyJ alone"), "eyJ alone");
+    }
+}
+
+#[test]
+fn the_review_finds_tokens() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLXZhbHVl";
+    let kinds = |body: &str| -> Vec<Kind> {
+        review(&[exchange("https://api.example.com/x", body)], &[]).into_iter().map(|f| f.kind).collect()
+    };
+    assert_eq!(kinds(&format!("the token {jwt} here")), [Kind::Token]);
+    assert_eq!(kinds("key Zx81Kq0pLm2Wv7Rt4Yb9Nc3d"), [Kind::Token]);
+    assert_eq!(kinds("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"), [Kind::Token]);
+    assert_eq!(kinds("ids 123e4567-e89b-12d3-a456-426614174000"), [Kind::Token]);
+    // Words, dates, made-up IBANs and placeholders are no tokens.
+    assert_eq!(kinds("counterparty_name_of_the_payment 2026-12-19T10:00:00Z DE09000000000000000001 [scrubbed]"), []);
+    assert_eq!(kinds("acc-1 page_2 tx-42 made-up-token"), []);
+    // Repeating, and mostly zeros (made up), however varied the rest.
+    assert_eq!(kinds("filler AAAAAAAAAAAAAAAAAAAAAAAAAAAAA1 end"), []);
+    assert_eq!(kinds("ids 0A0B0C0D0E0F0G0H0I0J0K0L0M0N0P0Q0R0S0T"), []);
+    assert_eq!(kinds("ids 1A2B3C4D5E6F7G8H9I1J2K3L4M5N6P7Q8R9S1T"), [Kind::Token], "the same, not made up");
+}

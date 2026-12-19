@@ -33,6 +33,8 @@ toml = "1.1.2"
 zeroize.workspace = true
 
 [dev-dependencies]
+# Its tests run in dev mode, as every crate's that uses the app's library.
+kontofux-app = { path = "../kontofux-app", features = ["test-support"] }
 # The loopback test server's certificates, made per run (already in the
 # lockfile through the plugin host's tests).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
