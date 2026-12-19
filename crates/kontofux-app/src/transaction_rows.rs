@@ -287,10 +287,11 @@ pub struct RowTexts {
     pub category: Option<CategoryText>,
     /// "Pending" or "Future"; `None` for a booked one.
     pub provisional: Option<String>,
-    /// The small text below the amount: `provisional`, and "Possible
-    /// duplicate" for an imported entry that may be a booking the account
-    /// has from another source (`keys::POSSIBLE_DUPLICATE`).
-    pub caption: Option<String>,
+    /// "Possible duplicate" for an imported entry that may be a booking
+    /// the account has from another source (`keys::POSSIBLE_DUPLICATE`):
+    /// the row's subtitle starts with it, where nothing cuts it off (the
+    /// small text below the amount has the amount's width).
+    pub possible_duplicate: Option<String>,
     /// The row's states for screen readers ("Unreviewed, Pending").
     pub states: String,
     /// The accessible label of its check box ("Select “REWE”").
@@ -306,10 +307,7 @@ impl RowTexts {
         RowTexts {
             amount: amount_text(tx.amount, settings),
             category: CategoryText::of(labels),
-            caption: [provisional.clone(), possible_duplicate]
-                .into_iter()
-                .flatten()
-                .reduce(|a, b| format!("{a} · {b}")),
+            possible_duplicate,
             provisional,
             states: join_states(states),
             // Translators: the check box selecting a transaction, e.g.
@@ -410,6 +408,19 @@ fn join_states(states: Vec<String>) -> String {
 /// account has from another source, until the user confirms or changes it.
 pub fn possible_duplicate_label() -> String {
     gettext("Possible duplicate")
+}
+
+/// The subtitle of a row: its purpose `summary`, after the mark of a
+/// possible duplicate if it has one.
+pub fn row_subtitle(texts: &RowTexts, summary: &str) -> String {
+    match &texts.possible_duplicate {
+        // Translators: a mark of a transaction, then its purpose.
+        Some(mark) if !summary.is_empty() => {
+            gettext("{mark} · {purpose}").replace("{mark}", mark).replace("{purpose}", summary)
+        }
+        Some(mark) => mark.clone(),
+        None => summary.to_owned(),
+    }
 }
 
 /// What a row says about an entry the bank hasn't booked yet; `None` for a
@@ -1203,7 +1214,8 @@ mod tests {
     }
 
     /// An imported entry that may be a booking from another source says so
-    /// below its amount and to screen readers, beside "Pending".
+    /// first in its subtitle and to screen readers; "Pending" stays below
+    /// the amount.
     #[test]
     fn a_possible_duplicate_says_so() {
         let mut marked = tx(1, (2026, 5, 3), "a");
@@ -1214,15 +1226,21 @@ mod tests {
         let texts = |tx: &Transaction| RowTexts::of(tx, &labels, Settings::default());
 
         let shown = texts(&marked);
-        assert_eq!((shown.caption.as_deref(), shown.provisional), (Some("Possible duplicate"), None));
+        assert_eq!(
+            (shown.possible_duplicate.as_deref(), shown.provisional.as_deref()),
+            (Some("Possible duplicate"), None)
+        );
         assert_eq!(shown.states, "Unreviewed, Possible duplicate");
+        assert_eq!(row_subtitle(&shown, "Miete"), "Possible duplicate · Miete");
+        assert_eq!(row_subtitle(&shown, ""), "Possible duplicate");
         marked.status = BookingStatus::Pending;
         marked.checkmark = true;
         let shown = texts(&marked);
-        assert_eq!(shown.caption.as_deref(), Some("Pending · Possible duplicate"));
+        assert_eq!(shown.provisional.as_deref(), Some("Pending"), "below the amount, as before");
         assert_eq!(shown.states, "Pending, Possible duplicate");
         let plain = texts(&tx(2, (2026, 5, 3), "b"));
-        assert_eq!((plain.caption, plain.states.as_str()), (None, "Unreviewed"));
+        assert_eq!((plain.possible_duplicate.as_deref(), plain.states.as_str()), (None, "Unreviewed"));
+        assert_eq!(row_subtitle(&plain, "Miete"), "Miete");
     }
 
     #[test]

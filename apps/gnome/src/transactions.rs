@@ -97,8 +97,8 @@ use kontofux_app::search_text::SharedName;
 use kontofux_app::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use kontofux_app::transaction_details::TransactionDetails;
 use kontofux_app::transaction_rows::{
-    neighbour, row_title, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row, RowFilter, RowNames,
-    RowSelection, SortOrder, TransactionRow, TransferLabel,
+    neighbour, row_subtitle, row_title, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row,
+    RowFilter, RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 
 /// A batch edit of the selected transactions.
@@ -1974,7 +1974,11 @@ impl ItemWidgets {
                 // Made once per row, not on every bind while scrolling.
                 let texts = row.texts(state.settings.get());
                 self.transaction.set_title(row_title(tx));
-                self.transaction.set_subtitle(row.summary());
+                match texts.possible_duplicate {
+                    // Rare: the mark in front, made only for such rows.
+                    Some(_) => self.transaction.set_subtitle(&row_subtitle(&texts, row.summary())),
+                    None => self.transaction.set_subtitle(row.summary()),
+                }
                 self.amount.set_label(&texts.amount);
                 style::mark_negative(&self.amount, tx.amount.is_negative());
                 self.show_category(texts.category.as_ref(), state.columns.get());
@@ -1986,10 +1990,10 @@ impl ItemWidgets {
                         self.record_section.append(Some(&record_label(record)), Some("row.record-depot"));
                     }
                 }
-                let caption = texts.caption.as_deref();
-                self.pending.set_visible(caption.is_some());
-                self.pending.set_label(caption.unwrap_or_default());
-                set_class(&self.transaction, "kontofux-pending-transaction", texts.provisional.is_some());
+                let provisional = texts.provisional.as_deref();
+                self.pending.set_visible(provisional.is_some());
+                self.pending.set_label(provisional.unwrap_or_default());
+                set_class(&self.transaction, "kontofux-pending-transaction", provisional.is_some());
                 self.unreviewed.set_visible(!tx.checkmark);
                 self.reviewed_action.set_state(&tx.checkmark.to_variant());
                 self.transaction.update_property(&[gtk::accessible::Property::Description(&texts.states)]);
@@ -2842,6 +2846,57 @@ mod tests {
                 assert!(amount.1 < menu.0, "{case}: {places:?}");
             }
         }
+    }
+
+    /// The mark of a possible duplicate is never cut off (review of slice
+    /// 5, 5): it starts the subtitle, whole within its two lines in every
+    /// width with large text, in English and with a German-length text;
+    /// "Pending" stays below the amount.
+    #[test]
+    fn the_mark_of_a_possible_duplicate_is_shown_whole() {
+        crate::display_test::with_gtk(|| {
+            let mut extras = kontofux_core::BankExtras::builder();
+            extras.mark(kontofux_core::extras::keys::POSSIBLE_DUPLICATE, true);
+            let tx = Transaction {
+                id: 1,
+                amount: Money::from_minor(-5_410, Currency::EUR),
+                counterparty: "REWE Markt GmbH".into(),
+                purpose: "Kartenzahlung girocard REWE SAGT DANKE 12345678 Musterstadt".into(),
+                status: BookingStatus::Pending,
+                extras: extras.build(),
+                ..Transaction::default()
+            };
+            let labels = RowLabels { category: None, transfer: None, recurring: None };
+            let row = Row::Transaction(Rc::new(TransactionRow::new(&Arc::new(tx), labels)));
+            let german = crate::display_test::german("Possible duplicate").unwrap_or("Mögliches Duplikat");
+            for scale in [1.0, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let view = view();
+                let state = &view.state;
+                let amounts = AmountRange::of(row.transaction().map(|row| row.tx.amount).into_iter());
+                for (width, room) in least_rooms(scale) {
+                    state.set_columns(Columns { width, amount_chars: amounts.chars(Settings::default()) });
+                    let widgets = ItemWidgets::new(state);
+                    widgets.bind(row.clone(), state);
+                    let subtitle =
+                        find(widgets.transaction.upcast_ref(), "subtitle").and_downcast::<gtk::Label>().unwrap();
+                    let english = subtitle.text().to_string();
+                    for mark in ["Possible duplicate", german] {
+                        let text = english.replacen("Possible duplicate", mark, 1);
+                        subtitle.set_text(&text);
+                        lay_out(&widgets, room);
+                        // The subtitle shows two lines: the mark lies
+                        // within them, whole (a narrow row may wrap it).
+                        let layout = subtitle.layout();
+                        let lines = layout.line_count().min(2);
+                        let last = layout.line_readonly(lines - 1).expect("a line");
+                        let shown = &text[..(last.start_index() + last.length()) as usize];
+                        assert!(shown.starts_with(mark), "{scale}, {width:?}, {mark}: shown is {shown:?}");
+                    }
+                    assert!(widgets.pending.is_visible() && widgets.pending.label() == "Pending");
+                }
+            }
+        });
     }
 
     #[test]
