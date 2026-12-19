@@ -17,6 +17,7 @@ cargo_env  = [ 'CARGO_HOME=' + cargo_home ]
 # with option_env!(). (The version is Cargo.toml's.)
 bank_helper_name = 'kontofux-bank-helper'
 plugin_host_name = 'kontofux-plugin-host'
+login_window_name = 'kontofux-login-window'
 cargo_env += [
   'KONTOFUX_LOCALEDIR=' + get_option('prefix') / get_option('localedir'),
   'KONTOFUX_PKGDATADIR=' + get_option('prefix') / get_option('datadir') / meson.project_name(),
@@ -38,6 +39,19 @@ if plugin_host
   ]
 else
   cargo_opt += [ '--exclude', plugin_host_name ]
+endif
+# The sign-in window of website plugins (meson option `login_window`,
+# only with the plugin host): installed to libexecdir. It links WebKitGTK,
+# which the app itself never does.
+login_window = plugin_host and get_option('login_window').allowed()
+if login_window
+  dependency('webkitgtk-6.0', version: '>= 2.42',
+             not_found_message: 'the sign-in window needs the WebKitGTK 6.0 development files (or -Dlogin_window=disabled)')
+  cargo_env += [
+    'KONTOFUX_LOGIN_WINDOW=' + get_option('prefix') / get_option('libexecdir') / login_window_name,
+  ]
+else
+  cargo_opt += [ '--exclude', login_window_name ]
 endif
 
 # Cargo's debug profile only for meson's `debug` build type (the default of
@@ -66,6 +80,11 @@ if plugin_host
   cargo_outputs += [plugin_host_name]
   cargo_install_dirs += [get_option('libexecdir')]
   cargo_copy += ['&&', 'cp', 'src' / rust_target / plugin_host_name, '@OUTPUT2@']
+endif
+if login_window
+  cargo_copy += ['&&', 'cp', 'src' / rust_target / login_window_name, '@OUTPUT@0@@'.format(cargo_outputs.length())]
+  cargo_outputs += [login_window_name]
+  cargo_install_dirs += [get_option('libexecdir')]
 endif
 cargo_build = custom_target(
   'cargo-build',

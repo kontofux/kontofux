@@ -4,6 +4,12 @@
 # keep their accounts and transactions but don't sync (docs/building.md).
 option('plugin_host', type: 'feature', value: 'enabled',
        description: 'Build the plugin host, so Kontofux can run plugins')
+# The sign-in window of website plugins (crates/kontofux-login-window):
+# WebKitGTK 6.0 in a process of its own, installed to libexecdir; needs
+# the webkitgtk-6.0 development files. Only with `plugin_host` (without
+# it, it is off). Disabled, website plugins can't sign in.
+option('login_window', type: 'feature', value: 'enabled',
+       description: 'Build the sign-in window of website plugins (needs WebKitGTK 6.0)')
 # The in-tree plugins (directories of plugins/) to build, pack unsigned
 # and install to <libdir>/kontofux/plugins, e.g.
 # -Dplugins=demo-website,demo-aggregator. Unsigned plugins run only in dev
