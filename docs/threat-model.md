@@ -175,7 +175,9 @@ on the toolkit.
 
 Applied in `kontofux-bank-helper` (`src/sandbox.rs`, whose module
 documentation lists what the helper legitimately needs once restricted) with
-`kontofux-sandbox`, before the first request is read and before any thread
+`kontofux-sandbox`, whose `policy` module holds the helper's policy
+(`BANK_HELPER`: limits, read allow list, TCP ports, socket families,
+environment), before the first request is read and before any thread
 starts. The helper derives nothing itself: the app starts it
 (`kontofux_platform::helper`, one process per operation) with
 `--protocol`, either `--offline` (the request never talks to the bank) or

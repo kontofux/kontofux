@@ -8,20 +8,23 @@
 //! File system and network restriction with Landlock (Linux 5.13+, used
 //! from ABI 2, Linux 5.19).
 //!
-//! A [`Policy`] is an allow list: only the [readable](Policy::allow_read)
-//! trees and files may be read, and nothing may be written, created,
-//! removed or executed, except `/dev/null` (read and write) and
-//! `/dev/urandom` (read). Everything else is denied: the user's files, other
-//! devices (terminals, shared memory, input or security tokens, GPUs, KVM),
-//! temporary directories.
+//! A [`Policy`] made with [`Policy::new`] is an allow list: only the
+//! [readable](Policy::allow_read) trees and files may be read, and nothing
+//! may be written, created, removed or executed, except `/dev/null` (read
+//! and write) and `/dev/urandom` (read). Everything else is denied: the
+//! user's files, other devices (terminals, shared memory, input or security
+//! tokens, GPUs, KVM), temporary directories.
 //!
 //! With [`Policy::restrict_tcp`] and ABI 4 (Linux 6.7) TCP sockets may
-//! connect only to the given ports and bind to none.
+//! connect only to the given ports and bind to none. A
+//! [network-only](Policy::network_only) policy restricts TCP alone and
+//! leaves the file system to another layer (a process that must set up
+//! namespaces itself, which a Landlock domain handling file access may not).
 //!
 //! Besides files, an enforced Landlock domain keeps the process from
 //! tracing (`ptrace`, `/proc/<pid>/mem`, `process_vm_readv`) any process
-//! outside it, and with ABI 6 (Linux 6.12) also from signalling them or
-//! connecting to their abstract Unix sockets.
+//! outside it, and with ABI 6 (Linux 6.12) an allow-list policy also keeps
+//! it from signalling them or connecting to their abstract Unix sockets.
 //!
 //! What Landlock doesn't restrict: `stat`/`access` on paths, changing
 //! directories, `chmod`/`chown`/extended attributes/timestamps on paths,
@@ -114,6 +117,7 @@ pub const MIN_ABI: u32 = 2;
 /// `struct landlock_ruleset_attr`. The kernel accepts a larger struct than
 /// it knows as long as the unknown fields are zero.
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RulesetAttr {
     handled_access_fs: u64,
     handled_access_net: u64,
@@ -135,26 +139,51 @@ struct NetPortAttr {
 }
 
 /// What the policy allows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
-    readable: Vec<PathBuf>,
+    /// `Some`: only these paths are readable, nothing is writable (see the
+    /// module docs); `None`: the file system isn't restricted.
+    readable: Option<Vec<PathBuf>>,
     /// `Some`: TCP may only connect to these ports.
     tcp_connect: Option<Vec<u16>>,
+    /// Whether signals and abstract Unix sockets are scoped where the
+    /// kernel can (ABI 6).
+    scoped: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Policy {
     /// Nothing readable or writable but `/dev/null` and `/dev/urandom`
-    /// (see the module docs), the network unrestricted.
+    /// (see the module docs), the network unrestricted, signals and
+    /// abstract Unix sockets scoped.
     pub fn new() -> Self {
-        Self::default()
+        Self { readable: Some(Vec::new()), tcp_connect: None, scoped: true }
+    }
+
+    /// The file system unrestricted, and nothing else restricted until
+    /// [`Self::restrict_tcp`] is called: for a process that can only work
+    /// inside a domain that handles no file access (it sets up namespaces,
+    /// e.g. with bubblewrap, which such a domain refuses), so another layer
+    /// restricts its files. Not scoped either: nothing has shown yet that
+    /// such a process works with scoped abstract Unix sockets and signals.
+    pub fn network_only() -> Self {
+        Self { readable: None, tcp_connect: None, scoped: false }
     }
 
     /// Read access to `path`: a file, or a directory and everything below
     /// it. A path that isn't absolute or doesn't exist is ignored; a symlink
     /// is resolved when the policy is enforced, and its target becomes
-    /// readable.
+    /// readable. A [network-only](Self::network_only) policy already lets
+    /// every path be read (and written): nothing changes.
     pub fn allow_read(mut self, path: impl Into<PathBuf>) -> Self {
-        self.readable.push(path.into());
+        if let Some(readable) = &mut self.readable {
+            readable.push(path.into());
+        }
         self
     }
 
@@ -199,6 +228,9 @@ pub enum Unavailable {
     Blocked,
     /// The kernel's ABI is older than [`MIN_ABI`].
     TooOld(u32),
+    /// The kernel's ABI (here) can enforce nothing the policy asks for: a
+    /// [network-only](Policy::network_only) policy before ABI 4.
+    NothingToEnforce(u32),
 }
 
 impl fmt::Display for Unavailable {
@@ -208,6 +240,9 @@ impl fmt::Display for Unavailable {
             Unavailable::Disabled => f.write_str("Landlock is disabled in this kernel's configuration"),
             Unavailable::Blocked => f.write_str("Landlock's system calls are blocked here"),
             Unavailable::TooOld(abi) => write!(f, "the kernel's Landlock ABI {abi} is older than {MIN_ABI}"),
+            Unavailable::NothingToEnforce(abi) => {
+                write!(f, "the kernel's Landlock ABI {abi} can enforce none of the policy's restrictions")
+            }
         }
     }
 }
@@ -248,6 +283,34 @@ fn handled_rights(abi: u32) -> u64 {
     rights
 }
 
+/// What [`restrict_self`] asks a kernel of one ABI version for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ruleset {
+    attr: RulesetAttr,
+    /// Path rules with the rights to grant, already limited to the handled
+    /// ones.
+    paths: Vec<(PathBuf, u64)>,
+    /// Ports TCP may connect to.
+    ports: Vec<u16>,
+}
+
+/// The ruleset for `policy` on a kernel with Landlock ABI `abi`; `None` if
+/// that ABI can enforce nothing of it.
+fn plan(policy: &Policy, abi: u32) -> Option<Ruleset> {
+    let handled = if policy.readable.is_some() { handled_rights(abi) } else { 0 };
+    let tcp_ports = policy.tcp_connect.as_deref().filter(|_| abi >= NET_ABI);
+    let attr = RulesetAttr {
+        handled_access_fs: handled,
+        handled_access_net: if tcp_ports.is_some() { NET_BIND_TCP | NET_CONNECT_TCP } else { 0 },
+        scoped: if policy.scoped && abi >= SCOPE_ABI { SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL } else { 0 },
+    };
+    if attr == (RulesetAttr { handled_access_fs: 0, handled_access_net: 0, scoped: 0 }) {
+        return None;
+    }
+    let paths = rules(policy).into_iter().map(|(path, rights)| (path, rights & handled)).collect();
+    Some(Ruleset { attr, paths, ports: tcp_ports.unwrap_or_default().to_vec() })
+}
+
 /// Restricts the calling thread (and threads and processes it starts
 /// afterwards) to `policy`. Sets `PR_SET_NO_NEW_PRIVS` first. On kernels
 /// without a usable Landlock nothing changes and the status says why.
@@ -257,13 +320,8 @@ pub fn restrict_self(policy: &Policy) -> Result<LandlockStatus, HardeningError> 
         Ok(abi) => return Ok(LandlockStatus::Unavailable(Unavailable::TooOld(abi))),
         Err(reason) => return Ok(LandlockStatus::Unavailable(reason)),
     };
-    let handled = handled_rights(abi);
-    let scoped = abi >= SCOPE_ABI;
-    let tcp_ports = policy.tcp_connect.as_deref().filter(|_| abi >= NET_ABI);
-    let attr = RulesetAttr {
-        handled_access_fs: handled,
-        handled_access_net: if tcp_ports.is_some() { NET_BIND_TCP | NET_CONNECT_TCP } else { 0 },
-        scoped: if scoped { SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL } else { 0 },
+    let Some(Ruleset { attr, paths, ports }) = plan(policy, abi) else {
+        return Ok(LandlockStatus::Unavailable(Unavailable::NothingToEnforce(abi)));
     };
     // SAFETY: `attr` is a valid ruleset attribute of the given size.
     let fd = unsafe {
@@ -280,10 +338,10 @@ pub fn restrict_self(policy: &Policy) -> Result<LandlockStatus, HardeningError> 
     // SAFETY: a fresh descriptor owned by nobody else.
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
 
-    for (path, rights) in rules(policy) {
-        add_rule(&ruleset, &path, rights & handled)?;
+    for (path, rights) in paths {
+        add_rule(&ruleset, &path, rights)?;
     }
-    for &port in tcp_ports.unwrap_or_default() {
+    for port in ports {
         add_port_rule(&ruleset, port)?;
     }
 
@@ -293,7 +351,7 @@ pub fn restrict_self(policy: &Policy) -> Result<LandlockStatus, HardeningError> 
     if result < 0 {
         return blocked_or("enforce the Landlock ruleset");
     }
-    Ok(LandlockStatus::Enforced { abi, network: tcp_ports.is_some(), scoped })
+    Ok(LandlockStatus::Enforced { abi, network: attr.handled_access_net != 0, scoped: attr.scoped != 0 })
 }
 
 /// After a failed Landlock call: [`Unavailable::Blocked`] if a security
@@ -369,9 +427,10 @@ fn add_port_rule(ruleset: &OwnedFd, port: u16) -> Result<(), HardeningError> {
 }
 
 /// The rules for `policy`: read rights for the readable paths, and the
-/// devices.
+/// devices; none if the file system isn't restricted.
 fn rules(policy: &Policy) -> Vec<(PathBuf, u64)> {
-    let readable = policy.readable.iter().filter(|path| path.is_absolute()).map(|path| (path.clone(), READ_RIGHTS));
+    let Some(readable) = &policy.readable else { return Vec::new() };
+    let readable = readable.iter().filter(|path| path.is_absolute()).map(|path| (path.clone(), READ_RIGHTS));
     readable.chain(DEVICES.iter().map(|&(device, rights)| (PathBuf::from(device), rights))).collect()
 }
 
@@ -437,8 +496,63 @@ mod tests {
     fn tcp_ports_accumulate_once_each() {
         let policy = Policy::new().restrict_tcp([443, 53]).restrict_tcp([443, 8443]);
         assert_eq!(policy.tcp_connect, Some(vec![53, 443, 8443]));
+        let network_only = Policy::network_only().restrict_tcp([443]).restrict_tcp([53]);
+        assert_eq!(network_only.tcp_connect, Some(vec![53, 443]));
         assert_eq!(Policy::new().tcp_connect, None);
         assert_eq!(Policy::new().restrict_tcp([]).tcp_connect, Some(vec![]), "no TCP at all");
+    }
+
+    /// A ruleset attribute: handled file and network rights, scopes.
+    fn attr(handled_access_fs: u64, handled_access_net: u64, scoped: u64) -> RulesetAttr {
+        RulesetAttr { handled_access_fs, handled_access_net, scoped }
+    }
+
+    #[test]
+    fn an_allow_list_handles_every_file_right_tcp_from_abi_4_and_scopes_from_abi_6() {
+        let policy = Policy::new().allow_read("/usr").restrict_tcp([443, 53]);
+        let paths = |handled: u64| {
+            vec![
+                (PathBuf::from("/usr"), READ_RIGHTS & handled),
+                (PathBuf::from("/dev/null"), (READ_FILE | WRITE_FILE) & handled),
+                (PathBuf::from("/dev/urandom"), READ_FILE & handled),
+            ]
+        };
+        let net = NET_BIND_TCP | NET_CONNECT_TCP;
+        let scopes = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL;
+        for (abi, expected_attr, ports) in [
+            (2, attr(handled_rights(2), 0, 0), vec![]),
+            (3, attr(handled_rights(3), 0, 0), vec![]),
+            (4, attr(handled_rights(4), net, 0), vec![53, 443]),
+            (5, attr(handled_rights(5), net, 0), vec![53, 443]),
+            (6, attr(handled_rights(6), net, scopes), vec![53, 443]),
+            (7, attr(handled_rights(7), net, scopes), vec![53, 443]),
+        ] {
+            let expected = Ruleset { attr: expected_attr, paths: paths(expected_attr.handled_access_fs), ports };
+            assert_eq!(plan(&policy, abi), Some(expected), "ABI {abi}");
+        }
+        // Without TCP rules the network isn't handled at all.
+        let files_only = plan(&Policy::new(), 6).unwrap();
+        assert_eq!((files_only.attr, files_only.ports), (attr(handled_rights(6), 0, scopes), vec![]));
+        // No ports: TCP handled, nothing allowed.
+        let no_tcp = plan(&Policy::new().restrict_tcp([]), 4).unwrap();
+        assert_eq!((no_tcp.attr.handled_access_net, no_tcp.ports), (net, vec![]));
+    }
+
+    #[test]
+    fn a_network_only_policy_handles_tcp_alone() {
+        let policy = Policy::network_only().restrict_tcp([8443]);
+        for abi in [2, 3] {
+            assert_eq!(plan(&policy, abi), None, "ABI {abi} has no network rules");
+        }
+        for abi in [4, 5, 6, 7] {
+            let expected =
+                Ruleset { attr: attr(0, NET_BIND_TCP | NET_CONNECT_TCP, 0), paths: vec![], ports: vec![8443] };
+            assert_eq!(plan(&policy, abi), Some(expected), "ABI {abi}");
+        }
+        assert_eq!(plan(&Policy::network_only(), 6), None, "nothing asked for");
+        assert_eq!(Policy::network_only().allow_read("/usr"), Policy::network_only(), "already readable");
+        assert_ne!(Policy::network_only(), Policy::new());
+        assert_eq!(Policy::default(), Policy::new());
     }
 
     #[test]
@@ -475,9 +589,13 @@ mod tests {
 
         // Landlock applies to the calling thread only: restrict a fresh one.
         let checked = thread::spawn(move || {
-            if !enforced(&restrict_self(&policy).unwrap()) {
+            let status = restrict_self(&policy).unwrap();
+            if !enforced(&status) {
                 return false;
             }
+            let LandlockStatus::Enforced { abi, network, scoped } = status else { unreachable!() };
+            assert!(!network, "no TCP rules asked for");
+            assert_eq!(scoped, abi >= SCOPE_ABI);
             let denied = |result: io::Result<()>| {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
             };
@@ -516,6 +634,46 @@ mod tests {
             assert!(!allowed.0.join("dir/new").exists() && !allowed.0.join("dir/sub").exists());
             assert!(allowed.0.join("dir/file").exists());
         }
+    }
+
+    /// A network-only domain restricts TCP alone: files stay readable and
+    /// writable, and nothing is scoped.
+    #[test]
+    fn a_network_only_thread_keeps_its_files_and_reaches_only_its_port() {
+        use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+        let dir = TempDir::new("network-only");
+        let allowed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (allowed_port, other_port) = (allowed.local_addr().unwrap().port(), other.local_addr().unwrap().port());
+        let policy = Policy::network_only().restrict_tcp([allowed_port]);
+        let path = dir.0.join("file");
+
+        let result = thread::spawn(move || {
+            let status = restrict_self(&policy).unwrap();
+            let written = fs::write(&path, b"data").and_then(|()| fs::read(&path));
+            let connect = |port| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map(drop);
+            let bind = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map(drop);
+            (status, written.unwrap(), fs::read_dir("/usr").is_ok(), connect(allowed_port), connect(other_port), bind)
+        })
+        .join()
+        .unwrap();
+        let (status, written, usr_listed, to_allowed, to_other, bind) = result;
+        assert_eq!(written, b"data");
+        assert!(usr_listed);
+        to_allowed.expect("the allowed port is reachable");
+        match abi_version() {
+            Ok(abi) if (MIN_ABI..NET_ABI).contains(&abi) => {
+                assert_eq!(status, LandlockStatus::Unavailable(Unavailable::NothingToEnforce(abi)));
+                return;
+            }
+            _ if !enforced(&status) => return,
+            _ => {}
+        }
+        let LandlockStatus::Enforced { network, scoped, .. } = status else { unreachable!() };
+        assert!(network && !scoped, "{status:?}");
+        assert_eq!(to_other.unwrap_err().raw_os_error(), Some(libc::EACCES));
+        assert_eq!(bind.unwrap_err().raw_os_error(), Some(libc::EACCES));
     }
 
     #[test]

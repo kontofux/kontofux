@@ -229,4 +229,49 @@ mod tests {
     fn the_helper_path_is_absolute() {
         assert!(Path::new(crate::config::BANK_HELPER).is_absolute());
     }
+
+    /// The launcher (in the portable `kontofux-app`) passes the helper
+    /// exactly the variables the helper's sandbox policy (in the Linux-only
+    /// `kontofux-sandbox`) names: this crate links both.
+    #[test]
+    fn the_helper_gets_the_environment_its_policy_names() {
+        use std::ffi::OsString;
+
+        use kontofux_app::bank_service::helper_environment;
+        use kontofux_sandbox::policy::BANK_HELPER;
+
+        let environment = BANK_HELPER.environment;
+        let known = [
+            "KONTOFUX_LOG",
+            "KONTOFUX_BANK_HELPER_SANDBOX",
+            "LANG",
+            "LANGUAGE",
+            "TZ",
+            "LC_ALL",
+            "LC_TIME",
+            "LC_",
+            "HOME",
+            "PATH",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "P11_KIT_SERVER_ADDRESS",
+            "SSH_AUTH_SOCK",
+            "SSLKEYLOGFILE",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "TMPDIR",
+            "lang",
+            "XLC_ALL",
+            "LC",
+            "LCALL",
+        ]
+        .map(String::from);
+        let this_process = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+        let names = environment.passed.iter().chain(environment.refused).map(|&name| name.to_owned());
+        for name in names.chain(known).chain(this_process) {
+            let passed = !helper_environment([(OsString::from(&name), OsString::from("x"))]).is_empty();
+            assert_eq!(passed, environment.passes(&name), "{name}");
+        }
+        assert!(environment.passed.iter().all(|name| environment.passes(name)));
+    }
 }

@@ -1,0 +1,390 @@
+/* policy.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The sandbox policy of each kind of Kontofux process that restricts
+//! itself, in one place (see `docs/threat-model.md` §6).
+//!
+//! A [`ProcessPolicy`] (one constant per process kind, e.g.
+//! [`BANK_HELPER`]) holds what stays the same for every process of that
+//! kind:
+//!
+//! - its resource limits, for [`harden_process`](crate::harden_process);
+//! - the files it may read once restricted (writable is nothing but
+//!   `/dev/null`, a fixed part of every [`landlock::Policy`] allow list);
+//! - the TCP ports a process that reaches services connects to;
+//! - its environment: what the launcher passes, what the process refuses
+//!   to run with and the variable that turns Landlock and seccomp off.
+//!
+//! [`ProcessPolicy::restrictions`] adds what one process may reach
+//! ([`Reach`]) and whether this system resolves host names only through a
+//! Unix socket ([`name_resolution_needs_unix_sockets`]), and gives the
+//! Landlock policy and the seccomp filter's socket families; the seccomp
+//! deny list is the same for every kind ([`seccomp`]).
+//! [`Restrictions::apply`] enforces them on the calling thread and what it
+//! starts afterwards.
+//!
+//! The environment is applied by the process's launcher, which lives in the
+//! app's portable crates (`kontofux-app` for the bank helper) and keeps its
+//! own copy; a test of the GNOME app, which links both, keeps them equal.
+//!
+//! The sign-in window of website plugins can't use a deny-list seccomp
+//! filter (WebKit starts processes) or file-system Landlock (WebKit's
+//! bubblewrap must set up namespaces): [`login_window_landlock`] and
+//! [`login_proxy_landlock`] are its network-only policies. Nothing uses
+//! them yet.
+
+mod name_service;
+
+pub use name_service::name_resolution_needs_unix_sockets;
+
+use crate::landlock::{self, LandlockStatus};
+use crate::seccomp::{self, SeccompPolicy, SeccompStatus, Sockets};
+use crate::{HardeningError, ResourceLimits};
+
+/// What a restricted process that resolves host names, does TLS with the
+/// system's trust store and loads glibc's name service modules may read,
+/// where it exists: a file, or a directory and everything below it. Never
+/// the user's files, `/proc`, `/sys`, `/dev`, temporary directories or
+/// private keys (tested).
+pub const SYSTEM_READABLE: &[&str] = &[
+    // Libraries (the Flatpak's own in /app) for the name service modules
+    // glibc loads on demand, and the dynamic linker's cache to find them.
+    // Also the trust stores below /usr (/usr/share/ca-certificates,
+    // /usr/share/pki).
+    "/usr",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/app",
+    "/etc/ld.so.cache",
+    // Name resolution.
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/gai.conf",
+    "/etc/host.conf",
+    "/etc/services",
+    "/run/systemd/resolve",
+    // Trust stores: what the platform verifier's probe reads on Linux
+    // (openssl-probe; `/etc/ssl/certs` may link into `/etc/ca-certificates`),
+    // never the private keys beside them.
+    "/etc/ssl/certs",
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/certs",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/pki/ca-trust/extracted",
+    "/etc/ca-certificates",
+];
+
+/// TCP ports of services on the internet: DNS over TCP (for large answers)
+/// and HTTPS.
+pub const HTTPS_AND_DNS: &[u16] = &[53, 443];
+
+/// Environment variables that would replace the system's trusted
+/// certificates (the platform verifier honours them).
+pub const TRUST_STORE_OVERRIDES: &[&str] = &["SSL_CERT_FILE", "SSL_CERT_DIR"];
+
+/// The variable that turns the bank helper's Landlock and seccomp off
+/// (value `off`), for troubleshooting.
+pub const BANK_HELPER_SANDBOX_SWITCH: &str = "KONTOFUX_BANK_HELPER_SANDBOX";
+
+/// The bank helper (`kontofux-bank-helper`): parses data from banks and
+/// files, runs TLS with the platform verifier and glibc's resolver.
+///
+/// Its limits are generous for what it does (frames of at most 64 MiB, a
+/// backend state of at most 32 MiB; it writes no files), small enough that
+/// a runaway helper can't exhaust the system. wasmtime ran under them
+/// unchanged with its default memory reservations (virtual, `PROT_NONE`
+/// until used, which `RLIMIT_DATA` doesn't count) and a guest memory limit
+/// of its own: a plugin host can start from them.
+pub const BANK_HELPER: ProcessPolicy = ProcessPolicy {
+    limits: ResourceLimits { max_open_files: 1024, max_file_size: 256 << 20, max_data_size: 4 << 30 },
+    readable: SYSTEM_READABLE,
+    service_ports: HTTPS_AND_DNS,
+    environment: Environment {
+        // Its log filter and sandbox switch, locale and time zone. No
+        // tokens, bus, agent or p11-kit server addresses, no paths, no
+        // trust-store overrides, no variables that change the libraries'
+        // behaviour (`SSLKEYLOGFILE`, `LD_*`, `TMPDIR`).
+        passed: &["KONTOFUX_LOG", BANK_HELPER_SANDBOX_SWITCH, "LANG", "LANGUAGE", "TZ"],
+        passed_prefixes: &["LC_"],
+        refused: TRUST_STORE_OVERRIDES,
+        sandbox_switch: Some(BANK_HELPER_SANDBOX_SWITCH),
+    },
+};
+
+/// What every process of one kind may do once restricted (see the module
+/// docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessPolicy {
+    /// For [`harden_process`](crate::harden_process), which applies them
+    /// first.
+    pub limits: ResourceLimits,
+    /// What may be read once restricted, where it exists (see
+    /// [`landlock::Policy::allow_read`]).
+    pub readable: &'static [&'static str],
+    /// The TCP ports a process that reaches services
+    /// ([`Reach::Services`]) may always connect to.
+    pub service_ports: &'static [u16],
+    pub environment: Environment,
+}
+
+/// The environment of a process kind. Variables are passed by the
+/// process's launcher (no others: it starts the process with an empty
+/// environment) and checked by the process itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Environment {
+    /// Passed by name.
+    pub passed: &'static [&'static str],
+    /// Passed if their name starts with one of these (e.g. `LC_`).
+    pub passed_prefixes: &'static [&'static str],
+    /// Set, they make the process refuse to run (never passed).
+    pub refused: &'static [&'static str],
+    /// The variable whose value `off` turns Landlock and seccomp off, if
+    /// the kind has one (it is passed too).
+    pub sandbox_switch: Option<&'static str>,
+}
+
+impl Environment {
+    /// Whether the launcher passes the variable `name`.
+    pub fn passes(&self, name: &str) -> bool {
+        !self.refused.contains(&name)
+            && (self.passed.contains(&name) || self.passed_prefixes.iter().any(|prefix| name.starts_with(prefix)))
+    }
+
+    /// The first refused variable that is set (`is_set` looks one up), if
+    /// any.
+    pub fn refused_variable(&self, is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+        self.refused.iter().copied().find(|name| is_set(name))
+    }
+
+    /// Whether the sandbox switch is set to `off` (`value` looks a
+    /// variable up). Never for a kind without a switch.
+    pub fn sandbox_turned_off(&self, value: impl Fn(&str) -> Option<String>) -> bool {
+        self.sandbox_switch.and_then(value).is_some_and(|value| value.trim().eq_ignore_ascii_case("off"))
+    }
+}
+
+/// Where one process may connect to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// Nowhere: no TCP port, no socket at all.
+    Offline,
+    /// Services: the kind's [`service_ports`](ProcessPolicy::service_ports)
+    /// and these.
+    Services(Vec<u16>),
+    /// Only these ports (e.g. dev mode's demo bank on this machine).
+    OnlyPorts(Vec<u16>),
+}
+
+impl ProcessPolicy {
+    /// The Landlock policy and the seccomp filter of a process of this kind
+    /// that reaches `reach`. Unix sockets are allowed only if
+    /// `name_resolution_needs_unix_sockets` (what
+    /// [`name_resolution_needs_unix_sockets`] says for this system), never
+    /// offline.
+    pub fn restrictions(&self, reach: &Reach, name_resolution_needs_unix_sockets: bool) -> Restrictions {
+        let (ports, sockets): (Vec<u16>, Sockets) = match reach {
+            Reach::Offline => return self.restricted_to(Vec::new(), Sockets::None),
+            Reach::Services(named) => (self.service_ports.iter().chain(named).copied().collect(), Sockets::Ip),
+            Reach::OnlyPorts(named) => (named.clone(), Sockets::Ip),
+        };
+        let sockets = if name_resolution_needs_unix_sockets { Sockets::IpAndUnix } else { sockets };
+        self.restricted_to(ports, sockets)
+    }
+
+    fn restricted_to(&self, ports: Vec<u16>, sockets: Sockets) -> Restrictions {
+        let landlock = self
+            .readable
+            .iter()
+            .fold(landlock::Policy::new(), |policy, path| policy.allow_read(*path))
+            .restrict_tcp(ports);
+        Restrictions { landlock, sockets }
+    }
+}
+
+/// Landlock and seccomp for one process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restrictions {
+    pub landlock: landlock::Policy,
+    /// The socket families the seccomp filter allows.
+    pub sockets: Sockets,
+}
+
+/// What [`Restrictions::apply`] enforced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub landlock: LandlockStatus,
+    pub seccomp: SeccompStatus,
+}
+
+impl Restrictions {
+    /// The seccomp filter's policy for the calling process.
+    pub fn seccomp(&self) -> SeccompPolicy {
+        SeccompPolicy::for_this_process().sockets(self.sockets)
+    }
+
+    /// Enforces Landlock, then seccomp, on the calling thread and the
+    /// threads it starts afterwards (apply it before starting any). What
+    /// the kernel can't enforce is skipped and reported; an error means a
+    /// restriction failed half-way.
+    pub fn apply(&self) -> Result<Applied, HardeningError> {
+        let landlock = landlock::restrict_self(&self.landlock)?;
+        let seccomp = seccomp::restrict_syscalls(&self.seccomp())?;
+        Ok(Applied { landlock, seccomp })
+    }
+}
+
+/// Landlock of the sign-in window of website plugins: TCP only to its own
+/// checking proxy (`proxy_port`, on loopback), no TCP bind, the file system
+/// left to the bubblewrap around it. WebKit's network and web processes
+/// inherit it, so they can't bypass the proxy.
+pub fn login_window_landlock(proxy_port: u16) -> landlock::Policy {
+    landlock::Policy::network_only().restrict_tcp([proxy_port])
+}
+
+/// Landlock of the sign-in window's proxy thread, its own domain (applied
+/// in that thread, which the window starts before it restricts itself):
+/// TCP only to HTTPS and DNS.
+pub fn login_proxy_landlock() -> landlock::Policy {
+    landlock::Policy::network_only().restrict_tcp(HTTPS_AND_DNS.iter().copied())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn allow_list_with(ports: &[u16]) -> landlock::Policy {
+        SYSTEM_READABLE
+            .iter()
+            .fold(landlock::Policy::new(), |policy, path| policy.allow_read(*path))
+            .restrict_tcp(ports.iter().copied())
+    }
+
+    #[test]
+    fn services_get_https_dns_and_the_named_ports() {
+        let services = BANK_HELPER.restrictions(&Reach::Services(vec![8443, 443]), false);
+        assert_eq!(services, Restrictions { landlock: allow_list_with(&[53, 443, 8443]), sockets: Sockets::Ip });
+        let with_unix = BANK_HELPER.restrictions(&Reach::Services(vec![]), true);
+        assert_eq!(with_unix, Restrictions { landlock: allow_list_with(&[53, 443]), sockets: Sockets::IpAndUnix });
+    }
+
+    #[test]
+    fn only_ports_get_only_their_own() {
+        let only = BANK_HELPER.restrictions(&Reach::OnlyPorts(vec![3443]), false);
+        assert_eq!(only, Restrictions { landlock: allow_list_with(&[3443]), sockets: Sockets::Ip });
+        assert_eq!(BANK_HELPER.restrictions(&Reach::OnlyPorts(vec![3443]), true).sockets, Sockets::IpAndUnix);
+        let none = BANK_HELPER.restrictions(&Reach::OnlyPorts(vec![]), false);
+        assert_eq!(none.landlock, allow_list_with(&[]), "no port: no TCP");
+    }
+
+    #[test]
+    fn offline_gets_no_port_and_no_socket() {
+        for unix in [false, true] {
+            let offline = BANK_HELPER.restrictions(&Reach::Offline, unix);
+            assert_eq!(offline, Restrictions { landlock: allow_list_with(&[]), sockets: Sockets::None });
+        }
+    }
+
+    #[test]
+    fn the_seccomp_policy_is_for_this_process() {
+        let restrictions = BANK_HELPER.restrictions(&Reach::Services(vec![]), false);
+        assert_eq!(restrictions.seccomp(), SeccompPolicy::for_this_process().sockets(Sockets::Ip));
+    }
+
+    #[test]
+    fn the_allow_list_holds_no_private_or_writable_tree() {
+        for path in SYSTEM_READABLE {
+            assert!(Path::new(path).is_absolute() && *path != "/", "{path}");
+            let privates = [
+                "/home",
+                "/root",
+                "/tmp",
+                "/var",
+                "/run/user",
+                "/dev",
+                "/proc",
+                "/sys",
+                "/etc/passwd",
+                "/etc/ssl/private",
+                "/etc/pki/tls/private",
+            ];
+            for private in privates {
+                assert!(!Path::new(private).starts_with(path), "{path} contains {private}");
+                assert!(!Path::new(path).starts_with(private), "{path} is inside {private}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_helper_gets_only_its_own_variables() {
+        let environment = BANK_HELPER.environment;
+        for passed in ["KONTOFUX_LOG", "KONTOFUX_BANK_HELPER_SANDBOX", "LANG", "LANGUAGE", "TZ", "LC_ALL", "LC_TIME"] {
+            assert!(environment.passes(passed), "{passed}");
+        }
+        for kept in [
+            "HOME",
+            "PATH",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "P11_KIT_SERVER_ADDRESS",
+            "SSH_AUTH_SOCK",
+            "SSLKEYLOGFILE",
+            "LD_PRELOAD",
+            "TMPDIR",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "lang",
+            "XLC_ALL",
+            "LC",
+            "LCALL",
+            "LANG_",
+        ] {
+            assert!(!environment.passes(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn refused_variables_are_never_passed() {
+        let refusing =
+            Environment { passed: &["SSL_CERT_FILE"], passed_prefixes: &["SSL_"], ..BANK_HELPER.environment };
+        assert!(!refusing.passes("SSL_CERT_FILE") && !refusing.passes("SSL_CERT_DIR"));
+        assert!(refusing.passes("SSL_OTHER"));
+    }
+
+    #[test]
+    fn a_trust_store_override_is_found() {
+        let environment = BANK_HELPER.environment;
+        assert_eq!(environment.refused_variable(|_| false), None);
+        assert_eq!(environment.refused_variable(|name| name == "SSL_CERT_DIR"), Some("SSL_CERT_DIR"));
+        assert_eq!(environment.refused_variable(|name| name.starts_with("SSL_CERT_")), Some("SSL_CERT_FILE"));
+    }
+
+    #[test]
+    fn only_off_turns_the_sandbox_off() {
+        let environment = BANK_HELPER.environment;
+        let with =
+            |value: &'static str| move |name: &str| (name == BANK_HELPER_SANDBOX_SWITCH).then(|| value.to_owned());
+        assert!(environment.sandbox_turned_off(with("off")));
+        assert!(environment.sandbox_turned_off(with(" OFF ")));
+        assert!(!environment.sandbox_turned_off(|_| None));
+        assert!(!environment.sandbox_turned_off(with("0")));
+        assert!(!environment.sandbox_turned_off(with("")));
+        let without_switch = Environment { sandbox_switch: None, ..environment };
+        assert!(!without_switch.sandbox_turned_off(|_| Some("off".to_owned())), "a kind without a switch");
+    }
+
+    #[test]
+    fn the_sign_in_window_reaches_only_its_proxy_and_the_proxy_only_https_and_dns() {
+        assert_eq!(login_window_landlock(41_234), landlock::Policy::network_only().restrict_tcp([41_234]));
+        assert_eq!(login_proxy_landlock(), landlock::Policy::network_only().restrict_tcp([443, 53]));
+    }
+}

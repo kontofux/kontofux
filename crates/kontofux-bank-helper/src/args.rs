@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use kontofux_banking::PROTOCOL_VERSION;
 
-use crate::sandbox::Reach;
+use kontofux_sandbox::policy::Reach;
 
 /// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,8 +176,8 @@ impl Args {
     pub fn reach(&self) -> Reach {
         match (&self.network, &self.backend) {
             (Network::Offline, _) | (_, Backend::OfflineDemo) => Reach::Offline,
-            (Network::Online { connect_ports }, Backend::Banks) => Reach::Banks(connect_ports.clone()),
-            (Network::Online { connect_ports }, Backend::DemoBank(_)) => Reach::DemoBank(connect_ports.clone()),
+            (Network::Online { connect_ports }, Backend::Banks) => Reach::Services(connect_ports.clone()),
+            (Network::Online { connect_ports }, Backend::DemoBank(_)) => Reach::OnlyPorts(connect_ports.clone()),
         }
     }
 }
@@ -202,20 +202,20 @@ mod tests {
     fn the_app_s_arguments_are_accepted() {
         let args = with(&[]).unwrap();
         assert_eq!(args, Args { network: Network::Online { connect_ports: vec![] }, backend: Backend::Banks });
-        assert_eq!(args.reach(), Reach::Banks(vec![]));
+        assert_eq!(args.reach(), Reach::Services(vec![]));
         let version = PROTOCOL_VERSION.to_string();
         let demo = parse(&["--demo-bank", "/srv/demobank/var/tls/ca.der", "--protocol", &version]).unwrap();
         assert_eq!(demo.backend, Backend::DemoBank(PathBuf::from("/srv/demobank/var/tls/ca.der")));
-        assert_eq!(demo.reach(), Reach::DemoBank(vec![]));
+        assert_eq!(demo.reach(), Reach::OnlyPorts(vec![]));
     }
 
     #[test]
     fn ports_may_repeat() {
         let args = with(&["--connect-port", "8443", "--connect-port", "3000"]).unwrap();
         assert_eq!(args.network, Network::Online { connect_ports: vec![8443, 3000] });
-        assert_eq!(args.reach(), Reach::Banks(vec![8443, 3000]));
+        assert_eq!(args.reach(), Reach::Services(vec![8443, 3000]));
         let demo = with(&["--connect-port", "3443", "--demo-bank", "/ca.der"]).unwrap();
-        assert_eq!(demo.reach(), Reach::DemoBank(vec![3443]));
+        assert_eq!(demo.reach(), Reach::OnlyPorts(vec![3443]));
     }
 
     #[test]

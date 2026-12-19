@@ -41,6 +41,7 @@ use kontofux_banking_demo::DemoBackend;
 use kontofux_banking_fints::demo::MAX_CA_LEN;
 use kontofux_banking_fints::{DemoBank, FintsBackend, HttpsConnector};
 use kontofux_import_readers::WithFileReaders;
+use kontofux_sandbox::policy::{BANK_HELPER, BANK_HELPER_SANDBOX_SWITCH};
 
 use crate::args::{Args, Backend, USAGE};
 
@@ -69,7 +70,7 @@ fn main() -> ExitCode {
         }
     };
     logging::init(channels.log);
-    if let Err(e) = sandbox::harden_process() {
+    if let Err(e) = kontofux_sandbox::harden_process(BANK_HELPER.limits) {
         log::error!("{e}");
         return ExitCode::from(EXIT_SETUP);
     }
@@ -82,7 +83,7 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Some(name) = sandbox::trust_store_override(|name| std::env::var_os(name).is_some()) {
+    if let Some(name) = BANK_HELPER.environment.refused_variable(|name| std::env::var_os(name).is_some()) {
         log::error!("refusing to run with {name} set: only the system's trusted certificates are used");
         return ExitCode::from(EXIT_SETUP);
     }
@@ -114,8 +115,8 @@ fn banks(connector: HttpsConnector) -> WithFileReaders<FintsBackend> {
 /// Sandboxes the helper as `args` allow and serves `backend` on the
 /// protocol channels until the app ends the session.
 fn run<B: BankBackend>(backend: B, args: &Args, input: File, output: File) -> ExitCode {
-    let sandbox = if sandbox::disabled_by(std::env::var(sandbox::SANDBOX_ENV_VAR).ok().as_deref()) {
-        log::warn!("sandbox: Landlock and seccomp turned off by {}", sandbox::SANDBOX_ENV_VAR);
+    let sandbox = if BANK_HELPER.environment.sandbox_turned_off(|name| std::env::var(name).ok()) {
+        log::warn!("sandbox: Landlock and seccomp turned off by {BANK_HELPER_SANDBOX_SWITCH}");
         SandboxReport::TurnedOff
     } else {
         let reach = args.reach();

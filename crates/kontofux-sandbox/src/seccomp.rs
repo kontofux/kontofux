@@ -640,6 +640,13 @@ mod tests {
         io::Error::last_os_error().raw_os_error()
     }
 
+    /// A system call's result, with its `errno` only if it failed: after a
+    /// call that succeeds, `errno` still holds whatever an earlier call left
+    /// there.
+    fn outcome(result: libc::c_long) -> (libc::c_long, Option<i32>) {
+        (result, if result < 0 { errno() } else { None })
+    }
+
     #[test]
     fn the_program_is_well_formed() {
         for sockets in ALL_SOCKETS {
@@ -845,12 +852,12 @@ mod tests {
             let flags: libc::c_ulong = 0;
             libc::syscall(libc::SYS_process_vm_readv, libc::getpid(), &local, one, &remote, one, flags)
         };
-        (result, errno())
+        outcome(result)
     }
 
     #[test]
     fn denied_calls_fail_and_others_work() {
-        assert_eq!(process_vm_readv_result(), (1, Some(0)), "allowed before the filter");
+        assert_eq!(process_vm_readv_result(), (1, None), "allowed before the filter");
         let (status, denied, getpid_works) = thread::spawn(|| {
             let status = restrict_syscalls(&SeccompPolicy::for_this_process()).unwrap();
             // SAFETY: getpid can't fail.
@@ -864,14 +871,14 @@ mod tests {
         }
         assert!(getpid_works);
         // Only that thread was filtered.
-        assert_eq!(process_vm_readv_result(), (1, Some(0)));
+        assert_eq!(process_vm_readv_result(), (1, None));
     }
 
     /// Creates a socket; the result and errno.
     fn socket(family: i32) -> (bool, Option<i32>) {
         // SAFETY: plain socket creation; the descriptor is closed again.
         let fd = unsafe { libc::socket(family, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-        let error = errno();
+        let (_, error) = outcome(fd.into());
         if fd >= 0 {
             // SAFETY: our own fresh descriptor.
             unsafe { libc::close(fd) };
@@ -941,12 +948,12 @@ mod tests {
             // SAFETY: as above, nothing is delivered.
             let own = unsafe { libc::kill(libc::getpid(), 0) };
             // SAFETY: as above.
-            let other = (unsafe { libc::kill(parent, 0) }, errno());
+            let other = outcome(unsafe { libc::kill(parent, 0) }.into());
             let mut pipe = [0; 2];
             // SAFETY: a valid array for two descriptors.
             assert_eq!(unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
             // SAFETY: our own fresh pipe; nothing is ever written to it.
-            let owned = (unsafe { libc::fcntl(pipe[0], libc::F_SETOWN, parent) }, errno());
+            let owned = outcome(unsafe { libc::fcntl(pipe[0], libc::F_SETOWN, parent) }.into());
             for fd in pipe {
                 // SAFETY: our own descriptors, closed once.
                 unsafe { libc::close(fd) };
@@ -975,13 +982,13 @@ mod tests {
                 let error = |result: io::Result<()>| result.err().and_then(|e| e.raw_os_error());
                 let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
                 // SAFETY: a valid path.
-                let truncated = (unsafe { libc::truncate(c_path.as_ptr(), 0) }, errno());
+                let truncated = outcome(unsafe { libc::truncate(c_path.as_ptr(), 0) }.into());
                 let chmodded = error(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)));
                 let file_truncated = file.set_len(1).is_ok();
                 let file_chmodded = file.set_permissions(std::fs::Permissions::from_mode(0o600)).is_ok();
                 let byte = 0u8;
                 // SAFETY: TIOCSTI reads one byte; on a non-terminal it fails.
-                let injected = (unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCSTI, &byte) }, errno());
+                let injected = outcome(unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCSTI, &byte) }.into());
                 (status, truncated, chmodded, file_truncated, file_chmodded, injected)
             })
             .join()

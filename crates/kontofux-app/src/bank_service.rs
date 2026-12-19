@@ -415,7 +415,9 @@ pub fn sandbox_verdict(protection: Protection, already_told: bool) -> SandboxVer
 /// tokens, bus, agent or p11-kit server addresses, no paths, no trust-store
 /// overrides (`SSL_CERT_FILE`, `SSL_CERT_DIR`, which the helper refuses),
 /// no variables that change the libraries' behaviour (`SSLKEYLOGFILE`,
-/// `LD_*`, `TMPDIR`).
+/// `LD_*`, `TMPDIR`). The helper's sandbox policy (`kontofux-sandbox`,
+/// Linux only) names the same variables; a test of the GNOME app keeps the
+/// two equal.
 const HELPER_ENVIRONMENT: &[&str] = &["KONTOFUX_LOG", "KONTOFUX_BANK_HELPER_SANDBOX", "LANG", "LANGUAGE", "TZ"];
 
 /// The helper's environment (name and value) from the app's.

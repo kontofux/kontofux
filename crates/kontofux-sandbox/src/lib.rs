@@ -18,6 +18,8 @@
 //!   TCP ports) to what the helper needs.
 //! - [`seccomp`]: refuses system calls and arguments no part of the helper
 //!   needs.
+//! - [`policy`]: what each kind of process may do once restricted (limits,
+//!   readable files, TCP ports, sockets, environment), and applying it.
 //!
 //! Landlock and seccomp restrictions apply to the calling thread and the
 //! threads it starts afterwards, so a process applies them before it starts
@@ -29,16 +31,11 @@
 #![cfg(target_os = "linux")]
 
 pub mod landlock;
+pub mod policy;
 pub mod seccomp;
 
 use std::fmt;
 use std::io;
-
-/// Resource limits of the bank helper. Generous for what it does (frames of
-/// at most 64 MiB, a backend state of at most 32 MiB; it writes no files),
-/// small enough that a runaway helper can't exhaust the system.
-pub const HELPER_LIMITS: ResourceLimits =
-    ResourceLimits { max_open_files: 1024, max_file_size: 256 << 20, max_data_size: 4 << 30 };
 
 /// Environment variable that makes the sandbox tests fail instead of
 /// skipping where the kernel can't enforce Landlock or seccomp (set in CI).
@@ -201,6 +198,7 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     use super::*;
+    use crate::policy::BANK_HELPER;
 
     /// Runs `f` in a forked child, returning whether it returned true: for
     /// process-wide changes the test process must not get.
@@ -226,17 +224,17 @@ mod tests {
     #[test]
     fn hardening_makes_the_process_undumpable_and_limited() {
         assert!(in_child(|| {
-            harden_process(HELPER_LIMITS).is_ok()
+            harden_process(BANK_HELPER.limits).is_ok()
                 && !is_dumpable()
                 // SAFETY: getsid/getpid only query this process.
                 && unsafe { libc::getsid(0) == libc::getpid() }
                 && resource_limit(libc::RLIMIT_CORE).unwrap() == (0, 0)
-                && resource_limit(libc::RLIMIT_NOFILE).unwrap().1 <= HELPER_LIMITS.max_open_files
-                && resource_limit(libc::RLIMIT_FSIZE).unwrap().1 <= HELPER_LIMITS.max_file_size
-                && resource_limit(libc::RLIMIT_DATA).unwrap().1 <= HELPER_LIMITS.max_data_size
+                && resource_limit(libc::RLIMIT_NOFILE).unwrap().1 <= BANK_HELPER.limits.max_open_files
+                && resource_limit(libc::RLIMIT_FSIZE).unwrap().1 <= BANK_HELPER.limits.max_file_size
+                && resource_limit(libc::RLIMIT_DATA).unwrap().1 <= BANK_HELPER.limits.max_data_size
                 // Limits only go down: lowering again changes nothing.
                 && lower_limit(libc::RLIMIT_NOFILE, u64::MAX, "limit the open files").is_ok()
-                && resource_limit(libc::RLIMIT_NOFILE).unwrap().1 <= HELPER_LIMITS.max_open_files
+                && resource_limit(libc::RLIMIT_NOFILE).unwrap().1 <= BANK_HELPER.limits.max_open_files
         }));
     }
 

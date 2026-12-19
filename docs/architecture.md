@@ -63,7 +63,7 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-import` | The import of table files, pure and portable (§9 "File import"): detection of a table's header, column roles, formats and sign rule (`detect`), recognition by profiles (`matching`; the built-in ones in `profiles/`, `builtin`), the mapping of rows to neutral bookings with per-row errors (`mapping`), the profile file format (`profile`, TOML), which the helper parses for profile files the user imports, and the export of the user's profiles (`export`). The helper links it, so it never depends on `kontofux-core`. |
 | `kontofux-import-readers` | The readers of imported files, linked only by the bank helper (§9 "File import"): `WithFileReaders`, which wraps the helper's backend and answers `ImportFile` itself (passing camt and MT94x on to it), the text encodings (`text`), tables (`table`: CSV dialects, rows as plain text cells), QIF, OFX and ZIP bundles of statement files (`bundle`). Bounded on every axis; no file access, no network. |
 | `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter (with `--demo-offline`: the offline demo backend). The only place that picks a backend. |
-| `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). |
+| `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). `policy`: what each kind of restricted process may do (resource limits, readable files, TCP ports, socket families, environment), one constant per kind (`BANK_HELPER`), and applying it; also the network-only Landlock policies of the coming sign-in window. |
 | `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
 
 Dependency direction always points towards `kontofux-model`. GTK,
@@ -3794,9 +3794,9 @@ To add or switch to another backend:
    `HttpsConnector` (and, in dev mode, its `DemoBank` with the certificate
    read up to `demo::MAX_CA_LEN` before the sandbox applies) — and give the
    helper's sandbox what the new backend needs (`docs/threat-model.md` §6)
-   — no more. The sandbox's defaults are FinTS's (`sandbox::
-   DEFAULT_CONNECT_PORTS`: 443 and 53), and its tests connect through the
-   adapter's `HttpsConnector`.
+   — no more: its policy is `kontofux_sandbox::policy::BANK_HELPER`.
+   The sandbox's defaults are FinTS's (its `service_ports`: 443 and 53),
+   and the helper's tests connect through the adapter's `HttpsConnector`.
 4. Nothing in `kontofux-core`, `kontofux-banking-app`, `kontofux-app` or
    `kontofux-gnome` changes, and neither does the file format. Existing connections keep
    naming the backend that created them (`BankConnection::backend`); moving

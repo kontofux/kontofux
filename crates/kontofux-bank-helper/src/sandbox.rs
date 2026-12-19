@@ -8,22 +8,23 @@
 //! The helper's sandbox (see `docs/threat-model.md`).
 //!
 //! The helper parses data from the bank and from files and runs TLS, so it
-//! is the process most likely to be taken over. Before it reads the first
-//! request it
+//! is the process most likely to be taken over. Its policy is
+//! [`BANK_HELPER`] in `kontofux-sandbox`; before it reads the first request
+//! it
 //!
 //! 1. starts its own session and becomes non-dumpable with no new
-//!    privileges, no core dumps and resource limits
+//!    privileges, no core dumps and the policy's resource limits
 //!    ([`kontofux_sandbox::harden_process`]);
 //! 2. restricts the file system with Landlock to an allow list: it may read
-//!    only the system's libraries ([`READABLE`]: `/usr`, `/lib*`, the
-//!    Flatpak's `/app`, the dynamic linker's cache), the resolver
-//!    configuration and the trust stores, and write nothing but `/dev/null`.
-//!    The backend keeps its state in the app's database, never on disk;
-//!    the user's files, the app's data, temporary directories and devices
-//!    stay out of reach. With Landlock ABI 4 TCP may only connect to 443, 53
-//!    and the ports the app names (a bank server URL's explicit port), in
-//!    dev mode only to the demo bank's port, offline to none, and bind to
-//!    none;
+//!    only the system's libraries ([`SYSTEM_READABLE`]: `/usr`, `/lib*`,
+//!    the Flatpak's `/app`, the dynamic linker's cache), the resolver
+//!    configuration and the trust stores, and write nothing but
+//!    `/dev/null`. The backend keeps its state in the app's database, never
+//!    on disk; the user's files, the app's data, temporary directories and
+//!    devices stay out of reach. With Landlock ABI 4 TCP may only connect to
+//!    443, 53 and the ports the app names (a bank server URL's explicit
+//!    port), in dev mode only to the demo bank's port, offline to none, and
+//!    bind to none;
 //! 3. refuses dangerous system calls and arguments with seccomp
 //!    ([`kontofux_sandbox::seccomp`]): starting programs and processes,
 //!    other processes, path-based attribute changes, and sockets beyond what
@@ -66,241 +67,32 @@
 //! - **Processes**: threads only (the service's reader thread); nothing
 //!   starts programs.
 //! - **Descriptors**: the three protocol and log pipes, set up before.
-
-use std::fs;
-use std::io::Read;
-use std::path::Path;
+//!
+//! [`SYSTEM_READABLE`]: kontofux_sandbox::policy::SYSTEM_READABLE
+//! [`TRUST_STORE_OVERRIDES`]: kontofux_sandbox::policy::TRUST_STORE_OVERRIDES
 
 use kontofux_banking::sandbox::{LandlockReport, Protection, SandboxReport, SeccompReport, UnixSocketNeed};
-use kontofux_sandbox::landlock::{self, LandlockStatus, Policy};
-use kontofux_sandbox::seccomp::{self, SeccompPolicy, SeccompStatus, Sockets};
+use kontofux_sandbox::landlock::LandlockStatus;
+use kontofux_sandbox::policy::{self, Reach, BANK_HELPER};
+use kontofux_sandbox::seccomp::SeccompStatus;
 use kontofux_sandbox::HardeningError;
-
-/// Environment variable that turns off Landlock and seccomp.
-pub const SANDBOX_ENV_VAR: &str = "KONTOFUX_BANK_HELPER_SANDBOX";
-
-/// Environment variables that would replace the system's trusted
-/// certificates (the platform verifier honours them). The app never passes
-/// them; a helper that finds one refuses to run.
-pub const TRUST_STORE_OVERRIDES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
-
-/// What the helper may read once restricted, where it exists: a file, or a
-/// directory and everything below it.
-pub const READABLE: &[&str] = &[
-    // Libraries (the Flatpak's own in /app) for the name service modules
-    // glibc loads on demand, and the dynamic linker's cache to find them.
-    // Also the trust stores below /usr (/usr/share/ca-certificates,
-    // /usr/share/pki).
-    "/usr",
-    "/lib",
-    "/lib32",
-    "/lib64",
-    "/libx32",
-    "/app",
-    "/etc/ld.so.cache",
-    // Name resolution.
-    "/etc/resolv.conf",
-    "/etc/hosts",
-    "/etc/nsswitch.conf",
-    "/etc/gai.conf",
-    "/etc/host.conf",
-    "/etc/services",
-    "/run/systemd/resolve",
-    // Trust stores: what the platform verifier's probe reads on Linux
-    // (openssl-probe; `/etc/ssl/certs` may link into `/etc/ca-certificates`),
-    // never the private keys beside them.
-    "/etc/ssl/certs",
-    "/etc/ssl/cert.pem",
-    "/etc/ssl/ca-bundle.pem",
-    "/etc/pki/tls/certs",
-    "/etc/pki/tls/cacert.pem",
-    "/etc/pki/ca-trust/extracted",
-    "/etc/ca-certificates",
-];
-
-/// TCP ports an operation with a bank may connect to: HTTPS (FinTS
-/// PIN/TAN) and DNS over TCP.
-const DEFAULT_CONNECT_PORTS: [u16; 2] = [53, 443];
-
-/// Bound for reading configuration files.
-const MAX_CONFIG_LEN: u64 = 64 * 1024;
-
-/// Whether the environment asks for Landlock and seccomp to be skipped.
-pub fn disabled_by(value: Option<&str>) -> bool {
-    value.is_some_and(|value| value.trim().eq_ignore_ascii_case("off"))
-}
-
-/// The first trust-store override set in the environment (`lookup` reads a
-/// variable), if any.
-pub fn trust_store_override(lookup: impl Fn(&str) -> bool) -> Option<&'static str> {
-    TRUST_STORE_OVERRIDES.into_iter().find(|name| lookup(name))
-}
-
-/// Where the helper may connect to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reach {
-    /// Nowhere: the request never talks to the bank, or dev mode's offline
-    /// demo backend runs. No TCP port, no socket.
-    Offline,
-    /// Banks: [`DEFAULT_CONNECT_PORTS`] and the ports the app names.
-    Banks(Vec<u16>),
-    /// Dev mode's demo bank on this machine: only the ports the app names.
-    DemoBank(Vec<u16>),
-}
-
-/// The Landlock policy of the helper: [`READABLE`] may be read, nothing
-/// written, TCP only to the ports of `reach`.
-pub fn policy(reach: &Reach) -> Policy {
-    let ports: Vec<u16> = match reach {
-        Reach::Offline => Vec::new(),
-        Reach::Banks(named) => DEFAULT_CONNECT_PORTS.iter().chain(named).copied().collect(),
-        Reach::DemoBank(named) => named.clone(),
-    };
-    READABLE.iter().fold(Policy::new(), |policy, path| policy.allow_read(*path)).restrict_tcp(ports)
-}
-
-/// The sockets the helper may create for `reach`, given what this system
-/// needs Unix sockets for.
-fn sockets(reach: &Reach, unix_sockets_for: &[UnixSocketNeed]) -> Sockets {
-    match reach {
-        Reach::Offline => Sockets::None,
-        Reach::Banks(_) | Reach::DemoBank(_) if unix_sockets_for.is_empty() => Sockets::Ip,
-        Reach::Banks(_) | Reach::DemoBank(_) => Sockets::IpAndUnix,
-    }
-}
-
-/// The process-wide hardening (step 1). Failing it is fatal.
-pub fn harden_process() -> Result<(), HardeningError> {
-    kontofux_sandbox::harden_process(kontofux_sandbox::HELPER_LIMITS)
-}
 
 /// What on this system needs Unix sockets inside a helper with `reach`
 /// (see the module docs); empty if it can do without, and always offline.
 /// Call it before [`restrict`]: it reads configuration.
 pub fn unix_socket_needs(reach: &Reach) -> Vec<UnixSocketNeed> {
-    if *reach == Reach::Offline
-        || dns_reachable_without_unix_sockets(read_config(Path::new("/etc/nsswitch.conf")).as_deref())
-    {
+    if *reach == Reach::Offline || !policy::name_resolution_needs_unix_sockets() {
         return Vec::new();
     }
     vec![UnixSocketNeed::NameResolution]
-}
-
-/// Whether a host name lookup reaches glibc's `dns` module when every
-/// module that needs a Unix socket reports itself unavailable, following
-/// the `hosts:` line of `nsswitch.conf` (`None`: no such file).
-fn dns_reachable_without_unix_sockets(nsswitch_conf: Option<&str>) -> bool {
-    // glibc's built-in default for a missing file or line.
-    const DEFAULT: &str = "dns [!UNAVAIL=return] files";
-    let line = nsswitch_conf
-        .into_iter()
-        .flat_map(str::lines)
-        .map(|line| line.split('#').next().unwrap_or_default().trim())
-        .find_map(|line| line.strip_prefix("hosts:"))
-        .unwrap_or(DEFAULT);
-    for service in nss_services(line) {
-        // What a module answers for a bank's host name without sockets.
-        let status = match service.name.as_str() {
-            "dns" => return true,
-            "files" | "myhostname" => "notfound",
-            _ => "unavail",
-        };
-        if service.actions.iter().any(|action| action.returns_on(status)) {
-            return false;
-        }
-    }
-    false
-}
-
-/// A service of an `nsswitch.conf` line.
-#[derive(Debug, PartialEq, Eq)]
-struct NssService {
-    name: String,
-    actions: Vec<NssAction>,
-}
-
-/// `[!STATUS=action]`, lowercase.
-#[derive(Debug, PartialEq, Eq)]
-struct NssAction {
-    negated: bool,
-    status: String,
-    action: String,
-}
-
-impl NssAction {
-    /// Whether the lookup stops when the service answers `status`.
-    fn returns_on(&self, status: &str) -> bool {
-        (self.status == status) != self.negated && self.action == "return"
-    }
-}
-
-/// The services of an `nsswitch.conf` line with their actions.
-fn nss_services(line: &str) -> Vec<NssService> {
-    let mut services: Vec<NssService> = Vec::new();
-    let mut rest = line.trim_start();
-    while !rest.is_empty() {
-        if let Some(inner) = rest.strip_prefix('[') {
-            let (actions, after) = inner.split_once(']').unwrap_or((inner, ""));
-            let parsed = compact_actions(actions)
-                .split_whitespace()
-                .filter_map(|item| {
-                    let (status, action) = item.split_once('=')?;
-                    let (negated, status) = match status.strip_prefix('!') {
-                        Some(status) => (true, status),
-                        None => (false, status),
-                    };
-                    Some(NssAction {
-                        negated,
-                        status: status.to_ascii_lowercase(),
-                        action: action.to_ascii_lowercase(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            if let Some(service) = services.last_mut() {
-                service.actions.extend(parsed);
-            }
-            rest = after.trim_start();
-        } else {
-            let end = rest.find(|c: char| c.is_whitespace() || c == '[').unwrap_or(rest.len());
-            services.push(NssService { name: rest[..end].to_owned(), actions: Vec::new() });
-            rest = rest[end..].trim_start();
-        }
-    }
-    services
-}
-
-/// The actions of a bracket with the optional spaces around `=` and after
-/// `!` removed, so that each action is one word: `!STATUS=action`.
-fn compact_actions(actions: &str) -> String {
-    let mut compact = String::with_capacity(actions.len());
-    let mut space = false;
-    for c in actions.chars() {
-        if c.is_whitespace() {
-            space = true;
-            continue;
-        }
-        let joined = c == '=' || compact.ends_with('=') || compact.ends_with('!');
-        if space && !joined && !compact.is_empty() {
-            compact.push(' ');
-        }
-        space = false;
-        compact.push(c);
-    }
-    compact
-}
-
-/// A configuration file's text, at most [`MAX_CONFIG_LEN`] bytes of it.
-fn read_config(path: &Path) -> Option<String> {
-    let mut bytes = Vec::new();
-    fs::File::open(path).ok()?.take(MAX_CONFIG_LEN).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Landlock and seccomp (steps 2 and 3) for `reach`; returns what applied,
 /// for the app. Unavailable kernel features are logged and skipped; an
 /// error means a restriction failed half-way, which is fatal.
 pub fn restrict(reach: &Reach, unix_sockets_for: Vec<UnixSocketNeed>) -> Result<SandboxReport, HardeningError> {
-    let landlock = match landlock::restrict_self(&policy(reach))? {
+    let applied = BANK_HELPER.restrictions(reach, !unix_sockets_for.is_empty()).apply()?;
+    let landlock = match applied.landlock {
         LandlockStatus::Enforced { abi, network, scoped } => Some(LandlockReport { abi, network, scoped }),
         LandlockStatus::Unavailable(reason) => {
             log::warn!("sandbox: no file system restriction: {reason}");
@@ -310,8 +102,7 @@ pub fn restrict(reach: &Reach, unix_sockets_for: Vec<UnixSocketNeed>) -> Result<
     if !unix_sockets_for.is_empty() {
         log::info!("sandbox: Unix sockets stay allowed, this system needs them for {unix_sockets_for:?}");
     }
-    let seccomp_policy = SeccompPolicy::for_this_process().sockets(sockets(reach, &unix_sockets_for));
-    let seccomp = match seccomp::restrict_syscalls(&seccomp_policy)? {
+    let seccomp = match applied.seccomp {
         SeccompStatus::Enforced => Some(SeccompReport { unix_sockets_for }),
         SeccompStatus::UnsupportedArchitecture => {
             log::warn!("sandbox: no seccomp filter for this architecture");
@@ -332,6 +123,7 @@ pub fn restrict(reach: &Reach, unix_sockets_for: Vec<UnixSocketNeed>) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::Write;
     use std::net::{Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
     use std::os::unix::fs::DirBuilderExt;
@@ -339,115 +131,74 @@ mod tests {
     use std::path::PathBuf;
 
     use kontofux_banking_fints::{Connector, HttpsConnector};
+    use kontofux_sandbox::landlock::Policy;
+    use kontofux_sandbox::policy::SYSTEM_READABLE;
+    use kontofux_sandbox::seccomp::{SeccompPolicy, Sockets};
 
     use super::*;
 
-    #[test]
-    fn only_off_disables_the_sandbox() {
-        assert!(disabled_by(Some("off")));
-        assert!(disabled_by(Some(" OFF ")));
-        assert!(!disabled_by(None));
-        assert!(!disabled_by(Some("0")));
-        assert!(!disabled_by(Some("")));
-    }
+    /// The read allow list as the helper had it in 0.0.7, written out.
+    const READABLE_0_0_7: [&str; 21] = [
+        "/usr",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/libx32",
+        "/app",
+        "/etc/ld.so.cache",
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/gai.conf",
+        "/etc/host.conf",
+        "/etc/services",
+        "/run/systemd/resolve",
+        "/etc/ssl/certs",
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/pki/tls/certs",
+        "/etc/pki/tls/cacert.pem",
+        "/etc/pki/ca-trust/extracted",
+        "/etc/ca-certificates",
+    ];
 
+    /// The helper's effective policy is the one of 0.0.7, written out here:
+    /// what it may read (nothing writable but `/dev/null`, a fixed part of
+    /// every Landlock policy), its TCP ports and socket families for each
+    /// reach, with and without Unix sockets for name resolution, its
+    /// resource limits and the variables it refuses or obeys. Moving the
+    /// policy into `kontofux-sandbox` changed none of it.
     #[test]
-    fn a_trust_store_override_is_found() {
-        assert_eq!(trust_store_override(|_| false), None);
-        assert_eq!(trust_store_override(|name| name == "SSL_CERT_DIR"), Some("SSL_CERT_DIR"));
-        assert_eq!(trust_store_override(|name| name.starts_with("SSL_CERT_")), Some("SSL_CERT_FILE"));
-    }
-
-    /// The allow list with the given TCP ports.
-    fn allow_list_with(ports: &[u16]) -> Policy {
-        READABLE.iter().fold(Policy::new(), |policy, path| policy.allow_read(*path)).restrict_tcp(ports.iter().copied())
-    }
-
-    #[test]
-    fn banks_get_https_dns_and_the_named_ports() {
-        assert_eq!(policy(&Reach::Banks(vec![8443, 443])), allow_list_with(&[53, 443, 8443]));
-        assert_eq!(sockets(&Reach::Banks(vec![]), &[]), Sockets::Ip);
-        assert_eq!(sockets(&Reach::Banks(vec![]), &[UnixSocketNeed::NameResolution]), Sockets::IpAndUnix);
-    }
-
-    #[test]
-    fn the_demo_bank_gets_only_its_own_port() {
-        assert_eq!(policy(&Reach::DemoBank(vec![3443])), allow_list_with(&[3443]));
-        assert_eq!(sockets(&Reach::DemoBank(vec![3443]), &[]), Sockets::Ip);
-    }
-
-    #[test]
-    fn offline_gets_no_port_and_no_socket() {
-        assert_eq!(policy(&Reach::Offline), allow_list_with(&[]));
-        assert_eq!(sockets(&Reach::Offline, &[UnixSocketNeed::NameResolution]), Sockets::None);
-        assert!(unix_socket_needs(&Reach::Offline).is_empty());
-    }
-
-    #[test]
-    fn the_allow_list_holds_no_private_or_writable_tree() {
-        for path in READABLE {
-            assert!(Path::new(path).is_absolute() && *path != "/", "{path}");
-            let privates = [
-                "/home",
-                "/root",
-                "/tmp",
-                "/var",
-                "/run/user",
-                "/dev",
-                "/proc",
-                "/sys",
-                "/etc/passwd",
-                "/etc/ssl/private",
-                "/etc/pki/tls/private",
-            ];
-            for private in privates {
-                assert!(!Path::new(private).starts_with(path), "{path} contains {private}");
-                assert!(!Path::new(path).starts_with(private), "{path} is inside {private}");
+    fn the_effective_policy_is_the_one_of_0_0_7() {
+        let landlock = |ports: &[u16]| {
+            READABLE_0_0_7
+                .iter()
+                .fold(Policy::new(), |policy, path| policy.allow_read(*path))
+                .restrict_tcp(ports.to_vec())
+        };
+        let seccomp = |sockets| SeccompPolicy::for_this_process().sockets(sockets);
+        let cases: [(Reach, &[u16], Sockets, Sockets); 6] = [
+            (Reach::Offline, &[], Sockets::None, Sockets::None),
+            (Reach::Services(vec![]), &[53, 443], Sockets::Ip, Sockets::IpAndUnix),
+            (Reach::Services(vec![8443, 443, 8443]), &[53, 443, 8443], Sockets::Ip, Sockets::IpAndUnix),
+            (Reach::Services(vec![53]), &[53, 443], Sockets::Ip, Sockets::IpAndUnix),
+            (Reach::OnlyPorts(vec![3443]), &[3443], Sockets::Ip, Sockets::IpAndUnix),
+            (Reach::OnlyPorts(vec![]), &[], Sockets::Ip, Sockets::IpAndUnix),
+        ];
+        for (reach, ports, without_unix, with_unix) in cases {
+            for (unix, sockets) in [(false, without_unix), (true, with_unix)] {
+                let restrictions = BANK_HELPER.restrictions(&reach, unix);
+                assert_eq!(restrictions.landlock, landlock(ports), "{reach:?}");
+                assert_eq!(restrictions.seccomp(), seccomp(sockets), "{reach:?}, Unix sockets {unix}");
             }
         }
-    }
-
-    #[test]
-    fn dns_must_stay_reachable_without_unix_sockets() {
-        let reachable =
-            |hosts: &str| dns_reachable_without_unix_sockets(Some(&format!("passwd: files\nhosts: {hosts}\n")));
-        // Debian, Ubuntu, Fedora, Arch and the GNOME runtime defaults.
-        assert!(reachable("files mdns4_minimal [NOTFOUND=return] dns"));
-        assert!(reachable("files myhostname mdns4_minimal [NOTFOUND=return] mymachines dns"));
-        assert!(reachable("files myhostname resolve [!UNAVAIL=return] dns"));
-        assert!(reachable("mymachines resolve [!UNAVAIL=return] files myhostname dns"));
-        assert!(reachable("sss files dns"));
-        assert!(reachable("\tfiles\tresolve [ !UNAVAIL = return ]\tdns # comment"));
-        // Without a usable fallback.
-        assert!(!reachable("files myhostname resolve [!UNAVAIL=return]"));
-        assert!(!reachable("resolve [UNAVAIL=return] dns"));
-        assert!(!reachable("files [NOTFOUND=return] dns"));
-        assert!(!reachable("files"));
-        assert!(!reachable(""));
-        // glibc's defaults: no file, no hosts line, a commented-out line.
-        assert!(dns_reachable_without_unix_sockets(None));
-        assert!(dns_reachable_without_unix_sockets(Some("passwd: files\n")));
-        assert!(dns_reachable_without_unix_sockets(Some("#hosts: resolve\n")));
-    }
-
-    #[test]
-    fn nss_actions_are_parsed_in_every_spelling() {
-        let action =
-            |negated, status: &str, action: &str| NssAction { negated, status: status.into(), action: action.into() };
-        let parsed = nss_services("resolve [!UNAVAIL=return NOTFOUND = continue] dns");
+        assert!(unix_socket_needs(&Reach::Offline).is_empty());
         assert_eq!(
-            parsed,
-            [
-                NssService {
-                    name: "resolve".into(),
-                    actions: vec![action(true, "unavail", "return"), action(false, "notfound", "continue")]
-                },
-                NssService { name: "dns".into(), actions: vec![] },
-            ]
+            BANK_HELPER.limits,
+            kontofux_sandbox::ResourceLimits { max_open_files: 1024, max_file_size: 256 << 20, max_data_size: 4 << 30 }
         );
-        assert_eq!(nss_services("[NOTFOUND=return] dns").len(), 1, "an action without a service is ignored");
-        assert_eq!(nss_services("files [NOTFOUND=return").len(), 1, "an unclosed bracket ends the line");
-        assert_eq!(nss_services("resolve [! UNAVAIL =return]")[0].actions, [action(true, "unavail", "return")]);
+        assert_eq!(BANK_HELPER.environment.refused, ["SSL_CERT_FILE", "SSL_CERT_DIR"]);
+        assert_eq!(BANK_HELPER.environment.sandbox_switch, Some("KONTOFUX_BANK_HELPER_SANDBOX"));
     }
 
     /// A private temporary directory, removed on drop.
@@ -505,7 +256,7 @@ mod tests {
         let private_path = private.0.clone();
 
         let report = std::thread::spawn(move || {
-            let reach = Reach::Banks(vec![]);
+            let reach = Reach::Services(vec![]);
             let report = restrict(&reach, vec![]).unwrap();
             let SandboxReport::Applied { landlock, seccomp } = &report else { panic!("{report:?}") };
             // What it needs.
@@ -525,7 +276,7 @@ mod tests {
                 // ... and nothing is writable.
                 assert_eq!(error(fs::write(private_path.join("new"), b"x")), Some(libc::EACCES));
                 let home = std::env::var_os("HOME").map(PathBuf::from);
-                if let Some(home) = home.filter(|home| !READABLE.iter().any(|path| home.starts_with(path))) {
+                if let Some(home) = home.filter(|home| !SYSTEM_READABLE.iter().any(|path| home.starts_with(path))) {
                     assert_eq!(error(fs::read_dir(home).map(drop)), Some(libc::EACCES), "the home directory");
                 }
                 if landlock.network {
