@@ -127,9 +127,54 @@ passes partial data off as complete.
   paste-the-code flow (`prompts.code`).
 - A per-account consent: `consent-expires` is per login, as providers grant
   it.
-- Pending balances or credit limits beyond `booked-balance` and
-  `available-balance`; extra details of a transaction beyond the record's
-  fields (purpose codes, structured remittance).
+- Structured details beyond the records' fields and the [extras](#extras)
+  (purpose codes, structured remittance, a transaction's fees one by one).
+
+### Extras
+
+What the records have no field for, a plugin may send as `extras`: a list
+of `extra { key, value }` on an `account`, on `account-data` (what comes
+with the balances) and on a `transaction`. Kontofux keeps the keys below as
+the same data its own banking backends report, shown in a transaction's or
+an account's details. The SDK has them as `extras::keys` and writes values
+with `extras::text`, `extras::amount` and `extras::day`.
+
+- At most 16 per record; a key is lowercase letters, digits and `-` (a
+  letter first), at most 64 bytes, each once; a value one line of plain
+  text, at most 512 bytes.
+- A key Kontofux doesn't know (here) is ignored: a later Kontofux may read
+  it, without a new version of the interface. So is a key the records have
+  a field for (`card-holder`, `original-amount`, …): the field counts.
+- A key Kontofux sets only itself (such as `possible-duplicate`), a
+  malformed key, a key twice, more than 16, or a value of a known key not
+  in its form fails the answer, like an invalid field. A blank text or an
+  amount of zero says nothing.
+- Amounts are `<decimal> <ISO 4217>` with `.` and exactly the currency's
+  decimals at most (`-12.50 EUR`); days `YYYY-MM-DD`.
+- A key, once listed here, never changes its meaning or form; keys are
+  only added (with the Kontofux version that reads them first).
+
+| Key | On | Value | Since |
+|---|---|---|---|
+| `ultimate-party` | transaction | the ultimate payer or payee on the counterparty's side | 0.0.8 |
+| `own-ultimate-party` | transaction | the ultimate payer or payee on the account's side | 0.0.8 |
+| `initiating-party` | transaction | who had the payment made, where that is neither side | 0.0.8 |
+| `address` | transaction | the counterparty's postal address, one line | 0.0.8 |
+| `creditor-reference` | transaction | the structured creditor reference (`RF…`) | 0.0.8 |
+| `bank-name` | transaction | the name of the counterparty's bank | 0.0.8 |
+| `card-number` | transaction | the card's number, masked: at most ten digits (the first six, the last four), the rest `*`, `x`, `X` or `•`, spaces and `-` | 0.0.8 |
+| `card-brand` | transaction | the card's brand | 0.0.8 |
+| `terminal-name` | transaction | the terminal the card was used at | 0.0.8 |
+| `terminal-id` | transaction | its id | 0.0.8 |
+| `uetr` | transaction | the unique end-to-end reference, a UUID (`8-4-4-4-12` hex digits) | 0.0.8 |
+| `charges` | transaction | the fees deducted, an amount without a sign | 0.0.8 |
+| `product-name` | account-data | the provider's name for the kind of account | 0.0.8 |
+| `credit-line` | account-data | the credit line, an amount without a sign | 0.0.8 |
+| `pending-balance` | account-data | the balance of the pending transactions, with its sign | 0.0.8 |
+| `due-date` | account-data | the day a credit card account is charged | 0.0.8 |
+
+No key of an `account` (as `refresh-accounts` lists it) is read yet; they
+are checked as above.
 
 ## The plugin kit
 
@@ -422,9 +467,19 @@ break it. What is promised:
 - **The manifest and the bundle format stay readable.** A key added to the
   manifest later is optional; your manifest means what it meant. A later
   bundle format is new; the one you packed stays readable.
+- **Limits and checks stay as documented**: the bounds of a released world
+  and of the manifest (sizes, counts, prompts, time) are only ever relaxed
+  within 1.x, never tightened, and a value that is valid stays valid.
 - **A breaking change** needs a new major world (`2.0`), which only a new
   major version of Kontofux brings, announced ahead; where it can, that
   Kontofux still runs 1.x plugins for a transition.
+- **The one exception is security.** Where a plugin can harm its users only
+  through a behaviour the interface allowed (a hole in a check, a limit
+  that lets it reach what it shouldn't), a Kontofux release closes it even
+  if that breaks plugins relying on it, and a signer's key that is
+  compromised or withdrawn is no longer trusted, so its bundles stop
+  running until signed again. Either is announced in the CHANGELOG of the
+  release that does it, with what plugin authors need to change.
 
 What you do:
 
@@ -441,7 +496,9 @@ What you do:
   that added it. Kontofux refuses keys it doesn't know, so if you use one,
   set `about.min_kontofux` to that version (or `api` to the world that
   added it): an older Kontofux then says it needs a newer one instead of
-  calling your manifest invalid.
+  calling your manifest invalid. `kontofux-plugin-dev manifest`, `pack` and
+  `check` warn of such a key, and refuse a manifest whose `api` isn't the
+  world the code is built for.
 - `min_kontofux` also states anything else your plugin needs of a later
   Kontofux; it never makes an older one run it.
 

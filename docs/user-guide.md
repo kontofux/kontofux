@@ -799,7 +799,7 @@ date; they are replaced by the booking once it arrives and don't count
 towards the balance. If the bank didn't send everything, Kontofux adds the
 booked transactions it got and says so. Transactions, booked or pending, in
 another currency than the account's are left out and the summary says how
-many; they are not fetched again later. Messages your bank sends you are
+many; they are not added later either. Messages your bank sends you are
 shown after the operation. A transaction from your bank or a statement file that you delete stays
 deleted: the next synchronization or import of the same period doesn't bring
 it back. Deleting or editing such a transaction doesn't change the account

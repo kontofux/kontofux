@@ -307,11 +307,21 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   checks types exactly, so that breaks every older plugin); a changed type
   is a new type under a new name. What a plugin exports never gains a
   function (a plugin of an earlier world lacks it, and wouldn't load): a
-  new export is a new interface, and it is **optional**:
-  add it to the world's `optional_exports` in
-  `crates/kontofux-plugin-host/src/world.rs`, and call it only where
-  `PluginRuntime::world().offers(…)` says the plugin has it; a plugin of an
-  earlier world never has it.
+  new export is a new interface, and it is **optional**: add it to the
+  world's `optional_exports` in `crates/kontofux-plugin-host/src/world.rs`,
+  and call it only where `PluginRuntime::world().offers(…)` says the plugin
+  has it; a plugin of an earlier world never has it. In the WIT the main
+  world stays as it is and the optional export goes into a world of its
+  own that includes it (`world plugin-documents { include plugin; export
+  documents; }`), which plugins that implement it build for; the host binds
+  that interface separately (its own `bindgen!` with `with:` for the
+  shared types) and looks it up in the component only where it is offered.
+- **Data a record has no field for** goes into the `extras` of
+  `account`, `account-data` and `transaction` first (docs/plugins.md,
+  "Extras"): a new key in `crates/kontofux-plugin-host/src/extras.rs`
+  (`KNOWN`), the SDK's `extras::keys` and the table in docs/plugins.md, with
+  the Kontofux version that reads it first. That needs no new world, and
+  plugins of 1.0 can already send it. A key is never changed or removed.
 - **The host serves every released world.** Append the new world to
   `WORLDS`, raise `PLUGIN_API` (`kontofux-banking::plugin`) to it and point
   the host's bindings (`src/bindings.rs`), the SDK's (`plugins/sdk`, its
@@ -321,7 +331,12 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   as long as the rules above hold; where one can't be served that way, it
   gets its own bindings and an adapter in the host, never a change of its
   world. The manifest's `api` stays `major.minor`; a manifest of an
-  earlier world keeps its `api`.
+  earlier world keeps its `api`. `world::fit` compares the interfaces'
+  names only, and wasmtime's name matching accepts a component's
+  `@1.0.0` for the host's `@1.1.0` (and back) whatever items each side
+  has: when the second world lands, give `fit` a per-world list of each
+  interface's functions and check a component imports only those of its
+  world, so a plugin can't use a 1.1 function while claiming 1.0.
 - **Each released world keeps its compatibility plugin.** Add
   `crates/kontofux-plugin-host/tests/worlds/1.<n+1>/` (a copy of the newest
   one, calling what the new world adds), build it once with its
@@ -331,7 +346,16 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   change breaks plugins in users' hands; fix the change.
 - **The WASI the host provides** (`crates/kontofux-plugin-host/wit`, the
   versions `wasi::is_provided` accepts) is part of the interface too:
-  never drop an interface or a version a released plugin imports.
+  never drop an interface or a version a released plugin imports (each
+  world's compatibility plugin imports every one, which `tests/worlds.rs`
+  checks).
+- **Limits and checks** of a released world and of the manifest (sizes,
+  counts, prompts, time, what a value may be) are only relaxed within 1.x,
+  never tightened.
+- **Security fixes are the exception**: a release may close a hole in a
+  check or a limit even if plugins relied on it, and a signer's key that
+  is compromised or withdrawn stops being trusted; the CHANGELOG of that
+  release announces it, with what plugin authors need to change.
 - **The manifest and the bundle format** change the same way: a new
   manifest key is optional, documented with the Kontofux version that
   added it (and the world, if it came with one), and never changes what an
