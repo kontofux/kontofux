@@ -1,0 +1,8 @@
+[request]
+method = "GET"
+url = "https://api.example.com/v1/accounts/acc-2/transactions?from=2026-11-19&to=2026-12-19&page=1"
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '{"transactions": [], "next_page": null}'

@@ -1,0 +1,22 @@
+[package]
+name = "kontofux-plugin-sdk"
+description = "Write plugins for Kontofux: the plugin interface, its types, HTTPS with cookies, prompts and state"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+# The plugin interface lives once, in the repository's plugin-api/wit/;
+# the SDK generates its bindings from there (a git dependency checks out
+# the whole repository).
+
+[dependencies]
+wit-bindgen.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[features]
+default = ["json"]
+# JSON bodies and states (serde, serde_json).
+json = ["dep:serde", "dep:serde_json"]

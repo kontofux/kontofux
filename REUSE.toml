@@ -74,3 +74,13 @@ path = "crates/kontofux-plugin-host/wit/deps/*.wit"
 precedence = "override"
 SPDX-FileCopyrightText = "The WASI contributors (https://github.com/WebAssembly/WASI)"
 SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"
+
+# The plugin interface (plugin-api/), the plugin kit and the in-tree
+# plugins (plugins/, a cargo workspace of its own): MIT OR Apache-2.0, so a
+# plugin built on them may have the licence its author chooses
+# (docs/plugins.md). Files with their own header keep it.
+[[annotations]]
+path = ["plugin-api/**", "plugins/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 The Kontofux contributors"
+SPDX-License-Identifier = "MIT OR Apache-2.0"

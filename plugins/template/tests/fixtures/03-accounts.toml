@@ -1,0 +1,14 @@
+# Made up: the customer's two accounts.
+[request]
+method = "GET"
+url = "https://api.example.com/v1/accounts"
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '''
+{"accounts": [
+  {"id": "acc-1", "iban": "DE09000000000000000001", "name": "Example Giro", "currency": "EUR", "type": "checking"},
+  {"id": "acc-2", "iban": "DE79000000000000000002", "name": "Example Savings", "currency": "EUR", "type": "savings"}
+]}
+'''

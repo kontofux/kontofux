@@ -1,0 +1,35 @@
+# Dev mode's demo website plugin. Its id starts with `demo-`, and it is
+# never signed: Kontofux runs it only in dev mode (`kontofux --dev`), the
+# plugin host only with `--demo`. Its hosts don't exist; in dev mode the
+# sign-in window shows a demo login page of its own instead.
+id = "demo-website"
+name = "Demo Card"
+version = "0.1.0"
+kind = "website"
+api = "0.1"
+code = "0000000000000000000000000000000000000000000000000000000000000000"
+credentials = "password"
+account_types = ["credit-card"]
+hosts = ["card.demo.invalid"]
+login_hosts = ["login.demo.invalid"]
+
+[links]
+help = "https://card.demo.invalid/help"
+
+[[logins]]
+id = "main"
+start = "https://login.demo.invalid/signin"
+success = "https://card.demo.invalid/overview"
+fill = { page = "https://login.demo.invalid/signin", username = "#username", password = "#password" }
+
+[[settings]]
+key = "username"
+label = "User Name"
+kind = "username"
+required = true
+
+[about]
+license = "MIT OR Apache-2.0"
+source = "https://github.com/kontofux/kontofux"
+maintainers = ["The Kontofux contributors"]
+min_kontofux = "0.0.8"

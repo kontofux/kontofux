@@ -1,0 +1,28 @@
+# Dev mode's demo aggregator. Its id starts with `demo-`, and it is never
+# signed: Kontofux runs it only in dev mode (`kontofux --dev`), the plugin
+# host only with `--demo`. Its host doesn't exist; it reaches nothing.
+id = "demo-aggregator"
+name = "Demo Open Banking"
+version = "0.1.0"
+kind = "aggregator"
+api = "0.1"
+code = "0000000000000000000000000000000000000000000000000000000000000000"
+credentials = "credential-bundle"
+account_types = ["checking", "savings"]
+hosts = ["openbanking.demo.invalid"]
+
+[links]
+renew = "https://openbanking.demo.invalid/consents"
+revoke = "https://openbanking.demo.invalid/consents"
+
+[[settings]]
+key = "consent_days"
+label = "Days the Consent Lasts"
+kind = "text"
+required = false
+
+[about]
+license = "MIT OR Apache-2.0"
+source = "https://github.com/kontofux/kontofux"
+maintainers = ["The Kontofux contributors"]
+min_kontofux = "0.0.8"

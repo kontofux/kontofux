@@ -1,0 +1,16 @@
+# Made up: the first page of the giro account's transactions.
+[request]
+method = "GET"
+url = "https://api.example.com/v1/accounts/acc-1/transactions?from=2026-11-19&to=2026-12-19&page=1"
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '''
+{"transactions": [
+  {"id": "tx-1", "booked": "2026-11-28", "value": "2026-11-28", "amount": "2500.00", "currency": "EUR", "pending": false,
+   "counterparty": "Example Employer", "counterparty_iban": "DE52000000000000000003", "purpose": "Salary November"},
+  {"id": "tx-2", "booked": "2026-12-01", "amount": "-850.00", "currency": "EUR", "pending": false,
+   "counterparty": "Example Landlord", "purpose": "Rent December"}
+], "next_page": 2}
+'''

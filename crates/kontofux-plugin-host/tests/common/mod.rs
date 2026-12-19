@@ -68,6 +68,37 @@ fn build_guest(filesystem: bool) -> Result<Vec<u8>, String> {
     std::fs::read(&wasm).map_err(|e| format!("{}: {e}", wasm.display()))
 }
 
+/// An in-tree plugin of the plugin kit's workspace (`plugins/`), built
+/// for `wasm32-wasip2` once per test program.
+/// The in-tree plugins built so far, by package.
+type Built = Mutex<Vec<(&'static str, Vec<u8>)>>;
+
+pub fn in_tree_plugin(package: &'static str) -> Vec<u8> {
+    static BUILT: OnceLock<Built> = OnceLock::new();
+    let built = BUILT.get_or_init(Mutex::default);
+    let mut built = built.lock().unwrap();
+    if let Some((_, wasm)) = built.iter().find(|(name, _)| *name == package) {
+        return wasm.clone();
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/Cargo.toml");
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("plugins");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["build", "--release", "--locked", "--target", "wasm32-wasip2", "-p", package, "--manifest-path"])
+        .arg(&manifest)
+        .arg("--target-dir")
+        .arg(&target)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .output()
+        .expect("cargo runs");
+    assert!(output.status.success(), "building {package} failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    let wasm = target.join("wasm32-wasip2/release").join(format!("{}.wasm", package.replace('-', "_")));
+    let wasm = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{}: {e}", wasm.display()));
+    built.push((package, wasm.clone()));
+    wasm
+}
+
 pub fn plugin_id() -> PluginId {
     PluginId::new("test").unwrap()
 }

@@ -1,0 +1,46 @@
+# The plugin kit: what a Kontofux plugin is built with, and the in-tree
+# plugins. Its own workspace, never part of the app's (docs/plugins.md):
+# the app builds and runs without any of it. Plugins are WebAssembly
+# components, built for `wasm32-wasip2`:
+#
+#   cargo build --release --target wasm32-wasip2 -p kontofux-plugin-template
+#
+# The SDK and the test kit run natively too (`cargo test`), so a plugin is
+# tested without WebAssembly against the test kit's fake host.
+[workspace]
+members = [
+    "sdk",
+    "testkit",
+    "template",
+    "demo-website",
+    "demo-aggregator",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2021"
+# wit-bindgen 0.61 and the wasm32-wasip2 target as Kontofux's CI uses them.
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kontofux/kontofux"
+# The kit is a git dependency on a tagged release until the plugin
+# interface reaches 1.0; then it goes to crates.io (docs/plugins.md).
+publish = false
+
+[workspace.dependencies]
+kontofux-plugin-sdk = { path = "sdk" }
+kontofux-plugin-testkit = { path = "testkit" }
+wit-bindgen = { version = "0.61.1", default-features = false, features = ["macros", "realloc", "std"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.1.2"
+base64ct = { version = "1.8.3", features = ["alloc"] }
+
+# Plugins are small and their code is compiled by the plugin host each time
+# they run: optimised for size.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true
