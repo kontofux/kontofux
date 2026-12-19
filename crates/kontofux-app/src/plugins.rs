@@ -244,8 +244,8 @@ fn read_installed(app: &App, tidy: bool) -> impl Future<Output = Option<Vec<List
     async move {
         let registry = registry?;
         let listed = crate::worker::run("plugin-catalog", move || {
-            if tidy && !install::install_running() {
-                let removed = install::remove_stale_temp_files(&user_dir);
+            if tidy {
+                let removed = install::remove_stale_temp_files(&user_dir).unwrap_or(0);
                 if removed > 0 {
                     log::info!("Removed {removed} temporary plugin copies an interrupted install left");
                 }

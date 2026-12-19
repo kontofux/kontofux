@@ -33,7 +33,7 @@
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use kontofux_core::displayable_file_name;
 use sha2::{Digest, Sha256};
@@ -150,29 +150,17 @@ fn installed_name(listed: &Listed, source: &Path, bytes: &[u8]) -> String {
     }
 }
 
-/// Installs running in this process ([`install`]): while one runs, the
-/// temporary files of its copy are not stale.
-static INSTALLS: AtomicUsize = AtomicUsize::new(0);
+/// Held around every copy into the user's plugin directory ([`install`])
+/// and around the removal of stale temporary copies
+/// ([`remove_stale_temp_files`]), so the removal never takes the temporary
+/// file of a copy being made in this process. (Two Kontofux processes never
+/// share a data directory: the database's lock keeps a second one out.)
+static DIRECTORY: Mutex<()> = Mutex::new(());
 
-/// Counts an install while it lives.
-struct Running;
-
-impl Running {
-    fn start() -> Self {
-        INSTALLS.fetch_add(1, Ordering::SeqCst);
-        Running
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        INSTALLS.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Whether an install runs in this process.
-pub fn install_running() -> bool {
-    INSTALLS.load(Ordering::SeqCst) > 0
+/// Holds [`DIRECTORY`], waiting for it.
+fn hold_directory() -> MutexGuard<'static, ()> {
+    // Guards no data: a panic while held leaves nothing inconsistent.
+    DIRECTORY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether `name` is one of the temporary files a copy into the plugin
@@ -183,9 +171,24 @@ fn is_temp_copy(name: &str) -> bool {
 
 /// Removes what an interrupted install left in `user_dir`: the temporary
 /// copies of its bundles (regular files only; a symlink or directory of
-/// that name is left alone, never followed). Call it only while no install
-/// runs ([`install_running`]). Returns how many it removed.
-pub fn remove_stale_temp_files(user_dir: &Path) -> usize {
+/// that name is left alone, never followed). Not while a copy is being made
+/// (`None` then: it is left for the next time). Returns how many it
+/// removed.
+pub fn remove_stale_temp_files(user_dir: &Path) -> Option<usize> {
+    let _held = match DIRECTORY.try_lock() {
+        Ok(held) => held,
+        Err(TryLockError::Poisoned(held)) => held.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    Some(remove_stale_in(user_dir))
+}
+
+/// [`remove_stale_temp_files`] without the lock. A `user_dir` that is a
+/// symlink (or no directory) is left alone, as [`install`] refuses it.
+fn remove_stale_in(user_dir: &Path) -> usize {
+    if !fs::symlink_metadata(user_dir).is_ok_and(|metadata| metadata.file_type().is_dir()) {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(user_dir) else { return 0 };
     let mut removed = 0;
     for entry in entries.filter_map(Result::ok) {
@@ -207,7 +210,6 @@ fn holds(path: &Path, bytes: &[u8]) -> bool {
 /// directory, see [`crate::paths::AppDirs::user_plugins_dir`]), checked
 /// with `context` as the module documentation says.
 pub fn install(source: &Path, user_dir: &Path, context: &ReadContext<'_>) -> Result<Installed, InstallError> {
-    let _running = Running::start();
     let bytes = read_source(source)?;
     let source_name = displayable_file_name(&source.file_name().unwrap_or_default().to_string_lossy());
     let listed = check(&bytes, source, source_name, context)?;
@@ -223,6 +225,9 @@ pub fn install(source: &Path, user_dir: &Path, context: &ReadContext<'_>) -> Res
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(InstallError::Io(error.kind())),
     }
+    // Held until the copy is in place or refused: its temporary file is
+    // never taken for a stale one.
+    let _held = hold_directory();
     match kontofux_core::write_new_private_file(user_dir, &name, &bytes) {
         Ok(_) => installed(false),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -531,14 +536,47 @@ mod tests {
             victim
         };
 
-        assert_eq!(remove_stale_temp_files(&dir), 1);
+        assert_eq!(remove_stale_in(&dir), 1);
         assert!(!stale.exists() && bundle.exists() && other.exists());
         #[cfg(unix)]
         {
             assert_eq!(fs::read(&victim).unwrap(), b"precious");
             assert!(fs::symlink_metadata(dir.join(".b.kfxplugin.tmp-1-ff")).is_ok());
         }
-        assert_eq!(remove_stale_temp_files(&setup.dir.join("missing")), 0);
+        assert_eq!(remove_stale_in(&setup.dir.join("missing")), 0);
+    }
+
+    /// A symlinked plugin directory is not cleaned: a matching file in its
+    /// target stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_plugin_directory_is_not_cleaned() {
+        let setup = Setup::new("install-stale-link");
+        let elsewhere = setup.dir.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let target = elsewhere.join(".a-1.0.0-abcdef.kfxplugin.tmp-42-0011223344556677");
+        fs::write(&target, b"someone's file").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, setup.user_dir()).unwrap();
+
+        assert_eq!(remove_stale_in(&setup.user_dir()), 0);
+        assert_eq!(fs::read(&target).unwrap(), b"someone's file");
+    }
+
+    /// While a copy is being made, nothing is cleaned.
+    #[test]
+    fn nothing_is_cleaned_while_a_copy_is_made() {
+        let setup = Setup::new("install-stale-busy");
+        let dir = setup.user_dir();
+        fs::create_dir(&dir).unwrap();
+        let temp = dir.join(".a-1.0.0-abcdef.kfxplugin.tmp-42-0011223344556677");
+        fs::write(&temp, b"a copy being made").unwrap();
+
+        let held = hold_directory();
+        let cleaned = std::thread::scope(|scope| scope.spawn(|| remove_stale_temp_files(&dir)).join().unwrap());
+        drop(held);
+
+        assert_eq!(cleaned, None);
+        assert!(temp.exists());
     }
 
     #[test]
