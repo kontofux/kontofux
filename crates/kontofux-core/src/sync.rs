@@ -101,7 +101,7 @@ pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::extras::{keys, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
-use crate::import::duplicates::{self, BookingKey, DuplicateDecision, PossibleCheck, PossibleDuplicate};
+use crate::import::duplicates::{self, BookingKey, DuplicateDecision, FileEntries, PossibleCheck, PossibleDuplicate};
 use crate::{
     AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
 };
@@ -515,7 +515,8 @@ impl Database {
         };
         let possible = match &mut check {
             Some(check) => {
-                possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken, check.file_entries)
+                let file = (check.file_entries, check.part);
+                possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken, file)
             }
             None => vec![None; incoming.len()],
         };
@@ -666,18 +667,25 @@ impl Database {
 
     /// Notes on the stored transactions at `indices` that another import
     /// brought in that the import `batch` holds them too
-    /// ([`crate::ImportedIn::also_in`]), unless they name a later import
-    /// whose record is still there.
+    /// ([`crate::ImportedIn::also_in`]): after the holders named already,
+    /// in the place of one whose record is gone if the list is full.
     fn note_also_in(&mut self, indices: impl Iterator<Item = usize>, batch: u64) {
         let Some(later) = std::num::NonZeroU64::new(batch) else { return };
         for index in indices {
-            let due = self.transactions[index].provenance.import_batch.is_some_and(|imported| {
-                imported.batch != batch && imported.also_in.is_none_or(|named| self.import_batch(named.get()).is_none())
-            });
-            if due {
-                if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
-                    imported.also_in = Some(later);
+            let Some(imported) = self.transactions[index].provenance.import_batch.as_ref() else { continue };
+            if imported.batch == batch || imported.also_in.contains(&later) {
+                continue;
+            }
+            let mut holders = imported.also_in.to_vec();
+            if holders.len() >= crate::ImportedIn::MAX_HOLDERS {
+                match holders.iter().position(|holder| self.import_batch(holder.get()).is_none()) {
+                    Some(gone) => _ = holders.remove(gone),
+                    None => continue,
                 }
+            }
+            holders.push(later);
+            if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
+                imported.also_in = holders.into_boxed_slice();
             }
         }
     }
@@ -687,7 +695,12 @@ impl Database {
     /// ([`crate::ImportedIn::reported_by_bank`]).
     fn note_reported_by_bank(&mut self, indices: &HashSet<usize>) {
         for &index in indices {
-            if self.transactions[index].provenance.import_batch.is_some_and(|imported| !imported.reported_by_bank) {
+            if self.transactions[index]
+                .provenance
+                .import_batch
+                .as_ref()
+                .is_some_and(|imported| !imported.reported_by_bank)
+            {
                 if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
                     imported.reported_by_bank = true;
                 }
@@ -753,15 +766,15 @@ impl Database {
 /// it may be as a possible duplicate, and how sure that is: only for new
 /// entries (`entries`), and only booked transactions of another source than
 /// the entry's that no entry is (`recognised`) and that the import didn't
-/// take otherwise (`taken`); `file_entries` are the new entries of the
-/// whole file into the account.
+/// take otherwise (`taken`); `file` are the new entries of the whole file
+/// into the account, and the part `incoming` is.
 fn possible_duplicates(
     bookings: &Bookings<'_>,
     incoming: &[Transaction],
     entries: &[Entry],
     recognised: &HashSet<usize>,
     taken: &HashSet<u64>,
-    file_entries: &[BookingKey],
+    (file, part): (&FileEntries, usize),
 ) -> Vec<Option<(usize, u64, duplicates::DuplicateConfidence)>> {
     let mut result = vec![None; incoming.len()];
     // The entries of a file share their source; any that didn't would be
@@ -791,7 +804,7 @@ fn possible_duplicates(
             .filter(|&i| entries[i] == Entry::New && incoming[i].provenance.source == source)
             .collect();
         let new: Vec<&Transaction> = positions.iter().map(|&i| &incoming[i]).collect();
-        for (position, found) in positions.into_iter().zip(duplicates::pair(&transactions, &new, file_entries)) {
+        for (position, found) in positions.into_iter().zip(duplicates::pair(&transactions, &new, file, part)) {
             if let Some((paired_with, confidence)) = found {
                 let (index, tx) = stored[paired_with];
                 paired.insert(tx.id);

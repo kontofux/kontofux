@@ -344,7 +344,7 @@ fn an_import_is_recorded_and_its_new_transactions_name_it() {
     let again = import(&mut db, account, &file, &DuplicateDecisions::default());
     let recorded = db.import_batch(again.batch.unwrap()).unwrap();
     assert_eq!(recorded.counts, ImportCounts { added: 0, known: 2, skipped: 0, unreadable: 0 });
-    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch.is_none_or(|i| i.batch == batch)));
+    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch.as_ref().is_none_or(|i| i.batch == batch)));
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn what_a_file_says_about_membership_is_never_believed() {
     let (mut db, account) = setup();
     let forged = Transaction {
         provenance: TransactionProvenance {
-            import_batch: Some(ImportedIn { batch: 77, edited: true, reported_by_bank: true, also_in: None }),
+            import_batch: Some(ImportedIn { batch: 77, edited: true, reported_by_bank: true, also_in: Box::default() }),
             ..csv_entry("Shop", -100, day(3)).provenance
         },
         ..csv_entry("Shop", -100, day(3))
@@ -366,7 +366,8 @@ fn what_a_file_says_about_membership_is_never_believed() {
         &DuplicateDecisions::default(),
     );
 
-    let batches: Vec<Option<ImportedIn>> = db.transactions.iter().map(|tx| tx.provenance.import_batch).collect();
+    let batches: Vec<Option<ImportedIn>> =
+        db.transactions.iter().map(|tx| tx.provenance.import_batch.clone()).collect();
     assert_eq!(batches, [None, Some(ImportedIn::new(outcome.batch.unwrap()))]);
 }
 
@@ -403,17 +404,17 @@ fn a_bank_sync_that_reports_an_imported_booking_makes_it_the_bank_s() {
         ..booking("VEREIN E.V.", purpose, -3_000, day(5))
     };
     db.import_transactions(&statement(vec![camt]), account, TODAY, NOW);
-    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch.is_some_and(|i| !i.reported_by_bank)));
+    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch.as_ref().is_some_and(|i| !i.reported_by_bank)));
 
     sync(&mut db, account, vec![booking("VEREIN E.V.", purpose, -3_000, day(5))]);
 
     let reported: Vec<(&str, bool)> = db
         .transactions
         .iter()
-        .map(|tx| (tx.counterparty.as_str(), tx.provenance.import_batch.unwrap().reported_by_bank))
+        .map(|tx| (tx.counterparty.as_str(), tx.provenance.import_batch.as_ref().unwrap().reported_by_bank))
         .collect();
     assert_eq!(reported, [("Verein", true), ("Kiosk", false)]);
-    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch.unwrap().batch == batch));
+    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch.as_ref().unwrap().batch == batch));
 }
 
 #[test]
@@ -432,7 +433,8 @@ fn an_edit_makes_an_imported_transaction_the_user_s() {
     changed.provenance.import_batch = None;
     db.update_transaction(kiosk.id, account, changed).unwrap();
 
-    let memberships: Vec<ImportedIn> = db.transactions.iter().map(|tx| tx.provenance.import_batch.unwrap()).collect();
+    let memberships: Vec<ImportedIn> =
+        db.transactions.iter().map(|tx| tx.provenance.import_batch.clone().unwrap()).collect();
     assert_eq!(memberships, [ImportedIn::new(batch), ImportedIn { edited: true, ..ImportedIn::new(batch) }]);
 }
 
@@ -515,12 +517,41 @@ fn a_later_import_that_holds_a_booking_too_is_noted_on_it() {
     let part = ImportPart { position: 0, statement: &other, account_id: account };
     let second = db.import_file(&record, &[part], &decisions, TODAY, NOW).batch.unwrap();
 
-    let named: Vec<Option<ImportedIn>> = db.transactions.iter().map(|tx| tx.provenance.import_batch).collect();
-    let also = |batch| Some(ImportedIn { also_in: std::num::NonZeroU64::new(second), ..ImportedIn::new(batch) });
+    let named: Vec<Option<ImportedIn>> = db.transactions.iter().map(|tx| tx.provenance.import_batch.clone()).collect();
+    let also = |batch| Some(ImportedIn::handed_over(batch, vec![std::num::NonZeroU64::new(second).unwrap()]));
     assert_eq!(named, [also(first), also(first)]);
 
-    // A third import of the first file names its own record only while
-    // the second one is gone.
-    import(&mut db, account, &file, &DuplicateDecisions::default());
-    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch == also(first)));
+    // A third import of the first file is noted after the second.
+    let third = import(&mut db, account, &file, &DuplicateDecisions::default()).batch.unwrap();
+    let both = [second, third].map(|batch| std::num::NonZeroU64::new(batch).unwrap()).to_vec();
+    let expected = Some(ImportedIn::handed_over(first, both));
+    assert!(db.transactions.iter().all(|tx| tx.provenance.import_batch == expected));
+}
+
+#[test]
+fn an_earlier_statement_s_entry_makes_a_later_pair_unsure_though_paired_elsewhere() {
+    let (mut db, account) = setup();
+    sync(
+        &mut db,
+        account,
+        vec![
+            booking("Cafe", "Kartenzahlung", -420, day(10)),
+            booking("Bakery Schmidt", "Kartenzahlung", -420, day(10)),
+        ],
+    );
+    // The first statement's entry goes with the bakery, but could be the
+    // cafe's booking as well.
+    let first = statement(vec![csv_entry("BAKERY SCHMIDT", -420, day(10))]);
+    let second = statement(vec![csv_entry("CAFE AM MARKT", -420, day(11))]);
+    let parts = [
+        ImportPart { position: 0, statement: &first, account_id: account },
+        ImportPart { position: 1, statement: &second, account_id: account },
+    ];
+
+    let preview =
+        db.account_snapshot(account).unwrap().import_parts(&parts, &DuplicateDecisions::default(), TODAY, NOW);
+
+    let confidences: Vec<(usize, DuplicateConfidence)> =
+        preview.possible_duplicates.iter().map(|found| (found.statement, found.confidence)).collect();
+    assert_eq!(confidences, [(0, DuplicateConfidence::Weak), (1, DuplicateConfidence::Weak)]);
 }

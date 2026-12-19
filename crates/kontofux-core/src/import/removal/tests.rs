@@ -258,3 +258,91 @@ fn a_booking_marked_as_a_recurring_payment_stays() {
 
     assert_eq!((removal.changed, removal.removed.len()), (vec![gym], 1));
 }
+
+/// Three imports of the same file "A", "B": the first brings them in, the
+/// later two hold them too.
+fn imported_three_times() -> (Database, [u64; 3]) {
+    let (mut db, account) = setup();
+    let batches = [(); 3].map(|()| import(&mut db, account, &["A", "B"]));
+    (db, batches)
+}
+
+fn holders(ids: &[u64]) -> Vec<std::num::NonZeroU64> {
+    ids.iter().map(|&id| std::num::NonZeroU64::new(id).unwrap()).collect()
+}
+
+fn memberships(db: &Database) -> Vec<Option<crate::ImportedIn>> {
+    db.transactions.iter().map(|tx| tx.provenance.import_batch.clone()).collect()
+}
+
+#[test]
+fn every_later_holder_is_kept_and_the_first_live_one_takes_over() {
+    let (mut db, [a, b, c]) = imported_three_times();
+    let held = |batch, later: &[u64]| Some(crate::ImportedIn::handed_over(batch, holders(later)));
+    assert_eq!(memberships(&db), [held(a, &[b, c]), held(a, &[b, c])]);
+
+    db.remove_import(a).unwrap();
+    assert_eq!(memberships(&db), [held(b, &[c]), held(b, &[c])]);
+    db.remove_import(b).unwrap();
+    assert_eq!(memberships(&db), [held(c, &[]), held(c, &[])]);
+    assert_eq!(db.remove_import(c).unwrap().unwrap().removed.len(), 2);
+    assert!(db.transactions.is_empty() && db.import_batches().is_empty());
+}
+
+#[test]
+fn removing_a_middle_holder_first_hands_over_to_the_last() {
+    let (mut db, [a, b, c]) = imported_three_times();
+
+    let middle = db.remove_import(b).unwrap().unwrap();
+    assert_eq!(middle, ImportRemoval::default(), "nothing was the middle one's");
+    assert!(db.import_batch(b).is_none());
+    let removal = db.remove_import(a).unwrap().unwrap();
+
+    assert_eq!((removal.removed.len(), removal.also_imported.len()), (0, 2));
+    let held = Some(crate::ImportedIn::handed_over(c, Vec::new()));
+    assert_eq!(memberships(&db), [held.clone(), held]);
+}
+
+#[test]
+fn a_full_list_of_holders_takes_a_new_one_only_for_one_that_is_gone() {
+    let (mut db, account) = setup();
+    let first = import(&mut db, account, &["A"]);
+    let later: Vec<u64> = (0..crate::ImportedIn::MAX_HOLDERS).map(|_| import(&mut db, account, &["A"])).collect();
+    let one_more = import(&mut db, account, &["A"]);
+    assert_eq!(memberships(&db), [Some(crate::ImportedIn::handed_over(first, holders(&later)))]);
+    assert!(db.import_batch(one_more).is_some(), "recorded, just not noted");
+
+    db.remove_import(later[1]).unwrap();
+    let newest = import(&mut db, account, &["A"]);
+
+    let mut expected = later.clone();
+    expected.remove(1);
+    expected.push(newest);
+    assert_eq!(memberships(&db), [Some(crate::ImportedIn::handed_over(first, holders(&expected)))]);
+}
+
+#[test]
+fn an_import_only_a_later_holder_list_names_keeps_its_id() {
+    let (mut db, [a, b, _]) = imported_three_times();
+    db.remove_import(b).unwrap();
+    // Only `a`'s transactions still name `b`, as a holder.
+    db.import_batches.retain(|recorded| recorded.id == a);
+    db.next_ids.import_batch = 0;
+
+    let next = db.record_import_batch(NOW, "x.csv", ImportFormat::Csv, None, vec![], crate::ImportCounts::default());
+
+    assert!(next > b, "{next} would make {b}'s holders name it");
+}
+
+#[test]
+fn an_import_holds_a_booking_once_however_many_of_its_statements_have_it() {
+    let (mut db, account) = setup();
+    let first = import(&mut db, account, &["A"]);
+    // Two daily statements of one file that both list the booking.
+    let file = ParsedStatement { transactions: vec![entry("A", -1)], ..ParsedStatement::default() };
+    let record = ImportRecord { file_name: "days.csv".into(), format: ImportFormat::Csv, profile: None };
+    let parts = [0, 1].map(|position| ImportPart { position, statement: &file, account_id: account });
+    let second = db.import_file(&record, &parts, &DuplicateDecisions::default(), TODAY, NOW).batch.unwrap();
+
+    assert_eq!(memberships(&db), [Some(crate::ImportedIn::handed_over(first, holders(&[second])))]);
+}

@@ -278,9 +278,9 @@ impl Database {
         match entity {
             // Also the later imports transactions would be handed over to.
             Entity::ImportBatch => {
-                Box::new(self.transactions.iter().filter_map(|tx| tx.provenance.import_batch).flat_map(|imported| {
-                    std::iter::once(imported.batch).chain(imported.also_in.map(std::num::NonZeroU64::get))
-                }))
+                Box::new(self.transactions.iter().filter_map(|tx| tx.provenance.import_batch.as_ref()).flat_map(
+                    |imported| std::iter::once(imported.batch).chain(imported.also_in.iter().map(|later| later.get())),
+                ))
             }
             Entity::ImportProfile => Box::new(self.import_batches.iter().filter_map(|batch| match batch.profile {
                 Some(ProfileUsed::Saved(id)) => Some(id),

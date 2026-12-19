@@ -499,10 +499,11 @@ mod tests {
     }
 
     /// Transactions make up nearly all of a database: what each costs is
-    /// paid 150,000 times. (Schema 5's `import_batch` added 24 bytes.)
+    /// paid 150,000 times. (Schema 5's `import_batch` added 32 bytes, its
+    /// list of later holders an empty boxed slice: no allocation.)
     #[test]
     fn bank_extras_cost_a_transaction_without_any_one_byte_and_one_fat_pointer() {
-        assert!(std::mem::size_of::<Transaction>() <= 632, "{}", std::mem::size_of::<Transaction>());
+        assert!(std::mem::size_of::<Transaction>() <= 640, "{}", std::mem::size_of::<Transaction>());
         let encoded = |transaction: &Transaction| postcard::to_stdvec(transaction).unwrap();
         let without = encoded(&transaction(1));
         let with = encoded(&Transaction { extras: iso_code(), ..transaction(1) });

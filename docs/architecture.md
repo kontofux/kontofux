@@ -984,8 +984,9 @@ origin_account_id, import_batch }`:
   import of a file that brought the transaction in (§9 "Possible duplicates
   and Remove Import"); `edited` once the user changed
   it through `Database::update_transaction`, `reported_by_bank` once a bank
-  sync recognised it as one of its bookings, `also_in` a later import whose
-  file holds it too. Set only by the import itself, never taken from a file
+  sync recognised it as one of its bookings, `also_in` the later imports
+  whose files hold it too (at most four, oldest first; removing `batch`
+  hands it over to the first whose record is still there). Set only by the import itself, never taken from a file
   or a sync.
 
 Fingerprint scheme **fp1** (`fingerprint.rs`, frozen): BLAKE2s-256 over a
@@ -3078,7 +3079,8 @@ would do, `remove_import` does it; `App::remove_import` as one change with
 an undo, after a backup of the reason "Before an import") removes the
 import's transactions that are still as it stored them, and hands those a
 later import in the history holds too (recognised, or skipped as a possible
-duplicate of it: `ImportedIn::also_in`) over to that import. It keeps those the user worked on (`ImportRemoval::changed`: edited,
+duplicate of it: `ImportedIn::also_in`) over to the first such import, with
+the others still holding it. It keeps those the user worked on (`ImportRemoval::changed`: edited,
 moved, a category, transfer mark, comment, reviewed mark, attachment, a
 recurring-payment mark or a chosen depot link, or other content than the
 fingerprint's) and those a

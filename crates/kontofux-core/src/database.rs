@@ -929,7 +929,7 @@ impl Database {
         transaction.account_id = account_id;
         // A transaction an import brought in stays its import's, and is the
         // user's work once changed: removing the import keeps it.
-        transaction.provenance.import_batch = old.provenance.import_batch;
+        transaction.provenance.import_batch.clone_from(&old.provenance.import_batch);
         if transaction != **old {
             if let Some(imported) = &mut transaction.provenance.import_batch {
                 imported.edited = true;

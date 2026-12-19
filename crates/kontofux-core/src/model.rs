@@ -292,7 +292,7 @@ pub struct TransactionProvenance {
 /// The import that brought a transaction in, and what since makes it more
 /// than that import's: "Remove Import" (`Database::remove_import`) keeps a
 /// transaction that is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportedIn {
     /// The [`crate::ImportBatch`]'s id.
     pub batch: u64,
@@ -304,16 +304,28 @@ pub struct ImportedIn {
     /// A bank sync reported the same booking since: it stands for the
     /// bank's booking now, which the next sync wouldn't bring back.
     pub reported_by_bank: bool,
-    /// A later import whose file holds the same booking (recognised, or a
-    /// possible duplicate the user skipped as this one): removing `batch`
-    /// hands the transaction over to it, if its record is still there.
-    pub also_in: Option<std::num::NonZeroU64>,
+    /// Later imports whose files hold the same booking (it was recognised,
+    /// or a possible duplicate the user skipped as it), oldest first, at
+    /// most [`ImportedIn::MAX_HOLDERS`]: removing `batch` hands the
+    /// transaction over to the first one whose record is still there, with
+    /// the rest. Empty for most transactions (no allocation).
+    pub also_in: Box<[std::num::NonZeroU64]>,
 }
 
 impl ImportedIn {
+    /// How many later imports [`ImportedIn::also_in`] names at most: a
+    /// further one takes the place of one whose record is gone, else it
+    /// isn't noted (the booking then goes once all of those are removed).
+    pub const MAX_HOLDERS: usize = 4;
+
     /// A transaction the import `batch` brings in now.
     pub fn new(batch: u64) -> Self {
-        ImportedIn { batch, edited: false, reported_by_bank: false, also_in: None }
+        ImportedIn { batch, edited: false, reported_by_bank: false, also_in: Box::default() }
+    }
+
+    /// `batch`'s transaction now, held also by `also_in`.
+    pub fn handed_over(batch: u64, also_in: Vec<std::num::NonZeroU64>) -> Self {
+        ImportedIn { also_in: also_in.into_boxed_slice(), ..ImportedIn::new(batch) }
     }
 }
 

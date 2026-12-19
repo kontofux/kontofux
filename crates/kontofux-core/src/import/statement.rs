@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::duplicates::{BookingKey, DuplicateDecisions, PossibleCheck, PossibleDuplicate};
+use super::duplicates::{DuplicateDecisions, FileEntries, PossibleCheck, PossibleDuplicate};
 use super::records::{ImportCounts, ProfileUsed};
 use crate::sync::{BankStatement, Merge};
 use crate::{Database, Date, ImportFormat, ImportedIn, Money, Timestamp, Transaction};
@@ -204,14 +204,17 @@ impl Database {
         // statement pairs a booking another one is, and whether a booking
         // has another candidate counts the whole file.
         let mut taken = HashSet::new();
-        let mut file_entries: HashMap<u64, Vec<BookingKey>> = HashMap::new();
-        for part in parts.iter().filter(|part| self.account(part.account_id).is_some()) {
+        let mut new_entries: HashMap<u64, Vec<_>> = HashMap::new();
+        for (index, part) in parts.iter().enumerate().filter(|(_, part)| self.account(part.account_id).is_some()) {
             let (transactions, _, _) = self.importable(part.statement, part.account_id, None);
             let (recognised, new) = self.recognised_by(part.account_id, transactions);
             taken.extend(recognised);
-            file_entries.entry(part.account_id).or_default().extend(new);
+            new_entries.entry(part.account_id).or_default().extend(new.into_iter().map(|key| (index, key)));
         }
-        for part in parts {
+        let file_entries: HashMap<u64, FileEntries> =
+            new_entries.into_iter().map(|(account, entries)| (account, FileEntries::new(entries))).collect();
+        let none = FileEntries::default();
+        for (index, part) in parts.iter().enumerate() {
             if self.account(part.account_id).is_none() {
                 outcome.summaries.push(ImportSummary::default());
                 continue;
@@ -222,7 +225,8 @@ impl Database {
                 entries: Vec::new(),
                 decisions,
                 taken: &mut taken,
-                file_entries: file_entries.get(&part.account_id).map_or(&[], Vec::as_slice),
+                file_entries: file_entries.get(&part.account_id).unwrap_or(&none),
+                part: index,
                 found: Vec::new(),
                 left_out: 0,
             };

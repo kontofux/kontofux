@@ -130,12 +130,14 @@ pub(crate) struct PossibleCheck<'a> {
     pub(crate) decisions: &'a DuplicateDecisions,
     /// The stored transactions an entry of this import was paired with
     /// already, also in an earlier statement of its file, and those an entry
-    /// of any of its statements is (`Database::recognised_by_file`): none is
+    /// of any of its statements is (`Database::recognised_by`): none is
     /// paired twice, and none with an entry while another is that booking.
     pub(crate) taken: &'a mut HashSet<u64>,
     /// The new entries of the whole file that go into this account, for
     /// whether a stored transaction has another candidate.
-    pub(crate) file_entries: &'a [BookingKey],
+    pub(crate) file_entries: &'a FileEntries,
+    /// This statement's part among them.
+    pub(crate) part: usize,
     pub(crate) found: Vec<PossibleDuplicate>,
     /// Of `found`, the entries left out as the user decided.
     pub(crate) left_out: usize,
@@ -155,18 +157,42 @@ impl BookingKey {
     }
 }
 
+/// The new entries of a whole file that go into one account, by the part
+/// (statement) of the file they are in, as known before any is merged.
+#[derive(Default)]
+pub(crate) struct FileEntries {
+    side: Side,
+    part_of: Vec<usize>,
+}
+
+impl FileEntries {
+    pub(crate) fn new(entries: Vec<(usize, BookingKey)>) -> Self {
+        let side = Side::of(entries.iter().map(|(_, key)| *key));
+        FileEntries { side, part_of: entries.into_iter().map(|(part, _)| part).collect() }
+    }
+
+    /// How many entries of other parts than `part` `key` may be; `None` if
+    /// too many to tell.
+    fn of_other_parts(&self, key: &BookingKey, part: usize) -> Option<usize> {
+        let related = self.side.related(key);
+        (related.len() <= CANDIDATE_LIMIT).then(|| related.into_iter().filter(|&i| self.part_of[i] != part).count())
+    }
+}
+
 /// For each of `entries`, the index into `stored` of the transaction it was
 /// paired with, and how sure that is; see the module documentation.
 /// `stored` are the transactions an entry may be (booked, of another
-/// source, not recognised as any entry); `file_entries` the new entries of
-/// the whole file that go into the account, `entries` among them.
+/// source, not recognised as any entry); `entries` the new entries of the
+/// part `part` of a file, `file` those of all its parts into the account
+/// (whose entries of `part` itself `entries` stand for).
 pub(crate) fn pair(
     stored: &[&Transaction],
     entries: &[&Transaction],
-    file_entries: &[BookingKey],
+    file: &FileEntries,
+    part: usize,
 ) -> Vec<Option<(usize, DuplicateConfidence)>> {
     let stored_side = Side::of(stored.iter().map(|tx| BookingKey::of(tx)));
-    let entry_side = Side::of(file_entries.iter().copied());
+    let entry_side = Side::of(entries.iter().map(|tx| BookingKey::of(tx)));
     let mut pairs: Vec<Pair> = Vec::new();
     let mut entry_unique = vec![false; entries.len()];
     for (entry, tx) in entries.iter().enumerate() {
@@ -182,9 +208,11 @@ pub(crate) fn pair(
     }
     let mut stored_unique: HashMap<usize, bool> = HashMap::new();
     for pair in &pairs {
-        stored_unique
-            .entry(pair.stored)
-            .or_insert_with(|| entry_side.related(&BookingKey::of(stored[pair.stored])).len() == 1);
+        stored_unique.entry(pair.stored).or_insert_with(|| {
+            let key = BookingKey::of(stored[pair.stored]);
+            let others = file.of_other_parts(&key, part);
+            others.is_some_and(|others| others + entry_side.related(&key).len() == 1)
+        });
     }
     pairs.sort_by_key(|pair| (!pair.similar, pair.distance, pair.entry, pair.stored));
 
@@ -228,6 +256,7 @@ fn distance(a: &Transaction, b: &Transaction) -> i64 {
 
 /// One side of the pairing, for looking up the bookings of the other side
 /// that may be the same.
+#[derive(Default)]
 struct Side {
     /// By amount: booking dates and indices, ordered by date.
     by_day: HashMap<Money, Vec<(Date, usize)>>,
@@ -370,9 +399,8 @@ mod tests {
 
     fn paired(stored: &[Transaction], entries: &[Transaction]) -> Vec<Option<(usize, DuplicateConfidence)>> {
         let stored: Vec<&Transaction> = stored.iter().collect();
-        let keys: Vec<BookingKey> = entries.iter().map(BookingKey::of).collect();
         let entries: Vec<&Transaction> = entries.iter().collect();
-        pair(&stored, &entries, &keys)
+        pair(&stored, &entries, &FileEntries::default(), 0)
     }
 
     use DuplicateConfidence::{Strong, Weak};
@@ -434,9 +462,23 @@ mod tests {
         let stored = [tx("REWE", -2_350, day(10))];
         let entry = tx("REWE", -2_350, day(10));
         let elsewhere = BookingKey::of(&tx("REWE", -2_350, day(11)));
-        let found = pair(&[&stored[0]], &[&entry], &[BookingKey::of(&entry), elsewhere]);
-        assert_eq!(found, [Some((0, Weak))]);
-        assert_eq!(pair(&[&stored[0]], &[&entry], &[BookingKey::of(&entry)]), [Some((0, Strong))]);
+        let file = FileEntries::new(vec![(0, BookingKey::of(&entry)), (1, elsewhere)]);
+        assert_eq!(pair(&[&stored[0]], &[&entry], &file, 0), [Some((0, Weak))]);
+        let alone = FileEntries::new(vec![(0, BookingKey::of(&entry))]);
+        assert_eq!(pair(&[&stored[0]], &[&entry], &alone, 0), [Some((0, Strong))]);
+    }
+
+    #[test]
+    fn the_statement_s_own_new_entries_count_as_merged_not_as_known_before() {
+        // Before merging, another entry of this statement looked known;
+        // merged, it is new and a candidate of the stored booking too.
+        let stored = [tx("REWE", -2_350, day(10))];
+        let (entry, other) = (tx("REWE", -2_350, day(10)), tx("REWE", -2_350, day(11)));
+        let before = FileEntries::new(vec![(0, BookingKey::of(&entry))]);
+        assert_eq!(pair(&[&stored[0]], &[&entry, &other], &before, 0), [Some((0, Weak)), None]);
+        // And one listed before that the merge recognised doesn't count.
+        let listed = FileEntries::new(vec![(0, BookingKey::of(&entry)), (0, BookingKey::of(&other))]);
+        assert_eq!(pair(&[&stored[0]], &[&entry], &listed, 0), [Some((0, Strong))]);
     }
 
     #[test]

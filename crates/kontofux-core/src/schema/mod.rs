@@ -223,6 +223,7 @@ pub(crate) mod tests {
                 _ => every_shape(),
             },
         };
+        let holders = |ids: &[u64]| ids.iter().map(|&id| NonZeroU64::new(id).unwrap()).collect();
         // From the file formats of version 5, with the record of their import.
         let imported = |id, format, batch| {
             let mut imported = transaction(id, TransactionSource::FileImport(format));
@@ -319,16 +320,16 @@ pub(crate) mod tests {
                 transaction(2, TransactionSource::FileImport(ImportFormat::Camt)),
                 transaction(3, TransactionSource::FileImport(ImportFormat::Mt940)),
                 transaction(4, TransactionSource::BankSync { connection_id: 1 }),
-                imported(5, ImportFormat::Csv, Some(ImportedIn::new(1))),
+                imported(5, ImportFormat::Csv, Some(ImportedIn::handed_over(1, holders(&[2, 4])))),
                 imported(
                     6,
                     ImportFormat::Qif,
-                    Some(ImportedIn { batch: 3, edited: true, reported_by_bank: false, also_in: None }),
+                    Some(ImportedIn { batch: 3, edited: true, reported_by_bank: false, also_in: Box::default() }),
                 ),
                 imported(
                     7,
                     ImportFormat::Ofx,
-                    Some(ImportedIn { batch: 2, edited: false, reported_by_bank: true, also_in: NonZeroU64::new(4) }),
+                    Some(ImportedIn { reported_by_bank: true, ..ImportedIn::handed_over(2, holders(&[4])) }),
                 ),
                 imported(8, ImportFormat::Spreadsheet, None),
             ]
