@@ -3036,14 +3036,18 @@ Its syncs (`Database::apply_sync_batch`,
   before `source_start` wait for their bookings), `source_start` itself
   after that, so an older range asked for later never brings the earlier
   source's days in twice; `sync::transaction_range` never asks for them;
-- in the overlap (`source_start − 10` to `source_start + 3`), take a booked
+- in the overlap (`source_start − 10` to 3 days past `source_start` or the
+  account's latest booking of other sources, whichever is later), take a booked
   entry the usual rules (with the cross-source keys) don't recognise as the
   account's booking from another source (not one entered by hand) of the
   same amount at most 3 days away only if that is the only one, no other
-  booked entry of the whole batch (also those left out, and those after the
-  overlap) is that near to it, and the batch reported the days around it
-  completely; such an entry is left out (counted as a duplicate) unless it
-  succeeds a pending entry, then it is that one's booking. Every other one
+  entry of the whole batch (also those left out, those after the overlap
+  and pending ones) is that near to it, and the batch reported the days
+  around it completely; such an entry is left out (counted as a duplicate)
+  unless it succeeds a pending entry of an earlier source, then it is that
+  one's booking; one that succeeds the new source's own pending entry goes
+  with that entry, whose user data moves to the booking. A pending entry
+  with such a booking near it is marked until it is booked. Every other one
   is stored and marked `POSSIBLE_DUPLICATE`
   (`SyncSummary::possible_duplicates`), unless no booking of another
   source is left over near the overlap (then none can be one), it is dated

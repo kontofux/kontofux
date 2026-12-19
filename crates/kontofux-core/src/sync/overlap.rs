@@ -20,8 +20,12 @@
 //! booking at most [`POSSIBLE_DUPLICATE_DAYS`] days away, which no other
 //! booked entry of the whole batch (also those left out before the
 //! overlap, and those after it) is that close to, whose days around it the
-//! batch covers completely. A matched entry that succeeds a pending entry
-//! is that one's booking and kept (`crate::sync`).
+//! batch covers completely; pending entries of the batch claim too (the
+//! booking they will be). A matched entry that succeeds a pending entry of
+//! an earlier source is that one's booking and kept; one that succeeds the
+//! new source's own pending entry goes with it, and the booking gets that
+//! entry's user data (`crate::sync`). A new pending entry with such a
+//! booking near it is marked: until it is booked, it may be that one twice.
 //!
 //! Where no booking of another source in or near the overlap is left over,
 //! none can be a duplicate: entries are stored unmarked (an earlier source
@@ -58,15 +62,18 @@ pub(crate) struct Overlap {
 /// What becomes of an entry in the overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Verdict {
-    /// It is a booking the account has from another source: left out
-    /// unless it succeeds a pending entry.
-    Matched,
+    /// It is the booking at this index (into the stored transactions) the
+    /// account has from another source: left out unless it succeeds a
+    /// pending entry of another source.
+    Matched(usize),
     /// It may be one: stored, and marked.
     Unmatched,
 }
 
 /// For each entry of `incoming`, what becomes of it in the `overlap`:
-/// `None` for one outside it, or not new (`entries`), or pending. Only
+/// `None` for one outside it, or not new (`entries`); a pending one is
+/// marked if such a booking is near it (until it is booked, it may be that
+/// one twice), else `None`. Only
 /// booked transactions among `bookings` from another source than the new
 /// one (not entered by hand) that no entry is (`recognised`) count.
 pub(super) fn judge(
@@ -80,10 +87,7 @@ pub(super) fn judge(
     let in_overlap: Vec<usize> = (0..incoming.len())
         .filter(|&i| {
             let tx = &incoming[i];
-            entries[i] == Entry::New
-                && tx.status.is_booked()
-                && tx.booking_date >= overlap.from
-                && tx.booking_date < overlap.until
+            entries[i] == Entry::New && tx.booking_date >= overlap.from && tx.booking_date < overlap.until
         })
         .collect();
     if in_overlap.is_empty() {
@@ -114,12 +118,9 @@ pub(super) fn judge(
         let start = list.partition_point(|(booked, _)| *booked < first);
         list[start..].iter().take_while(|(booked, _)| *booked <= last).copied().collect()
     };
-    // Every booked entry of the batch may be the booking near it.
-    let claimants = incoming
-        .iter()
-        .filter(|tx| tx.status.is_booked())
-        .map(|tx| (tx.booking_date, tx.amount))
-        .chain(overlap.left_out.iter().copied());
+    // Every entry of the batch may be the booking near it, also a pending
+    // one (the booking it will be).
+    let claimants = incoming.iter().map(|tx| (tx.booking_date, tx.amount)).chain(overlap.left_out.iter().copied());
     let mut uses: HashMap<usize, usize> = HashMap::new();
     for (day, amount) in claimants {
         for (_, index) in near(day, amount) {
@@ -137,7 +138,9 @@ pub(super) fn judge(
         verdicts[i] = match found.as_slice() {
             // From the first day on, only a booking near it may be one.
             [] if tx.booking_date >= overlap.start => None,
-            [(booked, index)] if uses.get(index) == Some(&1) && covered(*booked) => Some(Verdict::Matched),
+            [] if !tx.status.is_booked() => None,
+            _ if !tx.status.is_booked() => Some(Verdict::Unmatched),
+            [(booked, index)] if uses.get(index) == Some(&1) && covered(*booked) => Some(Verdict::Matched(*index)),
             _ => Some(Verdict::Unmatched),
         };
     }

@@ -465,3 +465,106 @@ fn a_match_needs_the_days_after_the_booking_reported() {
 
     assert_eq!((summary.duplicates, summary.possible_duplicates), (0, 1), "the 23rd wasn't reported");
 }
+
+// -- Re-check fixes -------------------------------------------------------------
+
+/// The new source shows the earlier source's booking first as pending
+/// (marked: until it is booked it is there twice), then booked: that is the
+/// booking the account has, the pending entry goes, its user data moves to
+/// the booking.
+#[test]
+fn the_new_source_s_pending_copy_of_a_booking_ends_in_that_booking() {
+    let (mut db, account) = switched(vec![booked("Shop", -2_500, day(19), None), booked("Old", -100, day(12), None)]);
+    db.apply_sync_batch(second_batch(account, day(8), day(25), vec![pending("Shop", -2_500, day(19))])).unwrap();
+    let shops = find(&db, "Shop");
+    assert_eq!(shops.len(), 2);
+    let copy = shops.iter().find(|tx| !tx.status.is_booked()).unwrap();
+    assert!(copy.extras.has(keys::POSSIBLE_DUPLICATE), "the transient duplicate is visible");
+    let at = db.transactions.iter().position(|tx| tx.id == copy.id).unwrap();
+    db.transactions.make_mut(at).comment = Some("gift".into());
+
+    // Booked in the new source's words (the same text would be recognised
+    // as the earlier source's booking right away).
+    let booking = Transaction { purpose: "Kartenzahlung".into(), ..booked("Shop", -2_500, day(19), Some("B1")) };
+    let summary = db.apply_sync_batch(second_batch(account, day(8), day(26), vec![booking])).unwrap();
+
+    assert_eq!((summary.new_transactions, summary.duplicates, summary.possible_duplicates), (0, 1, 0));
+    let shops = find(&db, "Shop");
+    assert_eq!(shops.len(), 1, "once");
+    assert!(
+        shops[0].status.is_booked()
+            && shops[0].provenance.source == TransactionSource::BankSync { connection_id: CONNECTION }
+    );
+    assert_eq!(shops[0].comment.as_deref(), Some("gift"), "the user's edit moved to the booking");
+}
+
+/// The control: the new source's own pending entry with no booking of the
+/// earlier source near it is booked as usual, unmarked.
+#[test]
+fn the_new_source_s_own_pending_entry_without_a_counterpart_is_booked_as_usual() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None)]);
+    db.apply_sync_batch(second_batch(account, day(8), day(25), vec![pending("Cafe", -420, day(22))])).unwrap();
+    assert_eq!(marked(&db, "Cafe"), [false]);
+
+    let summary = db
+        .apply_sync_batch(second_batch(account, day(8), day(26), vec![booked("Cafe", -420, day(22), Some("B1"))]))
+        .unwrap();
+
+    assert_eq!((summary.updated_pending, summary.possible_duplicates), (1, 0));
+    let cafe = find(&db, "Cafe");
+    assert_eq!(cafe.len(), 1);
+    assert!(cafe[0].status.is_booked() && !cafe[0].extras.has(keys::POSSIBLE_DUPLICATE));
+}
+
+/// A pending entry of the batch may be the earlier source's booking too: a
+/// back-dated real booking of the same amount isn't matched and dropped.
+#[test]
+fn a_pending_entry_of_the_batch_claims_its_booking() {
+    let (mut db, account) = switched(vec![booked("Card", -700, day(15), None)]);
+
+    let entries = vec![pending("CARD", -700, day(15)), booked("NEW", -700, day(14), Some("B1"))];
+    let summary = db.apply_sync_batch(second_batch(account, day(8), day(25), entries)).unwrap();
+
+    assert_eq!((summary.duplicates, summary.new_transactions), (0, 2));
+    assert_eq!(marked(&db, "NEW"), [true], "kept and marked");
+    assert_eq!(marked(&db, "CARD"), [true]);
+}
+
+/// Switching back from a source that never completed a range but booked
+/// beyond its first day: the overlap reaches past its latest booking.
+#[test]
+fn switching_back_from_an_always_incomplete_source_matches_its_late_bookings() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None)]);
+    let mut incomplete = second_batch(account, day(11), day(29), vec![booked("Gym", -3_000, day(28), Some("B1"))]);
+    incomplete.transactions.as_mut().unwrap().complete = false;
+    db.apply_sync_batch(incomplete).unwrap();
+    let start = db.default_switch_start(account, day(31));
+    assert_eq!(start, SwitchStart::From(day(21)));
+    let remote = BankAccount { backend_ref: Some("1".into()), currency: Some(Currency::EUR), ..Default::default() };
+    db.switch_account_source(account, CONNECTION, &remote, start).unwrap();
+
+    let mut back = batch(account, vec![booked("FITNESS", -3_000, day(28), Some("A9"))]);
+    back.fetched_on = day(31);
+    back.transactions = Some(SyncedTransactions { from: day(11), to: day(31), ..back.transactions.unwrap() });
+    let summary = db.apply_sync_batch(back).unwrap();
+
+    assert_eq!((summary.duplicates, summary.new_transactions), (1, 0));
+    assert!(find(&db, "FITNESS").is_empty());
+}
+
+/// The booking of the new source's own marked pending entry stays marked
+/// where it isn't sure either.
+#[test]
+fn the_booking_of_a_marked_pending_copy_stays_marked_when_unsure() {
+    let (mut db, account) =
+        switched(vec![booked("Shop", -2_500, day(17), None), booked("Shop", -2_500, day(20), None)]);
+    db.apply_sync_batch(second_batch(account, day(8), day(25), vec![pending("Shop", -2_500, day(19))])).unwrap();
+
+    let booking = Transaction { purpose: "Kartenzahlung".into(), ..booked("Shop", -2_500, day(19), Some("B1")) };
+    let summary = db.apply_sync_batch(second_batch(account, day(8), day(26), vec![booking])).unwrap();
+
+    assert_eq!(summary.updated_pending, 1);
+    let new: Vec<&Transaction> = find(&db, "Shop").into_iter().filter(|tx| tx.purpose == "Kartenzahlung").collect();
+    assert_eq!(new.len(), 1);
+    assert!(new[0].extras.has(keys::POSSIBLE_DUPLICATE), "two bookings it may be");
+}

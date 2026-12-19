@@ -380,6 +380,7 @@ impl Database {
         let keeps_from = self.keeps_bookings_from(link);
         let overlap_start = link.source_start.filter(|_| self.in_source_overlap(link));
         let first_after_switch = link.source_start.is_some() && link.synced_through.is_none();
+        let latest_elsewhere = overlap_start.and_then(|_| self.latest_booking_elsewhere(account_id, connection_id));
         if transactions.as_ref().is_some_and(|t| t.to < t.from)
             || security_movements.as_ref().is_some_and(|m| m.to < m.from)
         {
@@ -448,7 +449,9 @@ impl Database {
             let overlap = overlap_start.map(|start| Overlap {
                 from: start.add_days(-crate::SOURCE_OVERLAP_DAYS),
                 start,
-                until: start.add_days(POSSIBLE_DUPLICATE_DAYS + 1),
+                // Past the latest booking of other sources too (one that
+                // never completed a range books beyond its first day).
+                until: start.max(latest_elsewhere.unwrap_or(start)).add_days(POSSIBLE_DUPLICATE_DAYS + 1),
                 source: TransactionSource::BankSync { connection_id },
                 range: complete.then_some((from, to)),
                 left_out,
@@ -521,6 +524,20 @@ impl Database {
         summary.payments_executed_despite = reconciled.executed_despite.len();
         self.match_depot_payments();
         Ok(summary)
+    }
+
+    /// The booking date of the account's latest booked transaction from
+    /// another source than the connection `connection_id` (not one entered
+    /// by hand).
+    fn latest_booking_elsewhere(&self, account_id: u64, connection_id: u64) -> Option<Date> {
+        let source = TransactionSource::BankSync { connection_id };
+        self.transactions
+            .iter()
+            .filter(|tx| tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
+            .filter(|tx| tx.status.is_booked() && tx.provenance.source != source)
+            .filter(|tx| tx.provenance.source != TransactionSource::Manual)
+            .map(|tx| tx.booking_date)
+            .max()
     }
 
     /// Whether the account has a booked transaction from another source than
@@ -632,6 +649,8 @@ impl Database {
         // (see `overlap`).
         let mut flagged = HashSet::new();
         let mut held = Vec::new();
+        let mut held_for = Vec::new();
+        let new_source = overlap.as_ref().map(|overlap| overlap.source);
         let judged = possible.into_iter().zip(verdicts);
         for (position, ((mut tx, entry), (possible, verdict))) in
             incoming.into_iter().zip(entries).zip(judged).enumerate()
@@ -662,11 +681,12 @@ impl Database {
                 }
             }
             match verdict {
-                Some(Verdict::Matched) => {
+                Some(Verdict::Matched(booking)) => {
                     tx.id = next_id;
                     self.mark_transaction_ids_used(next_id);
                     next_id = next_id.saturating_add(1);
                     held.push(tx);
+                    held_for.push(booking);
                     continue;
                 }
                 Some(Verdict::Unmatched) => {
@@ -725,37 +745,67 @@ impl Database {
             Replacement::IfSucceeded,
             &same_content,
         );
+        // A held entry that succeeds a pending entry of an earlier source is
+        // its booking and stays. One that succeeds the new source's own
+        // pending entry is the booking the account has: it goes, and so does
+        // that pending entry, whose user data moves to the booking.
         let mut held_taken = vec![false; held_count];
+        let mut held_dropped = vec![false; held_count];
+        let mut to_booking: Vec<(Arc<Transaction>, usize)> = Vec::new();
         if held_count > 0 {
             let held = &self.transactions[first_held..];
             let offset = first_held - first_inserted;
-            for (pending, found, replacement) in [
-                (&stale, &mut successors, Replacement::Due),
-                (&remaining_pending, &mut succeeded, Replacement::IfSucceeded),
-            ] {
-                let open: Vec<usize> = (0..pending.len()).filter(|&i| found[i].is_none()).collect();
-                let unpaired: Vec<Arc<Transaction>> = open.iter().map(|&i| Arc::clone(&pending[i])).collect();
-                let paired = find_successors(&unpaired, held, &mut held_taken, replacement, &same_content);
-                for (i, successor) in open.into_iter().zip(paired) {
-                    found[i] = successor.map(|index| offset + index);
+            for own in [false, true] {
+                for (pending, found, replacement) in [
+                    (&stale, &mut successors, Replacement::Due),
+                    (&remaining_pending, &mut succeeded, Replacement::IfSucceeded),
+                ] {
+                    let open: Vec<usize> = (0..pending.len())
+                        .filter(|&i| found[i].is_none() && (Some(pending[i].provenance.source) == new_source) == own)
+                        .collect();
+                    let unpaired: Vec<Arc<Transaction>> = open.iter().map(|&i| Arc::clone(&pending[i])).collect();
+                    let paired = find_successors(&unpaired, held, &mut held_taken, replacement, &same_content);
+                    for (i, successor) in open.into_iter().zip(paired) {
+                        match (own, successor) {
+                            (false, successor) => found[i] = successor.map(|index| offset + index),
+                            (true, Some(index)) => {
+                                held_dropped[index] = true;
+                                to_booking.push((Arc::clone(&pending[i]), held_for[index]));
+                            }
+                            (true, None) => {}
+                        }
+                    }
                 }
             }
         }
+        let handed: HashSet<u64> = to_booking.iter().map(|(pending, _)| pending.id).collect();
+        for (pending, booking) in &to_booking {
+            self.hand_over(pending, *booking);
+            outcome.removed_pending += 1;
+        }
 
-        let mut replaced_ids = HashSet::new();
+        let mut replaced_ids = handed.clone();
+        // A mark stays on the successor of the new source's own pending
+        // entry: that one may have been a duplicate too.
+        let earlier_source = |old: &Transaction| Some(old.provenance.source) != new_source;
         for (old, successor) in remaining_pending.iter().zip(succeeded) {
             if let Some(index) = successor {
                 self.hand_over(old, first_inserted + index);
-                self.not_a_duplicate(first_inserted + index, &mut flagged);
+                if earlier_source(old) {
+                    self.not_a_duplicate(first_inserted + index, &mut flagged);
+                }
                 replaced_ids.insert(old.id);
                 outcome.successors += 1;
             }
         }
         for (old, successor) in stale.into_iter().zip(successors) {
             match successor {
+                _ if handed.contains(&old.id) => {}
                 Some(index) => {
                     self.hand_over(&old, first_inserted + index);
-                    self.not_a_duplicate(first_inserted + index, &mut flagged);
+                    if earlier_source(&old) {
+                        self.not_a_duplicate(first_inserted + index, &mut flagged);
+                    }
                     outcome.successors += 1;
                 }
                 None if self.has_user_data(&old) => {
@@ -769,8 +819,8 @@ impl Database {
         // other is the booking the account has from its earlier source.
         let unused: HashSet<u64> = self.transactions[first_held..first_held + held_count]
             .iter()
-            .zip(&held_taken)
-            .filter(|(_, taken)| !**taken)
+            .zip(held_taken.iter().zip(&held_dropped))
+            .filter(|(_, (taken, dropped))| !**taken || **dropped)
             .map(|(tx, _)| tx.id)
             .collect();
         outcome.inserted += held_count - unused.len();
