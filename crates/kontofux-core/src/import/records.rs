@@ -13,8 +13,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::consistency::Entity;
 use crate::database::allocate_id;
 use crate::{Database, ImportFormat, Timestamp};
+use kontofux_model::text::is_invisible_format;
 use kontofux_model::ImportProfile;
 
 /// Most import records kept: recording one more drops the oldest record;
@@ -79,13 +81,7 @@ pub struct SavedImportProfile {
 /// formatting replaced, cut to [`MAX_IMPORT_FILE_NAME_LEN`] bytes at a
 /// character boundary.
 fn displayable_file_name(name: &str) -> String {
-    let invisible = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
-            || ('\u{200B}'..='\u{200F}').contains(&c)
-            || ('\u{202A}'..='\u{202E}').contains(&c)
-            || ('\u{2060}'..='\u{2069}').contains(&c)
-    };
+    let invisible = |c: char| c.is_control() || is_invisible_format(c) || matches!(c, '\u{00AD}' | '\u{180E}');
     let mut kept = String::new();
     for c in name.chars().map(|c| if invisible(c) { char::REPLACEMENT_CHARACTER } else { c }) {
         if kept.len() + c.len_utf8() > MAX_IMPORT_FILE_NAME_LEN {
@@ -122,7 +118,8 @@ impl Database {
         accounts.sort_unstable();
         accounts.dedup();
         accounts.retain(|&id| self.account(id).is_some());
-        let id = allocate_id(&mut self.next_ids.import_batch, self.import_batches.iter().map(|batch| batch.id));
+        let taken = self.highest_id_taken(Entity::ImportBatch);
+        let id = allocate_id(&mut self.next_ids.import_batch, taken.into_iter());
         let file_name = displayable_file_name(file_name);
         self.import_batches.push(ImportBatch { id, imported_at, file_name, format, profile, accounts, counts });
         let excess = self.import_batches.len().saturating_sub(MAX_IMPORT_BATCHES);
@@ -143,7 +140,8 @@ impl Database {
     /// `last_account` is kept only if the account exists.
     pub fn add_import_profile(&mut self, profile: ImportProfile, last_account: Option<u64>) -> u64 {
         let last_account = last_account.filter(|&account| self.account(account).is_some());
-        let id = allocate_id(&mut self.next_ids.import_profile, self.import_profiles.iter().map(|saved| saved.id));
+        let taken = self.highest_id_taken(Entity::ImportProfile);
+        let id = allocate_id(&mut self.next_ids.import_profile, taken.into_iter());
         self.import_profiles.push(SavedImportProfile { id, profile, last_account });
         id
     }
@@ -173,6 +171,7 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consistency::Inconsistency;
     use crate::test_support::sample_import_profile;
     use crate::{AccountType, Currency, Money};
 
@@ -247,6 +246,46 @@ mod tests {
         assert_eq!(database.import_profile(profile).unwrap().last_account, None);
         assert_eq!(database.import_profile(other).unwrap().last_account, Some(2));
         assert!(database.consistency_report().is_clean(), "{}", database.consistency_report());
+    }
+
+    /// A file made elsewhere whose counters are behind: an id a
+    /// transaction or a record still names is never handed out again, so
+    /// a new import is never taken for an old one.
+    #[test]
+    fn ids_still_named_are_never_handed_out_again() {
+        let mut database = database_with_accounts(1);
+        let profile = database.add_import_profile(sample_import_profile(), None);
+        let used = Some(ProfileUsed::Saved(profile));
+        let named = database.record_import_batch(Timestamp(0), "a.csv", ImportFormat::Csv, used, vec![1], counts());
+        let batch = record(&mut database, vec![1]);
+        assert!(batch > named);
+        let imported = crate::Transaction {
+            provenance: crate::TransactionProvenance { import_batch: Some(batch), ..Default::default() },
+            ..crate::Transaction::default()
+        };
+        database.add_transaction(1, imported).unwrap();
+        // The newest record was pruned, the profile deleted, and the
+        // counters were lost (as a hand-made file may have them): only a
+        // transaction names the record, only a record the profile.
+        database.import_batches.retain(|record| record.id != batch);
+        assert!(database.remove_import_profile(profile));
+        database.next_ids.import_batch = 0;
+        database.next_ids.import_profile = 0;
+        assert_eq!(database.consistency_report().count(Inconsistency::CounterBehind(Entity::ImportBatch)), 1);
+        assert_eq!(database.consistency_report().count(Inconsistency::CounterBehind(Entity::ImportProfile)), 1);
+
+        assert_eq!(record(&mut database, vec![1]), batch + 1);
+        assert_eq!(database.add_import_profile(sample_import_profile(), None), profile + 1);
+
+        database.next_ids.import_batch = 0;
+        database.next_ids.import_profile = 0;
+        assert_eq!(database.raise_counters_behind(), 2);
+        assert_eq!((database.next_ids.import_batch, database.next_ids.import_profile), (batch + 2, profile + 2));
+        assert!(database.consistency_report().is_clean(), "{}", database.consistency_report());
+    }
+
+    fn counts() -> ImportCounts {
+        ImportCounts::default()
     }
 
     #[test]

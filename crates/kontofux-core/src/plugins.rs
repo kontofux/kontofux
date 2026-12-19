@@ -208,12 +208,17 @@ impl Database {
     }
 
     /// Forgets the approval of `plugin` and what its connections keep for
-    /// it: their stored states and remembered secrets. The connections, their
-    /// accounts and transactions stay; they need to be set up again.
-    /// Returns the approval it forgot, if there was one.
+    /// it: their stored states and remembered secrets, also where there is
+    /// no approval (any more). The connections, their accounts and
+    /// transactions stay; they need to be set up again. Returns the approval
+    /// it forgot, if there was one.
     pub fn forget_plugin(&mut self, plugin: &PluginId) -> Option<PluginApproval> {
-        let index = self.plugins.approvals.iter().position(|approval| approval.plugin == *plugin)?;
-        let forgotten = self.plugins.approvals.remove(index);
+        let forgotten = self
+            .plugins
+            .approvals
+            .iter()
+            .position(|approval| approval.plugin == *plugin)
+            .map(|index| self.plugins.approvals.remove(index));
         // A damaged file's second approval of the id goes too.
         self.plugins.approvals.retain(|approval| approval.plugin != *plugin);
         let backend = plugin.backend_id();
@@ -224,7 +229,7 @@ impl Database {
                 connection.pin = PinStorage::Off;
             }
         }
-        Some(forgotten)
+        forgotten
     }
 
     /// Trusts the developer's key `key.signer` under `key.name`, or renames
@@ -412,6 +417,22 @@ mod tests {
         assert_eq!(database.bank_connections.len(), 2, "the connections stay");
         assert!(database.record_plugin_approval(approval("amex-de", 2, version(1, 0))).is_ok());
         assert_eq!(database.forget_plugin(&id("unknown")), None);
+    }
+
+    /// What a plugin's connections keep goes even when the plugin was never
+    /// approved here, or its approval is gone already.
+    #[test]
+    fn forgetting_a_plugin_without_an_approval_still_removes_its_states_and_secrets() {
+        let mut database = Database::empty();
+        database.bank_connections.push(plugin_connection(1, "amex-de", 1, "p1.a"));
+        database.backend_states.push(state("plugin-amex-de", "p1.a"));
+        database.backend_states.push(state("plugin-other", "p1.b"));
+
+        assert_eq!(database.forget_plugin(&id("amex-de")), None);
+
+        let backends: Vec<&str> = database.backend_states.iter().map(|state| state.backend.as_str()).collect();
+        assert_eq!(backends, ["plugin-other"]);
+        assert_eq!(database.bank_connections[0].pin, PinStorage::Off);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::text::is_invisible_format;
 use crate::BackendId;
 
 /// A plugin's id as its manifest names it: 1 to [`Self::MAX_LEN`] ASCII
@@ -167,7 +168,8 @@ pub struct PluginLogin {
 /// values, never secrets (those are remembered apart, only if the user
 /// wants). Keys are 1 to [`Self::MAX_KEY_LEN`] ASCII lowercase letters,
 /// digits, `-` and `_`, starting with a letter; values at most
-/// [`Self::MAX_VALUE_LEN`] bytes without control characters. Kept sorted by
+/// [`Self::MAX_VALUE_LEN`] bytes without control characters or invisible
+/// formatting (bidirectional controls, zero-width characters). Kept sorted by
 /// key, each key once; checked when decoded.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<PluginSetting>", into = "Vec<PluginSetting>")]
@@ -196,7 +198,8 @@ impl PluginSettings {
             if !Self::is_valid_key(&setting.key) {
                 return Err(PluginSettingsError::InvalidKey);
             }
-            if setting.value.len() > Self::MAX_VALUE_LEN || setting.value.chars().any(char::is_control) {
+            let hidden = |c: char| c.is_control() || is_invisible_format(c);
+            if setting.value.len() > Self::MAX_VALUE_LEN || setting.value.chars().any(hidden) {
                 return Err(PluginSettingsError::InvalidValue);
             }
         }
@@ -259,7 +262,9 @@ impl fmt::Display for PluginSettingsError {
         f.write_str(match self {
             PluginSettingsError::TooMany => "a plugin login has too many settings",
             PluginSettingsError::InvalidKey => "not a valid name of a plugin setting",
-            PluginSettingsError::InvalidValue => "a plugin setting's value is too long or has control characters",
+            PluginSettingsError::InvalidValue => {
+                "a plugin setting's value is too long or has control characters or invisible formatting"
+            }
             PluginSettingsError::DuplicateKey => "a plugin setting comes twice or out of order",
         })
     }
@@ -338,6 +343,14 @@ mod tests {
         let longer = format!("{long}x");
         assert_eq!(PluginSettings::new([setting("user", &longer)]), Err(PluginSettingsError::InvalidValue));
         assert_eq!(PluginSettings::new([setting("user", "a\nb")]), Err(PluginSettingsError::InvalidValue));
+        for hidden in ["erika\u{202E}", "er\u{200B}ika", "\u{2066}erika\u{2069}", "\u{FEFF}erika", "a\u{2028}b"] {
+            assert_eq!(
+                PluginSettings::new([setting("user", hidden)]),
+                Err(PluginSettingsError::InvalidValue),
+                "{hidden:?}"
+            );
+        }
+        assert!(PluginSettings::new([setting("user", "Erika Müller-Lüdenscheidt")]).is_ok());
         assert_eq!(
             PluginSettings::new([setting("user", "a"), setting("user", "b")]),
             Err(PluginSettingsError::DuplicateKey)
@@ -354,5 +367,7 @@ mod tests {
         assert!(postcard::from_bytes::<PluginSettings>(&unsorted).is_err());
         let control = postcard::to_stdvec(&vec![setting("user", "a\u{7}")]).unwrap();
         assert!(postcard::from_bytes::<PluginSettings>(&control).is_err());
+        let bidi = postcard::to_stdvec(&vec![setting("user", "a\u{202E}")]).unwrap();
+        assert!(postcard::from_bytes::<PluginSettings>(&bidi).is_err());
     }
 }

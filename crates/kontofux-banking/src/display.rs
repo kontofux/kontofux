@@ -19,6 +19,8 @@
 //! doesn't ([`is_line`], [`is_message`]), so the app can show whatever
 //! arrives as plain text without further cleaning.
 
+use kontofux_model::text::is_invisible_format;
+
 /// Longest single line (a heading, button label, choice, name), in bytes.
 pub const MAX_LINE: usize = 256;
 /// Longest message (a prompt's or the bank's text, a notice, a log line),
@@ -31,23 +33,6 @@ pub const MAX_MESSAGE_LINES: usize = 64;
 const REPLACEMENT: char = '\u{fffd}';
 /// Marks text that was cut.
 const ELLIPSIS: char = '…';
-
-/// Whether `c` is invisible formatting that can reorder, hide or break text:
-/// bidirectional controls and marks, zero-width characters, line and
-/// paragraph separators, word joiners and invisible operators, the byte
-/// order mark and interlinear annotation controls.
-fn is_invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-    )
-}
 
 /// Whether `c` may appear in shown text at all (a line break only in a
 /// message).

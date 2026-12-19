@@ -29,8 +29,9 @@ use crate::prompt::{Answer, Event, Prompt};
 use crate::sandbox::SandboxReport;
 use crate::types::{
     validate_new_fints_login, validate_tan_medium, AccountRef, AccountStatementsResult, BankDirectoryEntry,
-    Capabilities, ClientInfo, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest, LoginInfo, LoginReport,
-    RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest, TanMediumInfo,
+    Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest,
+    LoginInfo, LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest,
+    TanMediumInfo,
 };
 use crate::validate::{self, ensure, Validate};
 
@@ -440,12 +441,12 @@ impl Request {
             },
             Request::PrepareOrder { .. } => K::Prepared,
             Request::SubmitOrder { order, .. } => {
-                return ExpectedResponse { kind: K::Order, order_ref: Some(order.order_ref()) }
+                return ExpectedResponse { kind: K::Order, order_ref: Some(order.order_ref()), protocol: None }
             }
             Request::ListStandingOrders { .. } => K::StandingOrders,
             Request::ListScheduledTransfers { .. } => K::ScheduledTransfers,
         };
-        ExpectedResponse { kind, order_ref: None }
+        ExpectedResponse { kind, order_ref: None, protocol: self.connection_kind().map(ConnectionProtocol::of) }
     }
 
     /// Whether `response` answers this request (see
@@ -493,14 +494,18 @@ pub enum Response {
     ScheduledTransfers(Vec<ScheduledTransfer>),
 }
 
-/// What answers a request: the [`Response`] variant and, for a submitted
-/// order, the order it is about. Small and `Copy`, so the client can keep it
-/// while the request runs.
+/// What answers a request: the [`Response`] variant, for a submitted order
+/// the order it is about, and for a login the protocol of the request's.
+/// Small and `Copy`, so the client can keep it while the request runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedResponse {
     kind: ResponseKind,
     /// [`OrderResult::order_ref`], for [`Request::SubmitOrder`].
     order_ref: Option<u64>,
+    /// The protocol of the request's login ([`Request::connection_kind`]):
+    /// a login in the answer must be of it, so a service never turns a
+    /// FinTS login into a plugin's (or the other way round).
+    protocol: Option<ConnectionProtocol>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,9 +532,11 @@ impl ExpectedResponse {
         use ResponseKind as K;
         match (self.kind, response) {
             (K::Order, Response::Order(result)) => self.order_ref == Some(result.order_ref),
+            (K::SetupLogin, Response::Setup(SetupResponse::Login(login))) => {
+                self.protocol == Some(ConnectionProtocol::of(&login.kind))
+            }
             (K::Capabilities, Response::Capabilities(_))
             | (K::SetupBank, Response::Setup(SetupResponse::Bank(_)))
-            | (K::SetupLogin, Response::Setup(SetupResponse::Login(_)))
             | (K::SetupTanMedia, Response::Setup(SetupResponse::TanMedia(_)))
             | (K::SetupAccounts, Response::Setup(SetupResponse::Accounts(_)))
             | (K::AccountData, Response::AccountData(_))
@@ -970,6 +977,50 @@ mod tests {
         assert!(sync("not a url").server_ports().is_empty());
         assert_eq!(sync("https://fints.example/").server_urls(), ["https://fints.example/"]);
         assert!(Request::Capabilities.server_urls().is_empty());
+    }
+
+    /// A login in an answer is of the request's protocol: the bank helper
+    /// can't hand back a plugin's login for a FinTS request (which the app
+    /// would then store), nor a plugin host a FinTS one.
+    #[test]
+    fn a_login_answer_is_of_the_requests_protocol() {
+        let fints = ConnectionKind::FinTsPinTan(kontofux_model::FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example/".into(),
+            user_id: "user".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let plugin = ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([7; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        });
+        let login = |kind: &ConnectionKind| {
+            Response::Setup(SetupResponse::Login(LoginInfo {
+                backend_ref: "login".into(),
+                kind: kind.clone(),
+                tan_methods: vec![],
+                status: crate::types::LoginStatus::Ready,
+            }))
+        };
+        for (asked, other) in [(&fints, &plugin), (&plugin, &fints)] {
+            let connection = ConnectionRef { kind: asked.clone(), backend_ref: Some("login".into()) };
+            let requests = [
+                Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: asked.clone() }),
+                Request::Setup(SetupRequest::ReadLogin { connection: connection.clone() }),
+                Request::Setup(SetupRequest::ActivateLogin { connection: connection.clone() }),
+                Request::Setup(SetupRequest::SelectTanMethod { connection, method: 942, medium: None }),
+            ];
+            for request in requests {
+                assert!(request.accepts(&login(asked)), "{request:?}");
+                assert!(!request.accepts(&login(other)), "{request:?}");
+            }
+        }
+        let lookup = Request::Setup(SetupRequest::LookupBank { country: "DE".into(), bank_code: "12030000".into() });
+        assert!(!lookup.accepts(&login(&fints)));
     }
 
     /// A plugin login names no server the bank helper could be let reach.

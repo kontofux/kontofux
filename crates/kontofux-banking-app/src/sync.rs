@@ -119,7 +119,8 @@ impl ConnectionPlan {
 }
 
 /// What to fetch for `scope`: one plan per connection that has linked
-/// accounts in scope, with the data `operations` allows and the bank
+/// accounts in scope (for [`SyncScope::All`] no plugin connection: plugins
+/// don't run yet, a sync of one fails on its own), with the data `operations` allows and the bank
 /// offers the account (as its link's services say; everything is tried
 /// while they are unknown), and the statements due by the accounts'
 /// schedules, also where nothing else is to be fetched. A sync for older
@@ -139,7 +140,8 @@ pub fn plan(
         .bank_connections
         .iter()
         .filter(|connection| match scope {
-            SyncScope::All | SyncScope::Account(_) => true,
+            SyncScope::All => connection.kind.plugin().is_none(),
+            SyncScope::Account(_) => true,
             SyncScope::Connection(id) => connection.id == id,
         })
         .filter_map(|connection| {

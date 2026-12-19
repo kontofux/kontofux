@@ -89,6 +89,31 @@ fn fixture() -> Fixture {
     Fixture { db, first, second, giro, savings, card, cash }
 }
 
+/// "Sync All" leaves plugin connections out until plugins run; asked for on
+/// their own they are planned (and fail before any helper starts).
+#[test]
+fn sync_all_leaves_out_plugin_connections() {
+    use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings, SignerId};
+    let mut f = fixture();
+    let kind = ConnectionKind::Plugin(PluginLogin {
+        plugin: PluginId::new("demo").unwrap(),
+        signer: SignerId::from_bytes([1; 32]),
+        settings: PluginSettings::default(),
+    });
+    let backend = PluginId::new("demo").unwrap().backend_id();
+    let plugin = f.db.add_bank_connection("Plugin".into(), kind, backend, Some("p1.a".into()));
+    let remote =
+        BankAccount { backend_ref: Some("c1".into()), currency: Some(Currency::EUR), ..BankAccount::default() };
+    f.db.link_bank_accounts(plugin, &[(remote, LinkDecision::Link(f.cash))]).unwrap();
+
+    let all = planned_ids(&plan(&f.db, SyncScope::All, options(), everything()));
+    assert_eq!(all, [(f.first, vec![f.giro, f.savings]), (f.second, vec![f.card])]);
+    let alone = planned_ids(&plan(&f.db, SyncScope::Connection(plugin), options(), everything()));
+    assert_eq!(alone, [(plugin, vec![f.cash])]);
+    let account = planned_ids(&plan(&f.db, SyncScope::Account(f.cash), options(), everything()));
+    assert_eq!(account, [(plugin, vec![f.cash])]);
+}
+
 fn planned_ids(plans: &[ConnectionPlan]) -> Vec<(u64, Vec<u64>)> {
     plans.iter().map(|plan| (plan.connection_id, plan.accounts.iter().map(|a| a.account_id).collect())).collect()
 }

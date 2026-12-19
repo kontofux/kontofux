@@ -52,6 +52,7 @@ pub mod plugin;
 pub mod securities;
 pub mod sepa;
 mod services;
+pub mod text;
 mod tracked;
 
 pub use account::{AccountType, BankAccount};

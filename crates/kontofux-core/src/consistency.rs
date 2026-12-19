@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use crate::depot::PaymentLink;
+use crate::import::ProfileUsed;
 use crate::reports::RuleCondition;
 use crate::{Database, IdCounters};
 
@@ -269,6 +270,27 @@ impl Database {
         }
     }
 
+    /// The ids of `entity` that something still names after the entity
+    /// itself is gone, by design: a pruned import record's transactions, a
+    /// deleted import profile's records. They count as handed out, so the
+    /// counter never hands one out again.
+    pub(crate) fn ids_still_named(&self, entity: Entity) -> Box<dyn Iterator<Item = u64> + '_> {
+        match entity {
+            Entity::ImportBatch => Box::new(self.transactions.iter().filter_map(|tx| tx.provenance.import_batch)),
+            Entity::ImportProfile => Box::new(self.import_batches.iter().filter_map(|batch| match batch.profile {
+                Some(ProfileUsed::Saved(id)) => Some(id),
+                Some(ProfileUsed::BuiltIn { .. }) | None => None,
+            })),
+            _ => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// The highest id of `entity` that counts as handed out: in use or
+    /// still named ([`Self::ids_still_named`]).
+    pub(crate) fn highest_id_taken(&self, entity: Entity) -> Option<u64> {
+        self.ids_of(entity).chain(self.ids_still_named(entity)).max()
+    }
+
     /// Moves every counter that is behind the ids in use
     /// ([`Inconsistency::CounterBehind`]) past them; returns how many it
     /// moved. The app's own code never lets a counter fall behind, but a
@@ -279,7 +301,7 @@ impl Database {
     pub(crate) fn raise_counters_behind(&mut self) -> usize {
         let mut raised = 0;
         for entity in Entity::ALL {
-            let Some(max) = self.ids_of(entity).max() else { continue };
+            let Some(max) = self.highest_id_taken(entity) else { continue };
             let counter = counter_mut(&mut self.next_ids, entity);
             // At `u64::MAX` it stays behind: `allocate_id` copes with that.
             if is_behind(*counter, Some(max)) && max < u64::MAX {
@@ -299,7 +321,7 @@ impl Database {
             Entity::ALL.into_iter().map(|entity| (entity, Ids::of(self.ids_of(entity)))).collect();
         for (&entity, ids) in &ids {
             report.add(Inconsistency::DuplicateId(entity), ids.duplicates);
-            let behind = is_behind(counter(self.next_ids, entity), ids.ids.iter().copied().max());
+            let behind = is_behind(counter(self.next_ids, entity), self.highest_id_taken(entity));
             report.add(Inconsistency::CounterBehind(entity), usize::from(behind));
         }
         let [accounts, transactions, categories, connections, securities] =

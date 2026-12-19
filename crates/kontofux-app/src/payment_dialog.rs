@@ -379,6 +379,7 @@ mod tests {
             BankFailure::CancelledBeforeStart,
             BankFailure::OtherBackend,
             BankFailure::StateMismatch("state of another login".into()),
+            BankFailure::NoPluginHost,
         ] {
             // The reason it didn't start is kept for the message.
             assert_eq!(delivery_of(Err(failure.clone())), (Delivery::NotStarted, Some(failure)));

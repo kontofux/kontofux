@@ -353,6 +353,32 @@ fn requests_without_a_matching_connection_get_no_keeper() {
     assert!(PinKeeper::for_request(&db, &backend(), &statements).is_some());
 }
 
+fn plugin(signer: u8, user: &str) -> ConnectionKind {
+    use kontofux_core::plugin::{PluginId, PluginLogin, PluginSetting, PluginSettings, SignerId};
+    ConnectionKind::Plugin(PluginLogin {
+        plugin: PluginId::new("demo").unwrap(),
+        signer: SignerId::from_bytes([signer; 32]),
+        settings: PluginSettings::new([PluginSetting { key: "user".into(), value: user.into() }]).unwrap(),
+    })
+}
+
+/// A plugin login's secret answers only for the same plugin, signer and
+/// settings, and never for a FinTS login with the same reference.
+#[test]
+fn a_plugin_logins_secret_is_found_only_for_exactly_that_login() {
+    let mut db = Database::default();
+    let backend = BackendId::new("plugin-demo").unwrap();
+    let id = db.add_bank_connection("Card".into(), plugin(1, "erika"), backend.clone(), Some("p1.a".into()));
+    let request = |kind| fetch(ConnectionRef { kind, backend_ref: Some("p1.a".into()) });
+    assert_eq!(PinKeeper::for_request(&db, &backend, &request(plugin(1, "erika"))).map(|found| found.0), Some(id));
+    for other in [plugin(2, "erika"), plugin(1, "max"), kind("erika", 921)] {
+        assert!(PinKeeper::for_request(&db, &backend, &request(other.clone())).is_none(), "{other:?}");
+    }
+    let fints = db.add_bank_connection("Bank".into(), kind("alice", 921), backend.clone(), Some("p1.b".into()));
+    let plugin_for_fints = fetch(ConnectionRef { kind: plugin(1, "erika"), backend_ref: Some("p1.b".into()) });
+    assert!(PinKeeper::for_request(&db, &backend, &plugin_for_fints).is_none(), "connection {fints}");
+}
+
 #[test]
 fn a_stored_pin_that_doesnt_fit_the_prompt_is_dropped_not_sent() {
     for prompt in [
