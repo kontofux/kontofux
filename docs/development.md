@@ -299,13 +299,15 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   comment in it changes (`tests/worlds.rs` pins each file's SHA-256).
 - **A new feature is a new minor world.** Copy the newest folder to
   `plugin-api/wit/1.<n+1>/`, set its `package` to `kontofux:plugin@1.<n+1>.0`
-  and only add to it: a new interface (with its own functions and types),
-  a new function in a new interface, a new type. Never change or remove a
-  function, a parameter, a record's fields, a variant's or enum's cases, or
-  a flag, and never add a case or a field to an existing type (the
-  component model checks types exactly, so that breaks every older
-  plugin); a changed type is a new type under a new name. What a plugin
-  exports goes into a new interface too, and that export is **optional**:
+  and only add to it: a new interface, a new function in an interface the
+  host provides (`host`, `http`, `prompts`: a plugin of an earlier world
+  just doesn't import it), a new type. Never change or remove a function,
+  a parameter, a record's fields, a variant's or enum's cases, or a flag,
+  and never add a case or a field to an existing type (the component model
+  checks types exactly, so that breaks every older plugin); a changed type
+  is a new type under a new name. What a plugin exports never gains a
+  function (a plugin of an earlier world lacks it, and wouldn't load): a
+  new export is a new interface, and it is **optional**:
   add it to the world's `optional_exports` in
   `crates/kontofux-plugin-host/src/world.rs`, and call it only where
   `PluginRuntime::world().offers(…)` says the plugin has it; a plugin of an

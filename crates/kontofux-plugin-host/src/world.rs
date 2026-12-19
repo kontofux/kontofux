@@ -11,8 +11,10 @@
 //! Every released world stays as it was (`plugin-api/wit/<major>.<minor>/`,
 //! its files pinned by `tests/worlds.rs`), and the host runs plugins of
 //! every one of them. Within a major version a later world only adds: new
-//! functions in new interfaces, new types; it never changes a function, a
-//! record, a variant or an enum of an earlier one. So the host links every
+//! interfaces, new functions of the interfaces the host provides, new
+//! types; it never changes a function, a record, a variant or an enum of an
+//! earlier one, and never adds a function to an exported interface. So the
+//! host links every
 //! world of its major version against the bindings of its newest one
 //! (`crate::bindings`): wasmtime matches a component's `@1.m.0` imports to
 //! the host's `@1.n.0` by name and checks each function's type. It also
@@ -21,9 +23,9 @@
 //! component is built for is checked here first, and a later one than the
 //! host knows is refused, never half run.
 //!
-//! An export a later world adds is optional: a plugin of an earlier world
-//! doesn't have it, and the host calls it only where the component exports
-//! it ([`Fit::offers`]).
+//! An export a later world adds (always a new interface) is optional: a
+//! plugin of an earlier world doesn't have it, and the host calls it only
+//! where the component exports it ([`Fit::offers`]).
 
 use std::fmt;
 

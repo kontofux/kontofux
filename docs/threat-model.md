@@ -292,8 +292,10 @@ the allow list). The process hardening above it always applies.
 **The plugin host.** `kontofux-plugin-host` runs code nobody reviewed for
 this machine: a plugin, a WebAssembly component. Its first layer is the
 runtime: the plugin gets no system calls, files, sockets or environment,
-only the interfaces the host provides (its WASI subset and the plugin
-world; any other import is refused before the plugin runs), memory and
+only the interfaces the host provides (its WASI subset and a released
+plugin world, exactly the one its approved manifest names; any other
+import, and a later world than the host knows, is refused before the
+plugin runs, so no plugin runs half linked), memory and
 computing time bounded per call, a fresh instance each time, and the
 operation as a whole bounded in wall time (but for the time the user takes
 to answer its prompts), so slow requests can't keep it going either. Its HTTPS

@@ -409,8 +409,8 @@ break it. What is promised:
   is the world `kontofux:plugin@1.0.0` (`plugin-api/wit/1.0/`), exactly as
   Kontofux 0.0.8 released it. New features come as a new **minor** world
   (`1.1`, `1.2`, …, each in a folder of its own) that only adds: new
-  interfaces, functions and types. Nothing your plugin uses changes or
-  goes away.
+  interfaces, new functions of the host's, new types. Nothing your plugin
+  uses changes or goes away.
 - **Every later Kontofux runs every released 1.x world.** A plugin of 1.0
   runs in a Kontofux whose newest world is 1.3; it simply doesn't use what
   1.1 to 1.3 added. Kontofux's own tests run a plugin built for each
