@@ -433,6 +433,34 @@ mod tests {
         assert_eq!(environment.refused_variable(|name| name == "SSL_CERT_FILE"), Some("SSL_CERT_FILE"));
     }
 
+    /// Applied as the host applies it: the user's files are out of reach,
+    /// nothing can be written, and no Unix socket opens (whatever the
+    /// system's name service would need).
+    #[test]
+    fn the_plugin_host_reads_no_user_file_writes_nothing_and_opens_no_unix_socket() {
+        let dir = std::env::temp_dir().join(format!("kontofux-plugin-host-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user_file = dir.join("user-file.txt");
+        std::fs::write(&user_file, b"the user's data").unwrap();
+        let contained = crate::tests::in_child(|| {
+            let applied = PLUGIN_HOST.restrictions(&Reach::Services(vec![]), false).apply().unwrap();
+            let enforced = matches!(applied.landlock, LandlockStatus::Enforced { .. })
+                && matches!(applied.seccomp, SeccompStatus::Enforced);
+            if !enforced {
+                return !crate::tests_require_sandbox();
+            }
+            // SAFETY: socket only creates a descriptor (or fails); it is
+            // never used, and the child exits right after.
+            let unix_socket = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+            std::fs::read(&user_file).is_err()
+                && std::fs::write(dir.join("written"), b"x").is_err()
+                && unix_socket < 0
+                && std::fs::metadata("/usr").is_ok()
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(contained, "the plugin host's policy leaves something open");
+    }
+
     #[test]
     fn the_sign_in_window_reaches_only_its_proxy_and_the_proxy_only_https_and_dns() {
         assert_eq!(login_window_landlock(41_234), landlock::Policy::network_only().restrict_tcp([41_234]));

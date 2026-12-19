@@ -18,7 +18,7 @@ compile from source.
 | Component | Version |
 |---|---|
 | Rust (cargo, rustc) | ≥ 1.89 (`rust-version` in `Cargo.toml`; via [rustup](https://rustup.rs) where the distribution's is older); ≥ 1.95 for the plugin host (`crates/kontofux-plugin-host`) |
-| The `wasm32-wasip2` target | only for the plugin host's tests, which build a test plugin (`rustup target add wasm32-wasip2`) |
+| The `wasm32-wasip2` target | only for the plugin host's tests (`cargo test --workspace`, and `meson test` without `--suite`), which build a test plugin (`rustup target add wasm32-wasip2`); its build fetches the test plugin's crates (`wit-bindgen`) the first time |
 | Meson, Ninja | Meson ≥ 1.0 |
 | GTK | ≥ 4.16 |
 | libadwaita | ≥ 1.7 (GNOME 48) |

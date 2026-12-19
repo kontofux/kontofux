@@ -1905,6 +1905,12 @@ impl HelperLauncher for InProcessPluginHost {
 /// `test-card`, installed in the user's plugin directory and approved;
 /// with "Allow Plugins" on and a connection through it. Its connection.
 fn install_test_plugin(banking: &Banking) -> ConnectionRef {
+    install_test_plugin_with(banking, PLUGIN_CODE)
+}
+
+/// [`install_test_plugin`] with `code` in the bundle (the manifest names
+/// [`PLUGIN_CODE`]'s hash).
+fn install_test_plugin_with(banking: &Banking, code: &[u8]) -> ConnectionRef {
     use kontofux_app::plugins::{approve, read_bundle, Listed, ReadContext, TrustRoots};
     use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings};
     use sha2::{Digest, Sha256};
@@ -1916,7 +1922,7 @@ fn install_test_plugin(banking: &Banking) -> ConnectionRef {
          hosts = [\"api.example.org\"]\n\n[about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
     );
     let mut bundle = b"KFXPLUG1\x01".to_vec();
-    for part in [&b""[..], manifest.as_bytes(), b"", PLUGIN_CODE] {
+    for part in [&b""[..], manifest.as_bytes(), b"", code] {
         bundle.extend_from_slice(&(part.len() as u32).to_le_bytes());
         bundle.extend_from_slice(part);
     }
@@ -2012,5 +2018,28 @@ fn a_disabled_plugin_starts_no_host() {
     banking.fixture.app.mutate(Change::Hidden, |database| database.set_plugin_enabled(&plugin, false)).unwrap();
     let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
     assert_eq!(banking.run(request).unwrap_err(), BankFailure::PluginOff);
+    assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty());
+}
+
+/// "Allow Plugins" off: nothing starts, nothing is read.
+#[test]
+fn plugins_not_allowed_start_no_host() {
+    let (banking, host) = banking_with_plugin_host("bank-plugins-off", PluginBehaviour::Answers);
+    let connection = install_test_plugin(&banking);
+    banking.fixture.app.mutate(Change::Hidden, |database| database.set_plugins_allowed(false)).unwrap();
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    assert_eq!(banking.run(request).unwrap_err(), BankFailure::PluginsOff);
+    assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty());
+}
+
+/// A bundle whose code was swapped after it was approved (the manifest, and
+/// so the approval, unchanged): the code is checked when it is read, and
+/// nothing starts.
+#[test]
+fn swapped_code_starts_no_host() {
+    let (banking, host) = banking_with_plugin_host("bank-plugin-swapped", PluginBehaviour::Answers);
+    let connection = install_test_plugin_with(&banking, b"\0asm\x0d\0\x01\0 another plugin's code");
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    assert_eq!(banking.run(request).unwrap_err(), BankFailure::PluginNeedsApproval);
     assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty());
 }

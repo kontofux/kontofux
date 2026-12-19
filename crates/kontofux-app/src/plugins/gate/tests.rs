@@ -509,3 +509,22 @@ fn the_plugin_s_grant_is_the_approval_s() {
     use kontofux_banking::plugin::PluginLink;
     assert_eq!(code.grant.links, [PluginLink::Renew, PluginLink::Help]);
 }
+
+/// An approval changed or switched off after the gate stops the operation
+/// before its plugin or request is sent.
+#[test]
+fn an_approval_is_checked_again_before_sending() {
+    let mut world = World::new();
+    let launch = world.gate(&refresh()).unwrap();
+    assert_eq!(still_approved(&world.database, &launch.approval), Ok(()));
+    world.database.set_plugins_allowed(false);
+    assert_eq!(still_approved(&world.database, &launch.approval), Err(BankFailure::PluginsOff));
+    world.database.set_plugins_allowed(true);
+    world.database.set_plugin_enabled(&launch.approval.plugin, false);
+    assert_eq!(still_approved(&world.database, &launch.approval), Err(BankFailure::PluginOff));
+    world.database.set_plugin_enabled(&launch.approval.plugin, true);
+    let changed = PluginApproval { bundle_hash: [42; 32], ..launch.approval.clone() };
+    assert_eq!(still_approved(&world.database, &changed), Err(BankFailure::PluginNeedsApproval));
+    world.database.forget_plugin(&launch.approval.plugin);
+    assert_eq!(still_approved(&world.database, &launch.approval), Err(BankFailure::PluginNeedsApproval));
+}

@@ -38,10 +38,7 @@ use crate::bindings::plugin::kontofux::plugin::prompts::{
 };
 use crate::bindings::plugin::kontofux::plugin::types::{self, Date};
 use crate::egress::{self, HttpRequest};
-use crate::state::{HostState, Stop};
-
-/// The longest log message taken from the plugin (longer ones are cut).
-const MAX_LOG_INPUT: usize = 64 << 10;
+use crate::state::{HostState, Stop, DROPPED_LINE, MAX_LOG_INPUT};
 
 /// The longest one-time code.
 const MAX_CODE_LEN: u32 = 64;
@@ -57,7 +54,8 @@ impl host::Host for HostState {
             LogLevel::Debug => Level::Debug,
             LogLevel::Trace => Level::Trace,
         };
-        let message = cut(&message, MAX_LOG_INPUT);
+        // Never cut before the redaction: a cut could split a secret.
+        let message = if message.len() > MAX_LOG_INPUT { DROPPED_LINE } else { &message };
         self.log.write(level, message, &self.redactor);
         Ok(())
     }
@@ -124,7 +122,8 @@ impl http::Host for HostState {
             body: request.body,
         };
         let cancelled = self.op.is_cancelled();
-        let result = self.in_host(|state| state.egress.send(request, cancelled));
+        let left = self.clock.operation_left();
+        let result = self.in_host(|state| state.egress.send(request, cancelled, left));
         Ok(match result {
             Ok(response) => Ok(Response {
                 status: response.status,
@@ -202,7 +201,7 @@ impl prompts::Host for HostState {
             return Ok(Err(error));
         }
         let message = Self::prompt_message(message);
-        let answer = self.in_host(|state| match kind {
+        let answer = self.in_prompt(|state| match kind {
             SecretKind::Password => state.op.ask_secret(SecretPrompt {
                 text: message,
                 min_len: 1,
@@ -249,7 +248,7 @@ impl prompts::Host for HostState {
             numeric: false,
             skippable: false,
         };
-        match self.in_host(|state| state.op.ask_tan(prompt)) {
+        match self.in_prompt(|state| state.op.ask_tan(prompt)) {
             Ok(code) => {
                 let code = code.expose().to_owned();
                 self.redactor.add(code.as_bytes());
@@ -271,7 +270,7 @@ impl prompts::Host for HostState {
             payee_check: None,
             skippable: false,
         };
-        let waited = self.in_host(|state| {
+        let waited = self.in_prompt(|state| {
             let mut approval = state.op.await_approval(prompt)?;
             loop {
                 match approval.wait(std::time::Duration::from_secs(1))? {

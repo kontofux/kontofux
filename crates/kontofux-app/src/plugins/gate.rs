@@ -180,6 +180,23 @@ pub fn gate(request: &Request, target: &PluginTarget, context: &GateContext<'_>)
     })
 }
 
+/// Whether the approval an operation started under (`approved`) still
+/// holds: "Allow Plugins" is on and the plugin's approval is the same and
+/// switched on. Checked right before the plugin is sent and right before
+/// its request: switching a plugin off while its host starts stops it.
+pub fn still_approved(database: &Database, approved: &PluginApproval) -> Result<(), BankFailure> {
+    let registry = database.plugins();
+    if !registry.allowed() {
+        return Err(BankFailure::PluginsOff);
+    }
+    match registry.approval(&approved.plugin) {
+        None => Err(BankFailure::PluginNeedsApproval),
+        Some(current) if !current.enabled => Err(BankFailure::PluginOff),
+        Some(current) if current != approved => Err(BankFailure::PluginNeedsApproval),
+        Some(_) => Ok(()),
+    }
+}
+
 /// What the plugin host is sent for `launch`: the approved bundle's `code`
 /// (read again and checked by [`super::catalog::load_code`]), and what the
 /// user's approval grants, taken from the approval, never from the bundle

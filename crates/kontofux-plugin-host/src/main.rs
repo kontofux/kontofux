@@ -39,7 +39,7 @@ use kontofux_plugin_host::egress::{Destination, SystemResolver};
 use kontofux_plugin_host::{HostConfig, PluginBackend, PluginRuntime, RuntimeLimits};
 use kontofux_sandbox::landlock::LandlockStatus;
 use kontofux_sandbox::policy::{self, Reach, PLUGIN_HOST, PLUGIN_TEST_SERVER_VARS};
-use kontofux_sandbox::seccomp::SeccompStatus;
+use kontofux_sandbox::seccomp::{SeccompStatus, Sockets};
 use kontofux_sandbox::stdio;
 
 use crate::args::{Args, USAGE};
@@ -109,7 +109,11 @@ fn main() -> ExitCode {
 
     let (log_filter, _) = LogFilter::from_spec(std::env::var(LOG_ENV_VAR).ok().as_deref());
     let demo = args.demo;
+    let protection = sandbox.protection();
     let load = move |code: PluginCode| {
+        // The app refuses such a host too; this is the backstop: a plugin
+        // is never compiled, let alone run, without any sandbox.
+        protected(protection)?;
         let unsigned = code.signer.as_bytes() == &[0; 32];
         if !demo && (code.plugin.as_str().starts_with(DEMO_PREFIX) || unsigned) {
             return Err("demo and unsigned plugins run only in dev mode".to_owned());
@@ -133,6 +137,15 @@ fn main() -> ExitCode {
             log::error!("plugin service stopped: {e}");
             ExitCode::from(EXIT_SESSION)
         }
+    }
+}
+
+/// Whether a plugin may be loaded under a sandbox of `protection`: not
+/// without one at all.
+fn protected(protection: Protection) -> Result<(), String> {
+    match protection {
+        Protection::None => Err("no sandbox applies here (neither Landlock nor seccomp): no plugin runs".into()),
+        Protection::Full | Protection::Reduced | Protection::TurnedOff => Ok(()),
     }
 }
 
@@ -180,13 +193,21 @@ fn restrict(destination: &Destination) -> Result<SandboxReport, kontofux_sandbox
         Destination::Public => Reach::Services(Vec::new()),
         Destination::TestServer { address, .. } => Reach::OnlyPorts(vec![address.port()]),
     };
-    // Only names need resolving, and only on the internet.
-    let unix_sockets_for = if *destination == Destination::Public && policy::name_resolution_needs_unix_sockets() {
-        vec![UnixSocketNeed::NameResolution]
-    } else {
-        Vec::new()
+    // Never Unix sockets, unlike the bank helper on a system whose name
+    // service needs one: Landlock doesn't restrict connecting to a socket
+    // file, and a plugin's host has no business with local services. glibc
+    // then resolves through DNS (`/etc/resolv.conf`) where `hosts:` names
+    // `dns`; where it names only a Unix socket service, plugins can't
+    // resolve their hosts (docs/threat-model.md).
+    if *destination == Destination::Public && policy::name_resolution_needs_unix_sockets() {
+        log::warn!("sandbox: this system resolves names only through a local service, which plugins can't reach");
+    }
+    let restrictions = PLUGIN_HOST.restrictions(&reach, false);
+    let unix_sockets_for = match restrictions.sockets {
+        Sockets::IpAndUnix => vec![UnixSocketNeed::NameResolution],
+        Sockets::Ip | Sockets::None => Vec::new(),
     };
-    let applied = PLUGIN_HOST.restrictions(&reach, !unix_sockets_for.is_empty()).apply()?;
+    let applied = restrictions.apply()?;
     let landlock = match applied.landlock {
         LandlockStatus::Enforced { abi, network, scoped } => Some(LandlockReport { abi, network, scoped }),
         LandlockStatus::Unavailable(reason) => {
@@ -211,4 +232,17 @@ fn restrict(destination: &Destination) -> Result<SandboxReport, kontofux_sandbox
         _ => log::warn!("sandbox: reduced protection: {report}"),
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_plugin_loads_without_any_sandbox() {
+        assert!(protected(Protection::None).is_err());
+        for protection in [Protection::Full, Protection::Reduced, Protection::TurnedOff] {
+            assert_eq!(protected(protection), Ok(()));
+        }
+    }
 }

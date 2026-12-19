@@ -80,11 +80,23 @@ fn run(
         client: ClientInfo::default(),
         request,
     };
+    run_reporting(stdin, stdout, message).0
+}
+
+/// Sends `message` and returns the response and the last state the
+/// request returned (the test plugin reports there).
+fn run_reporting(
+    stdin: &mut ChildStdin,
+    stdout: &mut ChildStdout,
+    message: ClientMessage,
+) -> (Result<Response, kontofux_banking::BankError>, Option<String>) {
     write_message(stdin, &message).unwrap();
+    let mut report = None;
     loop {
         match read_message(stdout).unwrap() {
-            ServiceMessage::Response { outcome, .. } => return outcome,
-            ServiceMessage::Event { .. } | ServiceMessage::State { .. } => {}
+            ServiceMessage::Response { outcome, .. } => return (outcome, report),
+            ServiceMessage::State { state, .. } => report = Some(String::from_utf8_lossy(&state.data).into_owned()),
+            ServiceMessage::Event { .. } => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -115,8 +127,15 @@ fn the_host_runs_its_plugin_sandboxed() {
     assert!(matches!(response, Response::Setup(SetupResponse::Login(ref login)) if login.backend_ref == LOGIN));
     // The plugin's file system access, had it any, would end here: the
     // host itself can't read the user's files any more.
-    let detail = run(&mut stdin, &mut stdout, 2, create(&plugin_id(), "env")).unwrap_err().detail;
-    assert!(detail.ends_with(" en"), "no locale passed: {detail}");
+    let message = ClientMessage::Request {
+        id: RequestId(2),
+        state: None,
+        settled: vec![],
+        client: ClientInfo::default(),
+        request: create(&plugin_id(), "env"),
+    };
+    let report = run_reporting(&mut stdin, &mut stdout, message).1.unwrap();
+    assert!(report.ends_with(" en"), "no locale passed: {report}");
     write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
     let (code, log) = finish(child);
     assert_eq!(code, 0, "{log:?}");
@@ -182,9 +201,76 @@ fn an_offline_host_reaches_nothing() {
     .unwrap();
     let kind = ConnectionKind::Plugin(PluginLogin { plugin: plugin_id(), signer: signer(), settings });
     let request = Request::Setup(SetupRequest::CreateLogin { name: "Test".into(), kind, login: Some(LOGIN.into()) });
-    let error = run(&mut stdin, &mut stdout, 1, request).unwrap_err();
-    assert_eq!(error.kind, BankErrorKind::Backend);
-    assert!(error.detail.contains("HttpError::Refused"), "{error:?}");
+    let message = ClientMessage::Request {
+        id: RequestId(1),
+        state: None,
+        settled: vec![],
+        client: ClientInfo::default(),
+        request,
+    };
+    let (outcome, report) = run_reporting(&mut stdin, &mut stdout, message);
+    let error = outcome.unwrap_err();
+    assert_eq!((error.kind, error.detail.as_str()), (BankErrorKind::Backend, "the plugin failed"));
+    assert!(report.is_some_and(|report| report.starts_with("HttpError::Refused")));
     write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
     assert_eq!(finish(child).0, 0);
+}
+
+fn create_with(plugin: &PluginId, settings: &[(&str, &str)]) -> Request {
+    let settings = PluginSettings::new(
+        settings.iter().map(|(key, value)| PluginSetting { key: (*key).into(), value: (*value).into() }),
+    )
+    .unwrap();
+    let kind = ConnectionKind::Plugin(PluginLogin { plugin: plugin.clone(), signer: signer(), settings });
+    Request::Setup(SetupRequest::CreateLogin { name: "Test".into(), kind, login: Some(LOGIN.into()) })
+}
+
+/// As the app starts it outside dev mode for a request that reaches the
+/// service: the full sandbox, TCP restricted, no Unix sockets whatever the
+/// system's name service needs, no core dumps.
+#[test]
+fn outside_dev_mode_the_host_runs_fully_sandboxed() {
+    let mut child = spawn(&[], &[]);
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    handshake(&mut stdin, &mut stdout);
+    write_message(&mut stdin, &ClientMessage::LoadPlugin(code(PluginKind::Aggregator, guest(false)))).unwrap();
+    let ServiceMessage::Ready { sandbox, plugin, .. } = read_message(&mut stdout).unwrap() else { panic!("not ready") };
+    assert!(plugin.is_some());
+    let SandboxReport::Applied { landlock, seccomp } = &sandbox else { panic!("{sandbox:?}") };
+    if let Some(seccomp) = seccomp {
+        assert!(seccomp.unix_sockets_for.is_empty(), "no Unix sockets: {sandbox}");
+    }
+    if kontofux_sandbox::tests_require_sandbox() {
+        assert_eq!(sandbox.protection(), Protection::Full, "{sandbox}");
+        assert!(landlock.is_some_and(|landlock| landlock.network || landlock.abi < 4));
+    }
+    let pid = child.id();
+    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let core = limits.lines().find(|line| line.starts_with("Max core file size")).unwrap();
+    assert_eq!(core.split_whitespace().skip(4).take(2).collect::<Vec<_>>(), ["0", "0"], "{core}");
+    write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+    assert_eq!(finish(child).0, 0);
+}
+
+/// The plugin's own text about a failure never reaches the app's error or
+/// the host's log, unless the user names the plugin's log.
+#[test]
+fn the_plugin_s_failure_text_stays_in_its_own_log() {
+    const MARKER: &str = "marker-of-the-plugin-9137";
+    for (spec, logged) in [("debug", false), ("debug,plugin::test=warn", true)] {
+        let mut child = spawn(&["--demo"], &[("KONTOFUX_LOG", spec)]);
+        let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        handshake(&mut stdin, &mut stdout);
+        write_message(&mut stdin, &ClientMessage::LoadPlugin(code(PluginKind::Aggregator, guest(false)))).unwrap();
+        let _ready: ServiceMessage = read_message(&mut stdout).unwrap();
+        let request = create_with(&plugin_id(), &[("scenario", "fail"), ("text", MARKER)]);
+        let error = run(&mut stdin, &mut stdout, 1, request).unwrap_err();
+        assert_eq!(error.detail, "the plugin failed");
+        write_message(&mut stdin, &ClientMessage::Shutdown).unwrap();
+        let (code, log) = finish(child);
+        assert_eq!(code, 0);
+        let marked: Vec<_> = log.iter().filter(|line| line.contains(MARKER)).collect();
+        assert_eq!(!marked.is_empty(), logged, "{spec}: {marked:?}");
+        assert!(marked.iter().all(|line| parse_record(line).is_some_and(|record| record.target == "plugin::test")));
+    }
 }

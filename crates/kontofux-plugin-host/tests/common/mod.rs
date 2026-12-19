@@ -150,7 +150,7 @@ pub struct Seen {
 }
 
 /// A loopback HTTPS server for the granted hosts, answering by path:
-/// `/ok` → 200 `hello`, `/big` → a body of 17 MiB, `/redirect` → 302 to
+/// `/ok` → 200 `hello`, `/slow` → the same after 300 ms, `/big` → a body of 17 MiB, `/redirect` → 302 to
 /// another host, `/headers` → the request's headers. Serves until the test
 /// program ends.
 pub struct TestServer {
@@ -208,6 +208,10 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>, seen: &Seen) {
         };
     match path.as_str() {
         "/ok" => respond(&mut tls, "200 OK", "", b"hello"),
+        "/slow" => {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            respond(&mut tls, "200 OK", "", b"slow")
+        }
         "/big" => {
             let len = 17 << 20;
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");

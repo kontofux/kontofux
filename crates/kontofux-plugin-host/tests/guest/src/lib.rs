@@ -27,8 +27,12 @@ fn setting<'a>(settings: &'a [Setting], key: &str) -> &'a str {
     settings.iter().find(|s| s.key == key).map(|s| s.value.as_str()).unwrap_or("")
 }
 
+/// An `other` error with `detail`, which the host logs only through the
+/// plugin's log: the test reads it from the login's state (format 99).
 fn other(detail: impl Into<String>) -> PluginError {
-    PluginError::Other(detail.into())
+    let detail = detail.into();
+    let _ = host::store_state(&State { format: 99, data: detail.clone().into_bytes() });
+    PluginError::Other(detail)
 }
 
 fn get(url: &str) -> Result<http::Response, http::HttpError> {
@@ -86,6 +90,21 @@ fn run(scenario: &str, settings: &[Setting]) -> Result<(), PluginError> {
             };
             Err(other(format!("{} {}", name(prompts::interactive_login("main")), name(prompts::interactive_login("other")))))
         }
+        "fail" => Err(other(setting(settings, "text"))),
+        "http-count" => {
+            let (mut refused, mut limited) = (0, 0);
+            for _ in 0..50 {
+                match get(setting(settings, "url")) {
+                    Err(http::HttpError::Refused(_)) => refused += 1,
+                    Err(http::HttpError::LimitReached) => limited += 1,
+                    _ => {}
+                }
+            }
+            Err(other(format!("{refused} {limited}")))
+        }
+        "http-loop" => loop {
+            let _ = get(setting(settings, "url"));
+        },
         "http" => Err(other(describe_response(get(setting(settings, "url"))))),
         "http-header" => {
             let request = Request {

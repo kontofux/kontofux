@@ -27,14 +27,13 @@ use kontofux_model::{
 };
 
 use crate::bindings::plugin::kontofux::plugin::types::{self as wit, PluginError};
+use wasmtime::Store;
+
 use crate::runtime::PluginRuntime;
-use crate::state::CallRules;
+use crate::state::{CallRules, HostState};
 
 /// The longest account reference a plugin may use.
 const MAX_ACCOUNT_REF_LEN: usize = 256;
-
-/// The longest `other` detail of a plugin's error taken for the log.
-const MAX_ERROR_DETAIL: usize = 1024;
 
 /// A loaded plugin behind the [`BankBackend`] interface.
 pub struct PluginBackend {
@@ -82,12 +81,27 @@ fn plugin_error(error: PluginError) -> BankError {
         PluginError::Network => (BankErrorKind::Network, "the plugin's network failed".into()),
         PluginError::Cancelled => (BankErrorKind::Cancelled, "cancelled".into()),
         PluginError::NotFound => (BankErrorKind::NotFound, "not found".into()),
-        PluginError::Other(detail) => {
-            let detail: String = detail.chars().take(MAX_ERROR_DETAIL).collect();
-            (BankErrorKind::Backend, format!("the plugin failed: {detail}"))
-        }
+        // Its own text went to its log only ([`note`]): it may hold
+        // anything, a secret too.
+        PluginError::Other(_) => (BankErrorKind::Backend, "the plugin failed".into()),
     };
     BankError::new(kind, detail)
+}
+
+/// Passes the plugin's own text about `error` (its `other` detail) to its
+/// log: redacted, and dropped unless the user names the plugin.
+fn note(store: &mut Store<HostState>, error: &PluginError) {
+    if let PluginError::Other(text) = error {
+        store.data_mut().log_failure(text);
+    }
+}
+
+/// Notes the error of a call's `result` ([`note`]).
+fn noted<T>(store: &mut Store<HostState>, result: Result<T, PluginError>) -> Result<T, PluginError> {
+    if let Err(error) = &result {
+        note(store, error);
+    }
+    result
 }
 
 fn backend(detail: impl Into<String>) -> BankError {
@@ -229,7 +243,8 @@ impl BankBackend for PluginBackend {
                 let rules = rules(Some(&reference));
                 self.runtime
                     .call(op, rules, true, |plugin, store| {
-                        plugin.kontofux_plugin_reader().call_setup(store, &settings)
+                        let result = plugin.kontofux_plugin_reader().call_setup(&mut *store, &settings)?;
+                        Ok(noted(store, result))
                     })?
                     .map_err(plugin_error)?;
                 // The login is the request's: its reference and kind, never
@@ -248,7 +263,8 @@ impl BankBackend for PluginBackend {
                 let accounts = self
                     .runtime
                     .call(op, rules, true, |plugin, store| {
-                        plugin.kontofux_plugin_reader().call_refresh_accounts(store, &settings)
+                        let result = plugin.kontofux_plugin_reader().call_refresh_accounts(&mut *store, &settings)?;
+                        Ok(noted(store, result))
                     })?
                     .map_err(plugin_error)?;
                 if accounts.len() > kontofux_banking::validate::MAX_CHOICES {
@@ -295,11 +311,20 @@ impl BankBackend for PluginBackend {
         let results = self
             .runtime
             .call(op, rules, true, |plugin, store| {
-                plugin.kontofux_plugin_reader().call_fetch(store, &settings, &asked)
+                let result = plugin.kontofux_plugin_reader().call_fetch(&mut *store, &settings, &asked)?;
+                for error in result.iter().flatten().filter_map(|account| account.as_ref().err()) {
+                    note(store, error);
+                }
+                Ok(noted(store, result))
             })?
             .map_err(plugin_error)?;
         if results.len() != fetch.accounts.len() {
             return Err(backend("the plugin's answer doesn't match the accounts asked for"));
+        }
+        // Bounded before anything is converted.
+        let entries: usize = results.iter().flatten().filter_map(|data| data.transactions.as_ref()).map(Vec::len).sum();
+        if entries > kontofux_banking::validate::MAX_TRANSACTIONS_TOTAL {
+            return Err(backend("the plugin sent too many transactions"));
         }
         let mut accounts = Vec::with_capacity(results.len());
         for (result, asked) in results.into_iter().zip(&fetch.accounts) {
@@ -344,8 +369,8 @@ mod tests {
             assert_eq!(mapped.kind, kind);
             assert!(mapped.validate().is_ok(), "one bounded line: {mapped:?}");
         }
-        let long = plugin_error(PluginError::Other("x".repeat(10_000)));
-        assert!(long.detail.len() <= kontofux_banking::validate::MAX_SHORT_TEXT);
+        let own = plugin_error(PluginError::Other("my secret hunter2".into()));
+        assert_eq!(own.detail, "the plugin failed", "the plugin's own text stays out of the app's error");
     }
 
     #[test]

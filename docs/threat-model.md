@@ -294,7 +294,9 @@ this machine: a plugin, a WebAssembly component. Its first layer is the
 runtime: the plugin gets no system calls, files, sockets or environment,
 only the interfaces the host provides (its WASI subset and the plugin
 world; any other import is refused before the plugin runs), memory and
-computing time bounded per operation, a fresh instance each time. Its HTTPS
+computing time bounded per call, a fresh instance each time, and the
+operation as a whole bounded in wall time (but for the time the user takes
+to answer its prompts), so slow requests can't keep it going either. Its HTTPS
 goes through the host, only to the hosts the user's approval grants, on
 443, to addresses that are globally routable (resolved once, every address
 checked, the connection made to exactly a checked one, so DNS rebinding
@@ -302,15 +304,24 @@ can't reach this machine or the local network), with rustls and the
 platform verifier. Prompts come in fixed kinds, bounded per operation, and
 a plugin's secret only of the kind its approval declares (a website
 plugin's password never reaches it); the app checks the same rules on its
-side. Its log is dropped unless `KONTOFUX_LOG` names it, and every secret
-handed out is replaced first (a best effort: a plugin can transform a
-secret). The second layer is the host's own sandbox, `PLUGIN_HOST`, applied
+side. A plugin's own text about a failure goes only to its log, never into
+the error the app shows or logs. That log is dropped unless `KONTOFUX_LOG`
+names the plugin, and every secret handed out is replaced first, also
+after invisible characters are stripped, and before a line is cut (a best
+effort: a plugin can transform a secret; secrets shorter than four bytes
+aren't replaced, as replacing every such string would mangle the text). The second layer is the host's own sandbox, `PLUGIN_HOST`, applied
 before it reads anything, like the helper's: the system's libraries, the
 resolver configuration and trust stores readable, nothing writable, TCP only
-to 443 and 53 (none for an offline operation; in dev mode only the loopback
-test server), seccomp. It has no switch to turn the sandbox off. In dev mode
-it runs demo and unsigned plugins and reaches only the test server or
-nothing; outside dev mode it refuses both and the test server's variables.
+to 443 and 53 (none for an offline operation; in dev mode only the test
+server's port), seccomp with no Unix sockets at all, unlike the bank helper
+(Landlock doesn't restrict connecting to a socket file; names are then
+resolved through DNS, so on a system whose name service works only through
+a local socket plugins can't resolve their hosts). It has no switch to turn
+the sandbox off, and it loads no plugin where neither Landlock nor seccomp
+applies. In dev mode it runs demo and unsigned plugins, and its HTTP sends
+every request to the loopback test server's address (or nowhere); Landlock
+limits it to that server's port, not its address. Outside dev mode it
+refuses demo and unsigned plugins and the test server's variables.
 
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop

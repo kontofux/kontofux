@@ -61,6 +61,8 @@ pub struct RuntimeLimits {
     pub memory: usize,
     /// Its own computing time.
     pub time: Duration,
+    /// The whole operation, but for the time the user takes to answer.
+    pub operation: Duration,
     /// Its stack.
     pub stack: usize,
     pub instances: usize,
@@ -74,6 +76,7 @@ impl Default for RuntimeLimits {
         Self {
             memory: 256 << 20,
             time: Duration::from_secs(60),
+            operation: Duration::from_secs(600),
             stack: 1 << 20,
             instances: 32,
             tables: 32,
@@ -225,7 +228,7 @@ impl PluginRuntime {
             budget: PromptBudget::default(),
             log: PluginLog::new(&self.info.plugin, &self.config.log_filter),
             secret_handed_out: false,
-            clock: CallClock::new(limits.time),
+            clock: CallClock::new(limits.time, limits.operation),
             stop: None,
             today: self.config.today,
             locale: self.config.locale.clone(),
@@ -239,7 +242,9 @@ impl PluginRuntime {
         store.epoch_deadline_callback(|mut context| {
             if context.data().clock.is_out() {
                 let state = context.data_mut();
-                state.stop.get_or_insert(Stop::OutOfTime);
+                let stop =
+                    if state.clock.operation_left().is_zero() { Stop::OperationTooLong } else { Stop::OutOfTime };
+                state.stop.get_or_insert(stop);
                 return Err(wasmtime::Error::msg("the plugin ran out of time"));
             }
             Ok(UpdateDeadline::Continue(1))
@@ -251,17 +256,20 @@ impl PluginRuntime {
     }
 }
 
-/// What a trapped call means for the app.
+/// What a trapped call means for the app: a fixed text (or wasmtime's
+/// name for the trap). Nothing of the plugin's own (its function names in
+/// a backtrace, say) reaches the app's error or log.
 fn failure(stop: Option<Stop>, error: &wasmtime::Error) -> BankError {
     let detail = match stop {
         Some(Stop::OutOfTime) => "the plugin computed too long".to_owned(),
+        Some(Stop::OperationTooLong) => "the plugin's operation took too long".to_owned(),
         Some(Stop::OutOfMemory) => "the plugin used too much memory".to_owned(),
         Some(Stop::TooManyResources) => "the plugin held too many resources".to_owned(),
         Some(Stop::Exited) => "the plugin exited".to_owned(),
-        Some(Stop::Violation) => format!("the plugin broke the plugin interface: {error}"),
+        Some(Stop::Violation) => "the plugin broke the plugin interface".to_owned(),
         None => match error.downcast_ref::<wasmtime::Trap>() {
             Some(trap) => format!("the plugin stopped: {trap}"),
-            None => format!("the plugin stopped: {error}"),
+            None => "the plugin stopped".to_owned(),
         },
     };
     log::warn!("{detail}");

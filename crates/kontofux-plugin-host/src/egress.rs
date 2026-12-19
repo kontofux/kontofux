@@ -71,6 +71,9 @@ impl Default for Limits {
     }
 }
 
+/// The least time left in the operation for a request to be made.
+const MIN_TIME_LEFT: Duration = Duration::from_secs(1);
+
 /// The longest URL a plugin may send.
 const MAX_URL_LEN: usize = 8 << 10;
 /// The most headers of a request, and of a response handed back.
@@ -285,6 +288,8 @@ pub struct Egress {
     limits: Limits,
     resolved: Resolved,
     agent: Option<ureq::Agent>,
+    /// Hosts whose lookup failed or was refused in this operation, and why.
+    unreachable: HashMap<String, HttpError>,
     requests: u32,
     bytes: u64,
 }
@@ -313,7 +318,17 @@ impl Egress {
                 return Err(format!("the test server {address} is not on this machine"));
             }
         }
-        Ok(Self { hosts, destination, resolver, limits, resolved: Arc::default(), agent: None, requests: 0, bytes: 0 })
+        Ok(Self {
+            hosts,
+            destination,
+            resolver,
+            limits,
+            resolved: Arc::default(),
+            agent: None,
+            unreachable: HashMap::new(),
+            requests: 0,
+            bytes: 0,
+        })
     }
 
     /// Requests made so far.
@@ -323,9 +338,25 @@ impl Egress {
 
     /// Makes `request` if it passes every check (see the module docs);
     /// `cancelled` is asked before anything is sent.
-    pub fn send(&mut self, request: HttpRequest, cancelled: bool) -> Result<HttpResponse, HttpError> {
+    pub fn send(
+        &mut self,
+        request: HttpRequest,
+        cancelled: bool,
+        time_left: Duration,
+    ) -> Result<HttpResponse, HttpError> {
         if cancelled {
             return Err(HttpError::Cancelled);
+        }
+        // Every attempt counts, refused ones too: a plugin can't make the
+        // host check (or resolve) without end.
+        if self.requests >= self.limits.max_requests {
+            return Err(HttpError::LimitReached);
+        }
+        self.requests += 1;
+        // A request needs time left in the operation (it may take up to its
+        // own timeout).
+        if time_left < MIN_TIME_LEFT {
+            return Err(HttpError::LimitReached);
         }
         let target = check_url(&request.url, &self.hosts)?;
         check_headers(&request.headers)?;
@@ -333,15 +364,11 @@ impl Egress {
         if body_len > self.limits.max_request_body {
             return Err(refused("the request body is too large"));
         }
-        if self.requests >= self.limits.max_requests {
-            return Err(HttpError::LimitReached);
-        }
         let body_len = body_len as u64;
         if self.bytes.saturating_add(body_len) > self.limits.max_bytes {
             return Err(HttpError::LimitReached);
         }
         self.resolve(&target.host)?;
-        self.requests += 1;
         self.bytes += body_len;
         let left = self.limits.max_bytes - self.bytes;
         let response = self.run(request, left.min(self.limits.max_response));
@@ -356,6 +383,18 @@ impl Egress {
 
     /// Resolves `host` once per operation and checks every address.
     fn resolve(&mut self, host: &str) -> Result<(), HttpError> {
+        if let Some(refusal) = self.unreachable.get(host) {
+            return Err(refusal.clone());
+        }
+        let result = self.lookup(host);
+        if let Err(refusal) = &result {
+            // Asked once per operation: the same answer for the rest of it.
+            self.unreachable.insert(host.to_owned(), refusal.clone());
+        }
+        result
+    }
+
+    fn lookup(&mut self, host: &str) -> Result<(), HttpError> {
         let mut resolved = self.resolved.lock().unwrap_or_else(PoisonError::into_inner);
         if resolved.contains_key(host) {
             return Ok(());
@@ -571,12 +610,14 @@ mod tests {
             &["2a00:1450:4001:82a::200e", "fd00::1"],
         ] {
             let (mut egress, _) = egress(addresses);
-            let result = egress.send(get("https://api.example.com/"), false);
+            let result = egress.send(get("https://api.example.com/"), false, Duration::MAX);
             assert!(matches!(result, Err(HttpError::Refused(_))), "{addresses:?}: {result:?}");
-            assert_eq!(egress.requests(), 0, "nothing counted, nothing sent");
         }
         let (mut egress, _) = egress(&[]);
-        assert!(matches!(egress.send(get("https://api.example.com/"), false), Err(HttpError::Network(_))));
+        assert!(matches!(
+            egress.send(get("https://api.example.com/"), false, Duration::MAX),
+            Err(HttpError::Network(_))
+        ));
     }
 
     /// A name is resolved once per operation: a later answer pointing
@@ -586,16 +627,23 @@ mod tests {
     fn a_name_is_resolved_once_per_operation() {
         let (mut egress, count) = egress(&["127.0.0.1"]);
         for _ in 0..3 {
-            assert!(egress.send(get("https://api.example.com/"), false).is_err());
+            assert!(egress.send(get("https://api.example.com/"), false, Duration::MAX).is_err());
         }
-        // Refused answers aren't kept: asked each time, refused each time.
-        assert_eq!(*count.lock().unwrap(), 3);
+        // A refused answer is kept for the operation: asked once.
+        assert_eq!(*count.lock().unwrap(), 1);
+        assert_eq!(egress.requests(), 3, "refused attempts count");
 
         let first: IpAddr = "192.0.2.1".parse().unwrap(); // refused (documentation)
         let rebinding = Rebinding(Mutex::new(vec![vec![first], vec!["127.0.0.1".parse().unwrap()]]));
         let mut egress = Egress::new(hosts(), Destination::Public, Box::new(rebinding), Limits::default()).unwrap();
-        assert!(matches!(egress.send(get("https://api.example.com/"), false), Err(HttpError::Refused(_))));
-        assert!(matches!(egress.send(get("https://api.example.com/"), false), Err(HttpError::Refused(_))));
+        assert!(matches!(
+            egress.send(get("https://api.example.com/"), false, Duration::MAX),
+            Err(HttpError::Refused(_))
+        ));
+        assert!(matches!(
+            egress.send(get("https://api.example.com/"), false, Duration::MAX),
+            Err(HttpError::Refused(_))
+        ));
 
         // A checked answer is kept: the client's resolver hands out only it.
         let (mut checked, count) = egress_with_kept_answer();
@@ -624,24 +672,44 @@ mod tests {
     fn offline_reaches_nothing_and_a_test_server_must_be_local() {
         let resolver = || Box::new(SystemResolver) as Box<dyn Resolve>;
         let mut offline = Egress::new(hosts(), Destination::Offline, resolver(), Limits::default()).unwrap();
-        assert!(matches!(offline.send(get("https://api.example.com/"), false), Err(HttpError::Refused(_))));
+        assert!(matches!(
+            offline.send(get("https://api.example.com/"), false, Duration::MAX),
+            Err(HttpError::Refused(_))
+        ));
         let remote = Destination::TestServer { address: "93.184.215.14:443".parse().unwrap(), ca: vec![] };
         assert!(Egress::new(hosts(), remote, resolver(), Limits::default()).is_err());
-        assert!(matches!(offline.send(get("https://api.example.com/"), true), Err(HttpError::Cancelled)));
+        assert!(matches!(
+            offline.send(get("https://api.example.com/"), true, Duration::MAX),
+            Err(HttpError::Cancelled)
+        ));
     }
 
     #[test]
     fn requests_and_bytes_are_bounded_per_operation() {
         let limits = Limits { max_requests: 0, ..Limits::default() };
         let mut egress = Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), limits).unwrap();
-        assert_eq!(egress.send(get("https://api.example.com/"), false), Err(HttpError::LimitReached));
+        assert_eq!(egress.send(get("https://api.example.com/"), false, Duration::MAX), Err(HttpError::LimitReached));
+        // Refused attempts use up the operation's requests too.
+        let limits = Limits { max_requests: 2, ..Limits::default() };
+        let mut egress = Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), limits).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                egress.send(get("https://evil.example.com/"), false, Duration::MAX),
+                Err(HttpError::Refused(_))
+            ));
+        }
+        assert_eq!(egress.send(get("https://api.example.com/"), false, Duration::MAX), Err(HttpError::LimitReached));
+        // No time left in the operation: nothing more is sent.
+        let mut egress =
+            Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), Limits::default()).unwrap();
+        assert_eq!(egress.send(get("https://api.example.com/"), false, Duration::ZERO), Err(HttpError::LimitReached));
         let limits = Limits { max_bytes: 10, ..Limits::default() };
         let mut egress = Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), limits).unwrap();
         let big = HttpRequest { body: Some(vec![0; 11]), ..get("https://api.example.com/") };
-        assert_eq!(egress.send(big, false), Err(HttpError::LimitReached));
+        assert_eq!(egress.send(big, false, Duration::MAX), Err(HttpError::LimitReached));
         let limits = Limits { max_request_body: 4, ..Limits::default() };
         let mut egress = Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), limits).unwrap();
         let big = HttpRequest { body: Some(vec![0; 5]), ..get("https://api.example.com/") };
-        assert!(matches!(egress.send(big, false), Err(HttpError::Refused(_))));
+        assert!(matches!(egress.send(big, false, Duration::MAX), Err(HttpError::Refused(_))));
     }
 }

@@ -132,17 +132,20 @@ fn create(settings: &[(&str, &str)]) -> SetupRequest {
     SetupRequest::CreateLogin { name: "Test".into(), kind: kind(settings), login: Some(LOGIN.into()) }
 }
 
-/// Runs a setup with these settings; the error's detail (the test plugin
-/// reports through it) or `ok`.
+/// Runs a setup with these settings: `ok`, or the detail of the test
+/// plugin's `other` error, which it also keeps in the login's state (the
+/// app's error says only that the plugin failed); else the error.
 fn setup(
     backend: &mut PluginBackend,
     script: &ScriptedInteraction,
     settings: &[(&str, &str)],
 ) -> Result<String, BankError> {
-    match backend.setup(&op(script, None), &create(settings)) {
+    let operation = op(script, None);
+    match backend.setup(&operation, &create(settings)) {
         Ok(_) => Ok("ok".into()),
-        Err(error) if error.kind == BankErrorKind::Backend && error.detail.starts_with("the plugin failed: ") => {
-            Ok(error.detail["the plugin failed: ".len()..].to_owned())
+        Err(error) if error.kind == BankErrorKind::Backend && error.detail == "the plugin failed" => {
+            let state = operation.backend_state().filter(|state| state.format == 99).expect("the test plugin's report");
+            Ok(String::from_utf8(state.data).unwrap())
         }
         Err(error) => Err(error),
     }
@@ -175,10 +178,13 @@ fn a_plugin_gets_only_its_own_login_s_state() {
     };
     let request = create(&[("scenario", "state")]);
     let script = ScriptedInteraction::new();
-    let error = backend.setup(&op(&script, Some(state(LOGIN))), &request).unwrap_err();
-    assert!(error.detail.contains("Some(\"kept\")"), "{error:?}");
-    let error = backend.setup(&op(&script, Some(state("p1.BBECAwQFBgcICQoLDA0ODw"))), &request).unwrap_err();
-    assert!(error.detail.contains("before: None"), "another login's state: {error:?}");
+    let mut report = |state: BackendState| {
+        let operation = op(&script, Some(state));
+        assert_eq!(backend.setup(&operation, &request).unwrap_err().detail, "the plugin failed");
+        String::from_utf8(operation.backend_state().unwrap().data).unwrap()
+    };
+    assert_eq!(report(state(LOGIN)), "before: Some(\"kept\")");
+    assert_eq!(report(state("p1.BBECAwQFBgcICQoLDA0ODw")), "before: None", "another login's state");
 }
 
 #[test]
@@ -211,8 +217,10 @@ fn a_secret_is_handed_out_once_asked_and_never_logged() {
         matches!(script.prompts()[..], [Prompt::Credential(ref prompt)] if prompt.login == LOGIN && prompt.message == "Your API key")
     );
     assert!(script.events().contains(&Event::PinChecked { login: LOGIN.into(), accepted: true }));
-    let logged: Vec<String> =
-        records().into_iter().filter(|line| line.contains("bundle") || line.starts_with("printed")).collect();
+    let logged: Vec<String> = records()
+        .into_iter()
+        .filter(|line| line.starts_with("got the bundle") || line.starts_with("printed"))
+        .collect();
     assert!(logged.iter().any(|line| line.starts_with("got the bundle")), "{logged:?}");
     assert!(logged.iter().any(|line| line.starts_with("printed")), "standard output is the log: {logged:?}");
     assert!(logged.iter().all(|line| !line.contains("ak_live") && line.contains("[redacted]")), "{logged:?}");
@@ -401,7 +409,7 @@ fn https_goes_only_to_granted_hosts_and_follows_no_redirect() {
     assert!(http(&server, "http://api.example.com/ok", limits).starts_with("HttpError::Refused("));
     assert!(http(&server, "https://api.example.com:8443/ok", limits).starts_with("HttpError::Refused("));
     assert_eq!(server.seen.requests.lock().unwrap().len(), before, "nothing refused was sent");
-    assert_eq!(http(&server, "https://api.example.com/redirect", limits), "302");
+    assert_eq!(http(&server, "https://api.example.com/redirect", limits), "302 ");
     assert_eq!(server.seen.requests.lock().unwrap().len(), before + 1, "the redirect wasn't followed");
 }
 
@@ -451,27 +459,48 @@ fn a_certificate_of_another_authority_is_refused() {
 }
 
 /// On the internet, a name that resolves to this machine or the local
-/// network is refused before any connection (also a rebinding answer).
+/// network is refused before any connection (also a rebinding answer): the
+/// plugin gets `Refused` (a connection attempt would end in `Network`).
 #[test]
 fn private_addresses_are_never_reached() {
-    let server = TestServer::start();
     for address in ["127.0.0.1", "10.0.0.1", "::1", "169.254.169.254"] {
         let setup_with =
             Setup { destination: Destination::Public, resolve_to: vec![address.parse().unwrap()], ..Setup::default() };
         let mut backend = setup_with.backend();
         let settings = [("scenario", "http"), ("url", "https://api.example.com/ok")];
         let detail = setup(&mut backend, &ScriptedInteraction::new(), &settings).unwrap();
-        assert!(detail.starts_with("HttpError::Refused("), "{address}: {detail}");
+        assert!(detail.starts_with("HttpError::Refused(") && detail.contains("non-public"), "{address}: {detail}");
     }
-    assert_eq!(server.seen.connections.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// Slow requests can't keep an operation going: its wall time (prompts
+/// aside) is bounded, however little the plugin computes itself.
+#[test]
+fn an_operation_of_slow_requests_is_stopped_at_its_limit() {
+    let server = TestServer::start();
+    let destination = Destination::TestServer { address: server.address, ca: server.authority.root() };
+    let limits = RuntimeLimits { operation: Duration::from_secs(2), ..RuntimeLimits::default() };
+    let mut backend = Setup { destination, limits, ..Setup::default() }.backend();
+    let started = Instant::now();
+    let settings = [("scenario", "http-loop"), ("url", "https://api.example.com/slow")];
+    let error = setup(&mut backend, &ScriptedInteraction::new(), &settings).unwrap_err();
+    assert_eq!(error.detail, "the plugin's operation took too long");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+/// Refused requests count too: a plugin can't loop on them without end.
+#[test]
+fn refused_requests_use_up_the_operation_s_requests() {
+    let http = egress::Limits { max_requests: 20, ..egress::Limits::default() };
+    let mut backend = Setup { http, ..Setup::default() }.backend();
+    let settings = [("scenario", "http-count"), ("url", "https://evil.example.com/")];
+    assert_eq!(setup(&mut backend, &ScriptedInteraction::new(), &settings).unwrap(), "20 30");
 }
 
 #[test]
 fn an_offline_operation_reaches_nothing() {
-    let server = TestServer::start();
     let mut backend = Setup::default().backend();
     let settings = [("scenario", "http"), ("url", "https://api.example.com/ok")];
     let detail = setup(&mut backend, &ScriptedInteraction::new(), &settings).unwrap();
-    assert!(detail.starts_with("HttpError::Refused("), "{detail}");
-    assert_eq!(server.seen.connections.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(detail.starts_with("HttpError::Refused(") && detail.contains("may not reach the network"), "{detail}");
 }

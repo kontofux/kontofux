@@ -98,7 +98,7 @@ use kontofux_banking::{
 use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
-use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginPermissions, Timestamp};
+use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginApproval, PluginPermissions, Timestamp};
 use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
 
@@ -117,8 +117,8 @@ use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
 use crate::plugins::{
-    discover, gate, load_code, plugin_code, plugin_host_environment, prompt_permitted, CodeError, GateContext, Listed,
-    PluginLaunch, PluginTarget, ReadContext, TrustRoots, VerifiedPlugin,
+    discover, gate, load_code, plugin_code, plugin_host_environment, prompt_permitted, still_approved, CodeError,
+    GateContext, Listed, PluginLaunch, PluginTarget, ReadContext, TrustRoots, VerifiedPlugin,
 };
 use crate::worker;
 
@@ -717,9 +717,9 @@ fn only_the_bundle_left(verdict: Result<PluginLaunch, BankFailure>) -> Result<()
 /// the approval lets it ask.
 struct PluginRun {
     code: PluginCode,
-    /// The approval's permissions (never the bundle's or the plugin's):
-    /// a prompt beyond them ends the session ([`prompt_permitted`]).
-    permissions: PluginPermissions,
+    /// The approval it runs under; its permissions (never the bundle's or
+    /// the plugin's) bound its prompts ([`prompt_permitted`]).
+    approval: PluginApproval,
     dev_mode: bool,
 }
 
@@ -780,7 +780,7 @@ async fn prepare_plugin(
     if again.approval != launch.approval || again.bundle != launch.bundle {
         return Err(BankFailure::PluginNeedsApproval);
     }
-    Ok(PluginRun { code: plugin_code(&launch, code), permissions: launch.approval.permissions, dev_mode })
+    Ok(PluginRun { code: plugin_code(&launch, code), approval: launch.approval, dev_mode })
 }
 
 /// The running operation, from the start of its helper to the end of
@@ -894,6 +894,9 @@ struct Active {
     plugin: Option<PluginPermissions>,
     /// The plugin to send the plugin host after the handshake, until sent.
     plugin_code: RefCell<Option<PluginCode>>,
+    /// The approval the plugin runs under, checked again right before the
+    /// plugin and its request are sent ([`still_approved`]).
+    plugin_approval: Option<PluginApproval>,
     cancel_requested: Cell<bool>,
     /// It was a quick local query and was stopped for taking far too long.
     timed_out: Cell<bool>,
@@ -952,9 +955,9 @@ impl Active {
                 (launcher.start(args, environment)?, ClientSession::for_plugin(run.code.loaded()))
             }
         };
-        let (plugin, plugin_code) = match plugin {
-            Some(run) => (Some(run.permissions), Some(run.code)),
-            None => (None, None),
+        let (plugin, plugin_code, plugin_approval) = match plugin {
+            Some(run) => (Some(run.approval.permissions.clone()), Some(run.code), Some(run.approval)),
+            None => (None, None, None),
         };
         forward_log(service.app.host_rc(), started.log);
 
@@ -987,6 +990,7 @@ impl Active {
             pin_context,
             plugin,
             plugin_code: RefCell::new(plugin_code),
+            plugin_approval,
             cancel_requested: Cell::new(false),
             timed_out: Cell::new(false),
             finished: Cell::new(false),
@@ -1316,6 +1320,9 @@ async fn drive(
             active.pin.replace(Some(PinTarget { keeper, connection_id: Some(connection_id) }));
         }
     }
+    // The handshake may have taken a while: the plugin must still be
+    // allowed, approved as it was and switched on.
+    check_still_approved(app, active)?;
     let start = active.session.borrow_mut().start(request, state, settled, client_info()).map_err(|e| match e {
         ClientError::WrongBackend | ClientError::WrongLogin => BankFailure::StateMismatch(e.to_string()),
         e => BankFailure::Interrupted(e.to_string()),
@@ -1383,9 +1390,10 @@ async fn handshake(service: &BankService, active: &Rc<Active>) -> Result<Backend
         .map_err(|_| unavailable("no handshake from the bank helper".into()))?
         .map_err(|e| unavailable(format!("no handshake from the bank helper: {e}")))?;
     active.session.borrow_mut().receive_handshake(&reply).map_err(|e| unavailable(e.to_string()))?;
-    // A plugin host gets its plugin first.
+    // A plugin host gets its plugin first, if its approval still holds.
     let code = active.plugin_code.borrow_mut().take();
     if let Some(code) = code {
+        check_still_approved(&service.app, active)?;
         let load = active.session.borrow_mut().load_plugin(code).map_err(|e| unavailable(e.to_string()))?;
         active.send(&load);
     }
@@ -1408,6 +1416,15 @@ async fn handshake(service: &BankService, active: &Rc<Active>) -> Result<Backend
         SandboxVerdict::Refuse => return Err(BankFailure::NoSandbox),
     }
     Ok(backend)
+}
+
+/// For a plugin's operation: whether its approval still holds
+/// ([`still_approved`]); nothing for the bank helper's.
+fn check_still_approved(app: &App, active: &Active) -> Result<(), BankFailure> {
+    let Some(approval) = &active.plugin_approval else { return Ok(()) };
+    let session = app.session();
+    let session = session.as_ref().ok_or(BankFailure::Locked)?;
+    still_approved(&session.database, approval)
 }
 
 /// Whether `request` may go to the helper of `backend`: not once the user

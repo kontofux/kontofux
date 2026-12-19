@@ -25,9 +25,12 @@ use zeroize::Zeroizing;
 /// What a secret is replaced with.
 pub const REDACTED: &str = "[redacted]";
 
-/// Encodings shorter than this are not replaced: they would match too
-/// much of ordinary text (and reveal little).
-const MIN_NEEDLE_LEN: usize = 4;
+/// Encodings shorter than this are not replaced: replacing every
+/// occurrence of a one- to three-byte string would mangle ordinary text
+/// (and say which letters the secret has). A secret that short is not
+/// protected in the plugin's log, which is why that log is off unless the
+/// user names the plugin (docs/threat-model.md).
+pub const MIN_NEEDLE_LEN: usize = 4;
 
 /// The parts of a credential bundle shorter than this aren't secrets of
 /// their own (field names, short numbers).
