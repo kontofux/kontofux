@@ -100,6 +100,7 @@ fn run(manifest: &Manifest, settings: &PluginSettings, login: &str, source: &Sou
         root: &root,
         gpu: &gpu,
         trust,
+        accessibility: None,
     });
     eprintln!("Sign in by hand in the window that opens ({}).", request.start);
     let mut child = Command::new(&command.program)
@@ -133,7 +134,7 @@ fn report(reply: Option<&WindowReply>) {
             eprintln!("The sign-in window ended without an answer.");
             return;
         }
-        Some(WindowReply::SignedIn { cookies, fields_missing }) => {
+        Some(WindowReply::SignedIn { cookies, fields_missing, .. }) => {
             eprintln!("Signed in: {} cookies of the declared hosts.", cookies.len());
             *fields_missing
         }

@@ -6,43 +6,47 @@
  */
 
 //! `kontofux-login-window`: the sign-in window of one website plugin's
-//! sign-in.
+//! sign-in, in two processes.
 //!
-//! The app starts it (from libexecdir; natively inside bubblewrap, see
-//! `kontofux_sandbox::login_window`) and writes one request on its
-//! standard input; it answers once on its standard output and ends. In
-//! this order, before GTK or WebKit start:
+//! **The launcher** is what the app starts (from libexecdir; natively
+//! inside bubblewrap, see `kontofux_sandbox::login_window`) and writes one
+//! request to on its standard input. It
 //!
-//! 1. no core dumps (the password is in its memory while it fills it in),
-//!    death with the app, no inherited descriptors, the protocol channels
-//!    off descriptors 0 and 1;
-//! 2. the request is read and checked;
-//! 3. its proxy (and in dev mode its demo page) listens on loopback, each
-//!    in a thread that restricts itself to its own Landlock domain and
-//!    seccomp filter before it serves;
-//! 4. the main thread restricts itself with network-only Landlock: TCP
-//!    only to the proxy's port, no TCP bind. WebKit's network and web
-//!    processes inherit it, so nothing reaches the network but through
-//!    the proxy;
-//! 5. the window (`window.rs`).
+//! 1. disables core dumps (the password is in its memory), dies with the
+//!    app, closes inherited descriptors and moves its channels off
+//!    descriptors 0 and 1;
+//! 2. reads and checks the request, and refuses to run where Landlock
+//!    can't restrict the window's network (Linux older than 6.7);
+//! 3. listens for the window on a Unix socket in the private directory and
+//!    runs the checking proxy there, in threads that restrict themselves to
+//!    their own Landlock domain and seccomp filter first (in dev mode also
+//!    the demo page, likewise);
+//! 4. starts **the window** (this program, `--window`), hands it the
+//!    request, and restricts itself (no file, no network); it ends with the
+//!    window, and when the app closes its side the window ends with it.
+//!
+//! The window answers the app itself, on the standard output it shares
+//! with the launcher. Before GTK starts it moves into a network namespace
+//! of its own (natively), restricts itself (`isolation`), and reaches the
+//! proxy only through its forwarder (`forward`): see `window.rs`.
 
 mod window;
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
-use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
-use std::sync::Arc;
 
 use kontofux_banking::child_log;
-use kontofux_banking::framing::{read_message, write_message};
+use kontofux_banking::framing::{encode_message, read_message, write_message};
 use kontofux_banking::sign_in::{WindowEnd, WindowNetwork, WindowReply, WindowRequest};
 use kontofux_login_window::demo::DemoServer;
-use kontofux_login_window::pem;
+use kontofux_login_window::isolation::{self, Mode};
 use kontofux_login_window::proxy::{self, Route, Rules};
-use kontofux_sandbox::landlock::{self, LandlockStatus};
+use kontofux_login_window::{pem, WindowJob};
 use kontofux_sandbox::login_window::TEST_TRUST_FILE;
 use kontofux_sandbox::policy::{self, Restrictions, HTTPS_AND_DNS};
 use kontofux_sandbox::stdio;
@@ -50,14 +54,31 @@ use kontofux_sandbox::stdio;
 const EXIT_USAGE: u8 = 2;
 const EXIT_SETUP: u8 = 3;
 
+/// The window's own argument.
+const WINDOW: &str = "--window";
+
 fn main() -> ExitCode {
     if stdio::is_terminal(libc::STDIN_FILENO) || stdio::is_terminal(libc::STDOUT_FILENO) {
         eprintln!("kontofux-login-window is started by Kontofux and can't be used on a terminal.");
         return ExitCode::from(EXIT_USAGE);
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(debug_assertions)]
+    if args.first().map(String::as_str) == Some("--probe") {
+        return probe::run(&args[1..]);
+    }
+    // SAFETY: getppid only reads.
+    let parent = unsafe { libc::getppid() };
     // SAFETY: prctl with these arguments only sets the signal this process
-    // gets when its parent (the app, or bubblewrap) ends.
+    // gets when its parent (the app, bubblewrap or the launcher) ends.
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) };
+    // SAFETY: as above.
+    if unsafe { libc::getppid() } != parent {
+        return ExitCode::from(EXIT_SETUP);
+    }
+    let is_window = args.first().map(String::as_str) == Some(WINDOW);
+    // The window's network namespace first, while it has one thread only.
+    let isolated = if is_window && Mode::here() == Mode::Native { isolation::enter_own_network() } else { Ok(()) };
     if let Err(e) = kontofux_sandbox::disable_core_dumps().and_then(|()| kontofux_sandbox::close_inherited_fds(&[])) {
         eprintln!("kontofux-login-window: {e}");
         return ExitCode::from(EXIT_SETUP);
@@ -77,18 +98,25 @@ fn main() -> ExitCode {
     if unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&channels.log), libc::STDERR_FILENO) } < 0 {
         eprintln!("kontofux-login-window: can't keep its log");
     }
+    let log = channels.log.try_clone();
     child_log::install(channels.log);
-    let (mut input, mut output) = (channels.input, channels.output);
-    let request: WindowRequest = match read_message(&mut input) {
-        Ok(request) => request,
-        Err(e) => {
-            log::error!("the sign-in window got no valid request: {e}");
-            return ExitCode::from(EXIT_SETUP);
+    let (input, mut output) = (channels.input, channels.output);
+    let reply = if is_window {
+        let proxy = args.get(1).map(PathBuf::from);
+        match (isolated, proxy) {
+            (Ok(()), Some(proxy)) => run_window(input, &proxy),
+            (Err(problem), _) => Err(problem),
+            (_, None) => Err("no proxy named".into()),
+        }
+    } else {
+        match log {
+            Ok(log) => run_launcher(input, &output, log),
+            Err(e) => Err(format!("can't share its log: {e}")),
         }
     };
-    let reply = match run(request, input) {
+    let reply = match reply {
         Ok(Some(reply)) => reply,
-        // The app went away: nobody to answer.
+        // The window answered (or the app went away): nothing to say.
         Ok(None) => return ExitCode::SUCCESS,
         Err(problem) => {
             log::error!("the sign-in window can't run: {problem}");
@@ -102,12 +130,14 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Sets everything up as the module documentation says and runs the
-/// window; `None` if the app went away meanwhile.
-fn run(request: WindowRequest, input: File) -> Result<Option<WindowReply>, String> {
+/// The launcher (see the module documentation); `Ok(None)` once the window
+/// ran (it answered itself), an answer only if the window didn't start.
+fn run_launcher(mut input: File, output: &File, log: File) -> Result<Option<WindowReply>, String> {
+    let request: WindowRequest = read_message(&mut input).map_err(|e| format!("no valid request: {e}"))?;
     if !request.shown && !cfg!(debug_assertions) {
         return Err("only a debug build runs a sign-in without showing its window".into());
     }
+    let abi = isolation::require_landlock()?;
     let (route, ports, demo) = match &request.network {
         WindowNetwork::Live => (Route::Public, HTTPS_AND_DNS.to_vec(), None),
         WindowNetwork::Demo => {
@@ -120,14 +150,14 @@ fn run(request: WindowRequest, input: File) -> Result<Option<WindowReply>, Strin
             (Route::Loopback(SocketAddr::from(([127, 0, 0, 1], *port))), vec![*port], None)
         }
     };
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("can't start its proxy: {e}"))?;
-    let proxy_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let socket = isolation::proxy_socket().ok_or("no private directory (TMPDIR)")?;
+    let listener = UnixListener::bind(&socket).map_err(|e| format!("can't start its proxy: {e}"))?;
     let unix = request.network == WindowNetwork::Live && policy::name_resolution_needs_unix_sockets();
     let rules = Rules { declared: request.hosts.iter().chain(&request.login_hosts).cloned().collect(), route };
     restricted_thread("sign-in-proxy", policy::login_proxy_restrictions(&ports, unix), move || {
         proxy::serve(listener, rules, proxy::resolve)
     })?;
-    let certificate = match demo {
+    let demo_certificate = match demo {
         Some(demo) => {
             let certificate = demo.certificate.clone();
             restricted_thread("sign-in-demo", policy::login_demo_restrictions(), move || demo.serve())?;
@@ -135,21 +165,77 @@ fn run(request: WindowRequest, input: File) -> Result<Option<WindowReply>, Strin
         }
         None => None,
     };
-    match landlock::restrict_self(&policy::login_window_landlock(proxy_port)).map_err(|e| e.to_string())? {
-        LandlockStatus::Enforced { abi, .. } => {
-            log::debug!("sign-in window: TCP only to its proxy (Landlock ABI {abi})")
-        }
-        other => log::warn!("sign-in window: Landlock can't confine it here ({other:?})"),
+    log::debug!("sign-in window: Landlock ABI {abi}");
+
+    let program = std::env::current_exe().map_err(|e| format!("can't find itself: {e}"))?;
+    let shared = output.try_clone().map_err(|e| format!("can't share its output: {e}"))?;
+    let mut window = Command::new(program)
+        .arg(WINDOW)
+        .arg(&socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(shared))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|e| format!("can't start the window: {e}"))?;
+    let frame = encode_message(&WindowJob { request, demo_certificate }).map_err(|e| e.to_string());
+    let sent = frame.and_then(|frame| match window.stdin.take() {
+        Some(mut stdin) => stdin.write_all(&frame).map_err(|e| format!("can't hand the window its request: {e}")),
+        None => Err("the window has no input".into()),
+    });
+    if let Err(problem) = sent {
+        let _ = window.kill();
+        let _ = window.wait();
+        return Err(problem);
     }
-    let main_loop = glib::MainLoop::new(None, false);
-    let app_gone = Arc::new(AtomicBool::new(false));
-    watch_the_app(input, main_loop.clone(), Arc::clone(&app_gone));
-    let reply = window::run(request, proxy_port, certificate, &main_loop);
-    Ok(reply.filter(|_| !app_gone.load(Ordering::SeqCst)))
+    // From here on it only waits: for the window, or for the app to go.
+    // The window answers; should this fail, it is stopped first, so that
+    // only one answer is ever written.
+    let watching = policy::login_launcher_restrictions().apply().map_err(|e| e.to_string()).and_then(|applied| {
+        log::debug!("sign-in launcher: Landlock {:?}, seccomp {:?}", applied.landlock, applied.seccomp);
+        std::thread::Builder::new()
+            .name("sign-in-app".into())
+            .spawn(move || {
+                let mut byte = [0u8; 1];
+                // Anything but the end is ignored: the app sends one request.
+                while matches!(std::io::Read::read(&mut input, &mut byte), Ok(1..)) {}
+                // The app went away: the window ends with this process.
+                std::process::exit(0);
+            })
+            .map_err(|e| format!("can't watch the app: {e}"))
+    });
+    if let Err(problem) = watching {
+        // Not answered here (the window may already have): this process
+        // ends, and the window with it (it dies with its parent).
+        log::error!("the sign-in launcher can't go on: {problem}");
+        std::process::exit(i32::from(EXIT_SETUP));
+    }
+    let _ = window.wait();
+    Ok(None)
 }
 
-/// Starts `serve` in a thread that applies `restrictions` to itself first;
-/// returns once they apply (or failed, then nothing is served).
+/// The window: reads its job from the launcher, starts its forwarder to
+/// the proxy at `proxy`, restricts itself and shows the page.
+fn run_window(mut input: File, proxy: &Path) -> Result<Option<WindowReply>, String> {
+    let WindowJob { request, demo_certificate } =
+        read_message(&mut input).map_err(|e| format!("no valid request from the launcher: {e}"))?;
+    drop(input);
+    let mode = Mode::here();
+    let private = isolation::private_dir().ok_or("no private directory (TMPDIR)")?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("can't start its forwarder: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let proxy = proxy.to_path_buf();
+    restricted_thread("sign-in-forwarder", policy::login_forwarder_restrictions(), move || {
+        kontofux_login_window::forward::serve(listener, proxy)
+    })?;
+    let restricted = isolation::restrict_window(mode, port, &private)?;
+    log::debug!("sign-in window ({mode:?}): {restricted}");
+    let main_loop = glib::MainLoop::new(None, false);
+    Ok(window::run(request, port, demo_certificate, &main_loop))
+}
+
+/// Starts `serve` in a thread that applies `restrictions` to itself first
+/// (it may accept on the socket it was given, never bind or listen);
+/// returns once they apply, enforced, or fails (then nothing is served).
 fn restricted_thread(
     name: &str,
     restrictions: Restrictions,
@@ -159,9 +245,17 @@ fn restricted_thread(
     std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {
-            let result = restrictions.apply_serving();
+            let result = restrictions.apply_serving().map_err(|e| e.to_string()).and_then(|applied| {
+                let enforced = matches!(applied.landlock, kontofux_sandbox::landlock::LandlockStatus::Enforced { .. })
+                    && applied.seccomp == kontofux_sandbox::seccomp::SeccompStatus::Enforced;
+                if enforced {
+                    Ok(applied)
+                } else {
+                    Err(format!("its restrictions aren't enforced here ({applied:?})"))
+                }
+            });
             let ok = result.is_ok();
-            let _ = applied.send(result.map_err(|e| e.to_string()));
+            let _ = applied.send(result);
             if ok {
                 serve();
             }
@@ -170,20 +264,6 @@ fn restricted_thread(
     let applied = outcome.recv().map_err(|_| format!("{name} ended before it was restricted"))??;
     log::debug!("{name}: Landlock {:?}, seccomp {:?}", applied.landlock, applied.seccomp);
     Ok(())
-}
-
-/// Ends the window when the app closes its side of standard input (it was
-/// cancelled, or the app ended): nothing is answered then.
-fn watch_the_app(mut input: File, main_loop: glib::MainLoop, app_gone: Arc<AtomicBool>) {
-    let _ = std::thread::Builder::new().name("sign-in-app".into()).spawn(move || {
-        let mut byte = [0u8; 1];
-        // Anything but the end is ignored: the app sends one request.
-        while matches!(input.read(&mut byte), Ok(1..)) {}
-        app_gone.store(true, Ordering::SeqCst);
-        // Through the main context: a quit before the loop runs would be
-        // lost, this one waits for it.
-        glib::MainContext::default().invoke(move || main_loop.quit());
-    });
 }
 
 /// Makes the test server's certificate authority (DER) the only trusted
@@ -197,4 +277,60 @@ fn trust_only(ca: &[u8]) -> Result<(), String> {
         .open(TEST_TRUST_FILE)
         .map_err(|e| format!("can't trust only the test server here ({TEST_TRUST_FILE}: {e})"))?;
     file.write_all(pem("CERTIFICATE", ca).as_bytes()).map_err(|e| format!("can't write the test trust: {e}"))
+}
+
+/// What the window's isolation lets a process reach, for the tests
+/// (`tests/isolation.rs`): a debug build only. It restricts itself as the
+/// window does in the mode given, then tries what a compromised web engine
+/// would, and prints what worked. It reads, sends and writes nothing else.
+#[cfg(debug_assertions)]
+mod probe {
+    use std::net::{SocketAddr, TcpStream, UdpSocket};
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::UnixStream;
+    use std::process::ExitCode;
+    use std::time::Duration;
+
+    use kontofux_login_window::isolation::{self, Mode};
+
+    /// `--probe <none|native|flatpak> <pid> <tcp port> <udp port> <abstract name> <file>`.
+    pub fn run(args: &[String]) -> ExitCode {
+        let [mode, pid, tcp, udp, name, file] = args else { return ExitCode::from(2) };
+        let mode = match mode.as_str() {
+            "native" => Some(Mode::Native),
+            "flatpak" => Some(Mode::Flatpak),
+            _ => None,
+        };
+        if mode == Some(Mode::Native) {
+            if let Err(e) = isolation::enter_own_network() {
+                println!("setup={e}");
+                return ExitCode::from(3);
+            }
+        }
+        if let Some(mode) = mode {
+            if let Err(e) = isolation::restrict_window(mode, 1, std::path::Path::new("/nonexistent")) {
+                println!("setup={e}");
+                return ExitCode::from(3);
+            }
+        }
+        let outcome = |worked: bool| if worked { "reached" } else { "refused" };
+        let memory = std::fs::File::open(format!("/proc/{pid}/mem")).is_ok();
+        let tcp_port: u16 = tcp.parse().unwrap_or(0);
+        let tcp = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], tcp_port)), Duration::from_secs(2));
+        let udp_port: u16 = udp.parse().unwrap_or(0);
+        let udp = UdpSocket::bind("127.0.0.1:0")
+            .and_then(|socket| socket.send_to(b"probe", SocketAddr::from(([127, 0, 0, 1], udp_port))));
+        let abstract_socket = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+            .and_then(|address| UnixStream::connect_addr(&address));
+        let read = std::fs::read(file).is_ok();
+        println!(
+            "memory={} tcp={} udp-sent={} abstract={} file={}",
+            outcome(memory),
+            outcome(tcp.is_ok()),
+            outcome(udp.is_ok()),
+            outcome(abstract_socket.is_ok()),
+            outcome(read)
+        );
+        ExitCode::SUCCESS
+    }
 }

@@ -24,6 +24,8 @@ pub enum Typed {
     Password,
     Bundle,
     Code,
+    /// A cookie of the sign-in window's session.
+    Cookie,
 }
 
 /// Turns the terminal's echo off until dropped.

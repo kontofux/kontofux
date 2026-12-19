@@ -43,10 +43,12 @@ endif
 # The sign-in window of website plugins (meson option `login_window`,
 # only with the plugin host): installed to libexecdir. It links WebKitGTK,
 # which the app itself never does.
-login_window = plugin_host and get_option('login_window').allowed()
+# `auto` builds it where the WebKitGTK 6.0 development files are found.
+webkit = dependency('webkitgtk-6.0', version: '>= 2.42',
+                    required: get_option('login_window').require(plugin_host),
+                    not_found_message: 'the sign-in window needs the WebKitGTK 6.0 development files (or -Dlogin_window=disabled)')
+login_window = plugin_host and webkit.found()
 if login_window
-  dependency('webkitgtk-6.0', version: '>= 2.42',
-             not_found_message: 'the sign-in window needs the WebKitGTK 6.0 development files (or -Dlogin_window=disabled)')
   cargo_env += [
     'KONTOFUX_LOGIN_WINDOW=' + get_option('prefix') / get_option('libexecdir') / login_window_name,
   ]

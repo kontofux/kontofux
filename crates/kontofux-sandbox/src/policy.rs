@@ -32,12 +32,16 @@
 //! own copy; a test of the GNOME app, which links both, keeps them equal.
 //!
 //! The sign-in window of website plugins can't use a deny-list seccomp
-//! filter (WebKit starts processes) or file-system Landlock (WebKit's
-//! bubblewrap must set up namespaces): [`login_window_landlock`] is its
-//! network-only policy, and bubblewrap around it ([`crate::login_window`])
-//! restricts its files. Its proxy and demo-page threads start before it
-//! restricts itself and take their own, stricter domains
-//! ([`login_proxy_restrictions`], [`login_demo_restrictions`]).
+//! filter (WebKit starts processes). Natively it can't use file-system
+//! Landlock either (WebKit's bubblewrap must set up namespaces):
+//! [`login_window_landlock`] is its network-only, scoped policy, inside a
+//! network namespace of its own, and bubblewrap around it
+//! ([`crate::login_window`]) restricts its files. In the Flatpak (no
+//! bubblewrap inside it) [`login_window_flatpak_landlock`] restricts its
+//! files too. Its proxy, demo-page and forwarder threads and its launcher
+//! take their own, stricter domains ([`login_proxy_restrictions`],
+//! [`login_demo_restrictions`], [`login_forwarder_restrictions`],
+//! [`login_launcher_restrictions`]).
 
 mod name_service;
 
@@ -283,12 +287,64 @@ impl Restrictions {
     }
 }
 
-/// Landlock of the sign-in window of website plugins: TCP only to its own
-/// checking proxy (`proxy_port`, on loopback), no TCP bind, the file system
-/// left to the bubblewrap around it. WebKit's network and web processes
-/// inherit it, so they can't bypass the proxy.
-pub fn login_window_landlock(proxy_port: u16) -> landlock::Policy {
-    landlock::Policy::network_only().restrict_tcp([proxy_port])
+/// Landlock of the sign-in window natively, which runs in a network
+/// namespace of its own (only its loopback): TCP only to its forwarder's
+/// port there, no TCP bind, signals and abstract Unix sockets scoped (ABI
+/// 6), the file system left to the bubblewrap around it. WebKit's network
+/// and web processes inherit it.
+pub fn login_window_landlock(forwarder_port: u16) -> landlock::Policy {
+    landlock::Policy::network_only().scoped().restrict_tcp([forwarder_port])
+}
+
+/// What the sign-in window may read in the Flatpak: the runtime and the
+/// app (and run their programs: WebKit's processes), configuration,
+/// devices' and processes' information, `/run` (the display's socket, the
+/// host's fonts) and the sandbox's description. Never the home directory,
+/// where the Flatpak keeps Kontofux's data.
+pub const LOGIN_WINDOW_FLATPAK_EXECUTABLE: &[&str] = &["/usr", "/app"];
+/// See [`LOGIN_WINDOW_FLATPAK_EXECUTABLE`].
+pub const LOGIN_WINDOW_FLATPAK_READABLE: &[&str] = &["/etc", "/sys", "/proc", "/run", "/.flatpak-info"];
+/// Writable in the Flatpak besides its private directory: shared memory
+/// and the sandbox's own temporary directory.
+pub const LOGIN_WINDOW_FLATPAK_WRITABLE: &[&str] = &["/dev/shm", "/tmp"];
+/// Devices the window may use besides the GPU's.
+pub const LOGIN_WINDOW_DEVICES: &[&str] = &["/dev/zero", "/dev/random", "/dev/urandom"];
+
+/// Landlock of the sign-in window in the Flatpak, where it runs without
+/// bubblewrap around it (WebKit's web processes are sandboxed by the
+/// Flatpak portal, outside this process): [`login_window_landlock`]'s
+/// network rules, and the file system restricted to
+/// [`LOGIN_WINDOW_FLATPAK_EXECUTABLE`], [`LOGIN_WINDOW_FLATPAK_READABLE`],
+/// [`LOGIN_WINDOW_FLATPAK_WRITABLE`], its `private` directory and the
+/// `gpu`'s devices.
+pub fn login_window_flatpak_landlock(
+    forwarder_port: u16,
+    private: &std::path::Path,
+    gpu: &[std::path::PathBuf],
+) -> landlock::Policy {
+    let policy =
+        LOGIN_WINDOW_FLATPAK_EXECUTABLE.iter().fold(landlock::Policy::new(), |policy, path| policy.allow_exec(*path));
+    let policy = LOGIN_WINDOW_FLATPAK_READABLE.iter().fold(policy, |policy, path| policy.allow_read(*path));
+    let policy = LOGIN_WINDOW_FLATPAK_WRITABLE.iter().fold(policy, |policy, path| policy.allow_write(*path));
+    let policy = LOGIN_WINDOW_DEVICES.iter().fold(policy, |policy, path| policy.allow_device(*path));
+    gpu.iter()
+        .fold(policy.allow_write(private), |policy, device| policy.allow_device(device))
+        .restrict_tcp([forwarder_port])
+}
+
+/// Landlock and seccomp of the sign-in window's forwarder thread, which
+/// hands WebKit's connections from the window's loopback on to the proxy's
+/// Unix socket: no file, no TCP connect or bind (its listener is bound
+/// before), scoped; IP and Unix sockets, accepting on its listener.
+pub fn login_forwarder_restrictions() -> Restrictions {
+    Restrictions { landlock: landlock::Policy::new().restrict_tcp([]), sockets: Sockets::IpAndUnix }
+}
+
+/// Landlock and seccomp of the sign-in window's launcher (the process the
+/// app starts, which runs the proxy) once the window runs: it only waits
+/// for the window and the app; no file, no network, no socket.
+pub fn login_launcher_restrictions() -> Restrictions {
+    Restrictions { landlock: landlock::Policy::new().restrict_tcp([]), sockets: Sockets::None }
 }
 
 /// Landlock and seccomp of the sign-in window's proxy thread, its own
@@ -489,7 +545,10 @@ mod tests {
 
     #[test]
     fn the_sign_in_window_reaches_only_its_proxy_and_the_proxy_only_its_ports() {
-        assert_eq!(login_window_landlock(41_234), landlock::Policy::network_only().restrict_tcp([41_234]));
+        assert_eq!(login_window_landlock(41_234), landlock::Policy::network_only().scoped().restrict_tcp([41_234]));
+        assert_eq!(login_forwarder_restrictions().sockets, Sockets::IpAndUnix);
+        assert_eq!(login_launcher_restrictions().sockets, Sockets::None);
+        assert_eq!(login_launcher_restrictions().landlock, landlock::Policy::new().restrict_tcp([]));
         let proxy = login_proxy_restrictions(HTTPS_AND_DNS, false);
         assert_eq!(proxy.landlock, allow_list_with(&[53, 443]));
         assert_eq!(proxy.sockets, Sockets::Ip);

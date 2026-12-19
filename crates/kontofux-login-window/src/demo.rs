@@ -148,7 +148,7 @@ impl DemoServer {
     pub fn serve(self) {
         let session = format!("{:016x}", RandomState::new().build_hasher().finish());
         let (pages, open) = (Arc::new(self.pages), Arc::new(AtomicUsize::new(0)));
-        for stream in crate::connections(&self.listener) {
+        for stream in crate::duplex::connections(&self.listener) {
             if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;

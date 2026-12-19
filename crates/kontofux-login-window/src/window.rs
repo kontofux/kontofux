@@ -14,11 +14,12 @@
 //! - it follows only navigations to the declared hosts (https, port 443;
 //!   `policy::allows_navigation`), opens no other windows, downloads
 //!   nothing, answers every permission request with no, shows no file
-//!   chooser and no context menu; WebRTC and media capture are off; a
+//!   chooser and no context menu, never goes full screen; WebRTC and media capture are off; a
 //!   content filter blocks every load but the declared hosts';
 //! - on the fill page (top frame, after a load finished) it runs the fill
 //!   function (`fill`) until both fields were found, once; then it drops
-//!   the password;
+//!   the password, and notes whether the form page loads again (the site
+//!   refused it), so the app stores a typed password only if it worked;
 //! - when the top frame reaches the success address it reads the cookies,
 //!   keeps those of the declared `hosts` and ends;
 //! - a certificate error ends the sign-in (never "proceed anyway"), as do
@@ -51,6 +52,11 @@ struct SignIn {
     reply: RefCell<Option<WindowReply>>,
     /// The form was filled in (once).
     filled: Cell<bool>,
+    /// A password was filled in.
+    password_filled: Cell<bool>,
+    /// The form page finished loading again after it was filled in (the
+    /// site refused what was filled in, or the user started over).
+    form_again: Cell<bool>,
     /// The fill page loaded and a field stayed missing.
     missing: Cell<bool>,
     /// Counts the top frame's loads, so a fill attempt of an earlier load
@@ -106,6 +112,8 @@ pub fn run(
         declared,
         reply: RefCell::new(None),
         filled: Cell::new(false),
+        password_filled: Cell::new(false),
+        form_again: Cell::new(false),
         missing: Cell::new(false),
         loads: Cell::new(0),
         main_loop: main_loop.clone(),
@@ -194,6 +202,8 @@ fn connect_policies(sign_in: &Rc<SignIn>, view: &WebView) {
         true
     });
     view.connect_context_menu(|_, _, _| true);
+    // Never full screen: the address and Cancel stay in sight.
+    view.connect_enter_fullscreen(|_| true);
     {
         let sign_in = Rc::clone(sign_in);
         view.connect_load_failed_with_tls_errors(move |_, _, _, errors| {
@@ -307,7 +317,12 @@ fn connect_progress(sign_in: &Rc<SignIn>, view: &WebView, session: &NetworkSessi
         if check_success(&sign_in, &session, &url) {
             return;
         }
-        if !sign_in.filled.get() && policy::is_fill_page(&sign_in.request, &url) {
+        if !policy::is_fill_page(&sign_in.request, &url) {
+            return;
+        }
+        if sign_in.filled.get() {
+            sign_in.form_again.set(true);
+        } else {
             try_fill(&sign_in, view, sign_in.loads.get(), 0);
         }
     });
@@ -336,7 +351,8 @@ fn check_success(sign_in: &Rc<SignIn>, session: &NetworkSession, url: &str) -> b
             Ok(cookies) => {
                 log::info!("sign-in window: signed in, {} cookies of the declared hosts", cookies.len());
                 let fields_missing = sign_in.fields_missing();
-                sign_in.finish(WindowReply::SignedIn { cookies, fields_missing });
+                let password_worked = sign_in.password_filled.get() && !sign_in.form_again.get();
+                sign_in.finish(WindowReply::SignedIn { cookies, fields_missing, password_worked });
             }
             Err(too_large) => {
                 log::warn!("sign-in window: the session's cookies are too large ({too_large:?})");
@@ -404,6 +420,7 @@ fn try_fill(sign_in: &Rc<SignIn>, view: &WebView, load: u64, attempt: usize) {
                 Filled::Filled => {
                     log::info!("sign-in window: filled in the form");
                     sign_in.filled.set(true);
+                    sign_in.password_filled.set(sign_in.password.borrow().to_fill().is_some());
                     sign_in.password.borrow_mut().wipe();
                 }
                 Filled::Moved => {}

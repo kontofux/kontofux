@@ -25,6 +25,7 @@ kontofux-banking = { path = "../kontofux-banking" }
 kontofux-sandbox = { path = "../kontofux-sandbox" }
 libc.workspace = true
 log.workspace = true
+serde = { workspace = true, features = ["derive"] }
 zeroize.workspace = true
 # The window: the same GTK, GLib and libadwaita as the app's, and the
 # WebKitGTK 6.0 bindings of the same gtk-rs release.

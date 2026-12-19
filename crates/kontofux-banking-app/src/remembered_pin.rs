@@ -395,15 +395,22 @@ impl PinKeeper {
         }
     }
 
-    /// The sign-in window reached the website's "signed in" page: a
-    /// password the user typed and wants remembered is stored.
-    pub fn on_signed_in(&mut self) {
+    /// The sign-in window ended: `password_worked` if it reached the
+    /// website's "signed in" page with the password it filled in (the form
+    /// page didn't load again after the fill). Only then is a password the
+    /// user typed and wants remembered stored; else it is dropped (a typo
+    /// fixed on the page would otherwise be stored, and sent first every
+    /// time after).
+    pub fn on_signed_in(&mut self, password_worked: bool) {
         if self.rules != Rules::Website {
             return;
         }
-        if let Some(typed) = self.typed.take() {
-            self.typed_accepted = true;
-            self.change(PinChange::Accepted(typed));
+        match self.typed.take() {
+            Some(typed) if password_worked => {
+                self.typed_accepted = true;
+                self.change(PinChange::Accepted(typed));
+            }
+            _ => {}
         }
     }
 
@@ -448,6 +455,10 @@ impl PinKeeper {
     /// wrong PIN (unless the bank had accepted it) or a blocked login.
     pub fn finish(&mut self, outcome: Result<(), BankErrorKind>) {
         let typed = self.typed.take();
+        // A website's typed password is stored only by the sign-in's own
+        // verdict (`on_signed_in`), never for an operation that succeeded
+        // some other way.
+        let typed = typed.filter(|_| self.rules != Rules::Website);
         // A plugin's stored secret goes only by its explicit verdict.
         let outcome = match (self.rules, outcome) {
             (Rules::Plugin(_) | Rules::Website, Err(_)) => Err(BankErrorKind::Backend),

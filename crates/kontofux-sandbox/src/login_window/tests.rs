@@ -66,6 +66,7 @@ fn command(display: &Display, trust: Trust) -> Command {
         root: &root,
         gpu: &gpu,
         trust,
+        accessibility: None,
     })
 }
 
@@ -245,4 +246,26 @@ fn in_the_flatpak_the_window_gets_the_session_bus_and_private_directories() {
     }
     assert!(!shown.keys().any(|name| name.starts_with("WEBKIT_")));
     assert_eq!(private_subdirs(Path::new("/p")).len(), 7);
+}
+
+/// No accessibility bus by default; given one, only its socket is bound
+/// and named.
+#[test]
+fn the_accessibility_bus_is_bound_only_when_given() {
+    assert!(!environment(&command(&x11(), Trust::System)).contains_key("AT_SPI_BUS_ADDRESS"));
+    let environment_list = env(APP_ENVIRONMENT);
+    let (root, gpu) = (root(), Vec::new());
+    let display = x11();
+    let with_bus = bubblewrap(&Sandbox {
+        window: Path::new("/usr/libexec/kontofux-login-window"),
+        display: &display,
+        environment: &environment_list,
+        root: &root,
+        gpu: &gpu,
+        trust: Trust::System,
+        accessibility: Some(Path::new("/run/user/1000/at-spi/bus_0")),
+    });
+    let inside = format!("{PRIVATE_DIR}/runtime/at-spi-bus");
+    assert!(args(&with_bus).windows(3).any(|w| w == ["--ro-bind", "/run/user/1000/at-spi/bus_0", inside.as_str()]));
+    assert_eq!(environment(&with_bus)["AT_SPI_BUS_ADDRESS"], format!("unix:path={inside}"));
 }

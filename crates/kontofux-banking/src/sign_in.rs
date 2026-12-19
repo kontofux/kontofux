@@ -289,6 +289,10 @@ pub enum WindowReply {
         /// The form page loaded, but a declared field wasn't found: the
         /// site changed (the user signed in by hand).
         fields_missing: bool,
+        /// The window filled in the request's password and the form page
+        /// didn't load again after that: the site took that password (as
+        /// far as the window can tell; it never reads what the user typed).
+        password_worked: bool,
     },
     Ended {
         end: WindowEnd,

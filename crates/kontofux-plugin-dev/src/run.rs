@@ -65,10 +65,19 @@ fn secret_pass(secrets: &Secrets) -> SecretPass {
     for (typed, secret) in secrets.lock().unwrap_or_else(PoisonError::into_inner).iter() {
         match typed {
             Typed::Bundle => redactor.add_bundle(secret.as_bytes()),
-            Typed::Password | Typed::Code => redactor.add(secret.as_bytes()),
+            Typed::Password | Typed::Code | Typed::Cookie => redactor.add(secret.as_bytes()),
         }
     }
     Box::new(move |text| redactor.redact(text))
+}
+
+/// Keeps the cookie values a sign-in brought among the run's secrets, so a
+/// recording scrubs them like a typed password.
+fn keep_cookies(secrets: &Secrets, answer: &Answer) {
+    if let Answer::SignIn(kontofux_banking::SignInAnswer::SignedIn(cookies)) = answer {
+        let mut kept = secrets.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.extend(cookies.as_slice().iter().map(|cookie| (Typed::Cookie, Zeroizing::new(cookie.value.clone()))));
+    }
 }
 
 fn method(method: egress::Method) -> Method {
@@ -692,6 +701,7 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
         match from_worker.recv() {
             Ok(ToMain::Prompt(Prompt::SignIn(asked))) => {
                 let answer = crate::sign_in::sign_in(&manifest, &sign_in_settings, &asked.login, &args.source);
+                keep_cookies(&secrets, &answer);
                 let _ = to_worker.send(answer);
             }
             Ok(ToMain::Prompt(prompt)) => {
@@ -841,6 +851,27 @@ mod tests {
 
     /// The runner links the app's library: its tests run in dev mode, as
     /// every crate's that uses it (its `test-support` feature).
+    /// A recording scrubs the session cookies a sign-in brought.
+    #[test]
+    fn the_sign_in_s_cookies_are_scrubbed() {
+        use kontofux_banking::sign_in::{Cookie, Cookies};
+        let cookie = Cookie {
+            name: "session".into(),
+            value: "cookie-value-0123456789".into(),
+            domain: "api.example.com".into(),
+            path: "/".into(),
+            secure: true,
+            http_only: true,
+            expires: None,
+        };
+        let cookies = Cookies::for_hosts(vec![cookie], &["api.example.com".to_owned()]).unwrap();
+        let secrets: Secrets = Arc::default();
+        keep_cookies(&secrets, &Answer::SignIn(kontofux_banking::SignInAnswer::SignedIn(cookies)));
+        let scrub = secret_pass(&secrets);
+        let scrubbed = scrub("Cookie: session=cookie-value-0123456789");
+        assert!(!scrubbed.contains("cookie-value-0123456789"), "{scrubbed}");
+    }
+
     #[test]
     fn tests_run_in_dev_mode() {
         assert!(kontofux_app::dev_mode::is_dev_mode());

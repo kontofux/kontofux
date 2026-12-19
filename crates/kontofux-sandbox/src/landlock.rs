@@ -144,11 +144,25 @@ pub struct Policy {
     /// `Some`: only these paths are readable, nothing is writable (see the
     /// module docs); `None`: the file system isn't restricted.
     readable: Option<Vec<PathBuf>>,
+    /// More rights than reading below these paths (only with `readable`).
+    extra: Vec<(PathBuf, Extra)>,
     /// `Some`: TCP may only connect to these ports.
     tcp_connect: Option<Vec<u16>>,
     /// Whether signals and abstract Unix sockets are scoped where the
     /// kernel can (ABI 6).
     scoped: bool,
+}
+
+/// What a path of [`Policy::allow_exec`], [`Policy::allow_write`] or
+/// [`Policy::allow_device`] may be used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Extra {
+    /// Read, and run its programs.
+    Execute,
+    /// Everything: read, write, create, remove (not run).
+    Write,
+    /// A device (or a directory of them): read, write and its ioctls.
+    Device,
 }
 
 impl Default for Policy {
@@ -162,7 +176,7 @@ impl Policy {
     /// (see the module docs), the network unrestricted, signals and
     /// abstract Unix sockets scoped.
     pub fn new() -> Self {
-        Self { readable: Some(Vec::new()), tcp_connect: None, scoped: true }
+        Self { readable: Some(Vec::new()), extra: Vec::new(), tcp_connect: None, scoped: true }
     }
 
     /// The file system unrestricted, and nothing else restricted until
@@ -172,7 +186,41 @@ impl Policy {
     /// restricts its files. Not scoped either: nothing has shown yet that
     /// such a process works with scoped abstract Unix sockets and signals.
     pub fn network_only() -> Self {
-        Self { readable: None, tcp_connect: None, scoped: false }
+        Self { readable: None, extra: Vec::new(), tcp_connect: None, scoped: false }
+    }
+
+    /// Signals and abstract Unix sockets scoped as well (ABI 6): the
+    /// process can't signal, or connect to the abstract sockets of,
+    /// processes outside its domain.
+    pub fn scoped(mut self) -> Self {
+        self.scoped = true;
+        self
+    }
+
+    /// Read access to `path` (as [`Self::allow_read`]) and running the
+    /// programs below it. Nothing for a network-only policy.
+    pub fn allow_exec(self, path: impl Into<PathBuf>) -> Self {
+        self.with_extra(path.into(), Extra::Execute)
+    }
+
+    /// Every file system right below `path` (reading, writing, creating,
+    /// removing; not running programs): a private directory. Nothing for a
+    /// network-only policy.
+    pub fn allow_write(self, path: impl Into<PathBuf>) -> Self {
+        self.with_extra(path.into(), Extra::Write)
+    }
+
+    /// Using the device `path` (or the devices below a directory): reading,
+    /// writing and its ioctls (a GPU). Nothing for a network-only policy.
+    pub fn allow_device(self, path: impl Into<PathBuf>) -> Self {
+        self.with_extra(path.into(), Extra::Device)
+    }
+
+    fn with_extra(mut self, path: PathBuf, extra: Extra) -> Self {
+        if self.readable.is_some() {
+            self.extra.push((path, extra));
+        }
+        self
     }
 
     /// Read access to `path`: a file, or a directory and everything below
@@ -431,7 +479,15 @@ fn add_port_rule(ruleset: &OwnedFd, port: u16) -> Result<(), HardeningError> {
 fn rules(policy: &Policy) -> Vec<(PathBuf, u64)> {
     let Some(readable) = &policy.readable else { return Vec::new() };
     let readable = readable.iter().filter(|path| path.is_absolute()).map(|path| (path.clone(), READ_RIGHTS));
-    readable.chain(DEVICES.iter().map(|&(device, rights)| (PathBuf::from(device), rights))).collect()
+    let extra = policy.extra.iter().filter(|(path, _)| path.is_absolute()).map(|(path, extra)| {
+        let rights = match extra {
+            Extra::Execute => READ_RIGHTS | EXECUTE,
+            Extra::Write => ALL_V1 & !EXECUTE | REFER | TRUNCATE,
+            Extra::Device => READ_FILE | WRITE_FILE | READ_DIR | IOCTL_DEV,
+        };
+        (path.clone(), rights)
+    });
+    readable.chain(extra).chain(DEVICES.iter().map(|&(device, rights)| (PathBuf::from(device), rights))).collect()
 }
 
 #[cfg(test)]
@@ -553,6 +609,28 @@ mod tests {
         assert_eq!(Policy::network_only().allow_read("/usr"), Policy::network_only(), "already readable");
         assert_ne!(Policy::network_only(), Policy::new());
         assert_eq!(Policy::default(), Policy::new());
+    }
+
+    #[test]
+    fn a_scoped_network_only_policy_scopes_from_abi_6() {
+        let policy = Policy::network_only().scoped().restrict_tcp([8443]);
+        let net = NET_BIND_TCP | NET_CONNECT_TCP;
+        assert_eq!(plan(&policy, 5).unwrap().attr, attr(0, net, 0));
+        assert_eq!(plan(&policy, 6).unwrap().attr, attr(0, net, SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL));
+        assert!(plan(&policy, 6).unwrap().paths.is_empty(), "the file system stays unhandled");
+        assert_eq!(Policy::network_only().allow_write("/tmp"), Policy::network_only(), "nothing to add");
+    }
+
+    #[test]
+    fn programs_private_directories_and_devices_get_their_own_rights() {
+        let policy = Policy::new().allow_exec("/app").allow_write("/run/private").allow_device("/dev/dri");
+        let rules = rules(&policy);
+        let rights = |path: &str| rules.iter().find(|(rule, _)| rule == Path::new(path)).map(|(_, rights)| *rights);
+        assert_eq!(rights("/app"), Some(READ_RIGHTS | EXECUTE));
+        let write = rights("/run/private").unwrap();
+        assert!(write & WRITE_FILE != 0 && write & MAKE_REG != 0 && write & REMOVE_FILE != 0 && write & MAKE_SOCK != 0);
+        assert_eq!(write & EXECUTE, 0, "nothing written there runs");
+        assert_eq!(rights("/dev/dri"), Some(READ_FILE | WRITE_FILE | READ_DIR | IOCTL_DEV));
     }
 
     #[test]

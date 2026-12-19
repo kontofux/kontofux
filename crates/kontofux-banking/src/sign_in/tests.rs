@@ -237,7 +237,11 @@ fn a_request_s_values_are_bounded() {
 
 #[test]
 fn a_reply_carries_only_well_formed_cookies() {
-    let signed_in = |cookies: Vec<Cookie>| WindowReply::SignedIn { cookies: Cookies(cookies), fields_missing: false };
+    let signed_in = |cookies: Vec<Cookie>| WindowReply::SignedIn {
+        cookies: Cookies(cookies),
+        fields_missing: false,
+        password_worked: false,
+    };
     assert!(signed_in(vec![cookie("a", "api.bank.test")]).validate().is_ok());
     assert!(signed_in(vec![cookie("a", "not a host")]).validate().is_err());
     let frame = encode_message(&signed_in(vec![cookie("a", ".bank.test")])).unwrap();
@@ -259,6 +263,7 @@ fn the_largest_reply_fits_the_app_s_bound() {
     let reply = WindowReply::SignedIn {
         cookies: Cookies::for_hosts(cookies, &names(&["api.bank.test"])).unwrap(),
         fields_missing: true,
+        password_worked: true,
     };
     assert!(encode_message(&reply).unwrap().len() <= MAX_REPLY_LEN);
 }

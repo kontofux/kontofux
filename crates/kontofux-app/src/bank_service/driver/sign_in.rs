@@ -135,7 +135,7 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         Ok(channels) => channels,
         Err(why) => return Some(unavailable(&why)),
     };
-    forward_log(active.app.host_rc(), channels.log);
+    forward_log(active.app.host_rc(), channels.log, "kontofux::sign_in_window");
     send(&channels.input, &request);
     drop(request);
     active.sign_in_window.replace(Some(OpenWindow { prompt: id, process: channels.process }));
@@ -155,12 +155,10 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         return None;
     }
     let outcome = sign_in_window::outcome(reply, &hosts);
-    if outcome.signed_in {
-        if let Some(pin) = active.pin.borrow_mut().as_mut() {
-            pin.keeper.on_signed_in();
-        }
-        active.apply_pin_changes();
+    if let Some(pin) = active.pin.borrow_mut().as_mut() {
+        pin.keeper.on_signed_in(outcome.password_worked);
     }
+    active.apply_pin_changes();
     if outcome.page_changed {
         log::warn!("The sign-in page lacked a field the plugin declares: the plugin is out of date");
         active.page_changed.set(true);

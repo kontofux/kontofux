@@ -606,7 +606,7 @@ fn a_typed_website_password_is_stored_once_signed_in() {
     assert_eq!(keeper.sign_in_password(), SignInPassword::Ask { stored_rejected: false });
     keeper.on_sign_in_typed(&Secret::new("new-password".into()), true);
     assert!(keeper.take_changes().is_empty(), "nothing before it worked");
-    keeper.on_signed_in();
+    keeper.on_signed_in(true);
     assert_eq!(keeper.take_changes(), [PinChange::Accepted(pin("new-password"))]);
 
     let mut failed = website_keeper(PinStorage::Pending);
@@ -619,9 +619,32 @@ fn a_typed_website_password_is_stored_once_signed_in() {
     let mut unchecked = website_keeper(PinStorage::Pending);
     let _ = unchecked.sign_in_password();
     unchecked.on_sign_in_typed(&Secret::new("new-password".into()), false);
-    unchecked.on_signed_in();
+    unchecked.on_signed_in(true);
     assert_eq!(unchecked.take_changes(), [PinChange::Forget]);
     assert!(!unchecked.storage().is_on());
+}
+
+/// A typed password is stored only if the sign-in worked with it: not if
+/// the form page loaded again after the fill (the user fixed a typo on the
+/// page), and never by an operation that succeeded without it.
+#[test]
+fn a_typed_website_password_that_didn_t_work_is_never_stored() {
+    let mut retyped = website_keeper(PinStorage::Pending);
+    let _ = retyped.sign_in_password();
+    retyped.on_sign_in_typed(&Secret::new("typo-password".into()), true);
+    retyped.on_signed_in(false);
+    retyped.finish(Ok(()));
+    assert!(!retyped.take_changes().iter().any(|change| matches!(change, PinChange::Accepted(_))));
+    assert!(retyped.storage().is_on(), "remembering stays on");
+    assert!(retyped.storage().stored().is_none());
+
+    // The window ended unsigned (timed out, refused, page changed), yet the
+    // plugin's operation succeeded.
+    let mut unsigned = website_keeper(PinStorage::Pending);
+    let _ = unsigned.sign_in_password();
+    unsigned.on_sign_in_typed(&Secret::new("typed-password".into()), true);
+    unsigned.finish(Ok(()));
+    assert!(unsigned.storage().stored().is_none());
 }
 
 /// Remembering off: the sign-in window fills in no password, and nothing
@@ -632,7 +655,7 @@ fn without_remembering_nothing_is_filled_in() {
     let mut aggregator = plugin_keeper("hunter22", &aggregator(PluginCredentials::Password));
     assert_eq!(aggregator.sign_in_password(), SignInPassword::Nothing);
     aggregator.on_sign_in_typed(&Secret::new("x".into()), true);
-    aggregator.on_signed_in();
+    aggregator.on_signed_in(true);
     assert!(aggregator.take_changes().is_empty());
     assert_eq!(stored("12345").sign_in_password(), SignInPassword::Nothing);
     // A website plugin keeping no password gets nothing either.

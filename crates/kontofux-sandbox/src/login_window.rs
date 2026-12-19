@@ -171,6 +171,12 @@ pub struct Sandbox<'a> {
     /// The GPU's device nodes (`/dev/dri`, `/dev/nvidia*`) that exist.
     pub gpu: &'a [PathBuf],
     pub trust: Trust,
+    /// The accessibility bus's socket, for screen readers: bound into the
+    /// window and named in `AT_SPI_BUS_ADDRESS`. `None` (the window has no
+    /// accessibility bus): it would let a compromised window read every
+    /// application's accessible contents. Meant for "only while the screen
+    /// reader is on", once that is decided.
+    pub accessibility: Option<&'a Path>,
 }
 
 /// A program, its arguments and its whole environment.
@@ -304,6 +310,13 @@ pub fn bubblewrap(sandbox: &Sandbox<'_>) -> Command {
                 display.push(("XAUTHORITY", inside.into_os_string()));
             }
         }
+    }
+    if let Some(bus) = sandbox.accessibility {
+        let inside = runtime.join("at-spi-bus");
+        push(&mut args, &[a("--ro-bind"), bus.as_os_str(), inside.as_os_str()]);
+        let mut address = OsString::from("unix:path=");
+        address.push(inside.as_os_str());
+        display.push(("AT_SPI_BUS_ADDRESS", address));
     }
     let window = sandbox.window.as_os_str();
     push(&mut args, &[a("--ro-bind"), window, window, a("--chdir"), a("/"), a("--"), window]);

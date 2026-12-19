@@ -1,0 +1,209 @@
+/* isolation.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! What the window process can reach once it isolated itself, in each
+//! mode, tried from inside by the window program's probe (debug builds
+//! only, `--probe`): exactly the window's own isolation code, then what a
+//! compromised web engine would try. Its parent here is this test, in the
+//! place of the app: it must not be able to read the parent's memory
+//! (`/proc/<pid>/mem`), reach a TCP port or UDP socket of this machine, an
+//! abstract Unix socket, or a file in the home directory.
+//!
+//! No display is needed. Skipped where Landlock has no network rules
+//! (unless `KONTOFUX_TEST_REQUIRE_SANDBOX=1`); the bubblewrap case also
+//! where bubblewrap can't run.
+
+use std::net::{TcpListener, UdpSocket};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use kontofux_sandbox::login_window::{bubblewrap, gpu_devices, root_entries, Display, RootEntry, Sandbox, Trust};
+
+const WINDOW: &str = env!("CARGO_BIN_EXE_kontofux-login-window");
+
+/// What the probe reached, by name.
+#[derive(Debug)]
+struct Reached(String);
+
+impl Reached {
+    fn get(&self, what: &str) -> &str {
+        self.0
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix(&format!("{what}=")))
+            .unwrap_or_else(|| panic!("no {what} in {:?}", self.0))
+    }
+
+    fn refused(&self, what: &str) -> bool {
+        self.get(what) == "refused"
+    }
+}
+
+/// The things to reach, on this side.
+struct Targets {
+    tcp: TcpListener,
+    udp: UdpSocket,
+    _abstract_socket: UnixListener,
+    abstract_name: String,
+    file: PathBuf,
+}
+
+impl Targets {
+    fn new(label: &str) -> Self {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let abstract_name = format!("kontofux-isolation-{label}-{}", std::process::id());
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap();
+        let abstract_socket = UnixListener::bind_addr(&address).unwrap();
+        // Below the home directory (the target directory), like the user's
+        // data.
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("isolation-{label}-{}", std::process::id()));
+        std::fs::write(&file, b"the user's data").unwrap();
+        Targets { tcp, udp, _abstract_socket: abstract_socket, abstract_name, file }
+    }
+
+    fn args(&self, mode: &str) -> Vec<String> {
+        vec![
+            "--probe".into(),
+            mode.into(),
+            std::process::id().to_string(),
+            self.tcp.local_addr().unwrap().port().to_string(),
+            self.udp.local_addr().unwrap().port().to_string(),
+            self.abstract_name.clone(),
+            self.file.display().to_string(),
+        ]
+    }
+
+    /// Whether the probe's datagram arrived here.
+    fn udp_arrived(&self) -> bool {
+        let mut buffer = [0u8; 16];
+        self.udp.recv_from(&mut buffer).is_ok()
+    }
+}
+
+impl Drop for Targets {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+fn run(command: &mut Command) -> Reached {
+    let output = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "probe failed ({}): {stdout} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Reached(stdout)
+}
+
+/// Whether Landlock with network rules is there; else skipped (or failed).
+fn landlock_abi() -> Option<u32> {
+    match kontofux_sandbox::landlock::abi_version() {
+        Ok(abi) if abi >= 4 => Some(abi),
+        other => {
+            assert!(!kontofux_sandbox::tests_require_sandbox(), "Landlock with network rules is required: {other:?}");
+            eprintln!("skipped: no Landlock with network rules here ({other:?})");
+            None
+        }
+    }
+}
+
+/// Reading another process's memory is allowed between processes of the
+/// user here (Yama's `ptrace_scope` 0): only then does a refusal show the
+/// window's own isolation at work.
+fn memory_is_readable_here() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").map_or(true, |scope| scope.trim() == "0")
+}
+
+/// The probe without isolation reaches everything: the test sees what it
+/// tries.
+#[test]
+fn without_isolation_everything_is_reached() {
+    let targets = Targets::new("none");
+    let reached = run(Command::new(WINDOW).args(targets.args("none")));
+    assert!(!reached.refused("tcp") && !reached.refused("abstract") && !reached.refused("file"), "{reached:?}");
+    if memory_is_readable_here() {
+        assert!(!reached.refused("memory"), "{reached:?}");
+    }
+    assert!(targets.udp_arrived());
+}
+
+/// As in the Flatpak (the app's direct child, its network shared): the
+/// app's memory, other TCP ports, abstract sockets and the home directory
+/// are out of reach. (UDP isn't restricted there: a documented residual.)
+#[test]
+fn as_in_the_flatpak_the_window_cant_read_the_app_s_memory_or_files() {
+    let Some(abi) = landlock_abi() else { return };
+    let targets = Targets::new("flatpak");
+    let reached = run(Command::new(WINDOW).args(targets.args("flatpak")));
+    assert!(reached.refused("memory"), "{reached:?}");
+    assert!(reached.refused("tcp"), "{reached:?}");
+    assert!(reached.refused("file"), "{reached:?}");
+    if abi >= 6 {
+        assert!(reached.refused("abstract"), "{reached:?}");
+    }
+}
+
+/// Natively the window has a network namespace of its own: no TCP, no UDP,
+/// no abstract socket of this machine, and not the parent's memory.
+#[test]
+fn natively_the_window_reaches_no_network_and_not_the_app_s_memory() {
+    let Some(_) = landlock_abi() else { return };
+    let targets = Targets::new("native");
+    let reached = run(Command::new(WINDOW).args(targets.args("native")));
+    assert!(reached.refused("memory"), "{reached:?}");
+    assert!(reached.refused("tcp"), "{reached:?}");
+    assert!(reached.refused("abstract"), "{reached:?}");
+    assert!(!targets.udp_arrived(), "a datagram left its namespace");
+}
+
+/// Inside bubblewrap, as the app starts it: also no file of the home
+/// directory, and the app's process not even visible.
+#[test]
+fn inside_bubblewrap_the_window_reaches_nothing_of_the_app() {
+    let Some(_) = landlock_abi() else { return };
+    let mut probe = vec!["--unshare-user".to_owned(), "--ro-bind".into(), "/usr".into(), "/usr".into()];
+    for (name, entry) in root_entries() {
+        if let RootEntry::Link(target) = entry {
+            probe.extend(["--symlink".into(), target.display().to_string(), format!("/{name}")]);
+        }
+    }
+    probe.push("/usr/bin/true".into());
+    if !Command::new("/usr/bin/bwrap").args(&probe).status().is_ok_and(|status| status.success()) {
+        eprintln!("skipped: bubblewrap can't run here");
+        return;
+    }
+    let targets = Targets::new("bwrap");
+    let environment: Vec<_> = std::env::vars_os().collect();
+    // No display is used: a stand-in for its socket.
+    let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("isolation-display-{}", std::process::id()));
+    std::fs::write(&socket, b"").unwrap();
+    let display = Display::Wayland { socket: socket.clone() };
+    let (root, gpu) = (root_entries(), gpu_devices());
+    let mut command = bubblewrap(&Sandbox {
+        window: Path::new(WINDOW),
+        display: &display,
+        environment: &environment,
+        root: &root,
+        gpu: &gpu,
+        trust: Trust::System,
+        accessibility: None,
+    });
+    command.args.extend(targets.args("native").into_iter().map(Into::into));
+    let reached = run(Command::new(&command.program).args(&command.args).env_clear().envs(command.environment));
+    let _ = std::fs::remove_file(&socket);
+    for what in ["memory", "tcp", "abstract", "file"] {
+        assert!(reached.refused(what), "{what}: {reached:?}");
+    }
+    assert!(!targets.udp_arrived(), "a datagram left its namespace");
+}

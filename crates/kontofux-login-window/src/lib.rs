@@ -15,44 +15,50 @@
 //! - [`fill`]: the one fixed function that fills in the form, and its
 //!   arguments;
 //! - [`proxy`]: the checking CONNECT proxy WebKit must use;
-//! - [`demo`]: dev mode's demo login page, served by the window itself.
+//! - [`demo`]: dev mode's demo login page, served by the window itself;
+//! - [`isolation`]: the window process's own namespaces and Landlock;
+//! - [`forward`], [`duplex`]: handing its connections on to the proxy.
 
 pub mod demo;
+pub mod duplex;
 pub mod fill;
+pub mod forward;
+pub mod isolation;
 pub mod policy;
 pub mod proxy;
 #[cfg(test)]
 mod test_request;
 
-use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
-
 use base64ct::{Base64, Encoding};
+use kontofux_banking::sign_in::WindowRequest;
+use kontofux_banking::validate::{Validate, ValidationError};
+use serde::{Deserialize, Serialize};
 
-/// The connections of `listener`, one after the other: passing ones
-/// (an aborted handshake) are skipped, other failures retried a few times
-/// with a pause, then given up, so a listener that can't accept (refused
-/// by a filter, out of descriptors for good) never spins.
-pub fn connections(listener: &TcpListener) -> impl Iterator<Item = TcpStream> + '_ {
-    const MAX_FAILURES: u32 = 50;
-    let mut failures = 0;
-    std::iter::from_fn(move || loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                failures = 0;
-                return Some(stream);
+/// Longest demo page certificate (PEM) the launcher hands the window.
+pub const MAX_CERTIFICATE_LEN: usize = 16 << 10;
+
+/// What the launcher hands the window: the app's request, and in dev mode
+/// the demo page's certificate the window pins.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WindowJob {
+    pub request: WindowRequest,
+    pub demo_certificate: Option<String>,
+}
+
+impl Validate for WindowJob {
+    fn validate(&self) -> Result<(), ValidationError> {
+        self.request.validate()?;
+        match &self.demo_certificate {
+            Some(pem) if pem.len() > MAX_CERTIFICATE_LEN => {
+                Err(ValidationError { field: "job.demo_certificate", problem: "too long" })
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::Interrupted) => {}
-            Err(e) => {
-                failures += 1;
-                if failures >= MAX_FAILURES {
-                    log::error!("sign-in window: can't accept connections any more: {e}");
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            _ => Ok(()),
         }
-    })
+    }
+}
+
+impl kontofux_banking::framing::Message for WindowJob {
+    const LARGE_VARIANTS: &'static [u32] = &[];
 }
 
 /// `der` in PEM, under `label` (e.g. `CERTIFICATE`).

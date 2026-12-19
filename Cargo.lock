@@ -1599,6 +1599,7 @@ dependencies = [
  "log",
  "rcgen",
  "rustls",
+ "serde",
  "webkit6",
  "zeroize",
 ]

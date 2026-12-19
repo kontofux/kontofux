@@ -1035,7 +1035,7 @@ impl Active {
             Some(run) => (Some(run.launch.approval.permissions.clone()), Some(run.code), Some(run.launch)),
             None => (None, None, None),
         };
-        forward_log(service.app.host_rc(), started.log);
+        forward_log(service.app.host_rc(), started.log, "kontofux::bank_helper");
 
         // An order shows its own dialog, with its own cancel warning, and
         // its outcome never depends on another operation's Cancel.
@@ -1858,16 +1858,16 @@ async fn read_message(stream: &Output) -> Result<ServiceMessage, ReadError> {
 /// sanitised. At most `LineBudget` lines a second are forwarded. What
 /// arrives is handled when the UI thread is idle: the log never delays the
 /// protocol or the UI.
-fn forward_log(host: Rc<dyn Host>, stderr: Output) {
+fn forward_log(host: Rc<dyn Host>, stderr: Output, source: &'static str) {
     let runs_on = Rc::clone(&host);
     runs_on.spawn(Box::pin(async move {
         let mut pending: Vec<u8> = Vec::new();
         let mut budget = LineBudget::default();
         let mut forward = |bytes: &[u8]| match budget.admit(host.now()) {
-            Admission::Forward => forward_line(bytes),
+            Admission::Forward => forward_line(bytes, source),
             Admission::ForwardAfterDropping { dropped } => {
-                log::warn!(target: "kontofux::bank_helper", "{dropped} log lines of the bank helper were dropped");
-                forward_line(bytes);
+                log::warn!(target: source, "{dropped} log lines were dropped");
+                forward_line(bytes, source);
             }
             Admission::Drop => {}
         };
@@ -1896,12 +1896,12 @@ fn forward_log(host: Rc<dyn Host>, stderr: Output) {
     }));
 }
 
-fn forward_line(bytes: &[u8]) {
+fn forward_line(bytes: &[u8], source: &'static str) {
     let line = String::from_utf8_lossy(bytes);
     match parse_record(&line) {
         Some(record) => log::log!(target: &record.target, record.level, "{}", record.message),
         None if line.trim().is_empty() => {}
-        None => log::warn!(target: "kontofux::bank_helper", "{}", sanitize_line(&line)),
+        None => log::warn!(target: source, "{}", sanitize_line(&line)),
     }
 }
 

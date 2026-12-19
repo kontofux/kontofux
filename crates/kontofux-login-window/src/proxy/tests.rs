@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::io::{BufRead, BufReader, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener};
+use std::time::Instant;
 
 use super::*;
 
@@ -177,4 +178,28 @@ fn a_declared_host_at_a_local_address_is_refused() {
     let proxy = proxy(rules(Route::Public), resolves_to_loopback);
     let (status, _) = ask(proxy, "CONNECT api.bank.test:443 HTTP/1.1\r\n\r\n", b"");
     assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+}
+
+/// A head that trickles in is cut off after [`HEAD_TIMEOUT`] in all, not
+/// per read: a slow client can't hold a tunnel slot.
+#[test]
+fn a_slow_head_is_cut_off_in_time() {
+    let proxy = proxy(rules(Route::Loopback(echo_server())), no_resolver);
+    let mut stream = TcpStream::connect(proxy).unwrap();
+    let started = Instant::now();
+    let writer = stream.try_clone().unwrap();
+    thread::spawn(move || {
+        let mut writer = writer;
+        for byte in b"CONNECT api.bank.test:443 HTTP/1.1\r\n".iter().cycle() {
+            if writer.write_all(&[*byte]).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+    stream.set_read_timeout(Some(HEAD_TIMEOUT * 3)).unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    assert!(answer.starts_with(b"HTTP/1.1 403"), "{:?}", String::from_utf8_lossy(&answer));
+    assert!(started.elapsed() < HEAD_TIMEOUT + Duration::from_secs(3), "{:?}", started.elapsed());
 }

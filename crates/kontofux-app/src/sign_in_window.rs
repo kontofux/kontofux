@@ -127,16 +127,33 @@ pub fn test_server(
 pub fn texts(connection: Option<&str>, plugin_name: &str) -> WindowTexts {
     let line = |text: String| kontofux_banking::display::line(&text, kontofux_banking::display::MAX_LINE);
     let title = match connection.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(connection) => gettext("Sign In to “{connection}” (Plugin “{plugin}”)")
-            .replace("{connection}", connection)
-            .replace("{plugin}", plugin_name),
-        None => gettext("Sign In (Plugin “{plugin}”)").replace("{plugin}", plugin_name),
+        Some(connection) => fill_in(
+            &gettext("Sign In to “{connection}” (Plugin “{plugin}”)"),
+            &[("{connection}", connection), ("{plugin}", plugin_name)],
+        ),
+        None => fill_in(&gettext("Sign In (Plugin “{plugin}”)"), &[("{plugin}", plugin_name)]),
     };
     WindowTexts {
         title: line(title),
         cancel: gettext("_Cancel"),
         blocked: gettext("Kontofux stopped a page outside this sign-in."),
     }
+}
+
+/// `template` with its placeholders replaced by `values`, in one pass: a
+/// value that itself holds a placeholder's name stays as it is.
+fn fill_in(template: &str, values: &[(&str, &str)]) -> String {
+    let mut filled = String::with_capacity(template.len());
+    let mut rest = template;
+    loop {
+        let next = values.iter().filter_map(|(name, value)| rest.find(name).map(|at| (at, *name, *value))).min();
+        let Some((at, name, value)) = next else { break };
+        filled.push_str(&rest[..at]);
+        filled.push_str(value);
+        rest = &rest[at + name.len()..];
+    }
+    filled.push_str(rest);
+    filled
 }
 
 /// What a sign-in is made from: the approval the operation runs under,
@@ -195,6 +212,9 @@ pub struct Outcome {
     pub answer: Answer,
     /// The website's "signed in" page was reached.
     pub signed_in: bool,
+    /// ... with the password the window filled in, as far as it can tell
+    /// (the form page didn't load again after it was filled in).
+    pub password_worked: bool,
     /// The form page lacked a declared field: the plugin is out of date.
     pub page_changed: bool,
 }
@@ -202,14 +222,15 @@ pub struct Outcome {
 /// The plugin's answer to the window's `reply` (`None`: the window ended
 /// without one); only cookies of `hosts` reach it.
 pub fn outcome(reply: Option<WindowReply>, hosts: &[String]) -> Outcome {
-    let ended = |answer, page_changed| Outcome { answer, signed_in: false, page_changed };
+    let ended = |answer, page_changed| Outcome { answer, signed_in: false, password_worked: false, page_changed };
     match reply {
         None => ended(Answer::SignIn(SignInAnswer::Unavailable), false),
-        Some(WindowReply::SignedIn { cookies, fields_missing }) => {
+        Some(WindowReply::SignedIn { cookies, fields_missing, password_worked }) => {
             match Cookies::for_hosts(cookies.into_vec(), hosts) {
                 Ok(cookies) => Outcome {
                     answer: Answer::SignIn(SignInAnswer::SignedIn(cookies)),
                     signed_in: true,
+                    password_worked,
                     page_changed: fields_missing,
                 },
                 Err(_) => ended(Answer::SignIn(SignInAnswer::Unavailable), fields_missing),

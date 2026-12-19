@@ -18,25 +18,25 @@
 //! every declared host to one loopback address instead (the demo page or
 //! the test server) and resolves nothing. It never sees inside the tunnel.
 
-use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::io::{self, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kontofux_sandbox::address::is_public_address;
+
+use crate::duplex::{connections, relay, Accept, Duplex};
 
 /// Longest request head the proxy reads.
 pub const MAX_HEAD_LEN: usize = 8 << 10;
 /// Most tunnels open at once (a page opens a few per host).
 pub const MAX_TUNNELS: usize = 64;
-/// How long a client may take to send its request head.
-const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client may take to send its whole request head.
+pub const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection to a host may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a tunnel may stay silent in one direction.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Where the declared hosts are reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,11 +131,16 @@ pub fn public_addresses(resolved: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, Re
 }
 
 /// Reads a request head (up to the blank line) and whatever followed it in
-/// the same reads, which belongs to the tunnel.
-fn read_head(stream: &mut impl Read) -> Result<(String, Vec<u8>), Refusal> {
+/// the same reads, which belongs to the tunnel; all of it within
+/// [`HEAD_TIMEOUT`], however slowly it trickles in.
+fn read_head<C: Duplex>(stream: &mut C) -> Result<(String, Vec<u8>), Refusal> {
+    let deadline = Instant::now() + HEAD_TIMEOUT;
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
+        let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero());
+        let left = left.ok_or(Refusal::Malformed)?;
+        stream.set_read_limit(Some(left)).map_err(|_| Refusal::Malformed)?;
         let read = stream.read(&mut chunk).map_err(|_| Refusal::Malformed)?;
         if read == 0 {
             return Err(Refusal::Malformed);
@@ -169,13 +174,14 @@ const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nC
 const UNREACHABLE: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
-/// Serves `listener` until it fails: each connection in a thread of its
-/// own (started by this thread, so in its Landlock domain and seccomp
-/// filter), at most [`MAX_TUNNELS`] at once.
-pub fn serve(listener: TcpListener, rules: Rules, resolver: Resolver) {
+/// Serves `listener` (the Unix socket the window's forwarder connects to;
+/// TCP in tests) until it fails: each connection in a thread of its own
+/// (started by this thread, so in its Landlock domain and seccomp filter),
+/// at most [`MAX_TUNNELS`] at once.
+pub fn serve<L: Accept>(listener: L, rules: Rules, resolver: Resolver) {
     let rules = Arc::new(rules);
     let open = Arc::new(AtomicUsize::new(0));
-    for mut client in crate::connections(&listener) {
+    for mut client in connections(&listener) {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_TUNNELS {
             open.fetch_sub(1, Ordering::SeqCst);
             log::info!("sign-in proxy: refused a connection, {:?}", Refusal::Busy);
@@ -194,8 +200,7 @@ pub fn serve(listener: TcpListener, rules: Rules, resolver: Resolver) {
 }
 
 /// One client connection: its request, checked, then the tunnel.
-fn tunnel(mut client: TcpStream, rules: &Rules, resolver: Resolver) {
-    let _ = client.set_read_timeout(Some(HEAD_TIMEOUT));
+fn tunnel<C: Duplex>(mut client: C, rules: &Rules, resolver: Resolver) {
     let checked = read_head(&mut client).and_then(|(head, rest)| {
         let (host, port) = parse_connect(&head)?;
         let target = target(rules, &host, port).inspect_err(|refusal| {
@@ -235,25 +240,6 @@ fn tunnel(mut client: TcpStream, rules: &Rules, resolver: Resolver) {
         return;
     }
     relay(client, upstream);
-}
-
-/// Copies both directions until either ends or stays silent too long.
-fn relay(client: TcpStream, upstream: TcpStream) {
-    for stream in [&client, &upstream] {
-        let _ = stream.set_read_timeout(Some(IDLE_TIMEOUT));
-    }
-    let (Ok(mut client_reader), Ok(mut upstream_writer)) = (client.try_clone(), upstream.try_clone()) else { return };
-    let outgoing = thread::Builder::new().name("sign-in-tunnel-out".into()).spawn(move || {
-        let _ = io::copy(&mut client_reader, &mut upstream_writer);
-        let _ = upstream_writer.shutdown(Shutdown::Write);
-    });
-    let (mut upstream_reader, mut client_writer) = (upstream, client);
-    let _ = io::copy(&mut upstream_reader, &mut client_writer);
-    let _ = client_writer.shutdown(Shutdown::Both);
-    let _ = upstream_reader.shutdown(Shutdown::Both);
-    if let Ok(outgoing) = outgoing {
-        let _ = outgoing.join();
-    }
 }
 
 #[cfg(test)]

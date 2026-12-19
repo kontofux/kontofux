@@ -57,7 +57,17 @@ pub(crate) fn command(trust: SignInTrust) -> Result<SignInCommand, String> {
         SignInTrust::System => Trust::System,
         SignInTrust::TestServer => Trust::TestServer,
     };
-    let sandbox = Sandbox { window, display: &display, environment: &environment, root: &root, gpu: &gpu, trust };
+    // No accessibility bus (see `Sandbox::accessibility`): a later
+    // "only while the screen reader is on" passes its socket here.
+    let sandbox = Sandbox {
+        window,
+        display: &display,
+        environment: &environment,
+        root: &root,
+        gpu: &gpu,
+        trust,
+        accessibility: None,
+    };
     let command = bubblewrap(&sandbox);
     Ok(SignInCommand {
         program: command.program,
@@ -68,10 +78,13 @@ pub(crate) fn command(trust: SignInTrust) -> Result<SignInCommand, String> {
 }
 
 /// A fresh private directory (mode 0700) for the window in the Flatpak,
-/// below the app's cache directory, with its subdirectories.
+/// below the sandbox's runtime directory (memory, gone with the session;
+/// short enough for the proxy's Unix socket path), with its
+/// subdirectories. Not below the home directory: the window may read
+/// nothing there (Kontofux's data is there).
 fn private_dir() -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let parent = gtk::glib::user_cache_dir();
+    let parent = gtk::glib::user_runtime_dir();
     // Made only if it isn't there yet, so the name needs no secrecy.
     let name = format!("{:08x}{:08x}", gtk::glib::random_int(), gtk::glib::random_int());
     let private = parent.join(format!("kontofux-sign-in-{name}"));

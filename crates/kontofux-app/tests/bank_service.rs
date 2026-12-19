@@ -2712,11 +2712,17 @@ fn site_cookie(name: &str, domain: &str) -> Cookie {
 
 /// The window's answer once signed in, with the cookies of both hosts.
 fn signed_in_reply(fields_missing: bool) -> WindowScript {
+    signed_in_with(fields_missing, true)
+}
+
+/// [`signed_in_reply`], saying whether the filled-in password worked.
+fn signed_in_with(fields_missing: bool, password_worked: bool) -> WindowScript {
     let both = ["api.example.org".to_owned(), "login.example.org".to_owned()];
     let cookies = vec![site_cookie("session", "api.example.org"), site_cookie("login", "login.example.org")];
     WindowScript::Replies(WindowReply::SignedIn {
         cookies: Cookies::for_hosts(cookies, &both).unwrap(),
         fields_missing,
+        password_worked,
     })
 }
 
@@ -2801,6 +2807,27 @@ fn a_remembered_website_password_is_stored_even_if_reading_fails_later() {
     assert!(banking.run(refresh(connection)).is_err());
     let storage = banking.read(|database| database.bank_connection(id).unwrap().pin.clone());
     assert_eq!(storage, stored_password("typed-password-3"));
+}
+
+/// A typed password the site didn't take (the user fixed it on the page,
+/// the form page loaded again) is not stored, though the sign-in and the
+/// operation worked; nor one of a sign-in that ended unsigned.
+#[test]
+fn a_typed_website_password_that_didn_t_work_is_not_stored() {
+    let (banking, _host) =
+        banking_with_plugin_host("bank-sign-in-typo", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
+    let (connection, id) = install_test_site(&banking, kontofux_core::PinStorage::Pending);
+    let storage = |banking: &Banking| banking.read(|database| database.bank_connection(id).unwrap().pin.clone());
+    banking.shell.answers([Scripted::Types("typo-password", true)]);
+    banking.shell.windows.borrow_mut().push_back(signed_in_with(false, false));
+    banking.run(refresh(connection.clone())).unwrap();
+    assert_eq!(storage(&banking), kontofux_core::PinStorage::Pending);
+
+    banking.shell.answers([Scripted::Types("typed-password", true)]);
+    let timed_out = WindowReply::Ended { end: WindowEnd::TimedOut, fields_missing: false };
+    banking.shell.windows.borrow_mut().push_back(WindowScript::Replies(timed_out));
+    assert!(banking.run(refresh(connection)).is_err());
+    assert_eq!(storage(&banking), kontofux_core::PinStorage::Pending);
 }
 
 /// Remembering off: nothing is asked and the window fills in no password.

@@ -119,6 +119,9 @@ fn the_window_names_the_connection_and_the_plugin() {
     assert_eq!(texts(Some("Gold Card"), "Amex DE").title, "Sign In to “Gold Card” (Plugin “Amex DE”)");
     assert_eq!(texts(Some("  "), "Amex DE").title, "Sign In (Plugin “Amex DE”)");
     assert!(!texts(Some("a\nb"), "Amex DE").title.contains('\n'));
+    // A name holding a placeholder stays as it is.
+    assert_eq!(texts(Some("{plugin}"), "Amex DE").title, "Sign In to “{plugin}” (Plugin “Amex DE”)");
+    assert_eq!(texts(Some("Card"), "{connection}").title, "Sign In to “Card” (Plugin “{connection}”)");
 }
 
 fn cookie(name: &str, domain: &str) -> Cookie {
@@ -140,9 +143,10 @@ fn the_plugin_gets_only_its_hosts_cookies_and_why_a_sign_in_ended() {
     let reply = WindowReply::SignedIn {
         cookies: all(vec![cookie("session", "api.example.com"), cookie("login", "login.example.com")]).unwrap(),
         fields_missing: true,
+        password_worked: true,
     };
     let signed_in = outcome(Some(reply), &hosts);
-    assert!(signed_in.signed_in && signed_in.page_changed);
+    assert!(signed_in.signed_in && signed_in.page_changed && signed_in.password_worked);
     match signed_in.answer {
         Answer::SignIn(SignInAnswer::SignedIn(cookies)) => {
             let names: Vec<&str> = cookies.as_slice().iter().map(|cookie| cookie.name.as_str()).collect();
@@ -155,7 +159,7 @@ fn the_plugin_gets_only_its_hosts_cookies_and_why_a_sign_in_ended() {
     assert_eq!(ended(WindowEnd::Cancelled, false).answer, Answer::Cancel);
     assert_eq!(
         ended(WindowEnd::Cancelled, true),
-        Outcome { answer: Answer::Cancel, signed_in: false, page_changed: true }
+        Outcome { answer: Answer::Cancel, signed_in: false, password_worked: false, page_changed: true }
     );
     assert_eq!(ended(WindowEnd::TimedOut, false).answer, Answer::SignIn(SignInAnswer::TimedOut));
     assert_eq!(ended(WindowEnd::TimedOut, true).answer, Answer::SignIn(SignInAnswer::PageChanged));

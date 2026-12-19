@@ -50,8 +50,13 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The display to use, if the window can run here at all.
+/// The display to use, if the window can run here at all. Not in a
+/// release build: its window refuses to run unshown.
 fn usable_display() -> Option<Display> {
+    if !cfg!(debug_assertions) {
+        eprintln!("skipped: a release build's sign-in window is always shown");
+        return None;
+    }
     let display = Display::from_environment(|name| std::env::var_os(name));
     let mut probe = vec!["--unshare-user".to_owned(), "--ro-bind".into(), "/usr".into(), "/usr".into()];
     for (name, entry) in root_entries() {
@@ -114,11 +119,25 @@ const FORM: &str = r#"<!DOCTYPE html><html><head><title>Sign in</title></head><b
 <script>document.getElementById("pass").addEventListener("change", () => document.forms[0].submit());</script>
 </body></html>"#;
 
+/// A form whose post leads back to it (the site refused the password); the
+/// second time it moves on by itself (as if the user typed the right one).
+const RETRY_FORM: &str = r#"<!DOCTYPE html><html><body>
+<form method="post" action="/retry-post"><input id="user" name="user"><input id="pass" name="pass" type="password"></form>
+<script>
+if (sessionStorage.getItem("tried")) {
+  setTimeout(() => { location.href = "https://api.bank.test/overview"; }, 4500);
+} else {
+  sessionStorage.setItem("tried", "1");
+  document.getElementById("pass").addEventListener("change", () => document.forms[0].submit());
+}
+</script></body></html>"#;
+
 const NO_PASSWORD_FIELD: &str = r#"<!DOCTYPE html><html><body><input id="user" name="user">
 <script>setTimeout(() => { location.href = "https://api.bank.test/overview"; }, 4500);</script></body></html>"#;
 
 const AWAY: &str = r#"<!DOCTYPE html><html><body><img src="https://tracker.test/pixel.png">
-<script>location.href = "https://evil.test/phish";</script></body></html>"#;
+<script>location.href = "https://evil.test/phish";
+setTimeout(() => { location.href = "data:text/html,<h1>Sign in</h1>"; }, 1000);</script></body></html>"#;
 
 /// The test site: the form pages on the sign-in host, the success page on
 /// the API host.
@@ -132,6 +151,10 @@ fn respond(method: &str, host: &str, path: &str) -> (String, Vec<String>, String
             (status, headers, body)
         }
         ("GET", "login.bank.test", "/no-password") => html(NO_PASSWORD_FIELD),
+        ("GET", "login.bank.test", "/retry") => html(RETRY_FORM),
+        ("POST", "login.bank.test", "/retry-post") => {
+            ("303 See Other".into(), vec!["Location: https://login.bank.test/retry".into()], String::new())
+        }
         ("GET", "login.bank.test", "/away") => html(AWAY),
         ("POST", "login.bank.test", "/post") => (
             "303 See Other".into(),
@@ -245,7 +268,8 @@ fn request(page: &str, network: WindowNetwork, timeout_secs: u32) -> WindowReque
 
 /// The window, started as the app starts it.
 fn start(display: &Display, trust: Trust) -> Child {
-    let environment: Vec<_> = std::env::vars_os().collect();
+    let mut environment: Vec<_> = std::env::vars_os().filter(|(name, _)| name != "KONTOFUX_LOG").collect();
+    environment.push(("KONTOFUX_LOG".into(), "info".into()));
     let (root, gpu) = (root_entries(), gpu_devices());
     let command = bubblewrap(&Sandbox {
         window: Path::new(WINDOW),
@@ -254,6 +278,7 @@ fn start(display: &Display, trust: Trust) -> Child {
         root: &root,
         gpu: &gpu,
         trust,
+        accessibility: None,
     });
     Command::new(&command.program)
         .args(&command.args)
@@ -269,6 +294,16 @@ fn start(display: &Display, trust: Trust) -> Child {
 /// Sends `request` and waits (at most `wait`) for the answer; kills the
 /// window if none comes. The window's log is printed for a failing test.
 fn sign_in(display: &Display, trust: Trust, request: &WindowRequest, wait: Duration) -> Option<WindowReply> {
+    sign_in_logged(display, trust, request, wait).0
+}
+
+/// [`sign_in`], with the window's log.
+fn sign_in_logged(
+    display: &Display,
+    trust: Trust,
+    request: &WindowRequest,
+    wait: Duration,
+) -> (Option<WindowReply>, String) {
     let mut window = start(display, trust);
     let mut input = window.stdin.take().unwrap();
     input.write_all(&encode_message(request).unwrap()).unwrap();
@@ -289,7 +324,7 @@ fn sign_in(display: &Display, trust: Trust, request: &WindowRequest, wait: Durat
     let mut lines = String::new();
     let _ = log.read_to_string(&mut lines);
     eprintln!("--- the window ended ({status:?}); its log:\n{lines}");
-    reply.map(|frame| decode_message(&frame).unwrap())
+    (reply.map(|frame| decode_message(&frame).unwrap()), lines)
 }
 
 fn cookies(reply: &WindowReply) -> HashMap<String, String> {
@@ -336,7 +371,7 @@ fn the_window_fills_in_the_form_and_hands_over_only_the_declared_hosts_cookies()
     let reply = sign_in(&display, Trust::TestServer, &request("/signin", network, 30), Duration::from_secs(60));
 
     let reply = reply.expect("the window answered");
-    assert!(matches!(reply, WindowReply::SignedIn { fields_missing: false, .. }), "{reply:?}");
+    assert!(matches!(reply, WindowReply::SignedIn { fields_missing: false, password_worked: true, .. }), "{reply:?}");
     let cookies = cookies(&reply);
     assert_eq!(cookies.get("api_session").map(String::as_str), Some("api.bank.test"));
     assert_eq!(cookies.get("shared").map(String::as_str), Some(".bank.test"));
@@ -345,6 +380,25 @@ fn the_window_fills_in_the_form_and_hands_over_only_the_declared_hosts_cookies()
     let post = seen.iter().find(|(method, ..)| method == "POST").expect("the form was posted");
     assert_eq!(form_value(&post.3, "user").as_deref(), Some(USERNAME));
     assert_eq!(form_value(&post.3, "pass").as_deref(), Some(PASSWORD));
+}
+
+/// The form page loading again after the fill means the site refused what
+/// was filled in: the window says the password didn't work, so the app
+/// doesn't store it.
+#[test]
+fn a_form_shown_again_means_the_password_didn_t_work() {
+    let Some(display) = usable_display() else { return };
+    let _one = one_at_a_time();
+    let authority = Authority::new("Kontofux sign-in test authority");
+    let server = test_server(&authority);
+    let network = WindowNetwork::TestServer { port: server.port, ca: authority.root.clone() };
+
+    let reply = sign_in(&display, Trust::TestServer, &request("/retry", network, 30), Duration::from_secs(60));
+
+    let reply = reply.expect("the window answered");
+    assert!(matches!(reply, WindowReply::SignedIn { password_worked: false, fields_missing: false, .. }), "{reply:?}");
+    let seen = server.seen.lock().unwrap();
+    assert_eq!(seen.iter().filter(|(method, ..)| method == "POST").count(), 1, "filled and posted once");
 }
 
 /// A form page without the declared password field: the user could still
@@ -374,11 +428,16 @@ fn the_page_cant_leave_the_declared_hosts() {
     let server = test_server(&authority);
     let network = WindowNetwork::TestServer { port: server.port, ca: authority.root.clone() };
 
-    let reply = sign_in(&display, Trust::TestServer, &request("/away", network, 8), Duration::from_secs(40));
+    let (reply, log) =
+        sign_in_logged(&display, Trust::TestServer, &request("/away", network, 8), Duration::from_secs(40));
 
     // (That page has no form either.)
     let reply = reply.expect("the window answered");
     assert_eq!(reply, WindowReply::Ended { end: WindowEnd::TimedOut, fields_missing: true });
+    // The navigation policy stopped both (a data: page never reaches the
+    // proxy).
+    assert!(log.contains("stopped a page outside the sign-in: evil.test"), "{log}");
+    assert!(log.contains("stopped a page outside the sign-in: (data address)"), "{log}");
     let seen = server.seen.lock().unwrap();
     assert!(seen.iter().all(|(_, host, ..)| HOSTS.contains(&host.as_str())), "{seen:?}");
     assert!(seen.iter().any(|(_, _, path, _)| path == "/away"));
