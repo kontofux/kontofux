@@ -35,7 +35,7 @@ fn sign_in() -> Result<(), PluginError> {
     host::progress(host::Step::LoggingIn);
     let cookies = match prompt::interactive_login("main") {
         Ok(cookies) => cookies,
-        // Before Kontofux has the sign-in window: the demo needs none.
+        // A Kontofux built without the sign-in window: the demo needs none.
         Err(LoginError::Unavailable) => Vec::new(),
         Err(LoginError::PageChanged) => return Err(PluginError::Outdated),
         Err(LoginError::Cancelled | LoginError::TimedOut) => return Err(PluginError::Cancelled),

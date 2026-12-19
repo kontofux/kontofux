@@ -818,7 +818,10 @@ mod tests {
         assert_eq!(run(&program, libc::SYS_prlimit64, args(&[0])), ALLOW);
         assert_eq!(run(&program, libc::SYS_prlimit64, args(&[own])), ALLOW);
         assert_eq!(run(&program, libc::SYS_prlimit64, args(&[1])), EPERM);
-        assert_eq!(run(&filter(&SeccompPolicy { pid: 7, sockets: Sockets::Ip, accepts: false }), libc::SYS_kill, args(&[7])), ALLOW);
+        assert_eq!(
+            run(&filter(&SeccompPolicy { pid: 7, sockets: Sockets::Ip, accepts: false }), libc::SYS_kill, args(&[7])),
+            ALLOW
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::{AccountFetch, DateRange, FetchRequest, LoginStatus};
 use kontofux_banking::{
     AccountRef, Answer, BankBackend, BankError, BankErrorKind, ConnectionRef, Event, Operation, Prompt, Secret,
-    SetupRequest, SetupResponse,
+    SetupRequest, SetupResponse, SignInAnswer, SignInPrompt,
 };
 use kontofux_model::plugin::PluginSetting;
 use kontofux_model::{
@@ -293,14 +293,74 @@ fn only_declared_links_are_offered_within_the_budget() {
     assert!(detail.starts_with("PromptError::Cancelled PromptError::NotAllowed"), "{detail}");
 }
 
+fn cookie(name: &str, value: &str, domain: &str) -> kontofux_banking::sign_in::Cookie {
+    kontofux_banking::sign_in::Cookie {
+        name: name.into(),
+        value: value.into(),
+        domain: domain.into(),
+        path: "/".into(),
+        secure: true,
+        http_only: true,
+        expires: None,
+    }
+}
+
+fn signed_in(cookies: Vec<kontofux_banking::sign_in::Cookie>) -> Answer {
+    let hosts: Vec<String> = common::HOSTS.iter().map(|host| (*host).to_owned()).collect();
+    let all = kontofux_banking::sign_in::Cookies::for_hosts(cookies, &hosts).unwrap();
+    Answer::SignIn(SignInAnswer::SignedIn(all))
+}
+
+/// The sign-in window is asked for a declared login of a website plugin
+/// only (once per operation); the plugin gets the cookies, which its log
+/// never shows, and the verdict on the password the window filled in
+/// reaches the app.
 #[test]
-fn the_sign_in_window_is_reserved_and_only_for_declared_logins() {
-    let mut website = Setup { kind: PluginKind::Website, ..Setup::default() }.backend();
-    let detail = setup(&mut website, &ScriptedInteraction::new(), &[("scenario", "sign-in")]).unwrap();
-    assert_eq!(detail, "unavailable refused");
+fn a_website_plugin_signs_in_once_through_the_window() {
+    let mut website = Setup { kind: PluginKind::Website, log: Some("plugin::test=info"), ..Setup::default() }.backend();
+    let script = ScriptedInteraction::new();
+    script.answer(signed_in(vec![
+        cookie("session", "session-value-0123456789", "api.example.com"),
+        cookie("shared", "shared-value-0123456789", ".example.com"),
+    ]));
+    let detail = setup(&mut website, &script, &[("scenario", "sign-in")]).unwrap();
+    assert_eq!(detail, "2 cookies refused refused", "a second sign-in is refused");
+    assert_eq!(script.prompts(), vec![Prompt::SignIn(SignInPrompt { login: "main".into() })]);
+    let logged: Vec<String> = records().into_iter().filter(|line| line.starts_with("cookie ")).collect();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(logged.iter().all(|line| !line.contains("-value-") && line.contains("[redacted]")), "{logged:?}");
+
     let mut aggregator = Setup::default().backend();
-    let detail = setup(&mut aggregator, &ScriptedInteraction::new(), &[("scenario", "sign-in")]).unwrap();
-    assert_eq!(detail, "refused refused");
+    let script = ScriptedInteraction::new();
+    let detail = setup(&mut aggregator, &script, &[("scenario", "sign-in")]).unwrap();
+    assert_eq!(detail, "refused refused refused");
+    assert!(script.prompts().is_empty());
+}
+
+/// How a sign-in ended reaches the plugin as its error; cookies of a host
+/// it didn't declare never do.
+#[test]
+fn a_sign_in_that_ended_says_why() {
+    let mut website = Setup { kind: PluginKind::Website, ..Setup::default() }.backend();
+    for (answer, expected) in [
+        (Answer::SignIn(SignInAnswer::TimedOut), "timed-out"),
+        (Answer::SignIn(SignInAnswer::PageChanged), "page-changed"),
+        (Answer::SignIn(SignInAnswer::Refused), "refused"),
+        (Answer::SignIn(SignInAnswer::Unavailable), "unavailable"),
+        (Answer::Cancel, "cancelled"),
+    ] {
+        let script = ScriptedInteraction::new();
+        script.answer(answer);
+        let detail = setup(&mut website, &script, &[("scenario", "sign-in")]).unwrap();
+        assert_eq!(detail, format!("{expected} refused refused"));
+    }
+    let undeclared = vec![cookie("session", "session-value-0123456789", "evil.example.net")];
+    let script = ScriptedInteraction::new();
+    script.answer(Answer::SignIn(SignInAnswer::SignedIn(
+        kontofux_banking::sign_in::Cookies::for_hosts(undeclared, &["evil.example.net".to_owned()]).unwrap(),
+    )));
+    let detail = setup(&mut website, &script, &[("scenario", "sign-in")]).unwrap();
+    assert_eq!(detail, "refused refused refused");
 }
 
 fn quick() -> RuntimeLimits {

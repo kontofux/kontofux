@@ -19,13 +19,21 @@
 //!   verdict (`secret-checked`) goes to the app as the login's PIN verdict;
 //! - the state only of the request's own login, at most
 //!   [`MAX_STATE_LEN`](kontofux_banking::validate::MAX_STATE_LEN);
-//! - opening links and the sign-in window are part of the interface but
-//!   not of this host yet: they answer `unavailable`.
+//! - a declared page is opened only as its kind (the app takes the
+//!   address from the approval);
+//! - the sign-in window only for a website plugin and one of its declared
+//!   logins, at most once per operation: the app runs it with what the
+//!   approved manifest and the connection say, and the plugin gets only the
+//!   cookies of its declared hosts (checked here again), which are added
+//!   to the log's redaction. A website plugin's `secret-checked` verdict
+//!   after a sign-in is on the password the window filled in.
 //!
 //! [`PromptBudget`]: kontofux_banking::plugin::PromptBudget
 
 use kontofux_banking::plugin::PromptClass;
-use kontofux_banking::prompt::{CredentialPrompt, DecoupledPrompt, SecretPrompt, TanChallenge, TanPrompt};
+use kontofux_banking::prompt::{
+    CredentialPrompt, DecoupledPrompt, SecretPrompt, SignInAnswer, SignInPrompt, TanChallenge, TanPrompt,
+};
 use kontofux_banking::validate::{MAX_PLUGIN_MESSAGE_LEN, MAX_SECRET_LEN, MAX_STATE_LEN};
 use kontofux_banking::{Event, Interrupted, Progress, WaitEnd};
 use kontofux_model::{PluginCredentials, PluginKind};
@@ -324,7 +332,53 @@ impl prompts::Host for HostState {
             log::warn!("plugin asked for a sign-in it doesn't declare");
             return Ok(Err(LoginError::Refused));
         }
-        // The sign-in window comes with a later version of Kontofux.
-        Ok(Err(LoginError::Unavailable))
+        match self.admit_prompt(PromptClass::SignIn) {
+            Ok(()) => {}
+            Err(PromptError::LimitReached) => {
+                log::warn!("plugin asked for a second sign-in in one operation");
+                return Ok(Err(LoginError::Refused));
+            }
+            Err(_) => return Ok(Err(LoginError::Refused)),
+        }
+        let answer = self.in_prompt(|state| state.op.sign_in(SignInPrompt { login: login_id }));
+        let cookies = match answer {
+            Ok(SignInAnswer::SignedIn(cookies)) => cookies,
+            Ok(SignInAnswer::TimedOut) => return Ok(Err(LoginError::TimedOut)),
+            Ok(SignInAnswer::PageChanged) => return Ok(Err(LoginError::PageChanged)),
+            Ok(SignInAnswer::Refused) => return Ok(Err(LoginError::Refused)),
+            Ok(SignInAnswer::Unavailable) => return Ok(Err(LoginError::Unavailable)),
+            Err(reason) => {
+                return Ok(Err(match self.interrupted(reason)? {
+                    PromptError::Cancelled => LoginError::Cancelled,
+                    PromptError::TimedOut => LoginError::TimedOut,
+                    _ => LoginError::Refused,
+                }))
+            }
+        };
+        // The app hands over only the declared hosts' cookies; should it not,
+        // none at all.
+        if !cookies.all_for(&self.grant.hosts) {
+            log::warn!("the sign-in brought cookies of undeclared hosts: none handed to the plugin");
+            return Ok(Err(LoginError::Refused));
+        }
+        for cookie in cookies.as_slice() {
+            self.redactor.add(cookie.value.as_bytes());
+        }
+        // The plugin's verdict (`secret-checked`) is on the password the
+        // window filled in, which the app keeps.
+        self.secret_handed_out = true;
+        Ok(Ok(cookies
+            .into_vec()
+            .into_iter()
+            .map(|cookie| Cookie {
+                name: cookie.name.clone(),
+                value: cookie.value.clone(),
+                domain: cookie.domain.clone(),
+                path: cookie.path.clone(),
+                secure: cookie.secure,
+                http_only: cookie.http_only,
+                expires: cookie.expires,
+            })
+            .collect()))
     }
 }

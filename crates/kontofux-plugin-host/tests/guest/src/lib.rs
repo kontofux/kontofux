@@ -17,8 +17,8 @@ use kontofux::plugin::host::{self, LogLevel, State, Step};
 use kontofux::plugin::http::{self, Header, Method, Request};
 use kontofux::plugin::prompts::{self, SecretKind};
 use kontofux::plugin::types::{
-    Account, AccountData, AccountRequest, AccountType, Balance, BookingStatus, Capabilities, Date, Money,
-    PluginError, PluginKind, Setting, Transaction,
+    Account, AccountData, AccountRequest, AccountType, Balance, BookingStatus, Capabilities, Date, Money, PluginError,
+    PluginKind, Setting, Transaction,
 };
 
 struct TestPlugin;
@@ -59,7 +59,8 @@ fn run(scenario: &str, settings: &[Setting]) -> Result<(), PluginError> {
             Err(other(format!("before: {before:?}")))
         }
         "credential" => {
-            let bundle = prompts::secret(SecretKind::CredentialBundle, Some("Your API key")).map_err(|e| other(format!("{e:?}")))?;
+            let bundle = prompts::secret(SecretKind::CredentialBundle, Some("Your API key"))
+                .map_err(|e| other(format!("{e:?}")))?;
             host::log(LogLevel::Info, &format!("got the bundle {bundle}"));
             println!("printed {bundle}");
             prompts::secret_checked(true);
@@ -85,10 +86,22 @@ fn run(scenario: &str, settings: &[Setting]) -> Result<(), PluginError> {
         }
         "sign-in" => {
             let name = |result: Result<Vec<prompts::Cookie>, prompts::LoginError>| match result {
-                Ok(cookies) => format!("{} cookies", cookies.len()),
+                Ok(cookies) => {
+                    // The cookies in the log, which redacts them.
+                    for cookie in &cookies {
+                        host::log(
+                            LogLevel::Error,
+                            &format!("cookie {}={} for {}", cookie.name, cookie.value, cookie.domain),
+                        );
+                    }
+                    format!("{} cookies", cookies.len())
+                }
                 Err(error) => error.name().to_owned(),
             };
-            Err(other(format!("{} {}", name(prompts::interactive_login("main")), name(prompts::interactive_login("other")))))
+            let first = name(prompts::interactive_login("main"));
+            let undeclared = name(prompts::interactive_login("other"));
+            let again = name(prompts::interactive_login("main"));
+            Err(other(format!("{first} {undeclared} {again}")))
         }
         "links" => {
             let name = |result: Result<(), prompts::PromptError>| match result {
@@ -204,7 +217,10 @@ impl Guest for TestPlugin {
         }
     }
 
-    fn fetch(settings: Vec<Setting>, accounts: Vec<AccountRequest>) -> Result<Vec<Result<AccountData, PluginError>>, PluginError> {
+    fn fetch(
+        settings: Vec<Setting>,
+        accounts: Vec<AccountRequest>,
+    ) -> Result<Vec<Result<AccountData, PluginError>>, PluginError> {
         let mut results: Vec<_> = accounts
             .iter()
             .enumerate()

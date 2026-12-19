@@ -20,7 +20,10 @@ use kontofux_banking::protocol::{
     ClientMessage, Handshake, HandshakeReply, RequestId, ServiceMessage, PROTOCOL_VERSION,
 };
 use kontofux_banking::sandbox::Protection;
-use kontofux_banking::{ClientInfo, ConnectionRef, Request, Response, SetupRequest, SetupResponse};
+use kontofux_banking::{
+    Answer, ClientInfo, ConnectionRef, Prompt, Request, Response, SetupRequest, SetupResponse, SignInAnswer,
+    SignInPrompt,
+};
 use kontofux_model::plugin::PluginSetting;
 use kontofux_model::{
     BackendState, ConnectionKind, PluginCredentials, PluginId, PluginKind, PluginLogin, PluginSettings, PluginVersion,
@@ -102,7 +105,24 @@ fn kind(plugin: &PluginCode, settings: &[(&str, &str)]) -> ConnectionKind {
     ConnectionKind::Plugin(PluginLogin { plugin: plugin.plugin.clone(), signer: UNSIGNED, settings })
 }
 
-/// Runs `request` (the `id`th) to its response.
+/// The app's answer to the demo website's sign-in: the session cookie the
+/// sign-in window's demo page sets.
+fn signed_in() -> Answer {
+    let cookie = kontofux_banking::sign_in::Cookie {
+        name: "demo_session".into(),
+        value: "0123456789abcdef".into(),
+        domain: "card.demo.invalid".into(),
+        path: "/".into(),
+        secure: true,
+        http_only: true,
+        expires: None,
+    };
+    let hosts = ["card.demo.invalid".to_owned()];
+    Answer::SignIn(SignInAnswer::SignedIn(kontofux_banking::sign_in::Cookies::for_hosts(vec![cookie], &hosts).unwrap()))
+}
+
+/// Runs `request` (the `id`th) to its response; a sign-in is answered as
+/// the app's sign-in window would.
 fn request(
     stdin: &mut ChildStdin,
     stdout: &mut ChildStdout,
@@ -117,6 +137,9 @@ fn request(
         match read_message(stdout).unwrap() {
             ServiceMessage::Response { outcome, .. } => return outcome.unwrap(),
             ServiceMessage::State { .. } | ServiceMessage::Event { .. } => {}
+            ServiceMessage::Prompt { prompt, body: Prompt::SignIn(SignInPrompt { login }), .. } if login == "main" => {
+                write_message(stdin, &ClientMessage::Answer { prompt, answer: signed_in() }).unwrap();
+            }
             other => panic!("unexpected {other:?}"),
         }
     }
