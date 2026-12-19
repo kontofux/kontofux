@@ -44,3 +44,6 @@ kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }
 # The loopback test server's certificates, made per run (already in the
 # lockfile through the kontofux-fints library's tests).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+# Pins the released worlds' files (tests/worlds.rs); already in the
+# lockfile through kontofux-app.
+sha2 = "0.10.9"

@@ -1658,6 +1658,7 @@ dependencies = [
  "log",
  "rcgen",
  "rustls",
+ "sha2",
  "ureq",
  "wasmtime",
  "zeroize",

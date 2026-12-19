@@ -75,6 +75,16 @@ precedence = "override"
 SPDX-FileCopyrightText = "The WASI contributors (https://github.com/WebAssembly/WASI)"
 SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"
 
+# The compatibility plugins of the released plugin interfaces, each built
+# once from the source next to it (build.sh) and kept: the source's
+# licence; the Rust standard library and wit-bindgen compiled into them are
+# MIT OR Apache-2.0.
+[[annotations]]
+path = "crates/kontofux-plugin-host/tests/worlds/*/plugin.wasm"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Niklas Hoffmann"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # The plugin interface (plugin-api/), the plugin kit and the in-tree
 # plugins (plugins/, a cargo workspace of its own): MIT OR Apache-2.0, so a
 # plugin built on them may have the licence its author chooses

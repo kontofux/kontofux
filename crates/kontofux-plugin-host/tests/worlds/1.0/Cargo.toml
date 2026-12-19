@@ -1,0 +1,30 @@
+# The plugin interface 1.0's compatibility plugin: a small plugin of the
+# world kontofux:plugin@1.0.0 (plugin-api/wit/1.0), built once and kept as
+# plugin.wasm, which the host's tests (tests/worlds.rs) run against the
+# current host. It calls every function of its world. Once Kontofux 0.0.8
+# is released it is never rebuilt or changed: it stands for the plugins
+# built for 1.0 (README.md in tests/worlds).
+[package]
+name = "kontofux-plugin-world-1-0"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace: never part of the app's.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "=0.61.1"
+
+[profile.release]
+opt-level = "s"
+debug = false
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"
