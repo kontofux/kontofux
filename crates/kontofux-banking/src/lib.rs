@@ -52,6 +52,7 @@ pub mod protocol;
 pub mod sandbox;
 pub mod secret;
 pub mod service;
+pub mod sign_in;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod types;
@@ -71,7 +72,7 @@ pub use orders::{
 };
 pub use prompt::{
     Answer, CredentialPrompt, DecoupledPrompt, Event, LeftOut, LinkPrompt, PayeeCheck, PayeeVerificationPrompt,
-    Progress, Prompt, SecretPrompt, Severity, TanChallenge, TanPrompt,
+    Progress, Prompt, SecretPrompt, Severity, SignInAnswer, SignInPrompt, TanChallenge, TanPrompt,
 };
 pub use protocol::{Request, Response, SetupRequest, SetupResponse, StateLogin, PROTOCOL_VERSION};
 pub use secret::Secret;

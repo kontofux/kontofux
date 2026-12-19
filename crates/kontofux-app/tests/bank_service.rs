@@ -664,6 +664,7 @@ impl Shell {
             Prompt::PayeeVerification(_) => "payee",
             Prompt::Credential(_) => "credential",
             Prompt::OpenLink(_) => "link",
+            Prompt::SignIn(_) => "sign-in",
         };
         self.asked.borrow().iter().map(|question| (kind(&question.prompt), question.remember.is_some())).collect()
     }

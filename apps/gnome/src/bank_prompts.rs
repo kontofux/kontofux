@@ -146,6 +146,9 @@ pub(crate) async fn ask(
             Some(address) => ask_open_link(parent, prompt.link, address, register).await,
             None => Answer::Cancel,
         },
+        // The sign-in window is no question: the bank service runs it
+        // (`BankShell::start_sign_in_window`) and never asks it here.
+        Prompt::SignIn(_) => Answer::Cancel,
     }
 }
 

@@ -545,6 +545,7 @@ impl ClientSession {
             },
             Prompt::Credential(_) if !running.plugin => Some("a credential prompt during a request of no plugin"),
             Prompt::OpenLink(_) if !running.plugin => Some("a link prompt during a request of no plugin"),
+            Prompt::SignIn(_) if !running.plugin => Some("a sign-in during a request of no plugin"),
             Prompt::Credential(credential) if Some(&credential.login) != self.login.as_ref() => {
                 Some("a credential prompt for another login")
             }
@@ -2149,6 +2150,20 @@ mod tests {
         let (mut bank, id) = running();
         let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: link() };
         assert_eq!(bank.receive(asked), Err(ClientError::Protocol("a link prompt during a request of no plugin")));
+    }
+
+    /// Only a plugin's request may open the sign-in window.
+    #[test]
+    fn a_sign_in_comes_only_from_a_plugin() {
+        let sign_in = || Prompt::SignIn(crate::prompt::SignInPrompt { login: "main".into() });
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh);
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: sign_in() };
+        assert!(matches!(session.receive(asked), Ok(ClientEvent::Prompt { .. })));
+
+        let (mut bank, id) = running();
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: sign_in() };
+        assert_eq!(bank.receive(asked), Err(ClientError::Protocol("a sign-in during a request of no plugin")));
     }
 
     /// The answer to a plugin's setup names exactly the login the app chose

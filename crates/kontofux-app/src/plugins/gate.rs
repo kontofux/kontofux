@@ -43,7 +43,7 @@ use kontofux_banking::plugin::{PluginCode, PluginGrant, PluginLink};
 use kontofux_banking::{Prompt, Request, SetupRequest};
 use kontofux_core::plugin::PluginLogin;
 use kontofux_core::plugin::{PluginCredentials, PluginId, PluginKind, SignerId, PLUGIN_LOGIN_REF_RANDOM_BYTES};
-use kontofux_core::{Database, PluginApproval, PluginPermissions, PluginRegistry};
+use kontofux_core::{Database, LoginPermission, PluginApproval, PluginPermissions, PluginRegistry};
 
 use super::catalog::VerifiedPlugin;
 use super::signature::{Signer, Trust, TrustRoots, UNSIGNED_SIGNER};
@@ -239,8 +239,9 @@ pub fn grant(permissions: &PluginPermissions) -> PluginGrant {
 /// Whether a plugin approved with `permissions` may ask `prompt`: a code
 /// (TAN) or an approval in the provider's app always; its secret only in
 /// the kind it declared, and never a website plugin (only the sign-in
-/// window gets a website's password); never a payee warning (plugins send
-/// no orders).
+/// window gets a website's password); the sign-in window only a website
+/// plugin, for one of its declared logins; never a payee warning (plugins
+/// send no orders).
 pub fn prompt_permitted(permissions: &PluginPermissions, prompt: &Prompt) -> bool {
     let aggregator_secret =
         |declared| permissions.kind == PluginKind::Aggregator && permissions.credentials == declared;
@@ -249,8 +250,19 @@ pub fn prompt_permitted(permissions: &PluginPermissions, prompt: &Prompt) -> boo
         Prompt::Secret(_) => aggregator_secret(PluginCredentials::Password),
         Prompt::Credential(_) => aggregator_secret(PluginCredentials::CredentialBundle),
         Prompt::OpenLink(prompt) => link_address(permissions, prompt.link).is_some(),
+        Prompt::SignIn(prompt) => declared_login(permissions, &prompt.login).is_some(),
         Prompt::PayeeVerification(_) => false,
     }
+}
+
+/// The login `id` of the approved `permissions`, if it is a website
+/// plugin's and declared: what a plugin's sign-in opens, never an address
+/// of the plugin's.
+pub fn declared_login<'p>(permissions: &'p PluginPermissions, id: &str) -> Option<&'p LoginPermission> {
+    if permissions.kind != PluginKind::Website {
+        return None;
+    }
+    permissions.logins.iter().find(|login| login.id == id)
 }
 
 /// The address of the page `link` of the approved `permissions`, if it

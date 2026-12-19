@@ -83,6 +83,32 @@ pub struct LinkPrompt {
     pub link: crate::plugin::PluginLink,
 }
 
+/// A website plugin's sign-in in Kontofux's sign-in window
+/// ([`crate::sign_in`]). Only the id of one of the logins its approval
+/// declares travels: the app takes the addresses, the form's fields, the
+/// user name and the remembered password from the approved manifest and
+/// the connection, never from the plugin. At most one per operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInPrompt {
+    pub login: String,
+}
+
+/// How a sign-in ([`Prompt::SignIn`]) ended, besides [`Answer::Cancel`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignInAnswer {
+    /// Signed in: the cookies of the plugin's declared hosts.
+    SignedIn(crate::sign_in::Cookies),
+    /// Nobody finished the sign-in in time.
+    TimedOut,
+    /// The form page lacked a declared field and the sign-in wasn't
+    /// finished: the website changed.
+    PageChanged,
+    /// A certificate error, or the page left the declared hosts.
+    Refused,
+    /// No sign-in window here (or in this mode).
+    Unavailable,
+}
+
 /// How a TAN challenge is to be presented.
 ///
 /// chipTAN codes are the encoded flicker payload (hex digits, see
@@ -213,6 +239,7 @@ pub enum Prompt {
     PayeeVerification(PayeeVerificationPrompt),
     Credential(CredentialPrompt),
     OpenLink(LinkPrompt),
+    SignIn(SignInPrompt),
 }
 
 /// The user's answer to a [`Prompt`].
@@ -234,6 +261,8 @@ pub enum Answer {
     /// The user skipped a prompt that [may be skipped](Prompt::is_skippable):
     /// the operation goes on without what the prompt was for.
     Skip,
+    /// For [`Prompt::SignIn`].
+    SignIn(SignInAnswer),
 }
 
 /// Non-blocking information about a running operation.
@@ -302,7 +331,8 @@ impl Prompt {
             (Prompt::Credential(_), Answer::Credential(s)) => credential_fits(s.expose()),
             (Prompt::Decoupled(_), Answer::CheckNow)
             | (Prompt::PayeeVerification(_), Answer::Approved)
-            | (Prompt::OpenLink(_), Answer::Approved) => true,
+            | (Prompt::OpenLink(_), Answer::Approved)
+            | (Prompt::SignIn(_), Answer::SignIn(_)) => true,
             (_, Answer::Skip) => self.is_skippable(),
             _ => false,
         }
@@ -313,7 +343,11 @@ impl Prompt {
         match self {
             Prompt::Tan(p) => p.skippable,
             Prompt::Decoupled(p) => p.skippable,
-            Prompt::Secret(_) | Prompt::PayeeVerification(_) | Prompt::Credential(_) | Prompt::OpenLink(_) => false,
+            Prompt::Secret(_)
+            | Prompt::PayeeVerification(_)
+            | Prompt::Credential(_)
+            | Prompt::OpenLink(_)
+            | Prompt::SignIn(_) => false,
         }
     }
 }
@@ -355,7 +389,7 @@ impl Prompt {
                 p.check.make_displayable();
             }
             Prompt::Credential(p) => p.message = display::line(&p.message, validate::MAX_PLUGIN_MESSAGE_LEN),
-            Prompt::OpenLink(_) => {}
+            Prompt::OpenLink(_) | Prompt::SignIn(_) => {}
         }
     }
 }
@@ -475,6 +509,7 @@ impl Validate for Prompt {
             Prompt::PayeeVerification(p) => p.validate(),
             Prompt::Credential(p) => p.validate(),
             Prompt::OpenLink(_) => Ok(()),
+            Prompt::SignIn(p) => ensure(crate::plugin::is_login_id(&p.login), "sign_in.login", "not a login id"),
         }
     }
 }
@@ -487,7 +522,8 @@ impl Validate for Answer {
                 validate::ensure(!bundle.is_empty(), "answer.credential", "empty")?;
                 validate::text("answer.credential", bundle.expose(), validate::MAX_CREDENTIAL_LEN)
             }
-            Answer::Approved | Answer::CheckNow | Answer::Cancel | Answer::Skip => Ok(()),
+            Answer::SignIn(SignInAnswer::SignedIn(cookies)) => cookies.validate(),
+            Answer::SignIn(_) | Answer::Approved | Answer::CheckNow | Answer::Cancel | Answer::Skip => Ok(()),
         }
     }
 }
@@ -526,6 +562,25 @@ mod tests {
             assert!(!prompt.accepts(&answer), "{answer:?}");
         }
         assert!(prompt.validate().is_ok());
+    }
+
+    /// A sign-in is answered only with how it ended (or Cancel); it names
+    /// a login id, nothing else; its cookies are bounded like the window's.
+    #[test]
+    fn a_sign_in_takes_only_its_own_answer() {
+        let prompt = Prompt::SignIn(SignInPrompt { login: "main".into() });
+        assert!(prompt.validate().is_ok());
+        assert!(prompt.accepts(&Answer::Cancel) && prompt.accepts(&Answer::SignIn(SignInAnswer::TimedOut)));
+        assert!(prompt.accepts(&Answer::SignIn(SignInAnswer::SignedIn(Default::default()))));
+        for answer in [Answer::Skip, Answer::Approved, Answer::Secret(Secret::new("x".into()))] {
+            assert!(!prompt.accepts(&answer), "{answer:?}");
+        }
+        assert!(!prompt.is_skippable());
+        for login in ["", "Main", "https://evil.test/", "a b"] {
+            assert!(Prompt::SignIn(SignInPrompt { login: login.into() }).validate().is_err(), "{login:?}");
+        }
+        assert!(!Prompt::OpenLink(LinkPrompt { link: crate::plugin::PluginLink::Help })
+            .accepts(&Answer::SignIn(SignInAnswer::Refused)));
     }
 
     /// A credential bundle has its own limit, larger than a PIN's; nothing

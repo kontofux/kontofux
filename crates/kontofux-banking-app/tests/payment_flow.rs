@@ -258,6 +258,7 @@ fn answer(reply: Reply, prompt: &Prompt) -> Option<Answer> {
         Prompt::PayeeVerification(_) => "payee",
         Prompt::Credential(_) => "credential",
         Prompt::OpenLink(_) => "link",
+        Prompt::SignIn(_) => "sign-in",
         Prompt::Decoupled(_) => "decoupled",
     };
     match (reply, kind) {

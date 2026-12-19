@@ -120,6 +120,7 @@ impl PromptClass {
             crate::Prompt::Tan(_) => Some(PromptClass::Code),
             crate::Prompt::Decoupled(_) => Some(PromptClass::Approval),
             crate::Prompt::OpenLink(_) => Some(PromptClass::Link),
+            crate::Prompt::SignIn(_) => Some(PromptClass::SignIn),
             crate::Prompt::PayeeVerification(_) => None,
         }
     }

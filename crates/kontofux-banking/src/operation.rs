@@ -19,7 +19,7 @@ use kontofux_model::{BackendId, BackendState, Timestamp};
 use crate::error::{BankError, BankErrorKind};
 use crate::prompt::{
     Answer, CredentialPrompt, DecoupledPrompt, Event, LinkPrompt, PayeeVerificationPrompt, Prompt, SecretPrompt,
-    TanPrompt,
+    SignInAnswer, SignInPrompt, TanPrompt,
 };
 use crate::secret::Secret;
 use crate::types::{ClientInfo, LoginReport, Statement};
@@ -450,6 +450,16 @@ impl Operation {
         match self.ask(Prompt::OpenLink(prompt))? {
             Answer::Approved => Ok(()),
             _ => unreachable!("accepts() only lets Approved through for link prompts"),
+        }
+    }
+
+    /// Asks for a website plugin's sign-in in the sign-in window: how it
+    /// ended, or the cookies of the plugin's declared hosts. The cookies
+    /// are wiped when dropped.
+    pub fn sign_in(&self, prompt: SignInPrompt) -> Result<SignInAnswer, Interrupted> {
+        match self.ask(Prompt::SignIn(prompt))? {
+            Answer::SignIn(answer) => Ok(answer),
+            _ => unreachable!("accepts() only lets sign-in answers through for sign-in prompts"),
         }
     }
 
