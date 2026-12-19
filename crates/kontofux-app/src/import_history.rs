@@ -80,17 +80,19 @@ pub fn history_entries(database: &Database) -> Vec<HistoryEntry> {
 fn counts_text(batch: &ImportBatch, left: usize) -> String {
     let counts = batch.counts;
     let mut parts = vec![ngettext("{n} new", "{n} new", counts.added).replace("{n}", &counts.added.to_string())];
-    let mut add = |n: u32, one: &str, several: &str| {
+    // Each text is a literal of its own `ngettext` call, so that xgettext
+    // finds it.
+    let mut add = |n: u32, text: String| {
         if n > 0 {
-            parts.push(ngettext(one, several, n).replace("{n}", &n.to_string()));
+            parts.push(text.replace("{n}", &n.to_string()));
         }
     };
     // Translators: what an import did, e.g. "12 new · 3 already there".
-    add(counts.known, "{n} already there", "{n} already there");
-    add(counts.skipped, "{n} duplicate left out", "{n} duplicates left out");
-    add(counts.unreadable, "{n} unreadable", "{n} unreadable");
+    add(counts.known, ngettext("{n} already there", "{n} already there", counts.known));
+    add(counts.skipped, ngettext("{n} duplicate left out", "{n} duplicates left out", counts.skipped));
+    add(counts.unreadable, ngettext("{n} unreadable", "{n} unreadable", counts.unreadable));
     // Translators: how many entries of an import are still in Kontofux.
-    add(count(left), "{n} still there", "{n} still there");
+    add(count(left), ngettext("{n} still there", "{n} still there", count(left)));
     if left == 0 {
         parts.push(gettext("none left"));
     }
