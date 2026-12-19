@@ -516,9 +516,11 @@ fn an_extra_kontofux_can_t_use_is_left_out_and_logged() {
     assert_eq!(entry.extras.text(kontofux_model::extras::keys::CARD_BRAND), Some("Visa"));
     assert!(entry.extras.get(kontofux_model::extras::keys::CHARGES).is_none());
     assert!(!entry.extras.has(kontofux_model::extras::keys::POSSIBLE_DUPLICATE));
-    let logged: Vec<String> = records().into_iter().filter(|line| line.starts_with("A plugin's extra")).collect();
-    assert!(logged.iter().any(|line| line.contains("charges") && line.contains("not an amount")), "{logged:?}");
-    assert!(logged.iter().any(|line| line.contains("possible-duplicate")), "{logged:?}");
+    let logged: Vec<String> =
+        records().into_iter().filter(|line| line.starts_with("A plugin's answer had extras left out")).collect();
+    assert_eq!(logged.len(), 1, "one line per answer: {logged:?}");
+    assert!(logged[0].contains("charges: not an amount"), "{logged:?}");
+    assert!(logged[0].contains("possible-duplicate"), "{logged:?}");
     let all = records();
     assert!(all.iter().all(|line| !line.contains("4711") && !line.contains("4712")), "never a value: {all:?}");
 }

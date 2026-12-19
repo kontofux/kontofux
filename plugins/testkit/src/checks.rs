@@ -118,15 +118,54 @@ const KONTOFUX_ONLY: &[&str] = &[
     "possible-duplicate",
 ];
 
+/// Whether `c` is invisible formatting the plugin host refuses in a text
+/// (bidirectional controls, zero-width characters, the byte order mark),
+/// as Kontofux's `kontofux_model::text::is_invisible_format` has them.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+/// Whether `value` is one line of plain text: no control character, no
+/// invisible formatting.
+fn is_plain(value: &str) -> bool {
+    !value.chars().any(|c| c.is_control() || is_invisible_format(c))
+}
+
+/// `<decimal> <ISO 4217>`, exactly in that currency's minor units and
+/// within the range Kontofux keeps amounts in (64-bit minor units).
 fn is_amount(text: &str, signed: bool) -> bool {
     let Some((number, code)) = text.split_once(' ') else { return false };
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    let unsigned = if signed { number.strip_prefix('-').unwrap_or(number) } else { number };
+    let negative = signed && number.starts_with('-');
+    let unsigned = if negative { &number[1..] } else { number };
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let places = kontofux_plugin_sdk::minor_digits(code) as usize;
     let fraction_ok = (fraction.is_empty() && !unsigned.ends_with('.'))
         || (digits(fraction) && fraction.trim_end_matches('0').len() <= places);
-    currency(code) && digits(whole) && fraction_ok
+    if !(currency(code) && digits(whole) && fraction_ok) {
+        return false;
+    }
+    // The amount in minor units, bounded as it grows so no digit count
+    // overflows.
+    let limit = i128::from(i64::MAX) + 1;
+    let kept = &fraction[..fraction.len().min(places)];
+    let mut minor: i128 = 0;
+    for digit in whole.bytes().chain(kept.bytes()).chain(std::iter::repeat_n(b'0', places - kept.len())) {
+        minor = minor * 10 + i128::from(digit - b'0');
+        if minor > limit {
+            return false;
+        }
+    }
+    minor < limit || negative
 }
 
 fn is_card_number(text: &str) -> bool {
@@ -160,7 +199,9 @@ fn is_day(text: &str) -> bool {
 /// than 16, a malformed key, a key twice, a value over 512 bytes) and what
 /// it leaves out (a key only Kontofux sets, a known key's value not in its
 /// form, docs/plugins.md, "Extras"), both reported so a test finds them.
-/// Every value should be one plain line.
+/// Every value should be one plain line (no control character, no invisible
+/// formatting), and an amount plainly written (no `+`, digits on both sides
+/// of a `.`): stricter than the host there.
 pub fn extras(of: ExtrasOf, extras: &[Extra]) -> Option<String> {
     if extras.len() > MAX_EXTRAS {
         return Some(format!("more than {MAX_EXTRAS} extras"));
@@ -178,8 +219,8 @@ pub fn extras(of: ExtrasOf, extras: &[Extra]) -> Option<String> {
         if extras[..index].iter().any(|earlier| earlier.key == *key) {
             return Some(format!("the extra {key:?} twice"));
         }
-        if value.len() > MAX_VALUE_LEN || value.chars().any(char::is_control) {
-            return Some(format!("the extra {key:?} is not one line of at most {MAX_VALUE_LEN} bytes"));
+        if value.len() > MAX_VALUE_LEN || !is_plain(value) {
+            return Some(format!("the extra {key:?} is not one line of plain text of at most {MAX_VALUE_LEN} bytes"));
         }
         if KONTOFUX_ONLY.contains(&key.as_str()) {
             return Some(format!("the extra {key:?} is Kontofux's own: it is left out"));
@@ -379,5 +420,25 @@ mod tests {
         assert!(left_out(data, "due-date", "2027-02-30"));
         assert!(!left_out(data, "due-date", "2027-01-15"));
         assert!(!left_out(data, "card-number", "1234567890123456"), "not read of account data");
+    }
+
+    /// The examples the plugin host's tests run too: the kit reports what
+    /// the host leaves out or fails on, and what it is stricter about.
+    #[test]
+    fn the_shared_examples_are_reported_as_the_host_treats_them() {
+        for &(about, key, value, outcome) in crate::extras_examples::EXTRAS_EXAMPLES {
+            let of = match about {
+                "transaction" => ExtrasOf::Transaction,
+                "account-data" => ExtrasOf::AccountData,
+                "account" => ExtrasOf::Account,
+                other => panic!("no such scope {other:?}"),
+            };
+            let reported = extras(of, &[Extra { key: key.into(), value: value.into() }]);
+            match outcome {
+                "kept" => assert_eq!(reported, None, "{about} {key} {value:?}"),
+                "left-out" | "fails" | "kit-reports" => assert!(reported.is_some(), "{about} {key} {value:?}"),
+                other => panic!("no such outcome {other:?}"),
+            }
+        }
     }
 }

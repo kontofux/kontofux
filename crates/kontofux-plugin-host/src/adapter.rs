@@ -30,7 +30,7 @@ use kontofux_model::{
 use crate::bindings::plugin::kontofux::plugin::types::{self as wit, PluginError};
 use wasmtime::Store;
 
-use crate::extras::{self, LeftOut};
+use crate::extras::{self, Tally};
 use crate::runtime::PluginRuntime;
 use crate::state::{CallRules, HostState};
 
@@ -138,13 +138,14 @@ fn account_type(kind: wit::AccountType) -> AccountType {
 }
 
 /// A plugin's account, checked.
-fn account(account: wit::Account, left_out: LeftOut) -> Result<RemoteAccount, BankError> {
+fn account(account: wit::Account, tally: &mut Tally) -> Result<RemoteAccount, BankError> {
     let reference = account.reference;
     if reference.is_empty() || reference.len() > MAX_ACCOUNT_REF_LEN || reference.chars().any(char::is_control) {
         return Err(backend("the plugin sent an unusable account reference"));
     }
     // None of a listed account's extras is read yet: only checked.
-    extras::keep(extras::Of::Account, &account.extras, &mut BankExtras::builder(), left_out)
+    tally
+        .keep(extras::Of::Account, &account.extras, &mut BankExtras::builder())
         .map_err(|problem| backend(format!("the plugin sent an invalid account: {problem}")))?;
     let remote = RemoteAccount {
         reference: AccountRef {
@@ -167,9 +168,10 @@ fn account(account: wit::Account, left_out: LeftOut) -> Result<RemoteAccount, Ba
 /// What a transaction says beyond the fields: the card holder, the amount
 /// paid in another currency (as an amount, always positive), and its
 /// extras ([`extras`]).
-fn transaction_extras(transaction: &wit::Transaction, left_out: LeftOut) -> Result<BankExtras, BankError> {
+fn transaction_extras(transaction: &wit::Transaction, tally: &mut Tally) -> Result<BankExtras, BankError> {
     let mut builder = BankExtras::builder();
-    extras::keep(extras::Of::Transaction, &transaction.extras, &mut builder, left_out)
+    tally
+        .keep(extras::Of::Transaction, &transaction.extras, &mut builder)
         .map_err(|problem| backend(format!("the plugin sent an invalid transaction: {problem}")))?;
     // Cut to the key's limit by the builder.
     builder.text(keys::CARD_HOLDER, transaction.card_holder.as_deref().map(str::trim).filter(|t| !t.is_empty()));
@@ -180,9 +182,9 @@ fn transaction_extras(transaction: &wit::Transaction, left_out: LeftOut) -> Resu
     Ok(builder.build())
 }
 
-fn transaction(transaction: wit::Transaction, left_out: LeftOut) -> Result<RemoteTransaction, BankError> {
+fn transaction(transaction: wit::Transaction, tally: &mut Tally) -> Result<RemoteTransaction, BankError> {
     let pending = transaction.status == wit::BookingStatus::Pending;
-    let extras = transaction_extras(&transaction, left_out)?;
+    let extras = transaction_extras(&transaction, tally)?;
     Ok(RemoteTransaction {
         booking_date: date(transaction.booking_date)?,
         value_date: transaction.value_date.map(date).transpose()?,
@@ -215,16 +217,17 @@ fn range(range: wit::DateRange) -> Result<DateRange, BankError> {
     Ok(DateRange { from: date(range.start)?, to: range.end.map(date).transpose()? })
 }
 
-fn account_data(data: wit::AccountData, left_out: LeftOut) -> Result<AccountData, BankError> {
+fn account_data(data: wit::AccountData, tally: &mut Tally) -> Result<AccountData, BankError> {
     let balance = |balance: Option<wit::Balance>| -> Result<Option<Balance>, BankError> {
         balance.map(|b| Ok(Balance { amount: money(b.amount)?, date: b.date.map(date).transpose()? })).transpose()
     };
     let transactions = data
         .transactions
-        .map(|list| list.into_iter().map(|entry| transaction(entry, left_out)).collect::<Result<Vec<_>, _>>())
+        .map(|list| list.into_iter().map(|entry| transaction(entry, tally)).collect::<Result<Vec<_>, _>>())
         .transpose()?;
     let mut details = BankExtras::builder();
-    extras::keep(extras::Of::AccountData, &data.extras, &mut details, left_out)
+    tally
+        .keep(extras::Of::AccountData, &data.extras, &mut details)
         .map_err(|problem| backend(format!("the plugin sent invalid account data: {problem}")))?;
     Ok(AccountData {
         booked_balance: balance(data.booked_balance)?,
@@ -298,9 +301,10 @@ impl BankBackend for PluginBackend {
                 if accounts.len() > kontofux_banking::validate::MAX_CHOICES {
                     return Err(backend("the plugin sent too many accounts"));
                 }
-                let left_out = self.runtime.extras_left_out();
+                let mut tally = Tally::new(self.runtime.extras_left_out());
                 let accounts =
-                    accounts.into_iter().map(|listed| account(listed, left_out)).collect::<Result<Vec<_>, _>>()?;
+                    accounts.into_iter().map(|listed| account(listed, &mut tally)).collect::<Result<Vec<_>, _>>()?;
+                tally.log();
                 let mut references: Vec<_> = accounts.iter().map(|a| a.reference.backend_ref.clone()).collect();
                 references.sort();
                 if references.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -356,11 +360,12 @@ impl BankBackend for PluginBackend {
         if entries > kontofux_banking::validate::MAX_TRANSACTIONS_TOTAL {
             return Err(backend("the plugin sent too many transactions"));
         }
+        let mut tally = Tally::new(self.runtime.extras_left_out());
         let mut accounts = Vec::with_capacity(results.len());
         for (result, asked) in results.into_iter().zip(&fetch.accounts) {
             let outcome = match result {
                 Ok(data) => {
-                    let data = account_data(data, self.runtime.extras_left_out())?;
+                    let data = account_data(data, &mut tally)?;
                     // Only what was asked for (the dispatch checks it too).
                     if data.transactions.is_some() != asked.transactions.is_some() {
                         return Err(backend("the plugin sent transactions not asked for, or none"));
@@ -371,6 +376,7 @@ impl BankBackend for PluginBackend {
             };
             accounts.push(AccountFetchResult { account: asked.account.clone(), outcome });
         }
+        tally.log();
         Ok(FetchedData::from(accounts))
     }
 }
@@ -378,6 +384,7 @@ impl BankBackend for PluginBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extras::LeftOut;
 
     #[test]
     fn every_plugin_error_becomes_its_kind() {
@@ -416,7 +423,7 @@ mod tests {
             account_type: Some(wit::AccountType::CreditCard),
             extras: vec![wit::Extra { key: "later".into(), value: "read by a later Kontofux".into() }],
         };
-        let mapped = account(base(), LeftOut::Logged).unwrap();
+        let mapped = account(base(), &mut Tally::default()).unwrap();
         assert_eq!(mapped.reference.backend_ref.as_deref(), Some("acc-1"));
         assert_eq!(mapped.account_type, Some(AccountType::CreditCard));
         for bad in [
@@ -426,7 +433,7 @@ mod tests {
             wit::Account { currency: Some("euro".into()), ..base() },
             wit::Account { extras: vec![wit::Extra { key: "Later".into(), value: "x".into() }], ..base() },
         ] {
-            assert!(account(bad, LeftOut::Logged).is_err());
+            assert!(account(bad, &mut Tally::default()).is_err());
         }
     }
 
@@ -450,16 +457,16 @@ mod tests {
             bank_reference: Some("ref-1".into()),
             extras: vec![],
         };
-        let booked = transaction(entry(wit::BookingStatus::Booked), LeftOut::Logged).unwrap();
+        let booked = transaction(entry(wit::BookingStatus::Booked), &mut Tally::default()).unwrap();
         assert_eq!(booked.bank_ref.as_deref(), Some("ref-1"));
         assert_eq!(booked.amount.minor(), -5410);
-        let pending = transaction(entry(wit::BookingStatus::Pending), LeftOut::Logged).unwrap();
+        let pending = transaction(entry(wit::BookingStatus::Pending), &mut Tally::default()).unwrap();
         assert_eq!((pending.status, pending.bank_ref), (BookingStatus::Pending, None));
         let bad_date = wit::Transaction {
             booking_date: wit::Date { year: 2026, month: 2, day: 30 },
             ..entry(wit::BookingStatus::Booked)
         };
-        assert!(transaction(bad_date, LeftOut::Logged).is_err());
+        assert!(transaction(bad_date, &mut Tally::default()).is_err());
     }
 
     #[test]
@@ -486,16 +493,16 @@ mod tests {
                 wit::Extra { key: "terminal-name".into(), value: "Coffee Shop Main St".into() },
             ],
         };
-        let mapped = transaction(entry.clone(), LeftOut::Logged).unwrap();
+        let mapped = transaction(entry.clone(), &mut Tally::default()).unwrap();
         assert_eq!(mapped.extras.text(keys::CARD_HOLDER), Some("Erika Example"));
         assert_eq!(mapped.extras.text(keys::TERMINAL_NAME), Some("Coffee Shop Main St"));
         let refused = wit::Transaction {
             extras: vec![wit::Extra { key: "possible-duplicate".into(), value: "yes".into() }],
             ..entry.clone()
         };
-        let kept = transaction(refused.clone(), LeftOut::Logged).unwrap();
+        let kept = transaction(refused.clone(), &mut Tally::default()).unwrap();
         assert!(!kept.extras.has(keys::POSSIBLE_DUPLICATE), "a key only Kontofux sets is left out");
-        assert!(transaction(refused, LeftOut::Fails).is_err(), "the developer's runner says so");
+        assert!(transaction(refused, &mut Tally::new(LeftOut::Fails)).is_err(), "the developer's runner says so");
         let original = mapped.extras.get(keys::ORIGINAL_AMOUNT).unwrap();
         assert_eq!(original, ExactAmount::of(Money::from_minor(1250, Currency::new("USD").unwrap())).unwrap());
         assert_eq!(mapped.mandate_reference.as_deref(), Some("M-1"));
@@ -503,6 +510,50 @@ mod tests {
         assert_eq!(mapped.booking_text.as_deref(), Some("Card payment"));
         let bad =
             wit::Transaction { original_amount: Some(wit::Money { minor_units: 1, currency: "usd".into() }), ..entry };
-        assert!(transaction(bad, LeftOut::Logged).is_err(), "an original amount in no valid currency");
+        assert!(transaction(bad, &mut Tally::default()).is_err(), "an original amount in no valid currency");
+    }
+
+    /// What an answer leaves out is counted over all its transactions and
+    /// its account data, for one log line per answer.
+    #[test]
+    fn an_answer_s_left_out_extras_are_counted_together() {
+        let extra = |key: &str, value: &str| wit::Extra { key: key.into(), value: value.into() };
+        let entry = wit::Transaction {
+            booking_date: wit::Date { year: 2026, month: 12, day: 1 },
+            value_date: None,
+            amount: wit::Money { minor_units: -5410, currency: "EUR".into() },
+            status: wit::BookingStatus::Booked,
+            counterparty_name: None,
+            counterparty_iban: None,
+            counterparty_bic: None,
+            purpose: "Coffee".into(),
+            end_to_end_reference: None,
+            mandate_reference: None,
+            creditor_id: None,
+            booking_text: None,
+            original_amount: None,
+            card_holder: None,
+            bank_reference: None,
+            extras: vec![extra("charges", "4711 euros"), extra("card-brand", "Visa")],
+        };
+        let data = wit::AccountData {
+            booked_balance: None,
+            available_balance: None,
+            transactions: Some(vec![entry.clone(), entry]),
+            range_read: None,
+            incomplete: false,
+            extras: vec![extra("possible-duplicate", "4712")],
+        };
+        let mut tally = Tally::default();
+        let read = account_data(data, &mut tally).unwrap();
+        assert_eq!(read.transactions.unwrap().len(), 2, "the answer stands");
+        assert_eq!(
+            tally.summary().as_deref(),
+            Some(
+                "A plugin's answer had extras left out (key: why (how often)): charges: not an amount in its \
+                 currency (2); possible-duplicate: a key only Kontofux sets (1)"
+            )
+        );
+        assert_eq!(Tally::default().summary(), None, "nothing left out, nothing logged");
     }
 }

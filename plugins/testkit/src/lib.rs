@@ -46,6 +46,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod checks;
+#[cfg(test)]
+mod extras_examples;
 mod fake;
 pub mod fixture;
 pub mod scrub;

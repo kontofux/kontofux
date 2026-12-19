@@ -18,7 +18,7 @@
 //!   bytes: anything else fails the answer (these rules are 1.0's and stay);
 //! - an extra under a key Kontofux adds itself (a key of its extras the
 //!   helper may never send, such as `possible-duplicate`) is left out and
-//!   logged;
+//!   logged (one line per answer, [`Tally`]);
 //! - a known key's value must have its form (one line of plain text, a
 //!   masked card number, an amount, a day): one that hasn't is left out and
 //!   logged; a blank text or a zero amount says nothing;
@@ -30,7 +30,7 @@
 //! a key its own; nothing left out reaches the app either way. The
 //! developer's runner and the test kit report them as errors.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use kontofux_model::extras::{keys, ExactAmount, ExtrasBuilder, Key};
@@ -199,26 +199,58 @@ fn read_value(form: Form, value: &str, into: &mut ExtrasBuilder) -> Result<(), &
 /// What becomes of an extra [`apply`] leaves out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LeftOut {
-    /// Logged (its key and why, never its value); the answer stands. The
-    /// plugin host's way.
+    /// Logged (its key and why, never its value; one line per answer, see
+    /// [`Tally`]); the answer stands. The plugin host's way.
     #[default]
     Logged,
     /// The answer fails: the developer's runner, so the author sees it.
     Fails,
 }
 
-/// [`apply`], with what it leaves out handled as `left_out` says; the
-/// problem if the answer fails.
-pub fn keep(of: Of, extras: &[Extra], into: &mut ExtrasBuilder, left_out: LeftOut) -> Result<(), String> {
-    let dropped = apply(of, extras, into)?;
-    match (left_out, dropped.first()) {
-        (_, None) => Ok(()),
-        (LeftOut::Fails, Some(Dropped { key, why })) => Err(format!("the extra {key}: {why}")),
-        (LeftOut::Logged, Some(_)) => {
-            for Dropped { key, why } in dropped {
-                log::warn!("A plugin's extra {key} was left out: {why}");
-            }
-            Ok(())
+/// What one answer of a plugin (its account list, or what a fetch read)
+/// left out of its extras, so the plugin host logs it in one line per
+/// answer, counted by key and why, not a line per extra and transaction.
+#[derive(Debug, Default)]
+pub struct Tally {
+    left_out: LeftOut,
+    /// By key and why. Bounded: only Kontofux's own and its known keys are
+    /// ever left out, each for one of a few reasons.
+    counts: BTreeMap<(String, &'static str), usize>,
+}
+
+impl Tally {
+    pub fn new(left_out: LeftOut) -> Self {
+        Tally { left_out, counts: BTreeMap::new() }
+    }
+
+    /// [`apply`], with what it leaves out handled as the tally's
+    /// [`LeftOut`] says: counted, or the problem the answer fails with.
+    pub fn keep(&mut self, of: Of, extras: &[Extra], into: &mut ExtrasBuilder) -> Result<(), String> {
+        let dropped = apply(of, extras, into)?;
+        if let (LeftOut::Fails, Some(Dropped { key, why })) = (self.left_out, dropped.first()) {
+            return Err(format!("the extra {key}: {why}"));
+        }
+        for Dropped { key, why } in dropped {
+            *self.counts.entry((key, why)).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    /// The line naming what was left out (each key with why and how often,
+    /// never a value); `None` if nothing was.
+    pub fn summary(&self) -> Option<String> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        let each: Vec<String> =
+            self.counts.iter().map(|((key, why), count)| format!("{key}: {why} ({count})")).collect();
+        Some(format!("A plugin's answer had extras left out (key: why (how often)): {}", each.join("; ")))
+    }
+
+    /// Logs [`Self::summary`], once the answer is read.
+    pub fn log(&self) {
+        if let Some(line) = self.summary() {
+            log::warn!("{line}");
         }
     }
 }
@@ -284,19 +316,34 @@ mod tests {
         Ok((builder.build(), dropped))
     }
 
-    /// The plugin host logs what it leaves out and keeps the answer; the
-    /// developer's runner fails it, naming the extra.
+    /// The plugin host counts what it leaves out (for one log line per
+    /// answer) and keeps the answer; the developer's runner fails it, naming
+    /// the extra.
     #[test]
-    fn what_is_left_out_is_logged_or_fails_the_answer() {
+    fn what_is_left_out_is_counted_or_fails_the_answer() {
         let extras = [extra("charges", "free"), extra("possible-duplicate", "yes"), extra("card-brand", "Visa")];
         let mut builder = BankExtras::builder();
-        assert_eq!(keep(Of::Transaction, &extras, &mut builder, LeftOut::Logged), Ok(()));
+        let mut tally = Tally::new(LeftOut::Logged);
+        assert_eq!(tally.keep(Of::Transaction, &extras, &mut builder), Ok(()));
+        assert_eq!(tally.keep(Of::Transaction, &extras[..1], &mut BankExtras::builder()), Ok(()));
         assert_eq!(builder.build().text(keys::CARD_BRAND), Some("Visa"));
-        let error = keep(Of::Transaction, &extras, &mut BankExtras::builder(), LeftOut::Fails).unwrap_err();
+        let summary = tally.summary().unwrap();
+        assert!(
+            summary.ends_with(
+                "charges: not an amount in its currency (2); possible-duplicate: a key only Kontofux sets (1)"
+            ),
+            "{summary}"
+        );
+        assert!(!summary.contains("free") && !summary.contains("yes"), "never a value: {summary}");
+        let mut one = Tally::default();
+        assert_eq!(one.keep(Of::Transaction, &extras[1..2], &mut BankExtras::builder()), Ok(()));
+        assert!(one.summary().is_some_and(|line| line.ends_with("possible-duplicate: a key only Kontofux sets (1)")));
+        let error = Tally::new(LeftOut::Fails).keep(Of::Transaction, &extras, &mut BankExtras::builder()).unwrap_err();
         assert_eq!(error, "the extra charges: not an amount in its currency");
         let malformed = [extra("Bad", "x")];
         for left_out in [LeftOut::Logged, LeftOut::Fails] {
-            let error = keep(Of::Transaction, &malformed, &mut BankExtras::builder(), left_out).unwrap_err();
+            let mut tally = Tally::new(left_out);
+            let error = tally.keep(Of::Transaction, &malformed, &mut BankExtras::builder()).unwrap_err();
             assert_eq!(error, "an extra with a malformed key", "the structure always fails");
         }
         assert_eq!(LeftOut::default(), LeftOut::Logged);
@@ -464,5 +511,35 @@ mod tests {
         assert!(read.get(keys::CHARGES).is_none() && read.text(keys::UETR).is_none());
         let why: Vec<&str> = dropped.iter().map(|d| d.why).collect();
         assert_eq!(why, ["not an amount in its currency", "not a UUID"]);
+    }
+
+    include!("../../../plugins/testkit/src/extras_examples.rs");
+
+    /// The examples the test kit's tests run too, so its copy of these
+    /// checks can't drift from the host's.
+    #[test]
+    fn the_shared_examples_are_read_as_they_say() {
+        for &(about, key, value, outcome) in EXTRAS_EXAMPLES {
+            let of = match about {
+                "transaction" => Of::Transaction,
+                "account-data" => Of::AccountData,
+                "account" => Of::Account,
+                other => panic!("no such scope {other:?}"),
+            };
+            let example = format!("{about} {key} {value:?}");
+            let result = read_dropping(of, &[extra(key, value)]);
+            match outcome {
+                "kept" | "kit-reports" => {
+                    assert_eq!(result.map(|(_, dropped)| dropped), Ok(vec![]), "{example}");
+                }
+                "left-out" => {
+                    let (read, dropped) = result.expect(&example);
+                    assert!(read.is_empty(), "{example}: nothing of it kept");
+                    assert!(matches!(&dropped[..], [Dropped { key: named, .. }] if named == key), "{example}");
+                }
+                "fails" => assert!(result.is_err(), "{example}"),
+                other => panic!("no such outcome {other:?}"),
+            }
+        }
     }
 }

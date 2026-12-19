@@ -149,13 +149,19 @@ with `extras::text`, `extras::amount` and `extras::day`.
   of the interface), a key the records have a field for (`card-holder`,
   `original-amount`, …: the field counts), a key only Kontofux sets (such
   as `possible-duplicate`), and a value of a known key not in its form. The
-  plugin host logs the key of what it leaves out (never the value). So a
+  plugin host logs what it leaves out, one line per answer with each key,
+  why and how often (never a value). So a
   plugin keeps working when a later Kontofux reads a key it already sends,
   or makes a key its own; never rely on an extra being refused. The test
   kit and `kontofux-plugin-dev` report a left-out extra as an error, so you
   see it while testing. A blank text or an amount of zero says nothing.
+- A value is plain text: no control characters and no invisible formatting
+  (bidirectional controls such as U+202E, zero-width characters such as
+  U+200B, the byte order mark).
 - Amounts are `<decimal> <ISO 4217>` with `.` and exactly the currency's
-  decimals at most (`-12.50 EUR`); days `YYYY-MM-DD`.
+  decimals at most (`-12.50 EUR`), within what 64-bit minor units hold
+  (92233720368547758.07 EUR); days `YYYY-MM-DD`. The test kit also wants
+  them plainly written: no `+`, digits on both sides of a `.`.
 - A key, once listed here, never changes its meaning or form; keys are
   only added (with the Kontofux version that reads them first).
 
