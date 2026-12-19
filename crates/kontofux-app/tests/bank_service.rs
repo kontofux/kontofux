@@ -2390,33 +2390,125 @@ fn a_plugin_is_approved_only_while_no_operation_of_it_runs() {
     assert_eq!(kontofux_app::plugins::approve_plugin(app, &banking.service, &plugin), Ok(()));
 }
 
-/// The approval's kind of secret changed while the operation asked for
-/// the password (an update approved by itself): what the user typed is
-/// neither remembered nor stored, though they wanted it remembered.
-#[test]
-fn a_password_typed_after_the_approval_s_secret_changed_is_not_stored() {
-    let (banking, _host) =
-        banking_with_plugin_host("bank-plugin-stale-secret", PluginBehaviour::AsksForAPasswordAndAccepts);
+/// Runs a refresh through the password test plugin (its connection
+/// remembers nothing yet) whose password the user types, checking
+/// "Remember", once `meanwhile` ran while the question was open; the
+/// connection's PIN storage afterwards.
+fn remembered_after(
+    label: &str,
+    meanwhile: impl FnOnce(&Banking, &kontofux_core::plugin::PluginId),
+) -> kontofux_core::PinStorage {
+    let (banking, _host) = banking_with_plugin_host(label, PluginBehaviour::AsksForAPasswordAndAccepts);
     let connection = install_test_plugin_keeping(&banking, PLUGIN_CODE, "password");
     let plugin = connection.kind.plugin().unwrap().plugin.clone();
     let app = banking.fixture.app.clone();
     let id =
         app.with_database(|database| database.bank_connections.iter().find(|c| c.name == "Card").unwrap().id).unwrap();
-    app.mutate(Change::Hidden, |database| database.change_pin_storage(id, PinChange::Remember)).unwrap();
     banking.shell.answers([Scripted::LeavesOpen]);
     let result = banking.start(Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection }));
     banking.fixture.host.run_until(|| !banking.shell.open.borrow().is_empty());
-
-    app.mutate(Change::Hidden, |database| {
-        let mut approval = database.plugins().approval(&plugin).unwrap().clone();
-        approval.permissions.credentials = kontofux_core::plugin::PluginCredentials::None;
-        database.record_plugin_approval(approval).unwrap();
-    })
-    .unwrap();
+    meanwhile(&banking, &plugin);
     let (_, reply) = banking.shell.open.borrow_mut().drain().next().unwrap();
     reply.send(Reply { answer: Answer::Secret(Secret::new("hunter2".into())), remember: true }).unwrap();
     banking.fixture.host.run_until(|| result.borrow().is_some());
+    app.with_database(|database| database.bank_connection(id).unwrap().pin.clone()).unwrap()
+}
+
+/// The approval's kind of secret changed while the operation asked for
+/// the password (an update approved by itself): what the user typed is
+/// neither remembered nor stored, though they wanted it remembered.
+/// Unchanged, it is stored (the control).
+#[test]
+fn a_password_typed_after_the_approval_s_secret_changed_is_not_stored() {
+    let unchanged = remembered_after("bank-plugin-secret-kept", |_, _| {});
+    assert!(matches!(unchanged, kontofux_core::PinStorage::Stored(_)), "{unchanged:?}");
+
+    let changed = remembered_after("bank-plugin-stale-secret", |banking, plugin| {
+        banking
+            .fixture
+            .app
+            .mutate(Change::Hidden, |database| {
+                let mut approval = database.plugins().approval(plugin).unwrap().clone();
+                approval.permissions.credentials = kontofux_core::plugin::PluginCredentials::None;
+                database.record_plugin_approval(approval).unwrap();
+            })
+            .unwrap();
+    });
+    assert_eq!(changed, kontofux_core::PinStorage::Off, "nothing stored");
+}
+
+/// Runs a refresh through the password test plugin whose connection has a
+/// remembered password; `meanwhile` runs after the operation started,
+/// before the plugin asks. Whether the user was asked (instead of the
+/// remembered password being given).
+fn asked_after(label: &str, meanwhile: impl FnOnce(&Banking, &kontofux_core::plugin::PluginId)) -> bool {
+    let (banking, host) = banking_with_plugin_host(label, PluginBehaviour::AsksForAPasswordAndAccepts);
+    let connection = install_test_plugin_keeping(&banking, PLUGIN_CODE, "password");
+    let plugin = connection.kind.plugin().unwrap().plugin.clone();
+    let app = banking.fixture.app.clone();
+    app.mutate(Change::Hidden, |database| {
+        let id = database.bank_connections.iter().find(|c| c.name == "Card").unwrap().id;
+        let secret = kontofux_core::LoginSecret::new("remembered".into()).unwrap();
+        database.bank_connection_mut(id).unwrap().pin = kontofux_core::PinStorage::Stored(secret);
+    })
+    .unwrap();
+    let (go, hold) = mpsc::channel();
+    *lock(&host.hold_request) = Some(hold);
+    let result = banking.start(Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection }));
+    let deadline = Instant::now() + PATIENCE;
+    while host.requests.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the request never reached the plugin");
+        banking.fixture.host.run_ready();
+        thread::sleep(MOMENT);
+    }
+    meanwhile(&banking, &plugin);
+    go.send(()).unwrap();
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+    !banking.shell.asked().is_empty()
+}
+
+/// A password remembered under an approval that no longer keeps one (its
+/// secret changed while the operation ran) is never given to the plugin;
+/// unchanged, it is (the control).
+#[test]
+fn a_remembered_password_isn_t_given_once_the_approval_s_secret_changed() {
+    assert!(!asked_after("bank-plugin-secret-given", |_, _| {}), "answered from the remembered password");
+    let asked = asked_after("bank-plugin-secret-withheld", |banking, plugin| {
+        banking
+            .fixture
+            .app
+            .mutate(Change::Hidden, |database| {
+                let mut approval = database.plugins().approval(plugin).unwrap().clone();
+                approval.permissions.credentials = kontofux_core::plugin::PluginCredentials::None;
+                database.record_plugin_approval(approval).unwrap();
+            })
+            .unwrap();
+    });
+    assert!(asked, "the user was asked instead");
+}
+
+/// "Forget Credentials" deletes an account service's stored credentials
+/// and nothing else.
+#[test]
+fn an_account_service_s_credentials_are_forgotten_on_their_own() {
+    let (banking, _host) = banking_with_plugin_host("bank-plugin-forget-credentials", PluginBehaviour::Answers);
+    install_test_plugin(&banking);
+    let app = &banking.fixture.app;
+    let id = app
+        .mutate(Change::Hidden, |database| {
+            let id = database.bank_connections.iter().find(|c| c.name == "Card").unwrap().id;
+            let bundle = kontofux_core::LoginSecret::new("api-key".into()).unwrap();
+            database.bank_connection_mut(id).unwrap().pin = kontofux_core::PinStorage::Stored(bundle);
+            id
+        })
+        .unwrap();
+    let before = app.with_database(|database| (database.bank_connections.len(), database.plugins().clone())).unwrap();
+
+    assert!(kontofux_app::bank_connections::forget_credentials(app, id));
 
     let pin = app.with_database(|database| database.bank_connection(id).unwrap().pin.clone()).unwrap();
-    assert_eq!(pin, kontofux_core::PinStorage::Off, "nothing stored");
+    assert_eq!(pin, kontofux_core::PinStorage::Off);
+    let after = app.with_database(|database| (database.bank_connections.len(), database.plugins().clone())).unwrap();
+    assert_eq!(after, before, "the connection and the approval stay");
+    assert!(!kontofux_app::bank_connections::forget_credentials(app, id), "nothing left to forget");
 }

@@ -187,6 +187,7 @@ fn a_recording_is_scrubbed_written_when_confirmed_and_replays() {
     let again = runner(&scratch, &os(&record_args(&scratch, &server, true)), &keys);
     assert!(!again.status.success());
     assert!(text(&again).contains("is not empty"), "{}", text(&again));
+    assert!(!text(&again).contains("recorded:"), "refused before the run: {}", text(&again));
     assert_eq!(std::fs::read_dir(scratch.dir("recorded")).unwrap().count(), 7);
 
     // The fixtures replay, with another key.

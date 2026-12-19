@@ -141,6 +141,19 @@ pub fn secret_control(
     }
 }
 
+/// Forgets the access credentials stored with the connection `id` (and
+/// turns remembering off); whether anything changed. The connection, its
+/// accounts and transactions stay.
+pub fn forget_credentials(app: &crate::application::App, id: u64) -> bool {
+    let forgotten = app.try_mutate(crate::change::Change::Hidden, |database| {
+        match database.change_pin_storage(id, kontofux_core::PinChange::Forget) == Some(true) {
+            true => Ok(()),
+            false => Err(()),
+        }
+    });
+    matches!(forgotten, Some(Ok(())))
+}
+
 /// What the details say about an account service's access credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialsTexts {

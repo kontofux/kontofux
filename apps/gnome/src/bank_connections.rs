@@ -420,12 +420,7 @@ impl Connections {
                 crate::widgets::ask(row, &question, move || {
                     let Some(connections) = weak.upgrade() else { return };
                     let Some(app) = connections.app() else { return };
-                    app.core().try_mutate(Change::Hidden, |database| {
-                        match database.change_pin_storage(id, PinChange::Forget) == Some(true) {
-                            true => Ok(()),
-                            false => Err(()),
-                        }
-                    });
+                    kontofux_app::bank_connections::forget_credentials(app.core(), id);
                     connections.rebuild(Some(id));
                 });
             });
