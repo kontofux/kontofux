@@ -7,7 +7,7 @@
 
 //! A plugin's extras: further data of an account, its balances or a
 //! transaction under the keys docs/plugins.md ("Extras") lists, each kept as
-//! the Kontofux extras key it names ([`KNOWN`]).
+//! the Kontofux extras key it names (`KNOWN`, listed by [`known`]).
 //!
 //! The rules, so that a plugin of the world 1.0 can send what a later
 //! Kontofux reads, and nothing reaches the app around the typed fields:
