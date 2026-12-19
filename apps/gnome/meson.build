@@ -16,11 +16,25 @@ cargo_env  = [ 'CARGO_HOME=' + cargo_home ]
 # Install locations for src/config.rs, which reads them at compile time
 # with option_env!(). (The version is Cargo.toml's.)
 bank_helper_name = 'kontofux-bank-helper'
+plugin_host_name = 'kontofux-plugin-host'
 cargo_env += [
   'KONTOFUX_LOCALEDIR=' + get_option('prefix') / get_option('localedir'),
   'KONTOFUX_PKGDATADIR=' + get_option('prefix') / get_option('datadir') / meson.project_name(),
   'KONTOFUX_BANK_HELPER=' + get_option('prefix') / get_option('libexecdir') / bank_helper_name,
 ]
+# Plugin support (meson option `plugin_host`): the plugin host, installed
+# to libexecdir, and the directory of the build's own plugins. Without it
+# the host isn't built and the app runs no plugin (its connections' data
+# stays).
+plugin_host = get_option('plugin_host').allowed()
+if plugin_host
+  cargo_env += [
+    'KONTOFUX_PLUGIN_HOST=' + get_option('prefix') / get_option('libexecdir') / plugin_host_name,
+    'KONTOFUX_PLUGINS_DIR=' + get_option('prefix') / get_option('libdir') / meson.project_name() / 'plugins',
+  ]
+else
+  cargo_opt += [ '--exclude', plugin_host_name ]
+endif
 
 # Cargo's debug profile only for meson's `debug` build type (the default of
 # a plain `meson setup`, for development); every other build type
@@ -38,21 +52,30 @@ endif
 # to bindir) and the bank helper, which the app starts for online banking
 # (installed to libexecdir, where the app expects it: KONTOFUX_BANK_HELPER
 # above).
+cargo_outputs = [meson.project_name(), bank_helper_name]
+cargo_install_dirs = [get_option('bindir'), get_option('libexecdir')]
+cargo_copy = [
+  '&&', 'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT0@',
+  '&&', 'cp', 'src' / rust_target / bank_helper_name, '@OUTPUT1@',
+]
+if plugin_host
+  cargo_outputs += [plugin_host_name]
+  cargo_install_dirs += [get_option('libexecdir')]
+  cargo_copy += ['&&', 'cp', 'src' / rust_target / plugin_host_name, '@OUTPUT2@']
+endif
 cargo_build = custom_target(
   'cargo-build',
   build_by_default: true,
   build_always_stale: true,
-  output: [meson.project_name(), bank_helper_name],
+  output: cargo_outputs,
   console: true,
   install: true,
-  install_dir: [get_option('bindir'), get_option('libexecdir')],
+  install_dir: cargo_install_dirs,
   command: [
     'env', cargo_env,
     cargo_bin, 'build', '--workspace',
     cargo_opt,
-    '&&', 'cp', 'src' / rust_target / meson.project_name(), '@OUTPUT0@',
-    '&&', 'cp', 'src' / rust_target / bank_helper_name, '@OUTPUT1@',
-  ]
+  ] + cargo_copy,
 )
 
 test(

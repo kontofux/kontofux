@@ -289,6 +289,29 @@ the app, which says so once per run) for systems where the helper needs
 something the sandbox denies (e.g. libraries or trusted certificates outside
 the allow list). The process hardening above it always applies.
 
+**The plugin host.** `kontofux-plugin-host` runs code nobody reviewed for
+this machine: a plugin, a WebAssembly component. Its first layer is the
+runtime: the plugin gets no system calls, files, sockets or environment,
+only the interfaces the host provides (its WASI subset and the plugin
+world; any other import is refused before the plugin runs), memory and
+computing time bounded per operation, a fresh instance each time. Its HTTPS
+goes through the host, only to the hosts the user's approval grants, on
+443, to addresses that are globally routable (resolved once, every address
+checked, the connection made to exactly a checked one, so DNS rebinding
+can't reach this machine or the local network), with rustls and the
+platform verifier. Prompts come in fixed kinds, bounded per operation, and
+a plugin's secret only of the kind its approval declares (a website
+plugin's password never reaches it); the app checks the same rules on its
+side. Its log is dropped unless `KONTOFUX_LOG` names it, and every secret
+handed out is replaced first (a best effort: a plugin can transform a
+secret). The second layer is the host's own sandbox, `PLUGIN_HOST`, applied
+before it reads anything, like the helper's: the system's libraries, the
+resolver configuration and trust stores readable, nothing writable, TCP only
+to 443 and 53 (none for an offline operation; in dev mode only the loopback
+test server), seccomp. It has no switch to turn the sandbox off. In dev mode
+it runs demo and unsigned plugins and reaches only the test server or
+nothing; outside dev mode it refuses both and the test server's variables.
+
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
 portals identify Flatpak apps through `/proc/<pid>/root` (file chooser,

@@ -52,6 +52,15 @@ pub const BANK_HELPER: &str = match option_env!("KONTOFUX_BANK_HELPER") {
     None => "/usr/local/libexec/kontofux-bank-helper",
 };
 
+/// The plugin host executable (`kontofux-plugin-host`, installed to
+/// libexecdir), which runs plugins in their own process; `None` in a build
+/// without plugin support (meson option `plugin_host`).
+pub const PLUGIN_HOST: Option<&str> = option_env!("KONTOFUX_PLUGIN_HOST");
+
+/// Where the build installs its plugins (`<libdir>/kontofux/plugins`);
+/// `None` in a build without plugin support.
+pub const PLUGINS_DIR: Option<&str> = option_env!("KONTOFUX_PLUGINS_DIR");
+
 #[cfg(test)]
 mod tests {
     use super::*;

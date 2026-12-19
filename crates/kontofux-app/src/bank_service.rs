@@ -528,6 +528,10 @@ pub enum HelperMode {
     /// Dev mode: the offline demo backend, for the demo connection; no
     /// network at all.
     OfflineDemo,
+    /// The plugin host, running the plugin whose connections have
+    /// `backend` (`plugin-<id>`); `demo` in dev mode (demo plugins, and the
+    /// plugin reaches only the loopback test server or nothing).
+    Plugin { backend: BackendId, demo: bool },
 }
 
 /// The helper mode of `request`, whose connection belongs to `backend` as
@@ -562,14 +566,18 @@ pub fn helper_mode(
 /// Whether a helper started in `mode` runs the backend that mode is for:
 /// the offline demo backend exactly when it was asked for.
 pub fn runs_expected_backend(mode: &HelperMode, backend: &BackendId) -> bool {
-    is_offline_demo(backend) == (*mode == HelperMode::OfflineDemo)
+    match mode {
+        HelperMode::Plugin { backend: expected, .. } => backend == expected,
+        _ => is_offline_demo(backend) == (*mode == HelperMode::OfflineDemo),
+    }
 }
 
 /// The helper's arguments besides the program: protocol, what its sandbox
 /// lets it reach (nothing for a request that never talks to the bank, else
 /// the request's bank server ports) and, in dev mode, the demo bank's
 /// certificate; for the offline demo backend only that (no network at
-/// all).
+/// all). The plugin host gets the protocol, `--offline` for a request
+/// that never reaches the service and `--demo` in dev mode.
 pub fn helper_arguments(request: &Request, mode: &HelperMode) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["--protocol".into(), PROTOCOL_VERSION.to_string().into()];
     let demo_bank = match mode {
@@ -577,6 +585,15 @@ pub fn helper_arguments(request: &Request, mode: &HelperMode) -> Vec<OsString> {
         HelperMode::DemoBank(ca) => Some(ca.as_path()),
         HelperMode::OfflineDemo => {
             args.push("--demo-offline".into());
+            return args;
+        }
+        HelperMode::Plugin { demo, .. } => {
+            if !request.contacts_bank() {
+                args.push("--offline".into());
+            }
+            if *demo {
+                args.push("--demo".into());
+            }
             return args;
         }
     };
@@ -742,6 +759,30 @@ mod tests {
         assert_eq!(args, ["--protocol", &version, "--connect-port", "8443"].map(OsString::from));
         let args = helper_arguments(&sync("https://fints.example/"), &HelperMode::Banks);
         assert_eq!(args, ["--protocol", &version].map(OsString::from), "443 is always allowed");
+    }
+
+    #[test]
+    fn the_plugin_host_is_told_only_what_reaches_and_dev_mode() {
+        let version = PROTOCOL_VERSION.to_string();
+        let backend = BackendId::new("plugin-card").unwrap();
+        let mode = |demo| HelperMode::Plugin { backend: backend.clone(), demo };
+        let login = kontofux_core::plugin::PluginLogin {
+            plugin: kontofux_core::plugin::PluginId::new("card").unwrap(),
+            signer: kontofux_core::plugin::SignerId::from_bytes([1; 32]),
+            settings: kontofux_core::plugin::PluginSettings::default(),
+        };
+        let refresh = kontofux_banking::Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts {
+            connection: ConnectionRef {
+                kind: kontofux_core::ConnectionKind::Plugin(login),
+                backend_ref: Some("p1.AAECAwQFBgcICQoLDA0ODw".into()),
+            },
+        });
+        assert_eq!(helper_arguments(&refresh, &mode(false)), ["--protocol", &version].map(OsString::from));
+        assert_eq!(helper_arguments(&refresh, &mode(true)), ["--protocol", &version, "--demo"].map(OsString::from));
+        assert_eq!(
+            helper_arguments(&Request::Capabilities, &mode(true)),
+            ["--protocol", &version, "--offline", "--demo"].map(OsString::from)
+        );
     }
 
     #[test]
@@ -928,6 +969,11 @@ mod tests {
         assert!(!runs_expected_backend(&HelperMode::OfflineDemo, &fints));
         assert!(!runs_expected_backend(&HelperMode::Banks, &demo));
         assert!(!runs_expected_backend(&HelperMode::DemoBank("/ca.der".into()), &demo));
+        let plugin = BackendId::new("plugin-card").unwrap();
+        let mode = HelperMode::Plugin { backend: plugin.clone(), demo: false };
+        assert!(runs_expected_backend(&mode, &plugin));
+        assert!(!runs_expected_backend(&mode, &BackendId::new("plugin-other").unwrap()));
+        assert!(!runs_expected_backend(&mode, &fints) && !runs_expected_backend(&mode, &demo));
     }
 
     /// The backend of a request's connection comes from the database; a

@@ -228,6 +228,44 @@ mod tests {
     #[test]
     fn the_helper_path_is_absolute() {
         assert!(Path::new(crate::config::BANK_HELPER).is_absolute());
+        for path in [crate::config::PLUGIN_HOST, crate::config::PLUGINS_DIR].into_iter().flatten() {
+            assert!(Path::new(path).is_absolute(), "{path}");
+        }
+    }
+
+    /// Likewise for the plugin host (in dev mode, where the app passes its
+    /// test server too; outside it the test server's variables never
+    /// reach it, which the gate's tests check).
+    #[test]
+    fn the_plugin_host_gets_the_environment_its_policy_names() {
+        use std::ffi::OsString;
+
+        use kontofux_app::plugins::plugin_host_environment;
+        use kontofux_sandbox::policy::PLUGIN_HOST;
+
+        let environment = PLUGIN_HOST.environment;
+        let known = [
+            "KONTOFUX_LOG",
+            "KONTOFUX_BANK_HELPER_SANDBOX",
+            "KONTOFUX_PLUGIN_TEST_SERVER",
+            "KONTOFUX_PLUGIN_TEST_CA",
+            "LANG",
+            "LANGUAGE",
+            "TZ",
+            "LC_ALL",
+            "HOME",
+            "PATH",
+            "SSL_CERT_FILE",
+            "HTTPS_PROXY",
+            "LD_PRELOAD",
+        ]
+        .map(String::from);
+        let this_process = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+        let names = environment.passed.iter().chain(environment.refused).map(|&name| name.to_owned());
+        for name in names.chain(known).chain(this_process) {
+            let passed = !plugin_host_environment([(OsString::from(&name), OsString::from("x"))], true).is_empty();
+            assert_eq!(passed, environment.passes(&name), "{name}");
+        }
     }
 
     /// The launcher (in the portable `kontofux-app`) passes the helper

@@ -148,6 +148,15 @@ with a note where the kernel can't enforce them.
 set it locally too (where the kernel has Landlock and seccomp) to be sure
 they actually ran.
 
+The plugin host's tests (`crates/kontofux-plugin-host/tests`) build a test
+plugin from `tests/guest` for `wasm32-wasip2` (`rustup target add
+wasm32-wasip2`; the build goes to cargo's temporary directory below
+`target/`) and run it in the host's runtime and through the host binary:
+endless loops, memory blow-ups, undeclared hosts, private addresses,
+oversize responses, too many prompts, secrets in the log. Their HTTPS goes
+only to a loopback server with certificates made up for each run; nothing
+reaches the network.
+
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
 what depends on how GTK and libadwaita behave; they show no window, simulate
 no input and skip with a note where there is no display, as in CI. Those that

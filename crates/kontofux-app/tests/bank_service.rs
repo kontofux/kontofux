@@ -1804,3 +1804,213 @@ fn a_plugin_is_forgotten_only_while_no_operation_runs() {
     assert_eq!(app.undo(undo), kontofux_app::undo::UndoOutcome::Outdated);
     assert!(banking.read(|database| database.backend_state(&plugin.backend_id(), PLUGIN_LOGIN).is_none()));
 }
+
+// ---------------------------------------------------------------------------
+// The plugin host
+// ---------------------------------------------------------------------------
+
+/// The test plugin's code: no component, the in-process "host" never runs it.
+const PLUGIN_CODE: &[u8] = b"\0asm\x0d\0\x01\0 the code of the test plugin";
+
+/// What the in-process plugin host's backend does when asked for the
+/// accounts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PluginBehaviour {
+    /// Answers two accounts.
+    Answers,
+    /// Asks for a PIN, which an aggregator with a credential bundle may not.
+    AsksForAPassword,
+}
+
+/// A plugin backend in this process, as the plugin host would run it.
+struct InProcessPlugin {
+    id: BackendId,
+    behaviour: PluginBehaviour,
+}
+
+impl BankBackend for InProcessPlugin {
+    fn id(&self) -> BackendId {
+        self.id.clone()
+    }
+
+    fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+        Err(BankError::unsupported("capabilities"))
+    }
+
+    fn setup(
+        &mut self,
+        op: &Operation,
+        request: &kontofux_banking::SetupRequest,
+    ) -> Result<kontofux_banking::SetupResponse, BankError> {
+        let kontofux_banking::SetupRequest::RefreshAccounts { connection } = request else {
+            return Err(BankError::unsupported("this step"));
+        };
+        if self.behaviour == PluginBehaviour::AsksForAPassword {
+            let prompt = SecretPrompt {
+                text: String::new(),
+                min_len: 1,
+                max_len: 64,
+                numeric: false,
+                login: connection.backend_ref.clone(),
+            };
+            op.ask_secret(prompt).map_err(|_| BankError::cancelled())?;
+        }
+        Ok(kontofux_banking::SetupResponse::Accounts(vec![]))
+    }
+}
+
+/// Starts [`InProcessPlugin`] behind `serve_plugin` on a thread instead of
+/// the plugin host; writes down how it was started and what it was sent.
+struct InProcessPluginHost {
+    behaviour: PluginBehaviour,
+    started: RefCell<Vec<Started>>,
+    loaded: Arc<Mutex<Vec<kontofux_banking::plugin::PluginCode>>>,
+}
+
+impl HelperLauncher for InProcessPluginHost {
+    fn start(&self, args: Vec<OsString>, environment: Vec<(OsString, OsString)>) -> Result<HelperChannels, String> {
+        let pipe = || io::pipe().map_err(|e| e.to_string());
+        let (requests, to_service) = pipe()?;
+        let (from_service, responses) = pipe()?;
+        let (output, stdout) = pipe()?;
+        let (log, log_writer) = pipe()?;
+        self.started.borrow_mut().push((args, environment));
+        let process = FakeProcess::default();
+        lock(&process.state).stdout = Some(stdout);
+        let config = ServiceConfig { sandbox: full_sandbox(), ..ServiceConfig::default() };
+        let (forwarding, bank) = (process.clone(), Arc::new(Mutex::new(Bank::default())));
+        thread::spawn(move || forward_frames(from_service, forwarding, bank));
+        let (ending, loaded, behaviour) = (process.clone(), Arc::clone(&self.loaded), self.behaviour);
+        thread::spawn(move || {
+            let load = move |code: kontofux_banking::plugin::PluginCode| {
+                let id = code.plugin.backend_id();
+                lock(&loaded).push(code);
+                Ok(InProcessPlugin { id, behaviour })
+            };
+            let served = kontofux_banking::service::serve_plugin(load, requests, responses, config);
+            drop(log_writer);
+            ending.exit(if served.is_ok() { 0 } else { 1 });
+        });
+        Ok(HelperChannels {
+            input: Input::from_writer(to_service).map_err(|e| e.to_string())?,
+            output: Output::from_reader(DriverEnd { pipe: output, read_to_end: Arc::clone(&process.read_to_end) })
+                .map_err(|e| e.to_string())?,
+            log: Output::from_reader(log).map_err(|e| e.to_string())?,
+            process: Box::new(process),
+        })
+    }
+}
+
+/// An unsigned bundle (dev mode only, as under test) of the aggregator
+/// `test-card`, installed in the user's plugin directory and approved;
+/// with "Allow Plugins" on and a connection through it. Its connection.
+fn install_test_plugin(banking: &Banking) -> ConnectionRef {
+    use kontofux_app::plugins::{approve, read_bundle, Listed, ReadContext, TrustRoots};
+    use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings};
+    use sha2::{Digest, Sha256};
+
+    let digest: String = Sha256::digest(PLUGIN_CODE).iter().map(|byte| format!("{byte:02x}")).collect();
+    let manifest = format!(
+        "id = \"test-card\"\nname = \"Test Card\"\nversion = \"1.0.0\"\nkind = \"aggregator\"\napi = \"0.1\"\n\
+         code = \"{digest}\"\ncredentials = \"credential-bundle\"\naccount_types = [\"credit-card\"]\n\
+         hosts = [\"api.example.org\"]\n\n[about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
+    );
+    let mut bundle = b"KFXPLUG1\x01".to_vec();
+    for part in [&b""[..], manifest.as_bytes(), b"", PLUGIN_CODE] {
+        bundle.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        bundle.extend_from_slice(part);
+    }
+    let directory = banking.fixture.app.dirs().user_plugins_dir();
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("test-card.kfxplugin");
+    std::fs::write(&path, bundle).unwrap();
+
+    let login = PluginLogin {
+        plugin: PluginId::new("test-card").unwrap(),
+        signer: kontofux_app::plugins::signature::UNSIGNED_SIGNER,
+        settings: PluginSettings::default(),
+    };
+    banking
+        .fixture
+        .app
+        .mutate(Change::Hidden, |database| {
+            let listed = read_bundle(
+                &path,
+                &ReadContext { roots: &TrustRoots::built_in(), registry: database.plugins(), dev_mode: true },
+            );
+            let Listed::Plugin(plugin) = listed else { panic!("{listed:?}") };
+            approve(database, &plugin, true).unwrap();
+            database.set_plugins_allowed(true);
+            let kind = kontofux_core::ConnectionKind::Plugin(login.clone());
+            database.add_bank_connection("Card".into(), kind, login.plugin.backend_id(), Some(PLUGIN_LOGIN.into()));
+        })
+        .unwrap();
+    ConnectionRef { kind: kontofux_core::ConnectionKind::Plugin(login), backend_ref: Some(PLUGIN_LOGIN.into()) }
+}
+
+fn banking_with_plugin_host(label: &str, behaviour: PluginBehaviour) -> (Banking, Rc<InProcessPluginHost>) {
+    let mut banking = Banking::new(label, full_sandbox());
+    let host = Rc::new(InProcessPluginHost { behaviour, started: RefCell::default(), loaded: Arc::default() });
+    banking.service = BankService::with_launchers(
+        &banking.fixture.app,
+        banking.shell.clone(),
+        banking.launcher.clone(),
+        "/usr/libexec/kontofux-plugin-host".into(),
+        host.clone(),
+    );
+    (banking, host)
+}
+
+/// A plugin's request goes through the gate to the plugin host, which gets
+/// exactly the approved code and the approval's grant first, in dev mode,
+/// with only the variables it may have; never to the bank helper.
+#[test]
+fn a_plugin_request_runs_in_the_plugin_host_with_the_approved_plugin() {
+    let (banking, host) = banking_with_plugin_host("bank-plugin-host", PluginBehaviour::Answers);
+    let connection = install_test_plugin(&banking);
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    let response = banking.run(request).unwrap();
+    assert!(matches!(response, Response::Setup(kontofux_banking::SetupResponse::Accounts(ref a)) if a.is_empty()));
+
+    let loaded = lock(&host.loaded);
+    let [code] = &loaded[..] else { panic!("sent {} plugins", loaded.len()) };
+    assert_eq!(code.code, PLUGIN_CODE);
+    assert_eq!(code.grant.hosts, ["api.example.org"]);
+    assert_eq!(code.plugin.as_str(), "test-card");
+    let started = host.started.borrow();
+    let [(args, environment)] = &started[..] else { panic!("started {} hosts", started.len()) };
+    assert!(args.contains(&OsString::from("--demo")), "{args:?}");
+    assert!(!args.contains(&OsString::from("--offline")), "it reaches its service: {args:?}");
+    let allowed = ["KONTOFUX_LOG", "LANG", "LANGUAGE", "TZ", "KONTOFUX_PLUGIN_TEST_SERVER", "KONTOFUX_PLUGIN_TEST_CA"];
+    for (name, _) in environment {
+        let name = name.to_str().unwrap();
+        assert!(allowed.contains(&name) || name.starts_with("LC_"), "{name}");
+    }
+    assert!(banking.launcher.started.borrow().is_empty(), "no bank helper");
+}
+
+/// The driver holds the plugin to its approval end to end: a prompt its
+/// approved kind may not ask (a PIN of an aggregator that keeps a
+/// credential bundle) ends the session, and the user is never asked.
+#[test]
+fn a_prompt_the_approval_doesn_t_allow_ends_the_session() {
+    let (banking, _host) = banking_with_plugin_host("bank-plugin-prompt", PluginBehaviour::AsksForAPassword);
+    let connection = install_test_plugin(&banking);
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    let failure = banking.run(request).unwrap_err();
+    assert!(matches!(failure, BankFailure::Interrupted(ref detail) if detail.contains("may not ask")), "{failure:?}");
+    assert!(banking.shell.open.borrow().is_empty() && banking.shell.asked().is_empty(), "nothing asked");
+}
+
+/// A plugin that is switched off isn't looked for on disk, and nothing
+/// starts.
+#[test]
+fn a_disabled_plugin_starts_no_host() {
+    let (banking, host) = banking_with_plugin_host("bank-plugin-off", PluginBehaviour::Answers);
+    let connection = install_test_plugin(&banking);
+    let plugin = connection.kind.plugin().unwrap().plugin.clone();
+    banking.fixture.app.mutate(Change::Hidden, |database| database.set_plugin_enabled(&plugin, false)).unwrap();
+    let request = Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection });
+    assert_eq!(banking.run(request).unwrap_err(), BankFailure::PluginOff);
+    assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty());
+}

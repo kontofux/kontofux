@@ -17,7 +17,8 @@ compile from source.
 
 | Component | Version |
 |---|---|
-| Rust (cargo, rustc) | ≥ 1.89 (`rust-version` in `Cargo.toml`; via [rustup](https://rustup.rs) where the distribution's is older) |
+| Rust (cargo, rustc) | ≥ 1.89 (`rust-version` in `Cargo.toml`; via [rustup](https://rustup.rs) where the distribution's is older); ≥ 1.95 for the plugin host (`crates/kontofux-plugin-host`) |
+| The `wasm32-wasip2` target | only for the plugin host's tests, which build a test plugin (`rustup target add wasm32-wasip2`) |
 | Meson, Ninja | Meson ≥ 1.0 |
 | GTK | ≥ 4.16 |
 | libadwaita | ≥ 1.7 (GNOME 48) |
@@ -84,11 +85,18 @@ profile for development. Every other build type — `release`,
 the optimised release profile of `Cargo.toml` (overflow checks stay on,
 debug information is line tables only). Packagers need nothing special.
 
-Meson installs two programs: the app, `bin/kontofux`, and the bank helper,
-`libexec/kontofux-bank-helper`. The app starts the helper for every online
+Meson installs three programs: the app, `bin/kontofux`, the bank helper,
+`libexec/kontofux-bank-helper`, and the plugin host,
+`libexec/kontofux-plugin-host`. The app starts the helper for every online
 banking operation; the banking library runs only there, never in the app
-(see [architecture](architecture.md), "Bank helper process"). The helper is
-not meant to be run by hand.
+(see [architecture](architecture.md), "Bank helper process"). It starts the
+plugin host for every operation of a connection through a plugin, which
+runs only there. Neither is meant to be run by hand.
+
+The plugin host can be left out: `meson setup _build -Dplugin_host=disabled`
+builds Kontofux without it (cargo then skips `kontofux-plugin-host` and its
+WebAssembly runtime). Such a build runs no plugin; connections through one
+keep their accounts and transactions but don't sync.
 
 `cargo build --workspace` / `cargo test --workspace` is enough for
 day-to-day work (without `--workspace`, cargo builds only the portable

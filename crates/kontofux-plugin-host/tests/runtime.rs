@@ -328,7 +328,7 @@ fn the_plugin_sees_no_environment_arguments_or_directory() {
 #[test]
 fn a_plugin_importing_the_file_system_is_refused() {
     let Err(error) = Setup::default().load(guest(true)) else { panic!("loaded") };
-    assert!(error.contains("wasi:filesystem/"), "{error}");
+    assert!(error.contains("wasi:filesystem/") && error.contains("which plugins can't use"), "{error}");
     let Err(error) = Setup::default().load(b"\0asm not a component".to_vec()) else { panic!("loaded") };
     assert!(error.starts_with("not a plugin component"), "{error}");
 }

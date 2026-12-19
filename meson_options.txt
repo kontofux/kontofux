@@ -1,0 +1,6 @@
+# Plugin support: the plugin host process (crates/kontofux-plugin-host),
+# which runs plugins as WebAssembly components in their own sandbox.
+# Disabled, Kontofux builds and runs without it, and plugin connections
+# keep their accounts and transactions but don't sync (docs/building.md).
+option('plugin_host', type: 'feature', value: 'enabled',
+       description: 'Build the plugin host, so Kontofux can run plugins')

@@ -32,7 +32,8 @@
 //   memory-backed one (in the Flatpak a private one of the sandbox); unlike
 //   `glib::user_runtime_dir()` there is deliberately no fallback to a
 //   disk-backed or shared directory (viewing documents is then unavailable);
-// - the bank helper is the one the build installed (`config::BANK_HELPER`).
+// - the bank helper is the one the build installed (`config::BANK_HELPER`),
+//   the plugin host and the build's plugins likewise, if it has them.
 
 use std::path::PathBuf;
 
@@ -46,6 +47,7 @@ pub(crate) fn app_dirs() -> AppDirs {
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         PathBuf::from(crate::config::BANK_HELPER),
     )
+    .with_plugins(crate::config::PLUGIN_HOST.map(PathBuf::from), crate::config::PLUGINS_DIR.map(PathBuf::from))
 }
 
 #[cfg(test)]

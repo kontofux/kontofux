@@ -16,7 +16,7 @@
 //! gives it ([`runtime`]): no files, no sockets, no environment; HTTPS only
 //! through the host to the hosts its approval grants, at public addresses
 //! ([`egress`]); prompts only in fixed kinds, bounded per operation
-//! ([`imports`]); its log dropped unless the user names it, and redacted
+//! (`imports`); its log dropped unless the user names it, and redacted
 //! ([`redact`]). The host itself is sandboxed like the bank helper
 //! (`kontofux_sandbox::policy::PLUGIN_HOST`) before it reads anything.
 //!

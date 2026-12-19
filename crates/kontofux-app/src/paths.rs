@@ -43,6 +43,8 @@ pub struct AppDirs {
     data: PathBuf,
     runtime: Option<PathBuf>,
     bank_helper: PathBuf,
+    plugin_host: Option<PathBuf>,
+    system_plugins: Option<PathBuf>,
 }
 
 impl AppDirs {
@@ -59,7 +61,17 @@ impl AppDirs {
             data: data_home.join(name),
             runtime: runtime_home.filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)),
             bank_helper,
+            plugin_host: None,
+            system_plugins: None,
         }
+    }
+
+    /// The same directories with the build's plugin host executable
+    /// (`None`: this build has none) and the directory of the plugins it
+    /// installed (`None`: none).
+    #[must_use]
+    pub fn with_plugins(self, plugin_host: Option<PathBuf>, system_plugins: Option<PathBuf>) -> Self {
+        AppDirs { plugin_host, system_plugins, ..self }
     }
 
     /// The app-data directory. A future version may let the user pick a
@@ -110,6 +122,17 @@ impl AppDirs {
     pub fn bank_helper(&self) -> &Path {
         &self.bank_helper
     }
+
+    /// The plugin host executable, if this build has one.
+    pub fn plugin_host(&self) -> Option<&Path> {
+        self.plugin_host.as_deref()
+    }
+
+    /// Where plugin bundles are looked for: the build's own directory (if
+    /// any), then the user's ([`Self::user_plugins_dir`]).
+    pub fn plugin_dirs(&self) -> Vec<PathBuf> {
+        self.system_plugins.iter().cloned().chain([self.user_plugins_dir()]).collect()
+    }
 }
 
 /// `kontofux`, or `kontofux_dev` in dev mode.
@@ -145,6 +168,17 @@ mod tests {
         assert_eq!(dirs.runtime_dir(), Some(base("runtime").join("kontofux_dev").as_path()));
         assert_eq!(dirs.opened_documents_dir(), Some(base("runtime").join("kontofux_dev").join("documents")));
         assert_eq!(dirs.bank_helper(), base("helper"));
+        assert_eq!(dirs.plugin_host(), None, "no plugin host unless the build has one");
+        assert_eq!(dirs.plugin_dirs(), vec![dev_dir.join("plugins")]);
+    }
+
+    #[test]
+    fn a_build_s_plugins_come_before_the_user_s() {
+        let dirs = AppDirs::new(base("data"), None, base("helper"))
+            .with_plugins(Some(base("host")), Some(base("system-plugins")));
+        assert_eq!(dirs.plugin_host(), Some(base("host").as_path()));
+        let user = base("data").join("kontofux_dev").join("plugins");
+        assert_eq!(dirs.plugin_dirs(), vec![base("system-plugins"), user]);
     }
 
     #[test]

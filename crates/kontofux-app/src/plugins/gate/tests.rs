@@ -478,3 +478,34 @@ fn a_plugin_asks_only_the_prompts_it_may() {
     permissions.credentials = PluginCredentials::None;
     assert_eq!(allowed(&permissions), [false, false, true, true, false]);
 }
+
+/// What the host is sent comes from the approval: its permissions and
+/// signer, the approved bundle's version and the code read for it.
+#[test]
+fn the_plugin_s_grant_is_the_approval_s() {
+    let world = World::new();
+    let mut launch = world.gate(&refresh()).unwrap();
+    let code = plugin_code(&launch, vec![1, 2, 3]);
+    let permissions = &launch.approval.permissions;
+    assert_eq!(code.plugin, launch.approval.plugin);
+    assert_eq!(code.signer, launch.approval.signer);
+    assert_eq!(code.version, launch.bundle.manifest.version);
+    assert_eq!(code.grant.kind, permissions.kind);
+    assert_eq!(code.grant.hosts, permissions.hosts);
+    assert_eq!(code.grant.credentials, permissions.credentials);
+    assert_eq!(code.code, vec![1, 2, 3]);
+    assert!(kontofux_banking::validate::Validate::validate(&code).is_ok());
+
+    // A host the bundle on disk names but the approval doesn't never
+    // reaches the plugin host.
+    launch.bundle.manifest.permissions.hosts.push("evil.example.com".into());
+    launch.approval.permissions.links = kontofux_core::PluginLinks {
+        renew: Some("https://example.com/renew".into()),
+        revoke: None,
+        help: Some("https://example.com/help".into()),
+    };
+    let code = plugin_code(&launch, vec![1]);
+    assert!(!code.grant.hosts.contains(&"evil.example.com".to_owned()));
+    use kontofux_banking::plugin::PluginLink;
+    assert_eq!(code.grant.links, [PluginLink::Renew, PluginLink::Help]);
+}

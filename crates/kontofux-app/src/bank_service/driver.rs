@@ -78,6 +78,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::{poll_fn, Future};
 use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::task::Poll;
@@ -87,6 +88,7 @@ use futures_channel::oneshot;
 use kontofux_banking::client::{ClientError, ClientEvent, ClientSession};
 use kontofux_banking::framing::{self, FrameError};
 use kontofux_banking::log_forward::{parse_record, sanitize_line, Admission, LineBudget, MAX_MESSAGE_LEN};
+use kontofux_banking::plugin::PluginCode;
 use kontofux_banking::protocol::{ClientMessage, PromptId, ServiceMessage};
 use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::{
@@ -114,7 +116,11 @@ use crate::bank_progress::{step_subtitle, CancelWarning, StepNames, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
-use crate::plugins::{gate, prompt_permitted, GateContext, PluginTarget, TrustRoots};
+use crate::plugins::{
+    discover, gate, load_code, plugin_code, plugin_host_environment, prompt_permitted, CodeError, GateContext, Listed,
+    PluginLaunch, PluginTarget, ReadContext, TrustRoots, VerifiedPlugin,
+};
+use crate::worker;
 
 /// How long the helper may take to start and answer the handshake.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -141,6 +147,9 @@ pub struct BankService {
     shell: Rc<dyn BankShell>,
     /// Starts the helper of each operation.
     launcher: Rc<dyn HelperLauncher>,
+    /// Starts the plugin host of a plugin's operation, and where it is (for
+    /// the gate); `None` in a build without one.
+    plugin_host: Option<(PathBuf, Rc<dyn HelperLauncher>)>,
     active: RefCell<Option<Rc<Active>>>,
     /// What the backend can do; doesn't change while the app runs. Asked
     /// from the helper when first needed, not at startup: a helper start
@@ -291,21 +300,44 @@ impl BankService {
     /// progress, the helper is the one `app`'s directories name.
     pub fn new(app: &App, shell: Rc<dyn BankShell>) -> Rc<Self> {
         let launcher = Rc::new(PlatformLauncher::new(app.dirs().bank_helper().to_owned()));
-        Self::starting_with(app, shell, launcher)
+        let plugin_host = app.dirs().plugin_host().map(|host| {
+            let launcher: Rc<dyn HelperLauncher> = Rc::new(PlatformLauncher::new(host.to_owned()));
+            (host.to_owned(), launcher)
+        });
+        Self::starting_with(app, shell, launcher, plugin_host)
     }
 
     /// [`Self::new`] with helpers started by `launcher` (the driver's tests
-    /// run the bank service in-process).
+    /// run the bank service in-process), and no plugin host.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_launcher(app: &App, shell: Rc<dyn BankShell>, launcher: Rc<dyn HelperLauncher>) -> Rc<Self> {
-        Self::starting_with(app, shell, launcher)
+        Self::starting_with(app, shell, launcher, None)
     }
 
-    fn starting_with(app: &App, shell: Rc<dyn BankShell>, launcher: Rc<dyn HelperLauncher>) -> Rc<Self> {
+    /// [`Self::with_launcher`] with a plugin host at `host` (for the gate),
+    /// started by `plugin_launcher`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_launchers(
+        app: &App,
+        shell: Rc<dyn BankShell>,
+        launcher: Rc<dyn HelperLauncher>,
+        host: PathBuf,
+        plugin_launcher: Rc<dyn HelperLauncher>,
+    ) -> Rc<Self> {
+        Self::starting_with(app, shell, launcher, Some((host, plugin_launcher)))
+    }
+
+    fn starting_with(
+        app: &App,
+        shell: Rc<dyn BankShell>,
+        launcher: Rc<dyn HelperLauncher>,
+        plugin_host: Option<(PathBuf, Rc<dyn HelperLauncher>)>,
+    ) -> Rc<Self> {
         Rc::new(BankService {
             app: app.clone(),
             shell,
             launcher,
+            plugin_host,
             active: RefCell::default(),
             capabilities: AskedOnce::default(),
             syncing: Cell::new(false),
@@ -609,19 +641,28 @@ async fn run_with_pin(
     if request.uses_backend_state() && app.session().is_none() {
         return (Err(BankFailure::Locked), setup_pin);
     }
-    // A plugin's request goes through the plugin gate, never to the bank
-    // helper.
-    if let Some(target) = PluginTarget::of_request(&request) {
-        return (Err(refuse_plugin_request(app, &request, &target)), setup_pin);
-    }
-    let ca = demo_bank_ca(std::env::var_os(DEMO_BANK_CA_ENV_VAR));
-    let backend = request.connection().and_then(|connection| {
-        let session = app.session();
-        session.as_ref().and_then(|session| stored_backend(&session.database, connection).cloned())
-    });
-    let mode = match helper_mode(&request, backend.as_ref(), crate::dev_mode::is_dev_mode(), ca) {
-        Ok(mode) => mode,
-        Err(failure) => return (Err(failure), setup_pin),
+    // A plugin's request goes through the plugin gate to the plugin host,
+    // never to the bank helper.
+    let plugin = match PluginTarget::of_request(&request) {
+        Some(target) => match prepare_plugin(service, &request, &target).await {
+            Ok(run) => Some(run),
+            Err(failure) => return (Err(failure), setup_pin),
+        },
+        None => None,
+    };
+    let mode = match &plugin {
+        Some(run) => HelperMode::Plugin { backend: run.code.plugin.backend_id(), demo: run.dev_mode },
+        None => {
+            let ca = demo_bank_ca(std::env::var_os(DEMO_BANK_CA_ENV_VAR));
+            let backend = request.connection().and_then(|connection| {
+                let session = app.session();
+                session.as_ref().and_then(|session| stored_backend(&session.database, connection).cloned())
+            });
+            match helper_mode(&request, backend.as_ref(), crate::dev_mode::is_dev_mode(), ca) {
+                Ok(mode) => mode,
+                Err(failure) => return (Err(failure), setup_pin),
+            }
+        }
     };
 
     let pin_context = request.connection().and_then(|connection| {
@@ -629,8 +670,7 @@ async fn run_with_pin(
             .or_else(|| app.session().as_ref().and_then(|session| connection_name(&session.database, connection)));
         PinContext::of(connection, name.as_deref())
     });
-    // The bank helper runs no plugin.
-    let active = match Active::start(service, &request, pin_context, mode, None) {
+    let active = match Active::start(service, &request, pin_context, mode, plugin) {
         Ok(active) => active,
         Err(detail) => return (Err(BankFailure::Unavailable(detail)), setup_pin),
     };
@@ -661,22 +701,86 @@ async fn run_with_pin(
     (result, pin)
 }
 
-/// Why the plugin request `request` doesn't run: the gate's reason (see
-/// [`crate::plugins::gate()`]). This build has no plugin host, so the gate
-/// lets none start; all its other checks still decide what the user is told.
-fn refuse_plugin_request(app: &App, request: &Request, target: &PluginTarget) -> BankFailure {
-    let session = app.session();
-    let Some(session) = session.as_ref() else {
-        return BankFailure::Locked;
+/// Whether the gate's verdict without any bundle (`verdict`) leaves only
+/// the bundle to look for: every other reason stops the request before a
+/// file is read, so a plugin that is off is fully off.
+fn only_the_bundle_left(verdict: Result<PluginLaunch, BankFailure>) -> Result<(), BankFailure> {
+    match verdict {
+        Err(BankFailure::PluginMissing) => Ok(()),
+        Err(failure) => Err(failure),
+        // Without bundles the gate can't pass; should it, nothing runs.
+        Ok(_) => Err(BankFailure::PluginMissing),
+    }
+}
+
+/// A plugin's operation the gate let run: what its host is sent, and what
+/// the approval lets it ask.
+struct PluginRun {
+    code: PluginCode,
+    /// The approval's permissions (never the bundle's or the plugin's):
+    /// a prompt beyond them ends the session ([`prompt_permitted`]).
+    permissions: PluginPermissions,
+    dev_mode: bool,
+}
+
+/// The plugin gate for `request` of the plugin `target` (see
+/// [`crate::plugins::gate()`]), and the approved plugin's code. Fails
+/// before any process starts. Every check that needs no file runs first,
+/// so a plugin that is off (or "Allow Plugins") isn't even looked for on
+/// disk; the bundles are read on a worker thread, and the gate runs again
+/// on the database as it is once they are, so an approval changed in the
+/// meantime counts.
+async fn prepare_plugin(
+    service: &BankService,
+    request: &Request,
+    target: &PluginTarget,
+) -> Result<PluginRun, BankFailure> {
+    let app = &service.app;
+    let dev_mode = crate::dev_mode::is_dev_mode();
+    let roots = TrustRoots::built_in();
+    let host = service.plugin_host.as_ref().map(|(host, _)| host.clone());
+    let gate_with = |installed: &[VerifiedPlugin]| -> Result<PluginLaunch, BankFailure> {
+        let session = app.session();
+        let session = session.as_ref().ok_or(BankFailure::Locked)?;
+        let context =
+            GateContext { host: host.as_deref(), dev_mode, database: &session.database, installed, roots: &roots };
+        gate(request, target, &context)
     };
-    let context = GateContext {
-        host: None,
-        dev_mode: crate::dev_mode::is_dev_mode(),
-        database: &session.database,
-        installed: &[],
-        roots: &TrustRoots::built_in(),
-    };
-    gate(request, target, &context).err().unwrap_or(BankFailure::NoPluginHost)
+    only_the_bundle_left(gate_with(&[]))?;
+    let registry =
+        app.session().as_ref().map(|session| session.database.plugins().clone()).ok_or(BankFailure::Locked)?;
+    let directories = app.dirs().plugin_dirs();
+    let listed = worker::run("plugin-catalog", move || {
+        let context = ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode };
+        discover(&directories, &context)
+    })
+    .await
+    .map_err(|_| BankFailure::PluginMissing)?;
+    let installed: Vec<VerifiedPlugin> = listed
+        .into_iter()
+        .filter_map(|listed| match listed {
+            Listed::Plugin(plugin) => Some(*plugin),
+            _ => None,
+        })
+        .collect();
+    let launch = gate_with(&installed)?;
+    let (bundle, approved) = (launch.bundle.clone(), launch.approval.bundle_hash);
+    let code = worker::run("plugin-code", move || load_code(&bundle, &approved))
+        .await
+        .map_err(|_| BankFailure::PluginMissing)?;
+    let code = code.map_err(|error| match error {
+        CodeError::NotApproved => BankFailure::PluginNeedsApproval,
+        CodeError::Unreadable(problem) => {
+            log::warn!("Can't read the approved plugin {}: {problem:?}", launch.approval.plugin);
+            BankFailure::PluginMissing
+        }
+    })?;
+    // The database may have changed while the code was read.
+    let again = gate_with(&installed)?;
+    if again.approval != launch.approval || again.bundle != launch.bundle {
+        return Err(BankFailure::PluginNeedsApproval);
+    }
+    Ok(PluginRun { code: plugin_code(&launch, code), permissions: launch.approval.permissions, dev_mode })
 }
 
 /// The running operation, from the start of its helper to the end of
@@ -788,6 +892,8 @@ struct Active {
     /// What the approved plugin it runs may do, if it runs one: a prompt of
     /// a kind it may not ask ends the session ([`prompt_permitted`]).
     plugin: Option<PluginPermissions>,
+    /// The plugin to send the plugin host after the handshake, until sent.
+    plugin_code: RefCell<Option<PluginCode>>,
     cancel_requested: Cell<bool>,
     /// It was a quick local query and was stopped for taking far too long.
     timed_out: Cell<bool>,
@@ -835,10 +941,21 @@ impl Active {
         request: &Request,
         pin_context: Option<PinContext>,
         mode: HelperMode,
-        plugin: Option<PluginPermissions>,
+        plugin: Option<PluginRun>,
     ) -> Result<Rc<Self>, String> {
         let args = helper_arguments(request, &mode);
-        let started = service.launcher.start(args, helper_environment(std::env::vars_os()))?;
+        let (started, session) = match &plugin {
+            None => (service.launcher.start(args, helper_environment(std::env::vars_os()))?, ClientSession::new()),
+            Some(run) => {
+                let (_, launcher) = service.plugin_host.as_ref().ok_or("this build has no plugin host")?;
+                let environment = plugin_host_environment(std::env::vars_os(), run.dev_mode);
+                (launcher.start(args, environment)?, ClientSession::for_plugin(run.code.loaded()))
+            }
+        };
+        let (plugin, plugin_code) = match plugin {
+            Some(run) => (Some(run.permissions), Some(run.code)),
+            None => (None, None),
+        };
         forward_log(service.app.host_rc(), started.log);
 
         // An order shows its own dialog, with its own cancel warning, and
@@ -863,12 +980,13 @@ impl Active {
             mode,
             stdout: started.output,
             stdin: started.input,
-            session: RefCell::new(ClientSession::new()),
+            session: RefCell::new(session),
             stop_silently: request.is_interruptible_without_asking(),
             sends_order: request.sends_order(),
             order: OrderContext::of(request),
             pin_context,
             plugin,
+            plugin_code: RefCell::new(plugin_code),
             cancel_requested: Cell::new(false),
             timed_out: Cell::new(false),
             finished: Cell::new(false),
@@ -1265,6 +1383,12 @@ async fn handshake(service: &BankService, active: &Rc<Active>) -> Result<Backend
         .map_err(|_| unavailable("no handshake from the bank helper".into()))?
         .map_err(|e| unavailable(format!("no handshake from the bank helper: {e}")))?;
     active.session.borrow_mut().receive_handshake(&reply).map_err(|e| unavailable(e.to_string()))?;
+    // A plugin host gets its plugin first.
+    let code = active.plugin_code.borrow_mut().take();
+    if let Some(code) = code {
+        let load = active.session.borrow_mut().load_plugin(code).map_err(|e| unavailable(e.to_string()))?;
+        active.send(&load);
+    }
     let ready = with_timeout(host, STARTUP_TIMEOUT, read_message(&active.stdout))
         .await
         .map_err(|_| unavailable("the bank helper did not get ready".into()))?
@@ -1639,6 +1763,27 @@ fn forward_line(bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plugin that is off, not allowed, not approved or of another
+    /// signer is never looked for on disk: only a missing bundle lets the
+    /// gate go on to the files.
+    #[test]
+    fn only_a_missing_bundle_leads_to_reading_the_bundles() {
+        assert_eq!(only_the_bundle_left(Err(BankFailure::PluginMissing)), Ok(()));
+        for failure in [
+            BankFailure::PluginOff,
+            BankFailure::PluginsOff,
+            BankFailure::PluginNeedsApproval,
+            BankFailure::PluginSignerChanged,
+            BankFailure::NoPluginHost,
+            BankFailure::NotForPlugins,
+            BankFailure::DemoOnly,
+            BankFailure::Locked,
+            BankFailure::StateMismatch("x".into()),
+        ] {
+            assert_eq!(only_the_bundle_left(Err(failure.clone())), Err(failure));
+        }
+    }
 
     #[test]
     fn a_query_cancelled_before_its_deadline_is_not_reported_as_hung() {

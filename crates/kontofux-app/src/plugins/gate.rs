@@ -39,6 +39,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use kontofux_banking::plugin::{PluginCode, PluginGrant, PluginLink};
 use kontofux_banking::{Prompt, Request, SetupRequest};
 use kontofux_core::plugin::PluginLogin;
 use kontofux_core::plugin::{PluginCredentials, PluginId, PluginKind, SignerId, PLUGIN_LOGIN_REF_RANDOM_BYTES};
@@ -177,6 +178,30 @@ pub fn gate(request: &Request, target: &PluginTarget, context: &GateContext<'_>)
         approval: approval.clone(),
         dev_mode: context.dev_mode,
     })
+}
+
+/// What the plugin host is sent for `launch`: the approved bundle's `code`
+/// (read again and checked by [`super::catalog::load_code`]), and what the
+/// user's approval grants, taken from the approval, never from the bundle
+/// or the plugin.
+pub fn plugin_code(launch: &PluginLaunch, code: Vec<u8>) -> PluginCode {
+    let permissions = &launch.approval.permissions;
+    let links = &permissions.links;
+    let declared =
+        [(PluginLink::Renew, &links.renew), (PluginLink::Revoke, &links.revoke), (PluginLink::Help, &links.help)];
+    PluginCode {
+        plugin: launch.approval.plugin.clone(),
+        signer: launch.approval.signer,
+        version: launch.bundle.manifest.version,
+        grant: PluginGrant {
+            kind: permissions.kind,
+            hosts: permissions.hosts.clone(),
+            credentials: permissions.credentials,
+            logins: permissions.logins.iter().map(|login| login.id.clone()).collect(),
+            links: declared.into_iter().filter(|(_, url)| url.is_some()).map(|(link, _)| link).collect(),
+        },
+        code,
+    }
 }
 
 /// Whether a plugin approved with `permissions` may ask `prompt`: a code
