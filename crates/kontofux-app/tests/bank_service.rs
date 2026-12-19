@@ -2256,14 +2256,15 @@ fn an_update_that_asks_for_nothing_more_is_approved_by_itself() {
     let approved = |app: &kontofux_app::application::App| {
         app.with_database(|database| database.plugins().approval(&plugin).unwrap().highest_version.to_string()).unwrap()
     };
-    banking.fixture.host.wait(app.flush());
+    // Held, so any change of the database copies it (Arc::make_mut).
+    let before = app.database().unwrap();
 
     let refreshed = banking.fixture.host.wait({
         let app = app.clone();
         async move { kontofux_app::plugins::refresh(&app).await }
     });
     assert_eq!(refreshed.map(|(_, updated)| updated.len()), Some(0));
-    assert!(!app.has_unsaved_changes(), "nothing to update: nothing changed");
+    assert!(std::sync::Arc::ptr_eq(&before, &app.database().unwrap()), "nothing to update: nothing changed");
 
     let directory = app.dirs().user_plugins_dir();
     std::fs::write(directory.join("test-card-1.1.0.kfxplugin"), test_card_bundle("1.1.0", PLUGIN_CODE)).unwrap();

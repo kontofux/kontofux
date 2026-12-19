@@ -355,7 +355,12 @@ impl PluginsView {
                 alert.set_body_use_markup(false);
                 alert.add_response("cancel", &question.cancel);
                 alert.add_response("confirm", &question.confirm);
-                alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+                let appearance = if question.destructive {
+                    adw::ResponseAppearance::Destructive
+                } else {
+                    adw::ResponseAppearance::Suggested
+                };
+                alert.set_response_appearance("confirm", appearance);
                 alert.set_default_response(Some("cancel"));
                 alert.set_close_response("cancel");
                 alert.connect_response(None, move |_, response| {

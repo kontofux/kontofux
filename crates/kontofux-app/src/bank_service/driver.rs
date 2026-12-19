@@ -1331,9 +1331,7 @@ impl Active {
     }
 
     fn failure(&self, detail: String) -> BankFailure {
-        if let Some(failure) = self.switched_off.borrow().clone() {
-            failure
-        } else if self.timed_out.get() {
+        if self.timed_out.get() {
             BankFailure::NotResponding
         } else if self.cancel_requested.get() {
             BankFailure::Bank(BankError::cancelled())
