@@ -288,7 +288,7 @@ pub struct Egress {
     limits: Limits,
     resolved: Resolved,
     agent: Option<ureq::Agent>,
-    /// Hosts whose lookup failed or was refused in this operation, and why.
+    /// Hosts refused in this operation, and why.
     unreachable: HashMap<String, HttpError>,
     requests: u32,
     bytes: u64,
@@ -387,8 +387,10 @@ impl Egress {
             return Err(refusal.clone());
         }
         let result = self.lookup(host);
-        if let Err(refusal) = &result {
-            // Asked once per operation: the same answer for the rest of it.
+        // A refusal (a non-public address, no network for the operation)
+        // stands for the rest of the operation; a failed lookup may work
+        // the next time (each attempt counts against the requests anyway).
+        if let Err(refusal @ HttpError::Refused(_)) = &result {
             self.unreachable.insert(host.to_owned(), refusal.clone());
         }
         result
@@ -652,6 +654,33 @@ mod tests {
         assert_eq!(*count.lock().unwrap(), 1);
         let kept = checked.resolved.lock().unwrap().get("api.example.com").cloned();
         assert_eq!(kept, Some(vec!["93.184.215.14:443".parse().unwrap()]));
+    }
+
+    /// Fails its first lookup, then answers.
+    struct Flaky(Mutex<u32>);
+
+    impl Resolve for Flaky {
+        fn resolve(&self, _host: &str) -> io::Result<Vec<IpAddr>> {
+            let mut calls = self.0.lock().unwrap();
+            *calls += 1;
+            if *calls == 1 {
+                Err(io::Error::other("temporary failure in name resolution"))
+            } else {
+                Ok(vec!["93.184.215.14".parse().unwrap()])
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_lookup_is_tried_again_and_a_refusal_is_not() {
+        let mut flaky =
+            Egress::new(hosts(), Destination::Public, Box::new(Flaky(Mutex::new(0))), Limits::default()).unwrap();
+        assert!(matches!(flaky.resolve("api.example.com"), Err(HttpError::Network(_))));
+        assert_eq!(flaky.resolve("api.example.com"), Ok(()), "the second lookup is made");
+        let (mut refusing, count) = egress(&["10.0.0.1"]);
+        assert!(matches!(refusing.resolve("api.example.com"), Err(HttpError::Refused(_))));
+        assert!(matches!(refusing.resolve("api.example.com"), Err(HttpError::Refused(_))));
+        assert_eq!(*count.lock().unwrap(), 1, "a refusal stands");
     }
 
     fn egress_with_kept_answer() -> (Egress, Arc<Mutex<u32>>) {

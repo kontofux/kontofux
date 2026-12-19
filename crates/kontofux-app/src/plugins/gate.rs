@@ -43,10 +43,10 @@ use kontofux_banking::plugin::{PluginCode, PluginGrant, PluginLink};
 use kontofux_banking::{Prompt, Request, SetupRequest};
 use kontofux_core::plugin::PluginLogin;
 use kontofux_core::plugin::{PluginCredentials, PluginId, PluginKind, SignerId, PLUGIN_LOGIN_REF_RANDOM_BYTES};
-use kontofux_core::{Database, PluginApproval, PluginPermissions};
+use kontofux_core::{Database, PluginApproval, PluginPermissions, PluginRegistry};
 
 use super::catalog::VerifiedPlugin;
-use super::signature::{Trust, TrustRoots, UNSIGNED_SIGNER};
+use super::signature::{Signer, Trust, TrustRoots, UNSIGNED_SIGNER};
 use crate::bank_service::{stored_connections, BankFailure};
 
 /// What the ids of demo plugins start with: they run only in dev mode.
@@ -163,12 +163,7 @@ pub fn gate(request: &Request, target: &PluginTarget, context: &GateContext<'_>)
     let Some(bundle) = approved else {
         return Err(BankFailure::PluginNeedsApproval);
     };
-    let trusted = match context.roots.trust(&bundle.signer, registry) {
-        Trust::Project | Trust::Developer(_) => true,
-        Trust::Unsigned => context.dev_mode,
-        Trust::Untrusted => false,
-    };
-    if !trusted {
+    if !is_trusted(context.roots, &bundle.signer, registry, context.dev_mode) {
         return Err(BankFailure::PluginNeedsApproval);
     }
     carries_only_its_own(context.database, request, approval)?;
@@ -180,21 +175,36 @@ pub fn gate(request: &Request, target: &PluginTarget, context: &GateContext<'_>)
     })
 }
 
-/// Whether the approval an operation started under (`approved`) still
-/// holds: "Allow Plugins" is on and the plugin's approval is the same and
-/// switched on. Checked right before the plugin is sent and right before
-/// its request: switching a plugin off while its host starts stops it.
-pub fn still_approved(database: &Database, approved: &PluginApproval) -> Result<(), BankFailure> {
+/// Whether a bundle of `signer` may run: signed by the project or a
+/// developer the user trusts, or unsigned in dev mode.
+fn is_trusted(roots: &TrustRoots, signer: &Signer, registry: &PluginRegistry, dev_mode: bool) -> bool {
+    match roots.trust(signer, registry) {
+        Trust::Project | Trust::Developer(_) => true,
+        Trust::Unsigned => dev_mode,
+        Trust::Untrusted => false,
+    }
+}
+
+/// Whether what the gate let run (`launch`) still holds: "Allow Plugins"
+/// is on, the plugin's approval is the same and switched on, and its
+/// signer is still trusted. Checked right before the plugin is sent and
+/// right before its request: switching a plugin off (or distrusting its
+/// developer) while its host starts stops it.
+pub fn still_approved(database: &Database, launch: &PluginLaunch, roots: &TrustRoots) -> Result<(), BankFailure> {
     let registry = database.plugins();
     if !registry.allowed() {
         return Err(BankFailure::PluginsOff);
     }
-    match registry.approval(&approved.plugin) {
-        None => Err(BankFailure::PluginNeedsApproval),
-        Some(current) if !current.enabled => Err(BankFailure::PluginOff),
-        Some(current) if current != approved => Err(BankFailure::PluginNeedsApproval),
-        Some(_) => Ok(()),
+    match registry.approval(&launch.approval.plugin) {
+        None => return Err(BankFailure::PluginNeedsApproval),
+        Some(current) if !current.enabled => return Err(BankFailure::PluginOff),
+        Some(current) if *current != launch.approval => return Err(BankFailure::PluginNeedsApproval),
+        Some(_) => {}
     }
+    if !is_trusted(roots, &launch.bundle.signer, registry, launch.dev_mode) {
+        return Err(BankFailure::PluginNeedsApproval);
+    }
+    Ok(())
 }
 
 /// What the plugin host is sent for `launch`: the approved bundle's `code`

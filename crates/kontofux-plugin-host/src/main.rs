@@ -38,7 +38,7 @@ use kontofux_banking::service::{serve_plugin, ServiceConfig};
 use kontofux_plugin_host::egress::{Destination, SystemResolver};
 use kontofux_plugin_host::{HostConfig, PluginBackend, PluginRuntime, RuntimeLimits};
 use kontofux_sandbox::landlock::LandlockStatus;
-use kontofux_sandbox::policy::{self, Reach, PLUGIN_HOST, PLUGIN_TEST_SERVER_VARS};
+use kontofux_sandbox::policy::{self, Reach, Restrictions, PLUGIN_HOST, PLUGIN_TEST_SERVER_VARS};
 use kontofux_sandbox::seccomp::{SeccompStatus, Sockets};
 use kontofux_sandbox::stdio;
 
@@ -185,24 +185,29 @@ fn destination(args: &Args) -> Result<Destination, String> {
     Ok(Destination::TestServer { address, ca: der })
 }
 
-/// Landlock and seccomp for what `destination` reaches; what applied, for
-/// the app. An error means a restriction failed half-way, which is fatal.
-fn restrict(destination: &Destination) -> Result<SandboxReport, kontofux_sandbox::HardeningError> {
+/// The Landlock policy and seccomp filter for what `destination` reaches.
+/// Never Unix sockets, unlike the bank helper on a system whose name
+/// service needs one: Landlock doesn't restrict connecting to a socket
+/// file, and a plugin's host has no business with local services. glibc
+/// then resolves through DNS (`/etc/resolv.conf`) where `hosts:` names
+/// `dns`; where it names only a Unix socket service, plugins can't resolve
+/// their hosts (docs/threat-model.md).
+fn restrictions(destination: &Destination) -> Restrictions {
     let reach = match destination {
         Destination::Offline => Reach::Offline,
         Destination::Public => Reach::Services(Vec::new()),
         Destination::TestServer { address, .. } => Reach::OnlyPorts(vec![address.port()]),
     };
-    // Never Unix sockets, unlike the bank helper on a system whose name
-    // service needs one: Landlock doesn't restrict connecting to a socket
-    // file, and a plugin's host has no business with local services. glibc
-    // then resolves through DNS (`/etc/resolv.conf`) where `hosts:` names
-    // `dns`; where it names only a Unix socket service, plugins can't
-    // resolve their hosts (docs/threat-model.md).
+    PLUGIN_HOST.restrictions(&reach, false)
+}
+
+/// Landlock and seccomp for what `destination` reaches; what applied, for
+/// the app. An error means a restriction failed half-way, which is fatal.
+fn restrict(destination: &Destination) -> Result<SandboxReport, kontofux_sandbox::HardeningError> {
     if *destination == Destination::Public && policy::name_resolution_needs_unix_sockets() {
         log::warn!("sandbox: this system resolves names only through a local service, which plugins can't reach");
     }
-    let restrictions = PLUGIN_HOST.restrictions(&reach, false);
+    let restrictions = restrictions(destination);
     let unix_sockets_for = match restrictions.sockets {
         Sockets::IpAndUnix => vec![UnixSocketNeed::NameResolution],
         Sockets::Ip | Sockets::None => Vec::new(),
@@ -237,6 +242,18 @@ fn restrict(destination: &Destination) -> Result<SandboxReport, kontofux_sandbox
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever the plugin reaches, and whatever this system's name
+    /// service would need, the host gets no Unix socket.
+    #[test]
+    fn the_host_never_gets_unix_sockets() {
+        let test_server = Destination::TestServer { address: "127.0.0.1:4443".parse().unwrap(), ca: vec![1] };
+        for (destination, sockets) in
+            [(Destination::Public, Sockets::Ip), (test_server, Sockets::Ip), (Destination::Offline, Sockets::None)]
+        {
+            assert_eq!(restrictions(&destination).sockets, sockets, "{destination:?}");
+        }
+    }
 
     #[test]
     fn no_plugin_loads_without_any_sandbox() {

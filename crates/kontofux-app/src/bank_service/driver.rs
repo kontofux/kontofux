@@ -98,7 +98,7 @@ use kontofux_banking::{
 use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
-use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginApproval, PluginPermissions, Timestamp};
+use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginPermissions, Timestamp};
 use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
 
@@ -717,9 +717,9 @@ fn only_the_bundle_left(verdict: Result<PluginLaunch, BankFailure>) -> Result<()
 /// the approval lets it ask.
 struct PluginRun {
     code: PluginCode,
-    /// The approval it runs under; its permissions (never the bundle's or
-    /// the plugin's) bound its prompts ([`prompt_permitted`]).
-    approval: PluginApproval,
+    /// What the gate let run: the approval's permissions (never the
+    /// bundle's or the plugin's) bound its prompts ([`prompt_permitted`]).
+    launch: PluginLaunch,
     dev_mode: bool,
 }
 
@@ -780,7 +780,7 @@ async fn prepare_plugin(
     if again.approval != launch.approval || again.bundle != launch.bundle {
         return Err(BankFailure::PluginNeedsApproval);
     }
-    Ok(PluginRun { code: plugin_code(&launch, code), approval: launch.approval, dev_mode })
+    Ok(PluginRun { code: plugin_code(&launch, code), launch, dev_mode })
 }
 
 /// The running operation, from the start of its helper to the end of
@@ -894,9 +894,9 @@ struct Active {
     plugin: Option<PluginPermissions>,
     /// The plugin to send the plugin host after the handshake, until sent.
     plugin_code: RefCell<Option<PluginCode>>,
-    /// The approval the plugin runs under, checked again right before the
-    /// plugin and its request are sent ([`still_approved`]).
-    plugin_approval: Option<PluginApproval>,
+    /// What the gate let run, checked again right before the plugin and its
+    /// request are sent ([`still_approved`]).
+    plugin_launch: Option<PluginLaunch>,
     cancel_requested: Cell<bool>,
     /// It was a quick local query and was stopped for taking far too long.
     timed_out: Cell<bool>,
@@ -955,8 +955,8 @@ impl Active {
                 (launcher.start(args, environment)?, ClientSession::for_plugin(run.code.loaded()))
             }
         };
-        let (plugin, plugin_code, plugin_approval) = match plugin {
-            Some(run) => (Some(run.approval.permissions.clone()), Some(run.code), Some(run.approval)),
+        let (plugin, plugin_code, plugin_launch) = match plugin {
+            Some(run) => (Some(run.launch.approval.permissions.clone()), Some(run.code), Some(run.launch)),
             None => (None, None, None),
         };
         forward_log(service.app.host_rc(), started.log);
@@ -990,7 +990,7 @@ impl Active {
             pin_context,
             plugin,
             plugin_code: RefCell::new(plugin_code),
-            plugin_approval,
+            plugin_launch,
             cancel_requested: Cell::new(false),
             timed_out: Cell::new(false),
             finished: Cell::new(false),
@@ -1421,10 +1421,10 @@ async fn handshake(service: &BankService, active: &Rc<Active>) -> Result<Backend
 /// For a plugin's operation: whether its approval still holds
 /// ([`still_approved`]); nothing for the bank helper's.
 fn check_still_approved(app: &App, active: &Active) -> Result<(), BankFailure> {
-    let Some(approval) = &active.plugin_approval else { return Ok(()) };
+    let Some(launch) = &active.plugin_launch else { return Ok(()) };
     let session = app.session();
     let session = session.as_ref().ok_or(BankFailure::Locked)?;
-    still_approved(&session.database, approval)
+    still_approved(&session.database, launch, &TrustRoots::built_in())
 }
 
 /// Whether `request` may go to the helper of `backend`: not once the user

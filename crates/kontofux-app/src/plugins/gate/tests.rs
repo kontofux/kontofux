@@ -510,21 +510,36 @@ fn the_plugin_s_grant_is_the_approval_s() {
     assert_eq!(code.grant.links, [PluginLink::Renew, PluginLink::Help]);
 }
 
-/// An approval changed or switched off after the gate stops the operation
-/// before its plugin or request is sent.
+/// An approval changed or switched off after the gate, or its developer
+/// distrusted, stops the operation before its plugin or request is sent.
 #[test]
 fn an_approval_is_checked_again_before_sending() {
     let mut world = World::new();
     let launch = world.gate(&refresh()).unwrap();
-    assert_eq!(still_approved(&world.database, &launch.approval), Ok(()));
+    let check = |world: &World, launch: &PluginLaunch| still_approved(&world.database, launch, &world.roots);
+    assert_eq!(check(&world, &launch), Ok(()));
     world.database.set_plugins_allowed(false);
-    assert_eq!(still_approved(&world.database, &launch.approval), Err(BankFailure::PluginsOff));
+    assert_eq!(check(&world, &launch), Err(BankFailure::PluginsOff));
     world.database.set_plugins_allowed(true);
     world.database.set_plugin_enabled(&launch.approval.plugin, false);
-    assert_eq!(still_approved(&world.database, &launch.approval), Err(BankFailure::PluginOff));
+    assert_eq!(check(&world, &launch), Err(BankFailure::PluginOff));
     world.database.set_plugin_enabled(&launch.approval.plugin, true);
-    let changed = PluginApproval { bundle_hash: [42; 32], ..launch.approval.clone() };
-    assert_eq!(still_approved(&world.database, &changed), Err(BankFailure::PluginNeedsApproval));
+    let changed = PluginLaunch {
+        approval: PluginApproval { bundle_hash: [42; 32], ..launch.approval.clone() },
+        ..launch.clone()
+    };
+    assert_eq!(check(&world, &changed), Err(BankFailure::PluginNeedsApproval));
     world.database.forget_plugin(&launch.approval.plugin);
-    assert_eq!(still_approved(&world.database, &launch.approval), Err(BankFailure::PluginNeedsApproval));
+    assert_eq!(check(&world, &launch), Err(BankFailure::PluginNeedsApproval));
+}
+
+#[test]
+fn a_developer_distrusted_after_the_gate_stops_the_operation() {
+    let mut world = World::new();
+    world.roots = TrustRoots::default();
+    world.database.trust_signer(TrustedKey { signer: signer(1).id(), name: "Erika".into() });
+    let launch = world.gate(&refresh()).unwrap();
+    assert_eq!(still_approved(&world.database, &launch, &world.roots), Ok(()));
+    world.database.distrust_signer(&signer(1).id());
+    assert_eq!(still_approved(&world.database, &launch, &world.roots), Err(BankFailure::PluginNeedsApproval));
 }
