@@ -35,6 +35,7 @@
 pub mod approval;
 pub mod bundle;
 pub mod catalog;
+pub mod dev_seed;
 pub mod gate;
 pub mod manifest;
 pub mod signature;

@@ -205,6 +205,35 @@ fn starting_over_sets_the_leftovers_aside_and_then_a_database_can_be_created() {
     assert!(matches!(created, Ok(Some(_))), "{created:?}");
 }
 
+/// A database created in dev mode (as every test runs) gets the installed
+/// demo plugins approved, "Allow Plugins" on and the demo card's
+/// connection (`plugins::dev_seed`), read from the plugin directories on a
+/// worker.
+#[test]
+fn a_dev_database_is_created_with_the_installed_demo_plugins() {
+    use sha2::Digest;
+    let fixture = Fixture::without_database("create-dev-plugins", Settings::default());
+    let plugins = fixture.app.dirs().user_plugins_dir();
+    std::fs::create_dir_all(&plugins).unwrap();
+    let code = b"\0asm not run here";
+    let hash: String = sha2::Sha256::digest(code).iter().map(|b| format!("{b:02x}")).collect();
+    let manifest = include_str!("../../../plugins/demo-website/manifest.toml")
+        .replace("0000000000000000000000000000000000000000000000000000000000000000", &hash);
+    let bundle = kontofux_app::plugins::bundle::bundle_bytes(None, manifest.as_bytes(), None, code).unwrap();
+    std::fs::write(plugins.join("demo-website.kfxplugin"), bundle).unwrap();
+
+    let created = fixture.host.wait(fixture.app.create(PASSWORD.to_owned().into(), || true));
+
+    assert!(matches!(created, Ok(Some(_))), "{created:?}");
+    let session = fixture.app.session();
+    let database = &session.as_ref().unwrap().database;
+    assert!(database.plugins().allowed());
+    let demo = kontofux_core::plugin::PluginId::new("demo-website").unwrap();
+    assert!(database.plugins().approval(&demo).is_some_and(|approval| approval.enabled));
+    let connection = database.bank_connections.iter().find(|c| c.name == "Demo Card (plugin)");
+    assert!(connection.is_some_and(|c| c.kind.plugin().is_some_and(|login| login.plugin == demo)));
+}
+
 /// Documents that appear next to a database while it is created (a
 /// file-sync tool restoring the folder) belong to an earlier one: the
 /// created database's session must not collect them.

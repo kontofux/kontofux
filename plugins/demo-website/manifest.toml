@@ -32,4 +32,4 @@ required = true
 license = "MIT OR Apache-2.0"
 source = "https://github.com/kontofux/kontofux"
 maintainers = ["The Kontofux contributors"]
-min_kontofux = "0.0.8"
+# No min_kontofux: built with the app, for the app it is built with.

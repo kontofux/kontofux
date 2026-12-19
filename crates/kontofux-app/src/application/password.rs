@@ -196,7 +196,14 @@ impl App {
             })
             .await;
             match created {
-                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, Opened::Created, still_wanted)),
+                Ok(Ok(unlocked)) => {
+                    let started = app.start_session_if(unlocked, Opened::Created, still_wanted);
+                    if started.is_some() {
+                        // Dev mode only: the demo plugins (nothing otherwise).
+                        crate::plugins::dev_seed::seed_new_dev_database(&app).await;
+                    }
+                    Ok(started)
+                }
                 Ok(Err(DatabaseError::Locked)) => Err(CreateError::AlreadyOpen),
                 Ok(Err(DatabaseError::LeftoversExist)) => {
                     log::warn!("Did not create a database: backups or documents of an earlier one are next to it");
