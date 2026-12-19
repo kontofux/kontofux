@@ -50,6 +50,10 @@ pub const PRESELECT_CONFIDENCE: u8 = 50;
 const ASSIGN_SCORE: u32 = 40;
 /// The share (per cent) of a column's cells that must be of a kind.
 const KIND_SHARE_PERCENT: usize = 90;
+/// The share (per cent) of the sampled rows a similar profile must read.
+const SIMILAR_READ_PERCENT: usize = 90;
+/// The most similar profiles tried, in the order they were found.
+const MAX_SIMILAR_TRIED: usize = 8;
 /// The most distinct texts a status or direction column has.
 const MAX_STATUS_TEXTS: usize = 12;
 
@@ -162,31 +166,32 @@ impl Detection {
 /// Detects how to read `table`, recognising it by `profiles` (in the order
 /// to prefer them: the user's first). `today` reads two-digit years.
 ///
-/// A profile that matches the header exactly is taken. One that is only
-/// similar is taken if it reads the file: at least 90 % of the sampled
-/// rows map with it, and its sign rule agrees with what the cells show;
-/// else the cells decide, as without a profile.
+/// A profile that matches the header exactly is taken. Of those that are
+/// only similar, the first that reads the file (see `reads_the_file`) is
+/// taken; else the cells decide, as without a profile.
 pub fn detect(table: &TableRead, profiles: &[ProfileCandidate<'_>], today: Date) -> Detection {
     let search = table.rows.len().min(HEADER_SEARCH_ROWS);
     let labels: Vec<Option<String>> = table.rows[..search].iter().map(row_label).collect();
     match match_profile(table, &labels, profiles) {
-        Some(found) if found.exact => from_profile(table, found, &labels, today),
-        Some(found) => {
-            let similar = from_profile(table, found, &labels, today);
+        Matches::Exact(found) => from_profile(table, found, &labels, today),
+        Matches::Similar(found) => {
             let by_content = detect_by_content(table, &labels, today);
-            if reads_the_file(&similar, &by_content, table, today) {
-                similar
-            } else {
-                by_content
-            }
+            found
+                .into_iter()
+                .map(|found| from_profile(table, found, &labels, today))
+                .find(|similar| reads_the_file(similar, &by_content, table, today))
+                .unwrap_or(by_content)
         }
-        None => detect_by_content(table, &labels, today),
     }
 }
 
-/// Whether a similar profile's detection reads the table: most sampled
-/// rows map with it, and its sign rule is the one the cells show (signed,
-/// reversed and amount less fee can't be told apart from signed amounts).
+/// Whether a similar profile's detection reads the table: at least
+/// [`SIMILAR_READ_PERCENT`] of the sampled rows map with it (a row that
+/// fails only for a status text the user is yet to name counts as read),
+/// and a sign rule that the amounts alone carry (signed, reversed, amount
+/// less fee) doesn't contradict a direction column, Soll/Haben letters or
+/// debit and credit columns the cells show. A rule that reads a column or
+/// letter of its own is checked by the rows mapping.
 fn reads_the_file(similar: &Detection, by_content: &Detection, table: &TableRead, today: Date) -> bool {
     let mapping = similar.mapping(similar.currency.unwrap_or(Currency::EUR), today);
     let end = similar.end_row.min(similar.first_row.saturating_add(SAMPLE_ROWS)).min(table.rows.len());
@@ -194,13 +199,20 @@ fn reads_the_file(similar: &Detection, by_content: &Detection, table: &TableRead
     if sample.is_empty() || mapping.check().is_err() {
         return false;
     }
-    let read = sample.iter().filter(|row| !matches!(mapping.map_row(0, row), RowOutcome::Failed(_))).count();
-    let signs_agree = match (&similar.sign, &by_content.sign) {
-        (SignRule::Signed | SignRule::Reversed | SignRule::AmountPlusFee, SignRule::Signed) => true,
-        (SignRule::Direction { .. }, SignRule::Direction { .. }) => true,
-        (profile, content) => profile == content,
+    let read = sample
+        .iter()
+        .filter(|row| match mapping.map_row(0, row) {
+            RowOutcome::Failed(error) => error.problem == crate::RowProblem::UnknownStatus,
+            _ => true,
+        })
+        .count();
+    let signs_agree = match similar.sign {
+        SignRule::Signed | SignRule::Reversed | SignRule::AmountPlusFee => {
+            by_content.sign == SignRule::Signed || by_content.sign == similar.sign
+        }
+        _ => true,
     };
-    read * 100 >= sample.len() * KIND_SHARE_PERCENT && signs_agree
+    read * 100 >= sample.len() * SIMILAR_READ_PERCENT && signs_agree
 }
 
 /// Detection without a profile: from the header's words and the cells.
@@ -258,13 +270,14 @@ fn detect_by_content(table: &TableRead, labels: &[Option<String>], today: Date) 
         profile: None,
         reread: None,
     };
-    let status_column = position(&columns, ColumnRole::Status);
-    (detection.status_values, detection.unknown_statuses) =
-        status_column.map(|column| statuses(&stats[column], &[])).unwrap_or_default();
     detection.columns = std::mem::take(&mut columns);
+    // The sign rule and the balance check map rows, which needs the
+    // statuses; the footer found after them may leave out more rows.
+    fill_statuses(&mut detection, table, &[]);
     detection.sign = choose_sign(&detection, sample, today, &stats);
     check_balance(&mut detection, table, today);
     detection.end_row = footer_end(&detection, table, today);
+    fill_statuses(&mut detection, table, &[]);
     unselect_unsure(&mut detection.columns);
     detection.reread = reread_hints(table, &detection);
     detection
@@ -287,35 +300,39 @@ struct Found<'a> {
     exact: bool,
 }
 
+/// The profiles found for a table.
+enum Matches<'a> {
+    /// One whose header is exactly a row's.
+    Exact(Found<'a>),
+    /// Those that are similar (none: no profile), in the order to try them.
+    Similar(Vec<Found<'a>>),
+}
+
 /// The first profile whose header is exactly a row's (with its labels
-/// before it), else the first similar one, searching the rows from the
-/// top.
-fn match_profile<'a>(
-    table: &TableRead,
-    labels: &[Option<String>],
-    profiles: &[ProfileCandidate<'a>],
-) -> Option<Found<'a>> {
+/// before it), else the similar ones (each at the first row it is similar
+/// to, at most [`MAX_SIMILAR_TRIED`]), searching the rows from the top.
+fn match_profile<'a>(table: &TableRead, labels: &[Option<String>], profiles: &[ProfileCandidate<'a>]) -> Matches<'a> {
     let prints: Vec<Fingerprint> =
         profiles.iter().map(|candidate| Fingerprint::of_profile(candidate.profile)).collect();
-    let mut similar = None;
+    let mut similar: Vec<Found<'a>> = Vec::new();
+    let mut found_similar = vec![false; profiles.len()];
     for (row_index, row) in table.rows.iter().take(labels.len()).enumerate() {
         let file = Fingerprint::new(row.cells(), labels[..row_index].iter().flatten().map(String::as_str));
-        for (candidate, print) in profiles.iter().zip(&prints) {
+        for (index, (candidate, print)) in profiles.iter().zip(&prints).enumerate() {
             if file.matches_exactly(print) {
                 let columns = candidate.profile.columns.clone();
-                return Some(Found { candidate: *candidate, row: row_index, columns, exact: true });
+                return Matches::Exact(Found { candidate: *candidate, row: row_index, columns, exact: true });
             }
-            if similar.is_none() {
-                similar = file.similar_roles(print, &candidate.profile.columns).map(|columns| Found {
-                    candidate: *candidate,
-                    row: row_index,
-                    columns,
-                    exact: false,
-                });
+            if found_similar[index] || similar.len() >= MAX_SIMILAR_TRIED {
+                continue;
+            }
+            if let Some(columns) = file.similar_roles(print, &candidate.profile.columns) {
+                found_similar[index] = true;
+                similar.push(Found { candidate: *candidate, row: row_index, columns, exact: false });
             }
         }
     }
-    similar
+    Matches::Similar(similar)
 }
 
 fn from_profile(table: &TableRead, found: Found<'_>, labels: &[Option<String>], today: Date) -> Detection {
@@ -356,13 +373,20 @@ fn from_profile(table: &TableRead, found: Found<'_>, labels: &[Option<String>], 
         reread: None,
     };
     detection.currency = most_named_currency(sample, &detection.columns, Some(profile.number_format));
-    if let Some(column) = position(&detection.columns, ColumnRole::Status) {
-        let stats = ColumnStats::of(sample, column);
-        (detection.status_values, detection.unknown_statuses) = statuses(&stats, &profile.status_values);
-    }
     detection.end_row = footer_end(&detection, table, today);
+    fill_statuses(&mut detection, table, &profile.status_values);
     detection.reread = profile_reread(table, profile);
     detection
+}
+
+/// The status texts of the status column's cells in the sampled booking
+/// rows (the footer left out): those Kontofux or `known` (a profile's) give
+/// a meaning, and those the user must.
+fn fill_statuses(detection: &mut Detection, table: &TableRead, known: &[StatusValue]) {
+    let Some(column) = position(&detection.columns, ColumnRole::Status) else { return };
+    let end = detection.end_row.min(detection.first_row.saturating_add(SAMPLE_ROWS)).min(table.rows.len());
+    let stats = ColumnStats::of(&table.rows[detection.first_row.min(end)..end], column);
+    (detection.status_values, detection.unknown_statuses) = statuses(&stats, known);
 }
 
 /// The rows before `header` as preamble rows: their known labels, and the
@@ -1135,6 +1159,104 @@ mod tests {
         let detection = detect(&exact, &candidates, TODAY);
         assert!(detection.profile.as_ref().is_some_and(|found| found.exact) && !detection.must_confirm());
         assert!(detect(&exact, &[], TODAY).must_confirm(), "without a profile");
+    }
+
+    /// A similar profile whose rule reads a column of its own (a direction
+    /// column the heuristics don't see) is taken when its rows map; rows
+    /// failing only for a status text to be named count as read; and of
+    /// several similar profiles the first that reads the file is taken.
+    #[test]
+    fn similar_profiles_are_checked_by_their_rows() {
+        let five = |extra: [&str; 5], rows: &[[&str; 5]]| {
+            let mut all: Vec<&[&str]> = vec![];
+            let rows: Vec<Vec<&str>> = std::iter::once(extra.to_vec()).chain(rows.iter().map(|r| r.to_vec())).collect();
+            all.extend(rows.iter().map(Vec::as_slice));
+            table(&all)
+        };
+        let origin = ProfileOrigin::Saved(1);
+        let direction = ImportProfile {
+            header: ["Datum", "Text", "Betrag", "Kz"].map(String::from).to_vec(),
+            columns: vec![BookingDate, ColumnRole::Purpose, Amount, ColumnRole::Direction],
+            sign: SignRule::Direction { outgoing: vec!["S".into()], incoming: vec!["H".into()] },
+            ..similar_profile()
+        };
+        let candidates = [ProfileCandidate { origin: &origin, profile: &direction }];
+        let file = five(
+            ["Datum", "Text", "Betrag", "Kz", "Notiz"],
+            &[["01.12.2026", "Miete", "750,00", "S", "x"], ["02.12.2026", "Gehalt", "2.345,67", "H", "y"]],
+        );
+        assert_eq!(detect(&file, &[], TODAY).sign, SignRule::Signed, "the heuristics see no direction");
+        let detection = detect(&file, &candidates, TODAY);
+        assert!(detection.profile.is_some(), "the profile reads the rows");
+        let amounts: Vec<i64> = detection
+            .mapping(Currency::EUR, TODAY)
+            .map_table(&file)
+            .unwrap()
+            .account
+            .data
+            .transactions
+            .unwrap()
+            .iter()
+            .map(|tx| tx.amount.minor())
+            .collect();
+        assert_eq!(amounts, [-75_000, 234_567]);
+
+        let status = ImportProfile {
+            header: ["Datum", "Text", "Betrag", "Status"].map(String::from).to_vec(),
+            columns: vec![BookingDate, ColumnRole::Purpose, Amount, Status],
+            status_values: vec![StatusValue { text: "Gebucht".into(), meaning: StatusMeaning::Booked }],
+            ..similar_profile()
+        };
+        let candidates = [ProfileCandidate { origin: &origin, profile: &status }];
+        let file = five(
+            ["Datum", "Text", "Betrag", "Status", "Notiz"],
+            &[["01.12.2026", "Miete", "-3,10", "In Prüfung", "x"], ["02.12.2026", "Brot", "-1,10", "In Prüfung", "y"]],
+        );
+        let detection = detect(&file, &candidates, TODAY);
+        assert!(detection.profile.is_some(), "only the status is to be named");
+        assert_eq!(detection.unknown_statuses, ["In Prüfung"]);
+
+        let iso = ImportProfile { date_format: DateFormat::YearMonthDay(DateSeparator::Dash), ..similar_profile() };
+        let dotted = similar_profile();
+        let (first, second) = (ProfileOrigin::Saved(1), ProfileOrigin::Saved(2));
+        let candidates = [
+            ProfileCandidate { origin: &first, profile: &iso },
+            ProfileCandidate { origin: &second, profile: &dotted },
+        ];
+        let file = five(
+            ["Datum", "Text", "Betrag", "Währung", "Notiz"],
+            &[["01.12.2026", "Miete", "-3,10", "EUR", "x"], ["02.12.2026", "Brot", "-1,10", "EUR", "y"]],
+        );
+        assert_eq!(detect(&file, &candidates, TODAY).profile.map(|found| found.origin), Some(second));
+    }
+
+    /// A footer's status cell is no status text to ask about.
+    #[test]
+    fn statuses_are_read_from_the_bookings_only() {
+        let profile = ImportProfile {
+            header: ["Datum", "Text", "Betrag", "Status"].map(String::from).to_vec(),
+            columns: vec![BookingDate, ColumnRole::Purpose, Amount, Status],
+            status_values: vec![StatusValue { text: "Gebucht".into(), meaning: StatusMeaning::Booked }],
+            ..similar_profile()
+        };
+        let origin = ProfileOrigin::Saved(1);
+        let t = table(&[
+            &["Datum", "Text", "Betrag", "Status"],
+            &["01.12.2026", "Miete", "-3,10", "Gebucht"],
+            &["Summe", "", "-3,10", "Gesamt"],
+        ]);
+        let detection = detect(&t, &[ProfileCandidate { origin: &origin, profile: &profile }], TODAY);
+        assert_eq!(detection.end_row, 2);
+        assert_eq!(detection.unknown_statuses, Vec::<String>::new());
+        let longer = table(&[
+            &["Datum", "Text", "Betrag", "Status"],
+            &["01.12.2026", "Miete", "-3,10", "Gebucht"],
+            &["02.12.2026", "Brot", "-1,10", "Gebucht"],
+            &["03.12.2026", "Kino", "-9,00", "Gebucht"],
+            &["Summe", "", "-13,20", "Gesamt"],
+        ]);
+        let heuristic = detect(&longer, &[], TODAY);
+        assert_eq!((heuristic.end_row, heuristic.unknown_statuses), (4, Vec::<String>::new()));
     }
 
     /// Bookings whose texts are header words are no header.

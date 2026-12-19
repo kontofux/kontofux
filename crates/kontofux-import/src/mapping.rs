@@ -416,7 +416,11 @@ impl Mapping {
                 let text = column.and_then(|c| row.cell(c)).map(token).unwrap_or_default();
                 let is = |texts: &[String]| texts.iter().any(|t| token(t) == text);
                 let size = magnitude(found)?;
+                let explicitly_positive = found.1.signed && !found.1.money.is_negative() && !found.1.money.is_zero();
                 match (is(outgoing), is(incoming)) {
+                    // "+3,00" that the direction says went out contradicts
+                    // itself, like a negative amount that came in.
+                    (true, false) if explicitly_positive => Err(fail(column, RowProblem::UnknownDirection)),
                     (true, false) => negate((found.0, size)),
                     // A negative amount that the direction says came in
                     // contradicts itself.
@@ -779,11 +783,16 @@ mod tests {
         assert_eq!(with(direction.clone(), &amount), [Ok(-1250), conflict], "the direction decides, case aside");
         let unknown = SignRule::Direction { outgoing: vec!["X".into()], incoming: vec!["H".into()] };
         assert_eq!(with(unknown, &amount), [Err((Some(3), RowProblem::UnknownDirection)), conflict]);
-        let positive =
-            table(&[&["D", "A", "B", "C"], &["01.12.2026", "3,00", "", "H"], &["01.12.2026", "-3,00", "", "S"]]);
+        let positive = table(&[
+            &["D", "A", "B", "C"],
+            &["01.12.2026", "3,00", "", "H"],
+            &["01.12.2026", "-3,00", "", "S"],
+            &["01.12.2026", "+3,00", "", "S"],
+            &["01.12.2026", "+3,00", "", "H"],
+        ]);
         let mut m = mapping(&amount, positive.rows.len());
         m.sign = direction;
-        assert_eq!(outcomes(&m, &positive), [Ok(300), Ok(-300)], "a sign the direction repeats");
+        assert_eq!(outcomes(&m, &positive), [Ok(300), Ok(-300), conflict, Ok(300)], "a sign the direction repeats");
         // Debit and credit: one side holds the amount, a zero on the other
         // doesn't count.
         let sides = [BookingDate, Debit, Credit, ColumnRole::Ignore];
