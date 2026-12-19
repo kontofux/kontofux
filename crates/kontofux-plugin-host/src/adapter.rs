@@ -22,6 +22,7 @@ use kontofux_banking::types::{
 };
 use kontofux_banking::validate::Validate;
 use kontofux_banking::{AccountRef, BankBackend, BankError, BankErrorKind, Operation, SetupRequest, SetupResponse};
+use kontofux_model::extras::{keys, ExactAmount};
 use kontofux_model::{
     AccountType, BackendId, BankExtras, BookingStatus, ConnectionKind, Currency, Date, Money, PluginLogin,
 };
@@ -151,7 +152,7 @@ fn account(account: wit::Account) -> Result<RemoteAccount, BankError> {
         },
         name: account.name,
         owner: account.owner,
-        bic: None,
+        bic: account.bic,
         currency: account.currency.as_deref().map(currency).transpose()?,
         account_type: account.account_type.map(account_type),
     };
@@ -159,8 +160,22 @@ fn account(account: wit::Account) -> Result<RemoteAccount, BankError> {
     Ok(remote)
 }
 
+/// What a transaction says beyond the fields: the card holder, and the
+/// amount paid in another currency (as an amount, always positive).
+fn transaction_extras(transaction: &wit::Transaction) -> Result<BankExtras, BankError> {
+    let mut extras = BankExtras::builder();
+    // Cut to the key's limit by the builder.
+    extras.text(keys::CARD_HOLDER, transaction.card_holder.as_deref().map(str::trim).filter(|t| !t.is_empty()));
+    if let Some(original) = &transaction.original_amount {
+        let original = money(original.clone())?;
+        extras.put(keys::ORIGINAL_AMOUNT, ExactAmount::of(original).map(ExactAmount::abs));
+    }
+    Ok(extras.build())
+}
+
 fn transaction(transaction: wit::Transaction) -> Result<RemoteTransaction, BankError> {
     let pending = transaction.status == wit::BookingStatus::Pending;
+    let extras = transaction_extras(&transaction)?;
     Ok(RemoteTransaction {
         booking_date: date(transaction.booking_date)?,
         value_date: transaction.value_date.map(date).transpose()?,
@@ -168,16 +183,16 @@ fn transaction(transaction: wit::Transaction) -> Result<RemoteTransaction, BankE
         status: if pending { BookingStatus::Pending } else { BookingStatus::Booked },
         counterparty_name: transaction.counterparty_name,
         counterparty_iban: transaction.counterparty_iban,
-        counterparty_bic: None,
+        counterparty_bic: transaction.counterparty_bic,
         purpose: transaction.purpose,
         end_to_end_reference: transaction.end_to_end_reference,
         customer_reference: None,
-        mandate_reference: None,
-        creditor_id: None,
+        mandate_reference: transaction.mandate_reference,
+        creditor_id: transaction.creditor_id,
         purpose_code: None,
         transaction_code: None,
         booking_key: None,
-        booking_text: None,
+        booking_text: transaction.booking_text,
         text_key_extension: None,
         primanota_number: None,
         batch_reference: None,
@@ -185,7 +200,7 @@ fn transaction(transaction: wit::Transaction) -> Result<RemoteTransaction, BankE
         // A pending entry's id changes from sync to sync: never a key.
         bank_ref: transaction.bank_reference.filter(|_| !pending),
         external_id: None,
-        extras: BankExtras::default(),
+        extras,
     })
 }
 
@@ -378,6 +393,7 @@ mod tests {
         let base = || wit::Account {
             reference: "acc-1".into(),
             iban: Some("DE02120300000000202051".into()),
+            bic: None,
             account_number: None,
             name: Some("Card".into()),
             owner: None,
@@ -406,8 +422,14 @@ mod tests {
             status,
             counterparty_name: None,
             counterparty_iban: None,
+            counterparty_bic: None,
             purpose: "Coffee".into(),
             end_to_end_reference: None,
+            mandate_reference: None,
+            creditor_id: None,
+            booking_text: None,
+            original_amount: None,
+            card_holder: None,
             bank_reference: Some("ref-1".into()),
         };
         let booked = transaction(entry(wit::BookingStatus::Booked)).unwrap();
@@ -420,5 +442,36 @@ mod tests {
             ..entry(wit::BookingStatus::Booked)
         };
         assert!(transaction(bad_date).is_err());
+    }
+
+    #[test]
+    fn a_card_payment_keeps_its_holder_and_original_amount() {
+        let entry = wit::Transaction {
+            booking_date: wit::Date { year: 2026, month: 12, day: 1 },
+            value_date: None,
+            amount: wit::Money { minor_units: -1093, currency: "EUR".into() },
+            status: wit::BookingStatus::Booked,
+            counterparty_name: Some("Coffee Shop".into()),
+            counterparty_iban: None,
+            counterparty_bic: None,
+            purpose: "Card payment".into(),
+            end_to_end_reference: None,
+            mandate_reference: Some("M-1".into()),
+            creditor_id: Some("DE98ZZZ09999999999".into()),
+            booking_text: Some("Card payment".into()),
+            original_amount: Some(wit::Money { minor_units: -1250, currency: "USD".into() }),
+            card_holder: Some(" Erika Example ".into()),
+            bank_reference: None,
+        };
+        let mapped = transaction(entry.clone()).unwrap();
+        assert_eq!(mapped.extras.text(keys::CARD_HOLDER), Some("Erika Example"));
+        let original = mapped.extras.get(keys::ORIGINAL_AMOUNT).unwrap();
+        assert_eq!(original, ExactAmount::of(Money::from_minor(1250, Currency::new("USD").unwrap())).unwrap());
+        assert_eq!(mapped.mandate_reference.as_deref(), Some("M-1"));
+        assert_eq!(mapped.creditor_id.as_deref(), Some("DE98ZZZ09999999999"));
+        assert_eq!(mapped.booking_text.as_deref(), Some("Card payment"));
+        let bad =
+            wit::Transaction { original_amount: Some(wit::Money { minor_units: 1, currency: "usd".into() }), ..entry };
+        assert!(transaction(bad).is_err(), "an original amount in no valid currency");
     }
 }

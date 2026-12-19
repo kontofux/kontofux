@@ -20,12 +20,13 @@
 //! ([`redact`]). The host itself is sandboxed like the bank helper
 //! (`kontofux_sandbox::policy::PLUGIN_HOST`) before it reads anything.
 //!
-//! The library is for the host binary and its tests (and, later, a
-//! developer's runner); see docs/architecture.md, "Plugins", and
+//! The library is for the host binary, its tests, and a plugin developer's
+//! runner (`kontofux-plugin-dev`); see docs/architecture.md, "Plugins", and
 //! docs/threat-model.md.
 
 pub mod adapter;
 pub mod bindings;
+pub mod clock;
 pub mod egress;
 mod imports;
 pub mod redact;

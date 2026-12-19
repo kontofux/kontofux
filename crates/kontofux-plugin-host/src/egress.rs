@@ -30,6 +30,10 @@
 //! In dev mode and tests ([`Destination::TestServer`]) every granted name
 //! goes to one loopback server whose certificate must come from a given
 //! authority; [`Destination::Offline`] reaches nothing at all.
+//!
+//! A developer's runner (`kontofux-plugin-dev`) may put a [`Tap`] between
+//! the checks and the network, to answer from recorded exchanges or to
+//! record them. The plugin host itself never has one.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -123,6 +127,19 @@ impl Resolve for SystemResolver {
     fn resolve(&self, host: &str) -> io::Result<Vec<IpAddr>> {
         Ok((host, 443).to_socket_addrs()?.map(|address| address.ip()).collect())
     }
+}
+
+/// Stands between a request's checks and the network, in the developer's
+/// runner only (`kontofux-plugin-dev`): it replays recorded exchanges or
+/// records the ones made. Only requests that passed every check reach it.
+pub trait Tap: Send + Sync {
+    /// The answer to `request` instead of the network's (replay), or
+    /// `None` to send it. A replaying tap answers every request (an
+    /// unknown one with a refusal), and goes with
+    /// [`Destination::Offline`], so nothing it lets through goes out.
+    fn answer(&self, request: &HttpRequest) -> Option<Result<HttpResponse, HttpError>>;
+    /// What the network answered to `request` (recording).
+    fn observe(&self, request: &HttpRequest, response: &Result<HttpResponse, HttpError>);
 }
 
 /// An HTTP method a plugin may use.
@@ -292,6 +309,7 @@ pub struct Egress {
     unreachable: HashMap<String, HttpError>,
     requests: u32,
     bytes: u64,
+    tap: Option<Arc<dyn Tap>>,
 }
 
 impl fmt::Debug for Egress {
@@ -300,6 +318,7 @@ impl fmt::Debug for Egress {
             .field("hosts", &self.hosts)
             .field("destination", &self.destination)
             .field("requests", &self.requests)
+            .field("tapped", &self.tap.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -328,7 +347,16 @@ impl Egress {
             unreachable: HashMap::new(),
             requests: 0,
             bytes: 0,
+            tap: None,
         })
+    }
+
+    /// The same, with `tap` between the checks and the network (see
+    /// [`Tap`]).
+    #[must_use]
+    pub fn with_tap(mut self, tap: Option<Arc<dyn Tap>>) -> Self {
+        self.tap = tap;
+        self
     }
 
     /// Requests made so far.
@@ -368,10 +396,29 @@ impl Egress {
         if self.bytes.saturating_add(body_len) > self.limits.max_bytes {
             return Err(HttpError::LimitReached);
         }
+        if let Some(answer) = self.tap.as_ref().and_then(|tap| tap.answer(&request)) {
+            self.bytes += body_len;
+            let left = self.limits.max_bytes - self.bytes;
+            let answer = answer.and_then(|response| {
+                if response.body.len() as u64 > left.min(self.limits.max_response) {
+                    return Err(HttpError::TooLarge);
+                }
+                Ok(response)
+            });
+            if let Ok(response) = &answer {
+                self.bytes = self.bytes.saturating_add(response.body.len() as u64);
+            }
+            return answer;
+        }
         self.resolve(&target.host)?;
         self.bytes += body_len;
         let left = self.limits.max_bytes - self.bytes;
+        let tap = self.tap.clone();
+        let sent = tap.as_ref().map(|_| request.clone());
         let response = self.run(request, left.min(self.limits.max_response));
+        if let (Some(tap), Some(sent)) = (tap, sent) {
+            tap.observe(&sent, &response);
+        }
         if let Ok(response) = &response {
             self.bytes = self.bytes.saturating_add(response.body.len() as u64);
             log::debug!("plugin request to {} answered {}", target.host, response.status);
@@ -740,5 +787,63 @@ mod tests {
         let mut egress = Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), limits).unwrap();
         let big = HttpRequest { body: Some(vec![0; 5]), ..get("https://api.example.com/") };
         assert!(matches!(egress.send(big, false, Duration::MAX), Err(HttpError::Refused(_))));
+    }
+
+    /// Answers every request with `body`, noting what reached it.
+    struct Replaying {
+        body: Vec<u8>,
+        asked: Mutex<Vec<String>>,
+        observed: Mutex<u32>,
+    }
+
+    impl Tap for Replaying {
+        fn answer(&self, request: &HttpRequest) -> Option<Result<HttpResponse, HttpError>> {
+            self.asked.lock().unwrap().push(request.url.clone());
+            Some(Ok(HttpResponse { status: 200, headers: vec![], body: self.body.clone() }))
+        }
+
+        fn observe(&self, _request: &HttpRequest, _response: &Result<HttpResponse, HttpError>) {
+            *self.observed.lock().unwrap() += 1;
+        }
+    }
+
+    fn tapped(body: &[u8], limits: Limits) -> (Egress, Arc<Replaying>) {
+        let tap = Arc::new(Replaying { body: body.to_vec(), asked: Mutex::default(), observed: Mutex::default() });
+        let egress = Egress::new(hosts(), Destination::Offline, Box::new(SystemResolver), limits)
+            .unwrap()
+            .with_tap(Some(Arc::clone(&tap) as Arc<dyn Tap>));
+        (egress, tap)
+    }
+
+    /// A replaying tap answers offline, without any lookup, but only what
+    /// passed every check, and within the operation's bounds.
+    #[test]
+    fn a_tap_answers_only_checked_requests_within_the_bounds() {
+        let (mut egress, tap) = tapped(b"recorded", Limits::default());
+        let answered = egress.send(get("https://api.example.com/v1"), false, Duration::MAX).unwrap();
+        assert_eq!(answered.body, b"recorded");
+        for refused in [
+            get("https://evil.example.com/"),
+            get("http://api.example.com/"),
+            HttpRequest {
+                headers: vec![("Host".into(), "evil.example.com".into())],
+                ..get("https://api.example.com/")
+            },
+        ] {
+            assert!(matches!(egress.send(refused, false, Duration::MAX), Err(HttpError::Refused(_))));
+        }
+        assert_eq!(egress.send(get("https://api.example.com/"), true, Duration::MAX), Err(HttpError::Cancelled));
+        assert_eq!(*tap.asked.lock().unwrap(), ["https://api.example.com/v1"], "only the checked request reached it");
+        assert_eq!(*tap.observed.lock().unwrap(), 0, "nothing went to the network");
+        assert_eq!(egress.requests(), 4);
+
+        let (mut small, _) = tapped(&[0; 11], Limits { max_response: 10, ..Limits::default() });
+        assert_eq!(small.send(get("https://api.example.com/"), false, Duration::MAX), Err(HttpError::TooLarge));
+        let (mut counted, _) = tapped(&[0; 6], Limits { max_bytes: 10, ..Limits::default() });
+        assert!(counted.send(get("https://api.example.com/"), false, Duration::MAX).is_ok());
+        assert_eq!(counted.send(get("https://api.example.com/"), false, Duration::MAX), Err(HttpError::TooLarge));
+        let (mut limited, _) = tapped(b"x", Limits { max_requests: 1, ..Limits::default() });
+        assert!(limited.send(get("https://api.example.com/"), false, Duration::MAX).is_ok());
+        assert_eq!(limited.send(get("https://api.example.com/"), false, Duration::MAX), Err(HttpError::LimitReached));
     }
 }

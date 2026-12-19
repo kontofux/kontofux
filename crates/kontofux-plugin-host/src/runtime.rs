@@ -98,6 +98,9 @@ pub struct HostConfig {
     pub locale: String,
     /// The user's `KONTOFUX_LOG`, for the plugin's log.
     pub log_filter: LogFilter,
+    /// The developer's runner's replay or recording ([`egress::Tap`]);
+    /// always `None` in the plugin host.
+    pub tap: Option<Arc<dyn egress::Tap>>,
 }
 
 /// Who the loaded plugin is.
@@ -209,7 +212,8 @@ impl PluginRuntime {
         let destination = if online { self.config.destination.clone() } else { Destination::Offline };
         let egress =
             Egress::new(self.info.grant.hosts.clone(), destination, (self.config.resolver)(), self.config.http)
-                .map_err(|e| BankError::new(BankErrorKind::Unavailable, e))?;
+                .map_err(|e| BankError::new(BankErrorKind::Unavailable, e))?
+                .with_tap(self.config.tap.clone());
         let state = HostState {
             table: ResourceTable::new(),
             resources: 0,

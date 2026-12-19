@@ -179,6 +179,7 @@ impl Guest for TestPlugin {
         let account = |reference: &str, name: &str| Account {
             reference: reference.into(),
             iban: None,
+            bic: None,
             account_number: None,
             name: Some(name.into()),
             owner: None,
@@ -214,8 +215,14 @@ impl Guest for TestPlugin {
                             status: BookingStatus::Booked,
                             counterparty_name: Some("Café".into()),
                             counterparty_iban: None,
+                            counterparty_bic: None,
                             purpose: "Coffee".into(),
                             end_to_end_reference: None,
+                            mandate_reference: None,
+                            creditor_id: None,
+                            booking_text: None,
+                            original_amount: None,
+                            card_holder: None,
                             bank_reference: Some(format!("{}-1", asked.reference)),
                         }]
                     }),

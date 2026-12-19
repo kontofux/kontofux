@@ -106,6 +106,7 @@ impl Setup {
             today: Date::new(2026, 12, 19).unwrap(),
             locale: "de-DE".into(),
             log_filter: LogFilter::from_spec(self.log).0,
+            tap: None,
         };
         PluginRuntime::load(code(self.kind, wasm), config).map(PluginBackend::new)
     }

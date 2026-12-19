@@ -76,6 +76,8 @@ interface types {
     /// unique within the login. At most 256 bytes.
     reference: string,
     iban: option<string>,
+    /// The bank's BIC, if the provider says it.
+    bic: option<string>,
     account-number: option<string>,
     /// The provider's name for the account or product.
     name: option<string>,
@@ -102,8 +104,21 @@ interface types {
     status: booking-status,
     counterparty-name: option<string>,
     counterparty-iban: option<string>,
+    counterparty-bic: option<string>,
     purpose: string,
     end-to-end-reference: option<string>,
+    /// A SEPA direct debit's mandate reference and creditor id.
+    mandate-reference: option<string>,
+    creditor-id: option<string>,
+    /// The provider's short text for the kind of booking (e.g. "Direct
+    /// debit").
+    booking-text: option<string>,
+    /// A card payment in another currency: what was paid, in that
+    /// currency (positive).
+    original-amount: option<money>,
+    /// The name of the card holder who paid, where an account has cards
+    /// in several names.
+    card-holder: option<string>,
     /// The provider's stable reference to the booking, if it has one
     /// (never for pending entries whose ids change).
     bank-reference: option<string>,
@@ -199,6 +214,11 @@ interface host {
   /// Replaces the login's state (at most 32 MiB). Kontofux stores it in its
   /// encrypted database with the operation's outcome.
   store-state: func(state: state) -> result<_, string>;
+
+  /// The user's consent at the provider ends on `until` (an aggregator
+  /// says so, from about two weeks before), so Kontofux can remind the
+  /// user to renew it in time.
+  consent-expires: func(until: date);
 
   /// Today, in the user's time zone.
   today: func() -> date;

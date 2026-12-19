@@ -88,6 +88,18 @@ impl host::Host for HostState {
         Ok(Ok(()))
     }
 
+    fn consent_expires(&mut self, until: Date) -> wasmtime::Result<()> {
+        // The app has no note for it yet (it comes with the aggregator
+        // plugin): the host's own log says it.
+        log::info!(
+            "the plugin says its consent at the provider ends on {}-{:02}-{:02}",
+            until.year,
+            until.month,
+            until.day
+        );
+        Ok(())
+    }
+
     fn today(&mut self) -> wasmtime::Result<Date> {
         Ok(Date {
             year: self.today.year(),

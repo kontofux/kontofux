@@ -22,7 +22,6 @@
 //! unsigned plugins.
 
 mod args;
-mod clock;
 
 use std::fs::File;
 use std::io::Read;
@@ -35,6 +34,7 @@ use kontofux_banking::log_forward::{LogFilter, LOG_ENV_VAR};
 use kontofux_banking::plugin::PluginCode;
 use kontofux_banking::sandbox::{LandlockReport, Protection, SandboxReport, SeccompReport, UnixSocketNeed};
 use kontofux_banking::service::{serve_plugin, ServiceConfig};
+use kontofux_plugin_host::clock;
 use kontofux_plugin_host::egress::{Destination, SystemResolver};
 use kontofux_plugin_host::{HostConfig, PluginBackend, PluginRuntime, RuntimeLimits};
 use kontofux_sandbox::landlock::LandlockStatus;
@@ -126,6 +126,8 @@ fn main() -> ExitCode {
             today,
             locale,
             log_filter,
+            // Only a developer's runner replays or records.
+            tap: None,
         };
         log::info!("running plugin {} {}", code.plugin, code.version);
         PluginRuntime::load(code, config).map(PluginBackend::new)
