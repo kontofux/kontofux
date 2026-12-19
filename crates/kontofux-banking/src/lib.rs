@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod child_log;
 pub mod client;
 pub mod display;
 pub mod error;

@@ -97,6 +97,13 @@ impl LogFilter {
         directive.map(|(_, level)| *level).unwrap_or(if is_own_target(target) { self.own } else { OTHERS })
     }
 
+    /// The level a directive sets for `target` (or a target above it), if
+    /// one does: `None` where only a default applies. For targets that log
+    /// only when the user names them (a plugin's log).
+    pub fn named_level(&self, target: &str) -> Option<LevelFilter> {
+        self.directives.iter().find(|(prefix, _)| target_matches(target, prefix)).map(|(_, level)| *level)
+    }
+
     /// Whether a record of `level` for `target` passes.
     pub fn enabled(&self, target: &str, level: Level) -> bool {
         level <= self.level_for(target)
@@ -269,6 +276,18 @@ impl Default for LineBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_level_comes_only_from_a_directive() {
+        let (filter, _) = LogFilter::from_spec(Some("trace,plugin=debug,other::x=info"));
+        assert_eq!(filter.named_level("plugin"), Some(LevelFilter::Debug));
+        assert_eq!(filter.named_level("plugin::demo"), Some(LevelFilter::Debug));
+        assert_eq!(filter.named_level("plugins"), None);
+        assert_eq!(filter.named_level("other"), None);
+        let (default, _) = LogFilter::from_spec(Some("trace"));
+        assert_eq!(default.named_level("plugin::demo"), None, "a bare level names nothing");
+        assert_eq!(LogFilter::from_spec(None).0.named_level("plugin::demo"), None);
+    }
 
     #[test]
     fn defaults_log_own_code_at_info_and_everything_else_at_warn() {

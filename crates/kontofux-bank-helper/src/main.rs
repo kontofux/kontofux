@@ -25,8 +25,6 @@
 
 mod args;
 mod clock;
-mod fds;
-mod logging;
 mod sandbox;
 
 use std::fs::File;
@@ -34,6 +32,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
+use kontofux_banking::child_log;
 use kontofux_banking::sandbox::SandboxReport;
 use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::BankBackend;
@@ -42,6 +41,7 @@ use kontofux_banking_fints::demo::MAX_CA_LEN;
 use kontofux_banking_fints::{DemoBank, FintsBackend, HttpsConnector};
 use kontofux_import_readers::WithFileReaders;
 use kontofux_sandbox::policy::{BANK_HELPER, BANK_HELPER_SANDBOX_SWITCH};
+use kontofux_sandbox::stdio;
 
 use crate::args::{Args, Backend, USAGE};
 
@@ -51,7 +51,7 @@ const EXIT_SETUP: u8 = 3;
 const EXIT_SESSION: u8 = 4;
 
 fn main() -> ExitCode {
-    if fds::is_terminal(libc::STDIN_FILENO) || fds::is_terminal(libc::STDOUT_FILENO) {
+    if stdio::is_terminal(libc::STDIN_FILENO) || stdio::is_terminal(libc::STDOUT_FILENO) {
         eprintln!("kontofux-bank-helper is started by Kontofux and can't be used on a terminal.\n{USAGE}");
         return ExitCode::from(EXIT_USAGE);
     }
@@ -62,14 +62,14 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_SETUP);
     }
     // First of all, so nothing can write into the protocol stream.
-    let channels = match fds::take_over() {
+    let channels = match stdio::take_over() {
         Ok(channels) => channels,
         Err(e) => {
             eprintln!("kontofux-bank-helper: can't set up its file descriptors: {e}");
             return ExitCode::from(EXIT_SETUP);
         }
     };
-    logging::init(channels.log);
+    child_log::install(channels.log);
     if let Err(e) = kontofux_sandbox::harden_process(BANK_HELPER.limits) {
         log::error!("{e}");
         return ExitCode::from(EXIT_SETUP);

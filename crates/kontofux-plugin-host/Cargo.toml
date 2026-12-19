@@ -1,0 +1,46 @@
+[package]
+name = "kontofux-plugin-host"
+description = "Kontofux's plugin host process: runs one plugin (a WebAssembly component) behind the bank service protocol"
+version.workspace = true
+edition.workspace = true
+# wasmtime 48 (the LTS line) needs Rust 1.95; the rest of the workspace
+# keeps its older minimum.
+rust-version = "1.95"
+license.workspace = true
+publish.workspace = true
+
+# Linux only, not a default member: started by the app (from libexecdir)
+# for each operation of a plugin connection, after the app's plugin gate
+# (docs/architecture.md, "Plugins"; docs/threat-model.md). It must never
+# depend on the kontofux-fints library, the core, the database or its
+# cryptography (tests/dependencies.rs checks it).
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kontofux-plugin-host"
+path = "src/main.rs"
+
+[dependencies]
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-model = { path = "../kontofux-model" }
+kontofux-sandbox = { path = "../kontofux-sandbox" }
+# The plugin runtime: components only, compiled by Cranelift; no WASI of
+# wasmtime's own (the host provides its small subset itself, src/wasi.rs),
+# no cache, no profiling. Pinned to the LTS line.
+wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "runtime", "component-model", "std", "parallel-compilation"] }
+# HTTPS for the plugin's requests: rustls with aws-lc-rs and the
+# platform's verifier (no `ring`, no OpenSSL), name resolution only through
+# the host's own checked resolver (src/egress.rs).
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+getrandom.workspace = true
+libc.workspace = true
+log.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }
+# The loopback test server's certificates, made per run (already in the
+# lockfile through the kontofux-fints library's tests).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }

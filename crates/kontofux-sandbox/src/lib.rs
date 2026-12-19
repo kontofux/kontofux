@@ -20,6 +20,8 @@
 //!   needs.
 //! - [`policy`]: what each kind of process may do once restricted (limits,
 //!   readable files, TCP ports, sockets, environment), and applying it.
+//! - [`stdio`]: moves the protocol and log channels off descriptors 0, 1
+//!   and 2.
 //! - [`address`]: which IP addresses a process connecting for a plugin may
 //!   reach (only globally routable ones).
 //!
@@ -36,6 +38,7 @@ pub mod address;
 pub mod landlock;
 pub mod policy;
 pub mod seccomp;
+pub mod stdio;
 
 use std::fmt;
 use std::io;

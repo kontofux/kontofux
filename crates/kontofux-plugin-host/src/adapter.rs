@@ -1,0 +1,399 @@
+/* adapter.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The plugin as a banking backend: Kontofux's requests become calls into
+//! the plugin, its answers Kontofux's types, checked on the way.
+//!
+//! A plugin only reads. Of the requests it serves (its capabilities,
+//! creating a login, its accounts, balances and transactions), the host
+//! keeps to itself what identifies a login: a new login's reference and
+//! kind are the request's (the app chose them), never the plugin's, so a
+//! plugin can't name another connection's login, plugin or signer. Every
+//! other request is refused before the plugin runs.
+
+use kontofux_banking::types::{
+    AccountData, AccountFetchResult, Balance, Capabilities, ComponentVersion, ConnectionProtocol, ConnectionRef,
+    DateRange, FetchRequest, FetchedData, LoginInfo, LoginStatus, RemoteAccount, RemoteTransaction,
+    SupportedOperations, SupportedTanKinds,
+};
+use kontofux_banking::validate::Validate;
+use kontofux_banking::{AccountRef, BankBackend, BankError, BankErrorKind, Operation, SetupRequest, SetupResponse};
+use kontofux_model::{
+    AccountType, BackendId, BankExtras, BookingStatus, ConnectionKind, Currency, Date, Money, PluginLogin,
+};
+
+use crate::bindings::plugin::kontofux::plugin::types::{self as wit, PluginError};
+use crate::runtime::PluginRuntime;
+use crate::state::CallRules;
+
+/// The longest account reference a plugin may use.
+const MAX_ACCOUNT_REF_LEN: usize = 256;
+
+/// The longest `other` detail of a plugin's error taken for the log.
+const MAX_ERROR_DETAIL: usize = 1024;
+
+/// A loaded plugin behind the [`BankBackend`] interface.
+pub struct PluginBackend {
+    runtime: PluginRuntime,
+}
+
+impl PluginBackend {
+    pub fn new(runtime: PluginRuntime) -> Self {
+        Self { runtime }
+    }
+
+    /// The request's login, if it is this plugin's: of exactly its id and
+    /// signer.
+    fn own_login<'a>(&self, kind: &'a ConnectionKind) -> Result<&'a PluginLogin, BankError> {
+        let info = self.runtime.info();
+        kind.plugin()
+            .filter(|login| login.plugin == info.plugin && login.signer == info.signer)
+            .ok_or_else(|| BankError::new(BankErrorKind::InvalidRequest, "the request is not this plugin's"))
+    }
+
+    fn settings(login: &PluginLogin) -> Vec<wit::Setting> {
+        login
+            .settings
+            .iter()
+            .map(|setting| wit::Setting { key: setting.key.clone(), value: setting.value.clone() })
+            .collect()
+    }
+}
+
+/// The app's error for the plugin's.
+fn plugin_error(error: PluginError) -> BankError {
+    let (kind, detail) = match error {
+        PluginError::Outdated => (BankErrorKind::PluginOutdated, "the plugin can't read the site".to_owned()),
+        PluginError::HumanCheckRequired => {
+            (BankErrorKind::HumanCheckRequired, "the site asks for a human check".into())
+        }
+        PluginError::ConsentExpired => (BankErrorKind::ConsentExpired, "the consent expired".into()),
+        PluginError::RateLimited(seconds) => {
+            let after = seconds.map(|s| format!(" (retry after {s} s)")).unwrap_or_default();
+            (BankErrorKind::RateLimited, format!("rate limited{after}"))
+        }
+        PluginError::ServiceUnavailable => (BankErrorKind::ServiceUnavailable, "the service is unavailable".into()),
+        PluginError::BadCredentials => (BankErrorKind::BadCredentials, "the credentials were refused".into()),
+        PluginError::AccessBlocked => (BankErrorKind::AccessBlocked, "the access is blocked".into()),
+        PluginError::Network => (BankErrorKind::Network, "the plugin's network failed".into()),
+        PluginError::Cancelled => (BankErrorKind::Cancelled, "cancelled".into()),
+        PluginError::NotFound => (BankErrorKind::NotFound, "not found".into()),
+        PluginError::Other(detail) => {
+            let detail: String = detail.chars().take(MAX_ERROR_DETAIL).collect();
+            (BankErrorKind::Backend, format!("the plugin failed: {detail}"))
+        }
+    };
+    BankError::new(kind, detail)
+}
+
+fn backend(detail: impl Into<String>) -> BankError {
+    BankError::new(BankErrorKind::Backend, detail)
+}
+
+fn date(date: wit::Date) -> Result<Date, BankError> {
+    Date::new(date.year, u32::from(date.month), u32::from(date.day))
+        .ok_or_else(|| backend("the plugin sent no valid date"))
+}
+
+fn wit_date(date: Date) -> wit::Date {
+    wit::Date { year: date.year(), month: date.month() as u8, day: date.day() as u8 }
+}
+
+fn currency(code: &str) -> Result<Currency, BankError> {
+    Currency::new(code).map_err(|_| backend("the plugin sent no valid currency"))
+}
+
+fn money(money: wit::Money) -> Result<Money, BankError> {
+    Ok(Money::from_minor(money.minor_units, currency(&money.currency)?))
+}
+
+fn account_type(kind: wit::AccountType) -> AccountType {
+    match kind {
+        wit::AccountType::Checking => AccountType::Checking,
+        wit::AccountType::Savings => AccountType::Savings,
+        wit::AccountType::CreditCard => AccountType::CreditCard,
+        wit::AccountType::Loan => AccountType::Loan,
+        wit::AccountType::Investment => AccountType::Investment,
+    }
+}
+
+/// A plugin's account, checked.
+fn account(account: wit::Account) -> Result<RemoteAccount, BankError> {
+    let reference = account.reference;
+    if reference.is_empty() || reference.len() > MAX_ACCOUNT_REF_LEN || reference.chars().any(char::is_control) {
+        return Err(backend("the plugin sent an unusable account reference"));
+    }
+    let remote = RemoteAccount {
+        reference: AccountRef {
+            backend_ref: Some(reference),
+            iban: account.iban,
+            account_number: account.account_number,
+            sub_account_id: None,
+            bank_code: None,
+        },
+        name: account.name,
+        owner: account.owner,
+        bic: None,
+        currency: account.currency.as_deref().map(currency).transpose()?,
+        account_type: account.account_type.map(account_type),
+    };
+    remote.validate().map_err(|e| backend(format!("the plugin sent an invalid account: {e}")))?;
+    Ok(remote)
+}
+
+fn transaction(transaction: wit::Transaction) -> Result<RemoteTransaction, BankError> {
+    let pending = transaction.status == wit::BookingStatus::Pending;
+    Ok(RemoteTransaction {
+        booking_date: date(transaction.booking_date)?,
+        value_date: transaction.value_date.map(date).transpose()?,
+        amount: money(transaction.amount)?,
+        status: if pending { BookingStatus::Pending } else { BookingStatus::Booked },
+        counterparty_name: transaction.counterparty_name,
+        counterparty_iban: transaction.counterparty_iban,
+        counterparty_bic: None,
+        purpose: transaction.purpose,
+        end_to_end_reference: transaction.end_to_end_reference,
+        customer_reference: None,
+        mandate_reference: None,
+        creditor_id: None,
+        purpose_code: None,
+        transaction_code: None,
+        booking_key: None,
+        booking_text: None,
+        text_key_extension: None,
+        primanota_number: None,
+        batch_reference: None,
+        return_reason: None,
+        // A pending entry's id changes from sync to sync: never a key.
+        bank_ref: transaction.bank_reference.filter(|_| !pending),
+        external_id: None,
+        extras: BankExtras::default(),
+    })
+}
+
+fn range(range: wit::DateRange) -> Result<DateRange, BankError> {
+    Ok(DateRange { from: date(range.start)?, to: range.end.map(date).transpose()? })
+}
+
+fn account_data(data: wit::AccountData) -> Result<AccountData, BankError> {
+    let balance = |balance: Option<wit::Balance>| -> Result<Option<Balance>, BankError> {
+        balance.map(|b| Ok(Balance { amount: money(b.amount)?, date: b.date.map(date).transpose()? })).transpose()
+    };
+    let transactions =
+        data.transactions.map(|list| list.into_iter().map(transaction).collect::<Result<Vec<_>, _>>()).transpose()?;
+    Ok(AccountData {
+        booked_balance: balance(data.booked_balance)?,
+        available_balance: balance(data.available_balance)?,
+        transactions,
+        read_range: data.range_read.map(range).transpose()?,
+        incomplete: data.incomplete,
+        ..AccountData::default()
+    })
+}
+
+impl BankBackend for PluginBackend {
+    fn id(&self) -> BackendId {
+        self.runtime.info().plugin.backend_id()
+    }
+
+    fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+        // Its own description isn't needed: the app knows the plugin from
+        // its manifest. What it can do is what every plugin can.
+        let info = self.runtime.info();
+        Ok(Capabilities {
+            backend: self.id(),
+            backend_name: format!("Plugin {}", info.plugin),
+            components: vec![ComponentVersion { name: info.plugin.to_string(), version: info.version.to_string() }],
+            protocols: vec![ConnectionProtocol::Plugin],
+            verification_of_payee: false,
+            operations: SupportedOperations { setup: true, balances: true, transactions: true, ..Default::default() },
+            tan_kinds: SupportedTanKinds { text: true, decoupled: true, ..Default::default() },
+        })
+    }
+
+    fn setup(&mut self, op: &Operation, request: &SetupRequest) -> Result<SetupResponse, BankError> {
+        // Both steps reach the service, so they may ask the user.
+        let rules = |login: Option<&str>| CallRules { login: login.map(str::to_owned), may_prompt: true, accounts: 0 };
+        match request {
+            SetupRequest::CreateLogin { kind, login, .. } => {
+                let plugin = self.own_login(kind)?;
+                let reference = login
+                    .clone()
+                    .filter(|login| kontofux_model::is_plugin_login_ref(login))
+                    .ok_or_else(|| BankError::new(BankErrorKind::InvalidRequest, "no login reference of the app's"))?;
+                let settings = Self::settings(plugin);
+                let rules = rules(Some(&reference));
+                self.runtime
+                    .call(op, rules, true, |plugin, store| {
+                        plugin.kontofux_plugin_reader().call_setup(store, &settings)
+                    })?
+                    .map_err(plugin_error)?;
+                // The login is the request's: its reference and kind, never
+                // the plugin's.
+                Ok(SetupResponse::Login(LoginInfo {
+                    backend_ref: reference,
+                    kind: kind.clone(),
+                    tan_methods: vec![],
+                    status: LoginStatus::Ready,
+                }))
+            }
+            SetupRequest::RefreshAccounts { connection } => {
+                let plugin = self.own_login(&connection.kind)?;
+                let settings = Self::settings(plugin);
+                let rules = rules(connection.backend_ref.as_deref());
+                let accounts = self
+                    .runtime
+                    .call(op, rules, true, |plugin, store| {
+                        plugin.kontofux_plugin_reader().call_refresh_accounts(store, &settings)
+                    })?
+                    .map_err(plugin_error)?;
+                if accounts.len() > kontofux_banking::validate::MAX_CHOICES {
+                    return Err(backend("the plugin sent too many accounts"));
+                }
+                let accounts = accounts.into_iter().map(account).collect::<Result<Vec<_>, _>>()?;
+                let mut references: Vec<_> = accounts.iter().map(|a| a.reference.backend_ref.clone()).collect();
+                references.sort();
+                if references.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err(backend("the plugin sent two accounts with one reference"));
+                }
+                Ok(SetupResponse::Accounts(accounts))
+            }
+            _ => Err(BankError::unsupported("this setup step of a plugin")),
+        }
+    }
+
+    fn fetch_account_data(
+        &mut self,
+        op: &Operation,
+        connection: &ConnectionRef,
+        fetch: &FetchRequest,
+    ) -> Result<FetchedData, BankError> {
+        let plugin = self.own_login(&connection.kind)?;
+        if !fetch.statements.is_empty() || fetch.accounts.iter().any(|a| a.holdings || a.depot_movements.is_some()) {
+            return Err(BankError::new(BankErrorKind::InvalidRequest, "plugins read only balances and transactions"));
+        }
+        let mut asked = Vec::with_capacity(fetch.accounts.len());
+        for account in &fetch.accounts {
+            let reference = account.account.backend_ref.clone().ok_or_else(|| {
+                BankError::new(BankErrorKind::InvalidRequest, "an account without the plugin's reference")
+            })?;
+            let transactions = account
+                .transactions
+                .map(|range| wit::DateRange { start: wit_date(range.from), end: range.to.map(wit_date) });
+            asked.push(wit::AccountRequest { reference, balances: account.balances, transactions });
+        }
+        let settings = Self::settings(plugin);
+        let rules = CallRules {
+            login: connection.backend_ref.clone(),
+            may_prompt: true,
+            accounts: u32::try_from(fetch.accounts.len()).unwrap_or(u32::MAX),
+        };
+        let results = self
+            .runtime
+            .call(op, rules, true, |plugin, store| {
+                plugin.kontofux_plugin_reader().call_fetch(store, &settings, &asked)
+            })?
+            .map_err(plugin_error)?;
+        if results.len() != fetch.accounts.len() {
+            return Err(backend("the plugin's answer doesn't match the accounts asked for"));
+        }
+        let mut accounts = Vec::with_capacity(results.len());
+        for (result, asked) in results.into_iter().zip(&fetch.accounts) {
+            let outcome = match result {
+                Ok(data) => {
+                    let data = account_data(data)?;
+                    // Only what was asked for (the dispatch checks it too).
+                    if data.transactions.is_some() != asked.transactions.is_some() {
+                        return Err(backend("the plugin sent transactions not asked for, or none"));
+                    }
+                    Ok(data)
+                }
+                Err(error) => Err(plugin_error(error)),
+            };
+            accounts.push(AccountFetchResult { account: asked.account.clone(), outcome });
+        }
+        Ok(FetchedData::from(accounts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_plugin_error_becomes_its_kind() {
+        let cases = [
+            (PluginError::Outdated, BankErrorKind::PluginOutdated),
+            (PluginError::HumanCheckRequired, BankErrorKind::HumanCheckRequired),
+            (PluginError::ConsentExpired, BankErrorKind::ConsentExpired),
+            (PluginError::RateLimited(Some(30)), BankErrorKind::RateLimited),
+            (PluginError::ServiceUnavailable, BankErrorKind::ServiceUnavailable),
+            (PluginError::BadCredentials, BankErrorKind::BadCredentials),
+            (PluginError::AccessBlocked, BankErrorKind::AccessBlocked),
+            (PluginError::Network, BankErrorKind::Network),
+            (PluginError::Cancelled, BankErrorKind::Cancelled),
+            (PluginError::NotFound, BankErrorKind::NotFound),
+            (PluginError::Other("x\ny".into()), BankErrorKind::Backend),
+        ];
+        for (error, kind) in cases {
+            let mapped = plugin_error(error);
+            assert_eq!(mapped.kind, kind);
+            assert!(mapped.validate().is_ok(), "one bounded line: {mapped:?}");
+        }
+        let long = plugin_error(PluginError::Other("x".repeat(10_000)));
+        assert!(long.detail.len() <= kontofux_banking::validate::MAX_SHORT_TEXT);
+    }
+
+    #[test]
+    fn a_plugin_s_accounts_are_checked() {
+        let base = || wit::Account {
+            reference: "acc-1".into(),
+            iban: Some("DE02120300000000202051".into()),
+            account_number: None,
+            name: Some("Card".into()),
+            owner: None,
+            currency: Some("EUR".into()),
+            account_type: Some(wit::AccountType::CreditCard),
+        };
+        let mapped = account(base()).unwrap();
+        assert_eq!(mapped.reference.backend_ref.as_deref(), Some("acc-1"));
+        assert_eq!(mapped.account_type, Some(AccountType::CreditCard));
+        for bad in [
+            wit::Account { reference: String::new(), ..base() },
+            wit::Account { reference: "a".repeat(MAX_ACCOUNT_REF_LEN + 1), ..base() },
+            wit::Account { reference: "a\nb".into(), ..base() },
+            wit::Account { currency: Some("euro".into()), ..base() },
+        ] {
+            assert!(account(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn pending_entries_carry_no_booking_reference() {
+        let entry = |status| wit::Transaction {
+            booking_date: wit::Date { year: 2026, month: 12, day: 1 },
+            value_date: None,
+            amount: wit::Money { minor_units: -5410, currency: "EUR".into() },
+            status,
+            counterparty_name: None,
+            counterparty_iban: None,
+            purpose: "Coffee".into(),
+            end_to_end_reference: None,
+            bank_reference: Some("ref-1".into()),
+        };
+        let booked = transaction(entry(wit::BookingStatus::Booked)).unwrap();
+        assert_eq!(booked.bank_ref.as_deref(), Some("ref-1"));
+        assert_eq!(booked.amount.minor(), -5410);
+        let pending = transaction(entry(wit::BookingStatus::Pending)).unwrap();
+        assert_eq!((pending.status, pending.bank_ref), (BookingStatus::Pending, None));
+        let bad_date = wit::Transaction {
+            booking_date: wit::Date { year: 2026, month: 2, day: 30 },
+            ..entry(wit::BookingStatus::Booked)
+        };
+        assert!(transaction(bad_date).is_err());
+    }
+}

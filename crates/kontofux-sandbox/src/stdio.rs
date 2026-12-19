@@ -1,24 +1,25 @@
-/* fds.rs
+/* stdio.rs
  *
  * Copyright 2026 Niklas Hoffmann
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! Taking over the standard file descriptors.
+//! Taking over the standard file descriptors of a process the app talks
+//! to over them (the bank helper, the plugin host).
 //!
-//! The app talks to the helper over its standard input and output and reads
-//! its log from standard error. Anything else that printed to standard
-//! output (a library, a panic message written by mistake) would corrupt the
-//! protocol stream. So, before anything else runs, the helper moves the
-//! three channels to new descriptors (close-on-exec) and points 0, 1 and 2
-//! at `/dev/null`.
+//! The app talks to the process over its standard input and output and
+//! reads its log from standard error. Anything else that printed to
+//! standard output (a library, a panic message written by mistake) would
+//! corrupt the protocol stream. So, before anything else runs, the process
+//! moves the three channels to new descriptors (close-on-exec) and points
+//! 0, 1 and 2 at `/dev/null`.
 
 use std::fs::File;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
-/// The helper's own channels, separate from descriptors 0, 1 and 2.
+/// The process's own channels, separate from descriptors 0, 1 and 2.
 pub struct Channels {
     /// Protocol frames from the app (was standard input).
     pub input: File,
@@ -44,7 +45,7 @@ fn duplicate(fd: RawFd) -> io::Result<File> {
     Ok(File::from(unsafe { OwnedFd::from_raw_fd(new) }))
 }
 
-/// Whether `fd` is a terminal (the helper was started by hand).
+/// Whether `fd` is a terminal (the process was started by hand).
 pub fn is_terminal(fd: RawFd) -> bool {
     // SAFETY: isatty only queries the descriptor.
     unsafe { libc::isatty(fd) == 1 }

@@ -235,6 +235,21 @@ impl BankFailure {
                     "Kontofux could not save your data, so nothing was sent to the bank. Make sure there is free disk space, then try again.",
                 ),
                 BankErrorKind::Backend => gettext("The banking backend reported an error."),
+                BankErrorKind::PluginOutdated => gettext(
+                    "The website has changed and the plugin can't read it any more. Update the plugin, or import a file from the website meanwhile.",
+                ),
+                BankErrorKind::HumanCheckRequired => gettext(
+                    "The website asked for a check that Kontofux can't answer automatically. Try again later, or import a file from the website.",
+                ),
+                BankErrorKind::ConsentExpired => gettext(
+                    "Your access at the provider has expired. Renew it on the provider's website, then sync again.",
+                ),
+                BankErrorKind::RateLimited => {
+                    gettext("The provider is receiving too many requests right now. Try again later.")
+                }
+                BankErrorKind::ServiceUnavailable => {
+                    gettext("The provider's service is not available right now. Try again later.")
+                }
             },
         }
     }
@@ -630,6 +645,11 @@ mod tests {
             BankErrorKind::Protocol,
             BankErrorKind::NotSaved,
             BankErrorKind::Backend,
+            BankErrorKind::PluginOutdated,
+            BankErrorKind::HumanCheckRequired,
+            BankErrorKind::ConsentExpired,
+            BankErrorKind::RateLimited,
+            BankErrorKind::ServiceUnavailable,
         ];
         for kind in kinds {
             let failure = BankFailure::Bank(BankError::new(kind, "secret detail"));

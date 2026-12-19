@@ -1,0 +1,37 @@
+/* lib.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! Kontofux's plugin host: runs one plugin, a WebAssembly component of the
+//! world `kontofux:plugin@0.1.0` (`plugin-api/wit/plugin.wit`), as a
+//! banking backend behind the bank service protocol.
+//!
+//! The app starts the host (`kontofux-plugin-host`, from libexecdir) for
+//! one operation of a plugin connection, only after its plugin gate let
+//! it (`kontofux_app::plugins::gate`), and sends it the approved plugin
+//! right after the handshake. The plugin can do nothing but what the host
+//! gives it ([`runtime`]): no files, no sockets, no environment; HTTPS only
+//! through the host to the hosts its approval grants, at public addresses
+//! ([`egress`]); prompts only in fixed kinds, bounded per operation
+//! ([`imports`]); its log dropped unless the user names it, and redacted
+//! ([`redact`]). The host itself is sandboxed like the bank helper
+//! (`kontofux_sandbox::policy::PLUGIN_HOST`) before it reads anything.
+//!
+//! The library is for the host binary and its tests (and, later, a
+//! developer's runner); see docs/architecture.md, "Plugins", and
+//! docs/threat-model.md.
+
+pub mod adapter;
+pub mod bindings;
+pub mod egress;
+mod imports;
+pub mod redact;
+pub mod runtime;
+pub mod state;
+pub mod wasi;
+
+pub use adapter::PluginBackend;
+pub use runtime::{HostConfig, PluginRuntime, RuntimeLimits};

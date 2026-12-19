@@ -1,0 +1,365 @@
+// plugin.wit
+//
+// Copyright 2026 The Kontofux contributors
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// What a Kontofux plugin is and what it may do: the interface between a
+/// plugin (a WebAssembly component built for `wasm32-wasip2`) and the
+/// Kontofux plugin host that runs it.
+///
+/// A plugin only reads: accounts, balances and transactions of the one
+/// login it serves. It reaches the network only through `http.send`, to the
+/// hosts its manifest declares; it asks the user only through `prompts`, in
+/// fixed kinds Kontofux words itself; it keeps its state only through
+/// `host.load-state`/`store-state`. Besides these it gets the parts of WASI
+/// the Rust standard library needs (random numbers, clocks, standard
+/// output and error as its log), no files, no sockets, no environment.
+///
+/// Version 0.x: may change until a website plugin has proved it; the host
+/// runs exactly the version it was built for.
+package kontofux:plugin@0.1.0;
+
+/// The values plugin and host exchange.
+interface types {
+  /// A calendar day.
+  record date {
+    year: s32,
+    month: u8,
+    day: u8,
+  }
+
+  /// An amount: whole minor units (cents) of an ISO 4217 currency, signed
+  /// (negative: money leaving the account).
+  record money {
+    minor-units: s64,
+    currency: string,
+  }
+
+  /// What a plugin is; must be what its manifest says.
+  enum plugin-kind {
+    /// Reads a website; signs in only through the sign-in window.
+    website,
+    /// Uses an account-information service with the user's own access.
+    aggregator,
+  }
+
+  enum account-type {
+    checking,
+    savings,
+    credit-card,
+    loan,
+    investment,
+  }
+
+  /// What the plugin can do.
+  record capabilities {
+    kind: plugin-kind,
+    /// The kinds of account it reads (no more than its manifest's).
+    account-types: list<account-type>,
+    /// It reports pending entries.
+    pending: bool,
+    /// How many days back it can read transactions, if it knows.
+    history-days: option<u32>,
+  }
+
+  /// One of the login's settings (e.g. the user name), as the user entered
+  /// them; never a secret.
+  record setting {
+    key: string,
+    value: string,
+  }
+
+  /// An account of the login.
+  record account {
+    /// The plugin's own reference to the account: stable across syncs and
+    /// unique within the login. At most 256 bytes.
+    reference: string,
+    iban: option<string>,
+    account-number: option<string>,
+    /// The provider's name for the account or product.
+    name: option<string>,
+    owner: option<string>,
+    /// ISO 4217.
+    currency: option<string>,
+    account-type: option<account-type>,
+  }
+
+  record balance {
+    amount: money,
+    date: option<date>,
+  }
+
+  enum booking-status {
+    booked,
+    pending,
+  }
+
+  record transaction {
+    booking-date: date,
+    value-date: option<date>,
+    amount: money,
+    status: booking-status,
+    counterparty-name: option<string>,
+    counterparty-iban: option<string>,
+    purpose: string,
+    end-to-end-reference: option<string>,
+    /// The provider's stable reference to the booking, if it has one
+    /// (never for pending entries whose ids change).
+    bank-reference: option<string>,
+  }
+
+  /// Days from `start` to `end` (both included); no end: up to today.
+  record date-range {
+    start: date,
+    end: option<date>,
+  }
+
+  /// What to read of one account.
+  record account-request {
+    /// The account's reference, as `refresh-accounts` returned it.
+    reference: string,
+    balances: bool,
+    transactions: option<date-range>,
+  }
+
+  /// What was read of one account.
+  record account-data {
+    booked-balance: option<balance>,
+    available-balance: option<balance>,
+    /// If transactions were asked for.
+    transactions: option<list<transaction>>,
+    /// The days the transactions cover (the asked range, or part of it).
+    range-read: option<date-range>,
+    /// Not everything of the range could be read: never pass partial data
+    /// off as complete.
+    incomplete: bool,
+  }
+
+  /// Why an operation (or one account of it) failed. Kontofux words each
+  /// for the user; `other` is a detail for the log only.
+  variant plugin-error {
+    /// The website or service changed and the plugin can't read it.
+    outdated,
+    /// The site asks for a check the plugin can't pass (a CAPTCHA).
+    human-check-required,
+    /// The user's consent at the provider ended: renew it there.
+    consent-expired,
+    /// The provider limits requests; seconds to wait, if it said.
+    rate-limited(option<u32>),
+    /// The provider is not available now.
+    service-unavailable,
+    /// The secret or the login was refused.
+    bad-credentials,
+    /// The provider blocked the access.
+    access-blocked,
+    /// The network failed.
+    network,
+    /// The operation was cancelled (see `host.cancelled`).
+    cancelled,
+    /// An account or object doesn't exist (any more).
+    not-found,
+    /// Anything else; at most 1 KiB, one line, no secrets.
+    other(string),
+  }
+}
+
+/// What the host does for a plugin besides HTTP and prompts.
+interface host {
+  use types.{date};
+
+  enum log-level {
+    error,
+    warn,
+    info,
+    debug,
+    trace,
+  }
+
+  /// A line for the developer's log. Dropped unless the user's
+  /// `KONTOFUX_LOG` names this plugin; every secret the host handed out is
+  /// replaced first. Never log account data in a released plugin.
+  log: func(level: log-level, message: string);
+
+  /// What the plugin turns to now, so Kontofux can say so.
+  variant step {
+    /// Signing in, before anything is read.
+    logging-in,
+    /// Reading the account at this index of `fetch`'s request.
+    account(u32),
+  }
+  progress: func(step: step);
+
+  /// The login's state as the plugin last stored it (its own format).
+  record state {
+    format: u32,
+    data: list<u8>,
+  }
+  load-state: func() -> option<state>;
+  /// Replaces the login's state (at most 32 MiB). Kontofux stores it in its
+  /// encrypted database with the operation's outcome.
+  store-state: func(state: state) -> result<_, string>;
+
+  /// Today, in the user's time zone.
+  today: func() -> date;
+  /// Whether the user asked to stop: return `cancelled` soon.
+  cancelled: func() -> bool;
+  /// The user interface's language (e.g. `de-DE`), for the plugin's own
+  /// messages.
+  locale: func() -> string;
+}
+
+/// HTTPS through the host: only to the hosts the manifest declares, on
+/// port 443, to public addresses. Redirects are returned, not followed.
+interface http {
+  enum method {
+    get,
+    head,
+    post,
+    put,
+    patch,
+    delete,
+  }
+
+  record header {
+    name: string,
+    value: string,
+  }
+
+  record request {
+    method: method,
+    /// `https://<declared host>/<path and query>`; no user info, no port
+    /// other than 443, no fragment.
+    url: string,
+    /// Not Host, Content-Length, Connection, Transfer-Encoding or Proxy-*.
+    headers: list<header>,
+    body: option<list<u8>>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<header>,
+    body: list<u8>,
+  }
+
+  variant http-error {
+    /// The request breaks a rule (the host, the address, a header); the
+    /// detail says which.
+    refused(string),
+    /// The name didn't resolve, or the connection failed.
+    network(string),
+    /// The server's certificate or TLS failed.
+    tls(string),
+    timed-out,
+    /// The response is larger than 16 MiB.
+    too-large,
+    /// The operation's requests or bytes are used up (500 requests,
+    /// 128 MiB).
+    limit-reached,
+    cancelled,
+  }
+
+  send: func(request: request) -> result<response, http-error>;
+}
+
+/// Questions to the user, in fixed kinds Kontofux words and titles itself,
+/// naming the connection from its own data. `message` is the plugin's own
+/// plain line (at most 512 bytes), shown below Kontofux's text. At most 3
+/// secret asks, 5 codes, 3 approvals, 3 links and 1 sign-in window per
+/// operation, 12 in all; beyond that the operation ends.
+interface prompts {
+  variant prompt-error {
+    /// The user cancelled.
+    cancelled,
+    /// Nobody answered in time.
+    timed-out,
+    /// This kind isn't the plugin's to ask (its manifest), or the
+    /// operation may not ask anything.
+    not-allowed,
+    /// The operation's prompts are used up.
+    limit-reached,
+    /// Not available in this version of Kontofux.
+    unavailable,
+  }
+
+  /// The connection's secret, of the kind the manifest declares: only an
+  /// aggregator plugin gets one (a website's password goes only to the
+  /// sign-in window). Answered from the stored secret if the user had it
+  /// remembered (once per operation), else asked.
+  enum secret-kind {
+    password,
+    credential-bundle,
+  }
+  secret: func(kind: secret-kind, message: option<string>) -> result<string, prompt-error>;
+  /// Whether the provider accepted the secret last handed out: a rejected
+  /// one is no longer remembered.
+  secret-checked: func(accepted: bool);
+
+  enum code-channel {
+    sms,
+    email,
+    app,
+    device,
+    other,
+  }
+  /// A one-time code the provider sent.
+  code: func(channel: code-channel, message: option<string>) -> result<string, prompt-error>;
+
+  /// Approve in the provider's app; returns once the user says they did.
+  approval: func(message: option<string>) -> result<_, prompt-error>;
+
+  enum link {
+    renew,
+    revoke,
+    help,
+  }
+  /// Offers to open one of the manifest's pages in the browser.
+  open-link: func(link: link) -> result<_, prompt-error>;
+
+  record cookie {
+    name: string,
+    value: string,
+    domain: string,
+    path: string,
+    secure: bool,
+    http-only: bool,
+    /// Seconds since 1970, if not a session cookie.
+    expires: option<s64>,
+  }
+  enum login-error {
+    cancelled,
+    timed-out,
+    /// The start page lacks a declared field: the site changed.
+    page-changed,
+    /// A certificate error or an undeclared host.
+    refused,
+    /// Not available in this version of Kontofux.
+    unavailable,
+  }
+  /// The sign-in window for the manifest's login `login-id`: the user signs
+  /// in; the answer is the cookies of the declared hosts.
+  interactive-login: func(login-id: string) -> result<list<cookie>, login-error>;
+}
+
+/// What a plugin implements: it reads.
+interface reader {
+  use types.{capabilities, setting, account, account-request, account-data, plugin-error};
+
+  /// What it can do. Needs nothing, reaches nothing.
+  describe: func() -> capabilities;
+  /// Sets up the login with these settings: signs in once to check them,
+  /// and stores the login's first state.
+  setup: func(settings: list<setting>) -> result<_, plugin-error>;
+  /// The login's accounts.
+  refresh-accounts: func(settings: list<setting>) -> result<list<account>, plugin-error>;
+  /// Balances and transactions: one result per requested account, in
+  /// order. Only a failure of all of them fails the whole call.
+  fetch: func(settings: list<setting>, accounts: list<account-request>) -> result<list<result<account-data, plugin-error>>, plugin-error>;
+}
+
+world plugin {
+  import host;
+  import http;
+  import prompts;
+  export reader;
+}

@@ -12,6 +12,7 @@ members = [
     "crates/kontofux-import",
     "crates/kontofux-import-readers",
     "crates/kontofux-bank-helper",
+    "crates/kontofux-plugin-host",
     "crates/kontofux-fuzz",
     "crates/kontofux-sandbox",
 ]

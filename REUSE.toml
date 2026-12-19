@@ -65,3 +65,12 @@ path = "build-aux/flatpak/kontofux.gpg"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The Kontofux contributors"
 SPDX-License-Identifier = "CC0-1.0"
+
+# The declarations of the WASI 0.2 interfaces the plugin host provides,
+# taken (without their docs) from WASI's WIT files as wasmtime-wasi 48
+# ships them.
+[[annotations]]
+path = "crates/kontofux-plugin-host/wit/deps/*.wit"
+precedence = "override"
+SPDX-FileCopyrightText = "The WASI contributors (https://github.com/WebAssembly/WASI)"
+SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"

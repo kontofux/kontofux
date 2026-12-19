@@ -77,6 +77,20 @@ pub enum BankErrorKind {
     NotSaved,
     /// Any other failure inside the backend.
     Backend,
+    /// A plugin's website or service changed, and the plugin can't read
+    /// it any more.
+    PluginOutdated,
+    /// The website asked for a check (a CAPTCHA) that can't be answered
+    /// automatically.
+    HumanCheckRequired,
+    /// The user's consent at the provider (open banking) ended; it is
+    /// renewed there.
+    ConsentExpired,
+    /// The provider limits requests; try again later (never retried
+    /// automatically).
+    RateLimited,
+    /// The provider's service is not available now.
+    ServiceUnavailable,
 }
 
 /// What about a request breaks the bank's rules, where the backend can

@@ -1,21 +1,22 @@
-/* logging.rs
+/* child_log.rs
  *
  * Copyright 2026 Niklas Hoffmann
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! The helper's logger: records pass the same filter as in the app
-//! (`KONTOFUX_LOG`, inherited from the app's environment) and go to the app
-//! as one line each on the log channel, where the app's logger takes over.
-//! The bank traces of the backend (target `bank_trace`, debug) are off
-//! unless named.
+//! The logger of a process the app starts (the bank helper, the plugin
+//! host): records pass the same filter as in the app (`KONTOFUX_LOG`,
+//! inherited from the app's environment) and go to the app as one line each
+//! on the log channel, where the app's logger takes over. Targets that are
+//! no Kontofux crate's (the backend's bank traces, `bank_trace`, a plugin's
+//! log) are off unless named.
 
 use std::fs::File;
 use std::io::Write;
 use std::sync::Mutex;
 
-use kontofux_banking::log_forward::{encode_record, LogFilter, LOG_ENV_VAR};
+use crate::log_forward::{encode_record, LogFilter, LOG_ENV_VAR};
 use log::{Log, Metadata, Record};
 
 struct Logger {
@@ -43,7 +44,7 @@ impl Log for Logger {
 }
 
 /// Installs the logger, writing to `out`. Call once, first thing.
-pub fn init(out: File) {
+pub fn install(out: File) {
     let spec = std::env::var(LOG_ENV_VAR).ok();
     let (filter, invalid) = LogFilter::from_spec(spec.as_deref());
     let max_level = filter.max_level();
@@ -72,15 +73,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bank_traces_are_off_unless_named() {
-        let trace = kontofux_banking_fints::access::TRACE_TARGET;
+    fn other_targets_are_off_unless_named() {
         let (default, _) = LogFilter::from_spec(None);
-        assert!(!default.enabled(trace, Level::Debug));
+        assert!(!default.enabled("bank_trace", Level::Debug));
         assert!(default.enabled("kontofux_bank_helper", Level::Info));
         let (verbose, _) = LogFilter::from_spec(Some("trace"));
-        assert!(!verbose.enabled(trace, Level::Debug), "a bare level never turns them on");
+        assert!(!verbose.enabled("bank_trace", Level::Debug), "a bare level never turns them on");
 
         let (named, _) = LogFilter::from_spec(Some("bank_trace=debug"));
-        assert!(named.enabled(trace, Level::Debug));
+        assert!(named.enabled("bank_trace", Level::Debug));
     }
 }

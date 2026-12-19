@@ -1,0 +1,269 @@
+/* runtime.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+//! The plugin runtime: wasmtime with the plugin world and the host's WASI
+//! subset, and nothing else.
+//!
+//! Loading compiles the component (Cranelift) and checks its imports by
+//! name and version against what the host provides ([`check_imports`]),
+//! before anything of it runs. Each call into the plugin gets a fresh
+//! instance in a fresh store, with
+//!
+//! - its memories, tables and instances bounded ([`RuntimeLimits`]); a
+//!   memory that would grow beyond the limit traps;
+//! - a deadline on the plugin's own computing time (wall time minus the
+//!   time the host spends in blocking imports for it), enforced by epoch
+//!   interruption: a ticker thread advances the engine's epoch every
+//!   [`EPOCH_TICK`], and the store checks the plugin's time at each one;
+//! - a bounded stack.
+//!
+//! No compilation cache, no profiling, no debugging support: the host
+//! writes nothing and loads no machine code it didn't compile itself.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use kontofux_banking::log_forward::LogFilter;
+use kontofux_banking::plugin::{PluginCode, PluginGrant, PromptBudget};
+use kontofux_banking::{BankError, BankErrorKind, Operation};
+use kontofux_model::{Date, PluginId, PluginVersion, SignerId};
+use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
+use wasmtime::{Config, Engine, Store, UpdateDeadline};
+
+use crate::bindings::plugin::{Plugin, PluginPre};
+use crate::bindings::wasi::WasiSubset;
+use crate::egress::{self, Destination, Egress, Resolve};
+use crate::redact::Redactor;
+use crate::state::{CallClock, CallRules, HostState, Limiter, LineBuffer, PluginLog, Stop};
+
+/// How often the ticker advances the engine's epoch: how soon a plugin
+/// over its time is stopped.
+pub const EPOCH_TICK: Duration = Duration::from_millis(10);
+
+/// The plugin world's interfaces a plugin may import.
+const PLUGIN_IMPORTS: &[&str] = &[
+    "kontofux:plugin/types@0.1.0",
+    "kontofux:plugin/host@0.1.0",
+    "kontofux:plugin/http@0.1.0",
+    "kontofux:plugin/prompts@0.1.0",
+];
+
+/// The bounds of one call into a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeLimits {
+    /// Memory of all its linear memories together.
+    pub memory: usize,
+    /// Its own computing time.
+    pub time: Duration,
+    /// Its stack.
+    pub stack: usize,
+    pub instances: usize,
+    pub tables: usize,
+    pub table_elements: usize,
+    pub memories: usize,
+}
+
+impl Default for RuntimeLimits {
+    fn default() -> Self {
+        Self {
+            memory: 256 << 20,
+            time: Duration::from_secs(60),
+            stack: 1 << 20,
+            instances: 32,
+            tables: 32,
+            table_elements: 1 << 20,
+            memories: 8,
+        }
+    }
+}
+
+/// What the host gives every call besides the request.
+pub struct HostConfig {
+    pub limits: RuntimeLimits,
+    pub http: egress::Limits,
+    /// Where requests that reach the service go.
+    pub destination: Destination,
+    /// Looks up the granted host names.
+    pub resolver: Box<dyn Fn() -> Box<dyn Resolve>>,
+    pub today: Date,
+    pub locale: String,
+    /// The user's `KONTOFUX_LOG`, for the plugin's log.
+    pub log_filter: LogFilter,
+}
+
+/// Who the loaded plugin is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub plugin: PluginId,
+    pub signer: SignerId,
+    pub version: PluginVersion,
+    pub grant: PluginGrant,
+}
+
+/// Advances the engine's epoch until dropped.
+struct Ticker {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Ticker {
+    fn start(engine: Engine) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("plugin-epoch".into())
+            .spawn(move || {
+                while !stopped.load(Ordering::Acquire) {
+                    std::thread::sleep(EPOCH_TICK);
+                    engine.increment_epoch();
+                }
+            })
+            .map_err(|e| format!("can't start the epoch ticker: {e}"))?;
+        Ok(Self { stop, thread: Some(thread) })
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A loaded plugin, ready to be called.
+pub struct PluginRuntime {
+    engine: Engine,
+    pre: PluginPre<HostState>,
+    info: PluginInfo,
+    config: HostConfig,
+    epoch: Instant,
+    _ticker: Ticker,
+}
+
+/// Why a component can't be run: an import the host doesn't provide.
+pub fn check_imports(engine: &Engine, component: &Component) -> Result<(), String> {
+    for (name, _) in component.component_type().imports(engine) {
+        if !PLUGIN_IMPORTS.contains(&name) && !crate::wasi::is_provided(name) {
+            let shown: String = name.chars().take(128).collect();
+            return Err(format!("the plugin imports {shown:?}, which plugins can't use"));
+        }
+    }
+    Ok(())
+}
+
+/// The engine every plugin runs on.
+fn engine(limits: &RuntimeLimits) -> Result<Engine, String> {
+    let mut config = Config::new();
+    config.epoch_interruption(true);
+    config.max_wasm_stack(limits.stack);
+    config.wasm_component_model(true);
+    Engine::new(&config).map_err(|e| format!("can't set up the plugin runtime: {e}"))
+}
+
+impl PluginRuntime {
+    /// Compiles `code` and checks it can run here (see the module docs).
+    pub fn load(code: PluginCode, config: HostConfig) -> Result<Self, String> {
+        let engine = engine(&config.limits)?;
+        let started = Instant::now();
+        let component = Component::new(&engine, &code.code).map_err(|e| format!("not a plugin component: {e}"))?;
+        check_imports(&engine, &component)?;
+        let mut linker: Linker<HostState> = Linker::new(&engine);
+        WasiSubset::add_to_linker::<HostState, HasSelf<HostState>>(&mut linker, |state| state)
+            .and_then(|()| Plugin::add_to_linker::<HostState, HasSelf<HostState>>(&mut linker, |state| state))
+            .map_err(|e| format!("can't link the plugin interface: {e}"))?;
+        let pre = linker
+            .instantiate_pre(&component)
+            .and_then(PluginPre::new)
+            .map_err(|e| format!("the plugin doesn't fit the plugin interface: {e}"))?;
+        log::debug!("plugin {} {} compiled in {:?}", code.plugin, code.version, started.elapsed());
+        let ticker = Ticker::start(engine.clone())?;
+        let info = PluginInfo { plugin: code.plugin, signer: code.signer, version: code.version, grant: code.grant };
+        Ok(Self { engine, pre, info, config, epoch: Instant::now(), _ticker: ticker })
+    }
+
+    pub fn info(&self) -> &PluginInfo {
+        &self.info
+    }
+
+    /// Runs `call` on a fresh instance for the operation `op`, under
+    /// `rules`; `online` if the request may reach the service.
+    pub fn call<R>(
+        &self,
+        op: &Operation,
+        rules: CallRules,
+        online: bool,
+        call: impl FnOnce(&Plugin, &mut Store<HostState>) -> wasmtime::Result<R>,
+    ) -> Result<R, BankError> {
+        let limits = self.config.limits;
+        let destination = if online { self.config.destination.clone() } else { Destination::Offline };
+        let egress =
+            Egress::new(self.info.grant.hosts.clone(), destination, (self.config.resolver)(), self.config.http)
+                .map_err(|e| BankError::new(BankErrorKind::Unavailable, e))?;
+        let state = HostState {
+            table: ResourceTable::new(),
+            resources: 0,
+            limits: Limiter::new(
+                limits.memory,
+                limits.table_elements,
+                limits.instances,
+                limits.tables,
+                limits.memories,
+            ),
+            op: op.clone(),
+            grant: self.info.grant.clone(),
+            rules,
+            egress,
+            redactor: Redactor::default(),
+            budget: PromptBudget::default(),
+            log: PluginLog::new(&self.info.plugin, &self.config.log_filter),
+            secret_handed_out: false,
+            clock: CallClock::new(limits.time),
+            stop: None,
+            today: self.config.today,
+            locale: self.config.locale.clone(),
+            stdout: LineBuffer::default(),
+            stderr: LineBuffer::default(),
+            epoch: self.epoch,
+        };
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|state| &mut state.limits);
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(|mut context| {
+            if context.data().clock.is_out() {
+                let state = context.data_mut();
+                state.stop.get_or_insert(Stop::OutOfTime);
+                return Err(wasmtime::Error::msg("the plugin ran out of time"));
+            }
+            Ok(UpdateDeadline::Continue(1))
+        });
+        let result = self.pre.instantiate(&mut store).and_then(|plugin| call(&plugin, &mut store));
+        store.data_mut().flush_output();
+        let stop = store.data().stop.or(store.data().limits.exceeded.then_some(Stop::OutOfMemory));
+        result.map_err(|error| failure(stop, &error))
+    }
+}
+
+/// What a trapped call means for the app.
+fn failure(stop: Option<Stop>, error: &wasmtime::Error) -> BankError {
+    let detail = match stop {
+        Some(Stop::OutOfTime) => "the plugin computed too long".to_owned(),
+        Some(Stop::OutOfMemory) => "the plugin used too much memory".to_owned(),
+        Some(Stop::TooManyResources) => "the plugin held too many resources".to_owned(),
+        Some(Stop::Exited) => "the plugin exited".to_owned(),
+        Some(Stop::Violation) => format!("the plugin broke the plugin interface: {error}"),
+        None => match error.downcast_ref::<wasmtime::Trap>() {
+            Some(trap) => format!("the plugin stopped: {trap}"),
+            None => format!("the plugin stopped: {error}"),
+        },
+    };
+    log::warn!("{detail}");
+    BankError::new(BankErrorKind::Backend, detail)
+}

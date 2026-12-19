@@ -1,0 +1,30 @@
+# A plugin for the plugin host's tests only: a WebAssembly component of the
+# plugin world, whose behaviour the test picks with the login's setting
+# `scenario` (src/lib.rs). Built by the tests (tests/common/mod.rs) for
+# `wasm32-wasip2`; never installed, never signed.
+[package]
+name = "kontofux-plugin-host-test-guest"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace: never part of the app's.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.61"
+
+[features]
+# Reads a file through `std::fs`, which imports `wasi:filesystem`: a plugin
+# the host must refuse to load.
+filesystem = []
+
+[profile.release]
+opt-level = "s"
+debug = false
+strip = true
