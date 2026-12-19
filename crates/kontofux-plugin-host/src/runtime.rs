@@ -231,7 +231,7 @@ impl PluginRuntime {
             redactor: Redactor::default(),
             budget: PromptBudget::default(),
             log: PluginLog::new(&self.info.plugin, &self.config.log_filter),
-            consent_logged: false,
+            consent_said: false,
             secret_handed_out: false,
             clock: CallClock::new(limits.time, limits.operation),
             stop: None,

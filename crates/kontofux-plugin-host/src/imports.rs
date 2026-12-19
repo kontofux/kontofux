@@ -97,17 +97,17 @@ impl host::Host for HostState {
     }
 
     fn consent_expires(&mut self, until: Date) -> wasmtime::Result<()> {
-        // The app has no note for it yet (it comes with the aggregator
-        // plugin): the host's own log says it, once per call.
-        if std::mem::replace(&mut self.consent_logged, true) {
+        // Only an account service has a consent; said once per call (the
+        // app keeps the last of an operation).
+        if self.grant.kind != PluginKind::Aggregator || std::mem::replace(&mut self.consent_said, true) {
             return Ok(());
         }
-        log::info!(
-            "the plugin says its consent at the provider ends on {}-{:02}-{:02}",
-            until.year,
-            until.month,
-            until.day
-        );
+        let Some(until) = kontofux_model::Date::new(until.year, u32::from(until.month), u32::from(until.day)) else {
+            log::info!("the plugin said its consent ends on a day that doesn't exist");
+            return Ok(());
+        };
+        log::info!("the plugin says its consent at the provider ends on {until}");
+        self.op.emit(Event::ConsentExpires { until });
         Ok(())
     }
 

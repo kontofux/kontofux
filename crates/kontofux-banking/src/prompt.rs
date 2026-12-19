@@ -19,7 +19,7 @@
 //! ([`Prompt::make_displayable`], [`Event::make_displayable`]) and
 //! validation refuses anything else.
 
-use kontofux_model::PayeeVerification;
+use kontofux_model::{Date, PayeeVerification};
 use serde::{Deserialize, Serialize};
 
 use crate::display;
@@ -287,6 +287,11 @@ pub enum Event {
     /// What the operation turns to now, for the app to name it. A fetch
     /// reports each account's turn.
     Progress(Progress),
+    /// A plugin of an account-information service says that the user's
+    /// consent at its service ends on `until` (from about two weeks
+    /// before), so the app can remind them to renew it. Only from a
+    /// plugin's operation; the last one of an operation counts.
+    ConsentExpires { until: Date },
 }
 
 /// A step of a fetch ([`Event::Progress`]). Accounts are named by their
@@ -415,7 +420,11 @@ impl Event {
                 fit_line(subject);
                 fit_message(text);
             }
-            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::PinChecked { .. } | Event::Progress(_) => {}
+            Event::LeftOut(_)
+            | Event::AnswerNotDelivered
+            | Event::PinChecked { .. }
+            | Event::Progress(_)
+            | Event::ConsentExpires { .. } => {}
         }
     }
 }
@@ -532,7 +541,7 @@ impl Validate for Event {
     fn validate(&self) -> validate::Result {
         match self {
             Event::Log { text, .. } => validate::message("log.text", text),
-            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::Progress(_) => Ok(()),
+            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::Progress(_) | Event::ConsentExpires { .. } => Ok(()),
             Event::PinChecked { login, .. } => validate::short("pin.login", login),
             Event::BankMessage { subject, text } => {
                 validate::line("bank_message.subject", subject)?;

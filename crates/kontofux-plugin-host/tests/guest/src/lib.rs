@@ -115,6 +115,12 @@ fn run(scenario: &str, settings: &[Setting]) -> Result<(), PluginError> {
                 .collect();
             Err(other(opened.join(" ")))
         }
+        "consent" => {
+            host::consent_expires(day(30));
+            host::consent_expires(day(28));
+            host::consent_expires(Date { year: 2026, month: 2, day: 30 });
+            Ok(())
+        }
         "fail" => Err(other(setting(settings, "text"))),
         "http-count" => {
             let (mut refused, mut limited) = (0, 0);

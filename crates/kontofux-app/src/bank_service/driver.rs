@@ -95,11 +95,11 @@ use kontofux_banking::{
     Answer, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo, ComponentVersion, Event,
     LoginReport, Prompt, Request, Response, SetupRequest, SetupResponse, StateLogin, Statement,
 };
-use kontofux_banking_app::finished::{self, FinishedRequest, StateStored};
+use kontofux_banking_app::finished::{self, ConsentReport, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
 use kontofux_banking_app::remembered_pin::{login_outcome, PinKeeper, PinPrompt};
-use kontofux_core::plugin::PluginId;
-use kontofux_core::{BackendId, BackendState, Database, PinStorage, PluginPermissions, Timestamp};
+use kontofux_core::plugin::{PluginId, PluginKind};
+use kontofux_core::{BackendId, BackendState, Database, Date, PinStorage, PluginPermissions, Timestamp};
 use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
 
@@ -993,6 +993,9 @@ struct Active {
     /// The sign-in page lacked a field the plugin declares (told once the
     /// operation is over).
     page_changed: Cell<bool>,
+    /// The day the consent behind the login ends, as an account service's
+    /// plugin last said in this operation.
+    consent_until: Cell<Option<Date>>,
     /// Where its progress shows: its own dialog or its series' (see
     /// [`Active::shares_progress`]); `None` when the caller's own view
     /// shows it.
@@ -1082,6 +1085,7 @@ impl Active {
             sign_in_window: RefCell::default(),
             window_launcher: Rc::clone(&service.window_launcher.borrow()),
             page_changed: Cell::new(false),
+            consent_until: Cell::new(None),
             display,
             scope,
             app: service.app.clone(),
@@ -1188,6 +1192,10 @@ impl Active {
     }
 
     fn on_event(self: &Rc<Self>, event: &Event) {
+        if let Event::ConsentExpires { until } = event {
+            self.consent_until.set(Some(*until));
+            return;
+        }
         if let Event::BankMessage { subject, text } = event {
             let message = BankMessage { subject: subject.clone(), text: text.clone() };
             keep_bank_message(&mut self.bank_messages.borrow_mut(), message);
@@ -1439,7 +1447,7 @@ async fn drive(
         active.steps.replace(steps.clone());
     }
     let (state, settled) = login_data(app, &backend, &request)?;
-    let context = RequestContext::of(backend, &request);
+    let context = RequestContext::of(backend, &request).for_plugin(active.plugin.as_ref(), &request);
     if active.pin.borrow().is_none() {
         let session = app.session();
         let found =
@@ -1491,6 +1499,9 @@ struct RequestContext {
     /// The order it sends, left to its own result when the backend's
     /// tracked orders are reconciled.
     in_flight: Option<u64>,
+    /// It reads an existing login of an account service's plugin, which
+    /// says when its consent ends soon (see [`consent_report`]).
+    reads_consent: bool,
 }
 
 impl RequestContext {
@@ -1503,7 +1514,27 @@ impl RequestContext {
             Request::SubmitOrder { order, .. } => Some(order.order_ref()),
             _ => None,
         };
-        Self { backend, login, new_login: request.state_login() == StateLogin::New, in_flight }
+        Self { backend, login, new_login: request.state_login() == StateLogin::New, in_flight, reads_consent: false }
+    }
+
+    /// The same for a request run by a plugin with `permissions`.
+    fn for_plugin(mut self, permissions: Option<&PluginPermissions>, request: &Request) -> Self {
+        let reads =
+            matches!(request, Request::FetchAccountData { .. } | Request::Setup(SetupRequest::RefreshAccounts { .. }));
+        self.reads_consent =
+            reads && self.login.is_some() && permissions.is_some_and(|p| p.kind == PluginKind::Aggregator);
+        self
+    }
+}
+
+/// What a finished request says about the consent behind its login: what
+/// the plugin said (or that it said nothing), if it read the login of an
+/// account service and succeeded.
+fn consent_report(reads_consent: bool, succeeded: bool, said: Option<Date>) -> ConsentReport {
+    if reads_consent && succeeded {
+        ConsentReport::Read(said)
+    } else {
+        ConsentReport::Unsaid
     }
 }
 
@@ -1626,7 +1657,8 @@ async fn serve(
                 }
             }
             ClientEvent::Finished { outcome, state, report } => {
-                let outcome = finish(service, context, outcome, state, report, hooks.outcome);
+                let consent = consent_report(context.reads_consent, outcome.is_ok(), active.consent_until.get());
+                let outcome = finish(service, context, outcome, (state, report, consent), hooks.outcome);
                 if let Some(pin) = active.pin.borrow_mut().as_mut() {
                     // A payment not sent because the login was refused
                     // still answers with a result: it counts as a failed
@@ -1682,11 +1714,10 @@ fn finish(
     service: &BankService,
     context: &RequestContext,
     outcome: Result<Response, BankError>,
-    state: Option<BackendState>,
-    report: Option<LoginReport>,
+    (state, report, consent): (Option<BackendState>, Option<LoginReport>, ConsentReport),
     recorder: Option<&dyn OutcomeRecorder>,
 ) -> Result<Response, BankError> {
-    if state.is_none() && report.is_none() && recorder.is_none() {
+    if state.is_none() && report.is_none() && consent == ConsentReport::Unsaid && recorder.is_none() {
         // Nothing to store (a query, a file import): the database may even
         // be locked.
         return outcome;
@@ -1698,6 +1729,7 @@ fn finish(
         state,
         report,
         in_flight: context.in_flight,
+        consent,
     };
     let app = &service.app;
     let mut outcome = outcome;

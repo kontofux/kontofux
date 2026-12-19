@@ -43,6 +43,7 @@ pub mod category_picker;
 pub mod change;
 pub mod chart;
 pub mod chart_pan;
+pub mod consent;
 pub mod dates;
 pub mod depot_bank_details;
 pub mod depot_edit;

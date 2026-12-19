@@ -293,6 +293,24 @@ fn only_declared_links_are_offered_within_the_budget() {
     assert!(detail.starts_with("PromptError::Cancelled PromptError::NotAllowed"), "{detail}");
 }
 
+/// An aggregator's word on its consent's end goes to the app, once per
+/// call; a website plugin has no consent to say anything of.
+#[test]
+fn a_consent_s_end_is_said_once_per_call_and_only_by_an_aggregator() {
+    let consent = |events: Vec<Event>| -> Vec<Event> {
+        events.into_iter().filter(|event| matches!(event, Event::ConsentExpires { .. })).collect()
+    };
+    let mut backend = Setup::default().backend();
+    let script = ScriptedInteraction::new();
+    assert_eq!(setup(&mut backend, &script, &[("scenario", "consent")]).unwrap(), "ok");
+    assert_eq!(consent(script.events()), [Event::ConsentExpires { until: Date::new(2026, 12, 30).unwrap() }]);
+
+    let mut website = Setup { kind: PluginKind::Website, ..Setup::default() }.backend();
+    let script = ScriptedInteraction::new();
+    assert_eq!(setup(&mut website, &script, &[("scenario", "consent")]).unwrap(), "ok");
+    assert_eq!(consent(script.events()), []);
+}
+
 fn cookie(name: &str, value: &str, domain: &str) -> kontofux_banking::sign_in::Cookie {
     kontofux_banking::sign_in::Cookie {
         name: name.into(),

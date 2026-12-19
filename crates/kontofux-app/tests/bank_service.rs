@@ -1905,6 +1905,9 @@ enum PluginBehaviour {
     /// password accepted or rejected if `verdict` says so, then fails if
     /// `then_fails`.
     SignsIn { verdict: Option<bool>, then_fails: bool },
+    /// Says its consent ends on `until` (if given), then fails if
+    /// `then_fails`.
+    SaysConsentEnds { until: Option<kontofux_core::Date>, then_fails: bool },
 }
 
 /// A plugin backend in this process, as the plugin host would run it.
@@ -1971,6 +1974,14 @@ impl BankBackend for InProcessPlugin {
         }
         if let PluginBehaviour::OpensLink(link) = self.behaviour {
             op.open_link(kontofux_banking::LinkPrompt { link }).map_err(|_| BankError::cancelled())?;
+        }
+        if let PluginBehaviour::SaysConsentEnds { until, then_fails } = self.behaviour {
+            if let Some(until) = until {
+                op.emit(kontofux_banking::Event::ConsentExpires { until });
+            }
+            if then_fails {
+                return Err(BankError::new(BankErrorKind::ServiceUnavailable, "the service is away"));
+            }
         }
         if let PluginBehaviour::SignsIn { verdict, then_fails } = self.behaviour {
             let answer = op.sign_in(SignInPrompt { login: "main".into() }).map_err(|_| BankError::cancelled())?;
@@ -2394,6 +2405,70 @@ fn a_plugin_s_page_is_opened_at_the_approval_s_address() {
     let failure = banking.run(request).unwrap_err();
     assert!(matches!(failure, BankFailure::Interrupted(ref detail) if detail.contains("may not ask")), "{failure:?}");
     assert!(banking.shell.asked().is_empty(), "nothing asked");
+}
+
+fn plugin_connection(database: &kontofux_core::Database) -> &kontofux_core::BankConnection {
+    database.bank_connections.iter().find(|c| c.backend_ref.as_deref() == Some(PLUGIN_LOGIN)).unwrap()
+}
+
+fn plugin_connection_mut(database: &mut kontofux_core::Database) -> &mut kontofux_core::BankConnection {
+    database.bank_connections.iter_mut().find(|c| c.backend_ref.as_deref() == Some(PLUGIN_LOGIN)).unwrap()
+}
+
+/// What an account service's plugin says about the consent's end is kept
+/// on its connection when it read the login; a later read that says nothing
+/// clears it (renewed meanwhile), a failed one leaves it.
+#[test]
+fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
+    let until = kontofux_core::Date::new(2026, 12, 30).unwrap();
+    let kept = |banking: &Banking| {
+        banking
+            .fixture
+            .app
+            .with_database(|database| {
+                plugin_connection(database).extras.get(kontofux_core::extras::keys::CONSENT_VALID_UNTIL)
+            })
+            .unwrap()
+    };
+    let refresh = |connection: &ConnectionRef| {
+        Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection: connection.clone() })
+    };
+    let says = |until, then_fails| PluginBehaviour::SaysConsentEnds { until, then_fails };
+
+    let (banking, _host) = banking_with_plugin_host("bank-plugin-consent", says(Some(until), false));
+    let connection = install_test_plugin(&banking);
+    assert!(banking.run(refresh(&connection)).is_ok());
+    assert_eq!(kept(&banking), Some(until));
+
+    let (failing, _host) = banking_with_plugin_host("bank-plugin-consent-fails", says(None, true));
+    let connection = install_test_plugin(&failing);
+    failing
+        .fixture
+        .app
+        .mutate(Change::Hidden, |database| {
+            let connection = plugin_connection_mut(database);
+            let mut extras = connection.extras.edit();
+            extras.put(kontofux_core::extras::keys::CONSENT_VALID_UNTIL, until);
+            connection.extras = extras.build();
+        })
+        .unwrap();
+    assert!(failing.run(refresh(&connection)).is_err());
+    assert_eq!(kept(&failing), Some(until), "a failed read leaves it");
+
+    let (silent, _host) = banking_with_plugin_host("bank-plugin-consent-renewed", says(None, false));
+    let connection = install_test_plugin(&silent);
+    silent
+        .fixture
+        .app
+        .mutate(Change::Hidden, |database| {
+            let connection = plugin_connection_mut(database);
+            let mut extras = connection.extras.edit();
+            extras.put(kontofux_core::extras::keys::CONSENT_VALID_UNTIL, until);
+            connection.extras = extras.build();
+        })
+        .unwrap();
+    assert!(silent.run(refresh(&connection)).is_ok());
+    assert_eq!(kept(&silent), None, "renewed meanwhile");
 }
 
 /// A newer version asking for nothing more is approved by itself when the

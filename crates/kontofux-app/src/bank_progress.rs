@@ -35,7 +35,9 @@ pub fn log_line(event: &Event) -> Option<(Severity, String)> {
         Event::AnswerNotDelivered => {
             Some((Severity::Warning, gettext("Your last answer did not reach the bank. Please answer again.")))
         }
-        Event::PinChecked { .. } | Event::BankMessage { .. } | Event::Progress(_) => None,
+        Event::PinChecked { .. } | Event::BankMessage { .. } | Event::Progress(_) | Event::ConsentExpires { .. } => {
+            None
+        }
     }
 }
 

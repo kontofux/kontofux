@@ -15,7 +15,8 @@
 //! nothing resolves.
 
 use kontofux_banking::LoginReport;
-use kontofux_core::{BackendId, BackendState, Database, Timestamp};
+use kontofux_core::extras::keys;
+use kontofux_core::{BackendId, BackendState, Database, Date, Timestamp};
 
 use crate::login_states;
 use crate::orders::{self, Reconciled};
@@ -35,6 +36,22 @@ pub struct FinishedRequest<'a> {
     /// The order the request sent, left to its own outcome when the tracked
     /// orders are reconciled.
     pub in_flight: Option<u64>,
+    /// What it said about the consent behind its login.
+    pub consent: ConsentReport,
+}
+
+/// What a request said about the user's consent at an account-information
+/// service behind its login (a plugin's `consent-expires`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConsentReport {
+    /// Nothing to keep: the request isn't one of such a plugin that read
+    /// the login, or it failed.
+    #[default]
+    Unsaid,
+    /// Such a plugin read the login and said the consent ends on that day;
+    /// `None`: it didn't say so, so the consent doesn't end soon (any
+    /// earlier word on it is no longer true).
+    Read(Option<Date>),
 }
 
 /// What became of a backend state the helper returned.
@@ -69,13 +86,37 @@ pub fn store_state(database: &mut Database, state: BackendState, new_login: bool
 /// bank offers each account, the tracked orders reconciled with the
 /// payment orders but the one in flight).
 pub fn apply(database: &mut Database, finished: FinishedRequest<'_>, at: Timestamp) -> Applied {
-    let FinishedRequest { backend, login, new_login, state, report, in_flight } = finished;
+    let FinishedRequest { backend, login, new_login, state, report, in_flight, consent } = finished;
     let state = state.map(|state| store_state(database, state, new_login));
+    if let (ConsentReport::Read(until), Some(login)) = (consent, login) {
+        keep_consent(database, backend, login, until);
+    }
     let reconciled = match (report, login) {
         (Some(report), Some(login)) => apply_report(database, backend, login, report, in_flight, at),
         _ => None,
     };
     Applied { state, reconciled }
+}
+
+/// Keeps on the bank connection that uses `login` (if there still is one)
+/// the day its consent ends, or that it doesn't end soon (`None`).
+fn keep_consent(database: &mut Database, backend: &BackendId, login: &str, until: Option<Date>) {
+    let Some(connection) = database
+        .bank_connections
+        .iter_mut()
+        .find(|connection| connection.backend == *backend && connection.backend_ref.as_deref() == Some(login))
+    else {
+        return;
+    };
+    if connection.extras.get(keys::CONSENT_VALID_UNTIL) == until {
+        return;
+    }
+    let mut extras = connection.extras.edit();
+    extras.remove(keys::CONSENT_VALID_UNTIL.number());
+    if let Some(until) = until {
+        extras.put(keys::CONSENT_VALID_UNTIL, until);
+    }
+    connection.extras = extras.build();
 }
 
 /// Keeps what the backend reported about `login` with the bank connection
@@ -135,7 +176,15 @@ mod tests {
         state: Option<BackendState>,
         report: Option<LoginReport>,
     ) -> FinishedRequest<'a> {
-        FinishedRequest { backend, login, new_login: false, state, report, in_flight: None }
+        FinishedRequest {
+            backend,
+            login,
+            new_login: false,
+            state,
+            report,
+            in_flight: None,
+            consent: ConsentReport::Unsaid,
+        }
     }
 
     #[test]
@@ -179,5 +228,39 @@ mod tests {
 
         assert_eq!(apply(&mut db, new, Timestamp(1)).state, Some(StateStored::LoginInUse));
         assert_eq!(db.backend_state(&backend, "7").map(|state| state.data.clone()), Some(b"in use".to_vec()));
+    }
+
+    #[test]
+    fn a_consent_s_end_is_kept_on_its_connection_and_cleared_when_no_longer_said() {
+        let mut db = Database::default();
+        let connection = db.add_bank_connection("Service".into(), kind(), backend(), Some("7".into()));
+        let other = db.add_bank_connection("Other".into(), kind(), backend(), Some("8".into()));
+        let backend = backend();
+        let until = Date::new(2026, 12, 30).unwrap();
+        let said = |consent| FinishedRequest { consent, ..finished(&backend, Some("7"), None, None) };
+        let kept = |db: &Database, id| db.bank_connection(id).unwrap().extras.get(keys::CONSENT_VALID_UNTIL);
+
+        apply(&mut db, said(ConsentReport::Read(Some(until))), Timestamp(1));
+        assert_eq!((kept(&db, connection), kept(&db, other)), (Some(until), None));
+
+        apply(&mut db, said(ConsentReport::Unsaid), Timestamp(2));
+        assert_eq!(kept(&db, connection), Some(until), "a request that didn't read keeps it");
+
+        apply(&mut db, said(ConsentReport::Read(None)), Timestamp(3));
+        assert_eq!(kept(&db, connection), None, "renewed meanwhile");
+    }
+
+    #[test]
+    fn a_consent_s_end_of_a_login_without_a_connection_is_kept_nowhere() {
+        let mut db = Database::default();
+        let connection = db.add_bank_connection("Service".into(), kind(), backend(), Some("7".into()));
+        let backend = backend();
+        let until = Date::new(2026, 12, 30).unwrap();
+        let new = FinishedRequest { consent: ConsentReport::Read(Some(until)), ..finished(&backend, None, None, None) };
+        apply(&mut db, new, Timestamp(1));
+        let other =
+            FinishedRequest { consent: ConsentReport::Read(Some(until)), ..finished(&backend, Some("9"), None, None) };
+        apply(&mut db, other, Timestamp(1));
+        assert_eq!(db.bank_connection(connection).unwrap().extras.get(keys::CONSENT_VALID_UNTIL), None);
     }
 }

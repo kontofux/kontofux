@@ -78,11 +78,14 @@ impl App {
             self.note_statements(plan, statements, today, report);
             sync::batches(plan, accounts, Timestamp::now(), crate::dates::today()).map_err(BankFailure::Bank)
         });
+        let expired_consent = |error: &kontofux_banking::BankError| error.kind == BankErrorKind::ConsentExpired;
+        let mut expired = false;
         match applied {
             Ok(outcomes) if outcomes.is_empty() => {}
             Ok(outcomes) => {
                 let accounts = self.mutate(Change::Ledger, |db| sync::apply(db, outcomes)).unwrap_or_default();
                 for account in &accounts {
+                    expired |= matches!(&account.result, Err(AccountFailure::Bank(error)) if expired_consent(error));
                     report.add_account(self.account_name(account.account_id), account);
                 }
             }
@@ -106,13 +109,29 @@ impl App {
                     let failed = plan.statements.iter().map(|s| (s.account_id, Some(StatementOutcome::Failed)));
                     self.record_statement_attempts(today, failed);
                 }
+                expired |= matches!(&failure, BankFailure::Bank(error) if expired_consent(error));
                 report.add_connection_failure(self.connection_name(plan.connection_id), &failure);
             }
         }
+        self.note_consent(plan.connection_id, expired, today, report);
         if fetched.cancelled {
             // The app's own record of the user's Cancel, whatever the helper
             // reported (e.g. a skip): the series stops.
             report.note_cancelled();
+        }
+    }
+
+    /// Tells in `report` what the consent of the connection `id` needs
+    /// (see [`SyncReport::add_consent`]).
+    fn note_consent(&self, id: u64, expired: bool, today: Date, report: &mut SyncReport) {
+        let found = self.with_database(|db| {
+            let connection = db.bank_connection(id)?;
+            connection.kind.plugin()?;
+            let note = crate::consent::note(connection, today);
+            Some((connection.name.clone(), note, crate::consent::renew_link(db, connection)))
+        });
+        if let Some((name, note, link)) = found.flatten() {
+            report.add_consent(name, expired, note, link);
         }
     }
 
@@ -233,6 +252,18 @@ pub struct SyncReport {
     /// No further connection should be synchronized (cancelled, or the bank
     /// service can't run).
     pub stopped: bool,
+    /// Where the user renews the consent of connections whose consent
+    /// ended or ends soon (see [`crate::consent`]), each page once.
+    pub renew: Vec<RenewAccess>,
+}
+
+/// A page where the user renews a connection's consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenewAccess {
+    /// The connection's name.
+    pub connection: String,
+    /// The approved plugin's `renew` page.
+    pub link: String,
 }
 
 impl SyncReport {
@@ -302,6 +333,29 @@ impl SyncReport {
             SyncStatements::Failed(_) => self.statements_failed.push(name),
             SyncStatements::Skipped => self.statements_skipped.push(name),
             SyncStatements::NotTried => {}
+        }
+    }
+
+    /// What the consent of the connection `name` needs: `expired`, its
+    /// sync failed because the consent ended; `note`, what its connection
+    /// says of the consent's end; `link`, its renew page. Notes an ending
+    /// consent (an ended one failed already, saying so) and offers the
+    /// page.
+    pub fn add_consent(
+        &mut self,
+        name: String,
+        expired: bool,
+        note: Option<crate::consent::ConsentNote>,
+        link: Option<String>,
+    ) {
+        if let Some(note) = note.filter(|_| !expired) {
+            let message = crate::consent::note_text(note);
+            self.notices.push(Failure { subject: name.clone(), message, bank_message: None });
+        }
+        if expired || note.is_some() {
+            if let Some(link) = link.filter(|link| !self.renew.iter().any(|known| known.link == *link)) {
+                self.renew.push(RenewAccess { connection: name, link });
+            }
         }
     }
 
@@ -557,6 +611,32 @@ mod tests {
         report.add_account("Giro".into(), &account);
         report.add_account("Savings".into(), &ok(0));
         assert_eq!(report.payments_executed_despite, 2);
+    }
+
+    #[test]
+    fn a_consent_that_ends_is_noted_and_its_page_offered_once() {
+        let until = Date::new(2026, 12, 30).unwrap();
+        let ending = crate::consent::ConsentNote { until, ended: false };
+        let note = Some(ending);
+        let link = || Some("https://service.example/renew".to_owned());
+
+        let mut report = SyncReport::default();
+        report.add_consent("Service".into(), false, note, link());
+        assert_eq!(report.notices.len(), 1);
+        assert_eq!(report.notices[0].message, crate::consent::note_text(ending));
+        report.add_consent("Service".into(), true, note, link());
+        assert_eq!(report.notices.len(), 1, "an ended one failed, saying so");
+        assert_eq!(report.renew, [RenewAccess { connection: "Service".into(), link: link().unwrap() }], "once");
+
+        let mut expired = SyncReport::default();
+        expired.add_consent("Service".into(), true, None, link());
+        assert!(expired.notices.is_empty());
+        assert_eq!(expired.renew.len(), 1);
+
+        let mut nothing = SyncReport::default();
+        nothing.add_consent("Service".into(), false, None, link());
+        nothing.add_consent("Other".into(), true, None, None);
+        assert_eq!(nothing, SyncReport::default());
     }
 
     #[test]

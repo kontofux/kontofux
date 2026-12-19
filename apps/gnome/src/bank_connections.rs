@@ -146,6 +146,20 @@ impl Connections {
         })?
     }
 
+    /// What to tell about the consent of the plugin connection `id`, and
+    /// where to renew it.
+    fn consent(&self, id: u64) -> Option<(kontofux_app::consent::ConsentNote, Option<String>)> {
+        let app = self.app()?;
+        let today = kontofux_app::dates::today();
+        app.core()
+            .with_database(|database| {
+                let connection = database.bank_connection(id)?;
+                let note = kontofux_app::consent::note(connection, today)?;
+                Some((note, kontofux_app::consent::renew_link(database, connection)))
+            })
+            .flatten()
+    }
+
     fn connection(&self, id: u64) -> Option<ConnectionInfo> {
         let app = self.app()?;
         let session = app.session();
@@ -220,6 +234,9 @@ impl Connections {
                 if let Some(status) = self.plugin_status(connection.id).as_ref().and_then(connection_status_text) {
                     subtitle = format!("{subtitle} · {status}");
                 }
+                if let Some((note, _)) = self.consent(connection.id) {
+                    subtitle = format!("{subtitle} · {}", kontofux_app::consent::short_text(note));
+                }
                 let row = plain_row(&connection.name, Some(&subtitle));
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                 row.set_activatable(true);
@@ -287,6 +304,18 @@ impl Connections {
             }
             if let Some(Err(failure)) = self.plugin_status(id) {
                 login_group.add(&plain_row(&gettext("Status"), Some(&failure.user_message())));
+            }
+            if let Some((note, link)) = self.consent(id) {
+                let row = plain_row(&gettext("Access"), Some(&kontofux_app::consent::note_text(note)));
+                if let Some(link) = link {
+                    let renew = gtk::Button::with_mnemonic(&kontofux_app::consent::renew_label(None));
+                    renew.set_valign(gtk::Align::Center);
+                    renew.connect_clicked(move |button| {
+                        crate::bank_sync::open_page(button.root().and_downcast::<gtk::Window>(), &link);
+                    });
+                    row.add_suffix(&renew);
+                }
+                login_group.add(&row);
             }
         }
         let last_sync = connection.last_sync.map_or_else(|| gettext("Never"), kontofux_app::dates::format_timestamp);

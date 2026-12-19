@@ -601,7 +601,7 @@ impl ClientSession {
     /// A message for the running request (see [`ClientSession::receive`]).
     fn receive_running(&mut self, running: Running, message: ServiceMessage) -> Result<ClientEvent, ClientError> {
         match message {
-            ServiceMessage::Event { event, .. } => self.event(event),
+            ServiceMessage::Event { event, .. } => self.event(running, event),
             ServiceMessage::Prompt { prompt, body, .. } => self.prompt(running, prompt, body),
             ServiceMessage::PromptClosed { prompt, .. } => self.prompt_closed(prompt),
             ServiceMessage::Statement { account, statement, .. } => {
@@ -627,11 +627,14 @@ impl ClientSession {
         }
     }
 
-    fn event(&self, event: Event) -> Result<ClientEvent, ClientError> {
+    fn event(&self, running: Running, event: Event) -> Result<ClientEvent, ClientError> {
         if let Event::PinChecked { login, .. } = &event {
             if Some(login) != self.login.as_ref() {
                 return Err(ClientError::Protocol("a PIN verdict for another login"));
             }
+        }
+        if matches!(event, Event::ConsentExpires { .. }) && !running.plugin {
+            return Err(ClientError::Protocol("a consent's end during a request of no plugin"));
         }
         Ok(ClientEvent::Event(event))
     }
@@ -2150,6 +2153,20 @@ mod tests {
         let (mut bank, id) = running();
         let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: link() };
         assert_eq!(bank.receive(asked), Err(ClientError::Protocol("a link prompt during a request of no plugin")));
+    }
+
+    /// Only a plugin's request may say when a consent ends: never the bank
+    /// helper's.
+    #[test]
+    fn a_consent_s_end_comes_only_from_a_plugin() {
+        let until = kontofux_model::Date::new(2026, 12, 30).unwrap();
+        let said = |id| ServiceMessage::Event { request: id, event: Event::ConsentExpires { until } };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh);
+        assert_eq!(session.receive(said(id)), Ok(ClientEvent::Event(Event::ConsentExpires { until })));
+
+        let (mut bank, id) = running();
+        assert_eq!(bank.receive(said(id)), Err(ClientError::Protocol("a consent's end during a request of no plugin")));
     }
 
     /// Only a plugin's request may open the sign-in window.
