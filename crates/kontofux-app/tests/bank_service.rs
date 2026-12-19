@@ -1824,6 +1824,10 @@ enum PluginBehaviour {
     Answers,
     /// Asks for a PIN, which an aggregator with a credential bundle may not.
     AsksForAPassword,
+    /// Asks for its password while its login is created (then fails).
+    AsksForAPasswordAtSetup,
+    /// Asks for its password when refreshing, and reports it accepted.
+    AsksForAPasswordAndAccepts,
     /// Asks to open its page `0` first.
     OpensLink(kontofux_banking::plugin::PluginLink),
 }
@@ -1856,9 +1860,28 @@ impl BankBackend for InProcessPlugin {
         if let Some(hold) = self.hold.take() {
             let _ = hold.recv();
         }
+        if self.behaviour == PluginBehaviour::AsksForAPasswordAtSetup {
+            if let kontofux_banking::SetupRequest::CreateLogin { .. } = request {
+                let prompt = SecretPrompt { text: String::new(), min_len: 1, max_len: 64, numeric: false, login: None };
+                op.ask_secret(prompt).map_err(|_| BankError::cancelled())?;
+                return Err(BankError::unsupported("this test plugin creates no login"));
+            }
+        }
         let kontofux_banking::SetupRequest::RefreshAccounts { connection } = request else {
             return Err(BankError::unsupported("this step"));
         };
+        if self.behaviour == PluginBehaviour::AsksForAPasswordAndAccepts {
+            let login = connection.backend_ref.clone().unwrap_or_default();
+            let prompt = SecretPrompt {
+                text: String::new(),
+                min_len: 1,
+                max_len: 64,
+                numeric: false,
+                login: Some(login.clone()),
+            };
+            op.ask_secret(prompt).map_err(|_| BankError::cancelled())?;
+            op.emit(kontofux_banking::Event::PinChecked { login, accepted: true });
+        }
         if self.behaviour == PluginBehaviour::AsksForAPassword {
             let prompt = SecretPrompt {
                 text: String::new(),
@@ -1940,11 +1963,16 @@ impl HelperLauncher for InProcessPluginHost {
 /// The bytes of an unsigned bundle of the aggregator `test-card` of
 /// `version`, holding `code` (its manifest names [`PLUGIN_CODE`]'s hash).
 fn test_card_bundle(version: &str, code: &[u8]) -> Vec<u8> {
+    test_card_bundle_keeping(version, code, "credential-bundle")
+}
+
+/// [`test_card_bundle`] whose connections keep `credentials`.
+fn test_card_bundle_keeping(version: &str, code: &[u8], credentials: &str) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(PLUGIN_CODE).iter().map(|byte| format!("{byte:02x}")).collect();
     let manifest = format!(
         "id = \"test-card\"\nname = \"Test Card\"\nversion = \"{version}\"\nkind = \"aggregator\"\napi = \"0.1\"\n\
-         code = \"{digest}\"\ncredentials = \"credential-bundle\"\naccount_types = [\"credit-card\"]\n\
+         code = \"{digest}\"\ncredentials = \"{credentials}\"\naccount_types = [\"credit-card\"]\n\
          hosts = [\"api.example.org\"]\n\n[links]\nrenew = \"https://app.example.org/renew\"\n\n\
          [about]\nlicense = \"MIT\"\nsource = \"https://github.com/example/test\"\n"
     );
@@ -1966,10 +1994,16 @@ fn install_test_plugin(banking: &Banking) -> ConnectionRef {
 /// [`install_test_plugin`] with `code` in the bundle (the manifest names
 /// [`PLUGIN_CODE`]'s hash).
 fn install_test_plugin_with(banking: &Banking, code: &[u8]) -> ConnectionRef {
+    install_test_plugin_keeping(banking, code, "credential-bundle")
+}
+
+/// [`install_test_plugin_with`] of a plugin whose connections keep
+/// `credentials`.
+fn install_test_plugin_keeping(banking: &Banking, code: &[u8], credentials: &str) -> ConnectionRef {
     use kontofux_app::plugins::{approve, read_bundle, Listed, ReadContext, TrustRoots};
     use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings};
 
-    let bundle = test_card_bundle("1.0.0", code);
+    let bundle = test_card_bundle_keeping("1.0.0", code, credentials);
     let directory = banking.fixture.app.dirs().user_plugins_dir();
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("test-card.kfxplugin");
@@ -2268,6 +2302,19 @@ fn an_update_that_asks_for_nothing_more_is_approved_by_itself() {
 
     let directory = app.dirs().user_plugins_dir();
     std::fs::write(directory.join("test-card-1.1.0.kfxplugin"), test_card_bundle("1.1.0", PLUGIN_CODE)).unwrap();
+    // What an interrupted install left goes when the plugins are read again.
+    let stale = directory.join(".test-card-1.1.0-abcdef.kfxplugin.tmp-1-00ff");
+    std::fs::write(&stale, b"half a copy").unwrap();
+    // Nothing is updated while plugins aren't allowed.
+    app.mutate(Change::Hidden, |database| database.set_plugins_allowed(false)).unwrap();
+    let refreshed = banking.fixture.host.wait({
+        let app = app.clone();
+        async move { kontofux_app::plugins::refresh(&app).await }
+    });
+    assert_eq!(refreshed.map(|(_, updated)| updated.len()), Some(0));
+    assert_eq!(approved(&app), "1.0.0");
+    assert!(!stale.exists(), "the stale copy is removed");
+    app.mutate(Change::Hidden, |database| database.set_plugins_allowed(true)).unwrap();
     let refreshed = banking.fixture.host.wait({
         let app = app.clone();
         async move { kontofux_app::plugins::refresh(&app).await }
@@ -2275,4 +2322,101 @@ fn an_update_that_asks_for_nothing_more_is_approved_by_itself() {
     let updated = refreshed.unwrap().1;
     assert_eq!(updated.iter().map(|id| id.as_str()).collect::<Vec<_>>(), ["test-card"]);
     assert_eq!(approved(&app), "1.1.0");
+}
+
+/// A plugin's new login has no connection yet: its password is still asked
+/// in the plugin's words, naming the plugin and the connection to be, never
+/// as an online banking PIN.
+#[test]
+fn a_plugin_s_setup_asks_for_its_password_in_its_own_words() {
+    let (banking, _host) =
+        banking_with_plugin_host("bank-plugin-setup-words", PluginBehaviour::AsksForAPasswordAtSetup);
+    let connection = install_test_plugin_keeping(&banking, PLUGIN_CODE, "password");
+    let login = connection.kind.plugin().unwrap().clone();
+    for name in [Some("New Card"), None] {
+        let Request::Setup(setup) =
+            kontofux_app::plugins::create_login_request("New Card".into(), login.clone()).unwrap()
+        else {
+            panic!("a setup request");
+        };
+        let service = Rc::clone(&banking.service);
+        let name = name.map(str::to_owned);
+        let _ = banking
+            .fixture
+            .host
+            .wait(async move { service.setup_with_pin(setup, kontofux_core::PinStorage::Off, name).await });
+    }
+    let asked = banking.shell.asked.borrow();
+    let [named, unnamed] = &asked[..] else { panic!("asked {}", asked.len()) };
+    let texts = kontofux_app::bank_prompts::secret_texts(named.pin.as_ref());
+    assert_eq!(texts.heading, "Enter Password");
+    assert_eq!(texts.body, "The password the plugin “test-card” uses for “New Card”.");
+    let texts = kontofux_app::bank_prompts::secret_texts(unnamed.pin.as_ref());
+    assert_eq!(texts.body, "The password the plugin “test-card” uses for this connection.");
+}
+
+/// The test plugin's bundle, as the catalog reads it.
+fn test_card_plugin(banking: &Banking) -> kontofux_app::plugins::VerifiedPlugin {
+    use kontofux_app::plugins::{read_bundle, Listed, ReadContext, TrustRoots};
+    let path = banking.fixture.app.dirs().user_plugins_dir().join("test-card.kfxplugin");
+    let listed = banking
+        .fixture
+        .app
+        .with_database(|database| {
+            read_bundle(
+                &path,
+                &ReadContext { roots: &TrustRoots::built_in(), registry: database.plugins(), dev_mode: true },
+            )
+        })
+        .unwrap();
+    let Listed::Plugin(plugin) = listed else { panic!("{listed:?}") };
+    *plugin
+}
+
+/// An approval (which may change the secret the plugin's connections
+/// keep) waits for the plugin's running operation to end.
+#[test]
+fn a_plugin_is_approved_only_while_no_operation_of_it_runs() {
+    let (banking, host) = banking_with_plugin_host("bank-plugin-approve-running", PluginBehaviour::Answers);
+    let (_, result, go) = start_waiting_plugin_operation(&banking, &host);
+    let plugin = test_card_plugin(&banking);
+    let app = &banking.fixture.app;
+
+    let refused = kontofux_app::plugins::approve_plugin(app, &banking.service, &plugin);
+
+    assert_eq!(refused, Err(kontofux_app::plugins::ApprovalFailed::Running));
+    go.send(()).unwrap();
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+    assert_eq!(kontofux_app::plugins::approve_plugin(app, &banking.service, &plugin), Ok(()));
+}
+
+/// The approval's kind of secret changed while the operation asked for
+/// the password (an update approved by itself): what the user typed is
+/// neither remembered nor stored, though they wanted it remembered.
+#[test]
+fn a_password_typed_after_the_approval_s_secret_changed_is_not_stored() {
+    let (banking, _host) =
+        banking_with_plugin_host("bank-plugin-stale-secret", PluginBehaviour::AsksForAPasswordAndAccepts);
+    let connection = install_test_plugin_keeping(&banking, PLUGIN_CODE, "password");
+    let plugin = connection.kind.plugin().unwrap().plugin.clone();
+    let app = banking.fixture.app.clone();
+    let id =
+        app.with_database(|database| database.bank_connections.iter().find(|c| c.name == "Card").unwrap().id).unwrap();
+    app.mutate(Change::Hidden, |database| database.change_pin_storage(id, PinChange::Remember)).unwrap();
+    banking.shell.answers([Scripted::LeavesOpen]);
+    let result = banking.start(Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts { connection }));
+    banking.fixture.host.run_until(|| !banking.shell.open.borrow().is_empty());
+
+    app.mutate(Change::Hidden, |database| {
+        let mut approval = database.plugins().approval(&plugin).unwrap().clone();
+        approval.permissions.credentials = kontofux_core::plugin::PluginCredentials::None;
+        database.record_plugin_approval(approval).unwrap();
+    })
+    .unwrap();
+    let (_, reply) = banking.shell.open.borrow_mut().drain().next().unwrap();
+    reply.send(Reply { answer: Answer::Secret(Secret::new("hunter2".into())), remember: true }).unwrap();
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+
+    let pin = app.with_database(|database| database.bank_connection(id).unwrap().pin.clone()).unwrap();
+    assert_eq!(pin, kontofux_core::PinStorage::Off, "nothing stored");
 }

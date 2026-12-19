@@ -18,8 +18,9 @@
 //! listed by its signer's fingerprint until the user trusts that key.
 //!
 //! The copy is written atomically, owner-only, under a new name made from
-//! its content (`<id>-<version>-<hash>.kfxplugin`, or
-//! `plugin-<hash>.kfxplugin` while unread), and never replaces a file:
+//! its content (`<id>-<version>-<hash>.kfxplugin`, or, while its manifest is
+//! unread, the chosen file's name made safe and the hash), and never
+//! replaces a file:
 //! the same file installed again is found as installed already; another
 //! file of that name is left as it is and the install refused. Neither
 //! the directory nor the file is written through a symlink.
@@ -32,6 +33,7 @@
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kontofux_core::displayable_file_name;
 use sha2::{Digest, Sha256};
@@ -113,16 +115,86 @@ fn check(bytes: &[u8], path: &Path, file_name: String, context: &ReadContext<'_>
     Ok(listed)
 }
 
-/// The name the copy of the bundle `bytes` (listed as `listed`) gets.
-fn installed_name(listed: &Listed, bytes: &[u8]) -> String {
+/// Most bytes of the chosen file's name kept in the copy's name.
+const MAX_KEPT_NAME_LEN: usize = 40;
+
+/// The chosen file's name (without its extension) as part of a file name:
+/// ASCII letters, digits, `-` and `_` only (others become `-`), at most
+/// [`MAX_KEPT_NAME_LEN`] bytes, never starting with `-`; `plugin` if
+/// nothing is left.
+fn safe_stem(source: &Path) -> String {
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let safe: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .take(MAX_KEPT_NAME_LEN)
+        .collect();
+    let safe = safe.trim_matches('-');
+    if safe.is_empty() {
+        "plugin".to_owned()
+    } else {
+        safe.to_owned()
+    }
+}
+
+/// The name the copy of the bundle `bytes` (listed as `listed`, chosen as
+/// `source`) gets.
+fn installed_name(listed: &Listed, source: &Path, bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let hash: String = digest[..6].iter().map(|byte| format!("{byte:02x}")).collect();
     match listed {
         Listed::Plugin(plugin) => {
             format!("{}-{}-{hash}.{BUNDLE_EXTENSION}", plugin.manifest.id, plugin.manifest.version)
         }
-        _ => format!("plugin-{hash}.{BUNDLE_EXTENSION}"),
+        _ => format!("{}-{hash}.{BUNDLE_EXTENSION}", safe_stem(source)),
     }
+}
+
+/// Installs running in this process ([`install`]): while one runs, the
+/// temporary files of its copy are not stale.
+static INSTALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts an install while it lives.
+struct Running;
+
+impl Running {
+    fn start() -> Self {
+        INSTALLS.fetch_add(1, Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        INSTALLS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether an install runs in this process.
+pub fn install_running() -> bool {
+    INSTALLS.load(Ordering::SeqCst) > 0
+}
+
+/// Whether `name` is one of the temporary files a copy into the plugin
+/// directory makes (`.<name>.kfxplugin.tmp-<pid>-<random>`).
+fn is_temp_copy(name: &str) -> bool {
+    name.starts_with('.') && name.contains(&format!(".{BUNDLE_EXTENSION}.tmp-"))
+}
+
+/// Removes what an interrupted install left in `user_dir`: the temporary
+/// copies of its bundles (regular files only; a symlink or directory of
+/// that name is left alone, never followed). Call it only while no install
+/// runs ([`install_running`]). Returns how many it removed.
+pub fn remove_stale_temp_files(user_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(user_dir) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.filter_map(Result::ok) {
+        let regular = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if regular && is_temp_copy(&entry.file_name().to_string_lossy()) && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Whether the file at `path` holds exactly `bytes` (read as an untrusted
@@ -135,10 +207,11 @@ fn holds(path: &Path, bytes: &[u8]) -> bool {
 /// directory, see [`crate::paths::AppDirs::user_plugins_dir`]), checked
 /// with `context` as the module documentation says.
 pub fn install(source: &Path, user_dir: &Path, context: &ReadContext<'_>) -> Result<Installed, InstallError> {
+    let _running = Running::start();
     let bytes = read_source(source)?;
     let source_name = displayable_file_name(&source.file_name().unwrap_or_default().to_string_lossy());
     let listed = check(&bytes, source, source_name, context)?;
-    let name = installed_name(&listed, &bytes);
+    let name = installed_name(&listed, source, &bytes);
     let target = user_dir.join(&name);
     let installed = |already| -> Result<Installed, InstallError> {
         let listed = check(&bytes, &target, name.clone(), context)?;
@@ -316,6 +389,7 @@ mod tests {
                 &ReadContext { roots: &setup.roots, registry: setup.database.plugins(), dev_mode: false },
             )
             .unwrap(),
+            &source,
             &bytes,
         );
         fs::create_dir(setup.user_dir()).unwrap();
@@ -334,7 +408,7 @@ mod tests {
         let bytes = setup.signed("example-service", "1.0.0", b"code");
         let source = setup.source("a.kfxplugin", &bytes);
         let context = ReadContext { roots: &setup.roots, registry: setup.database.plugins(), dev_mode: false };
-        let name = installed_name(&check(&bytes, &source, String::new(), &context).unwrap(), &bytes);
+        let name = installed_name(&check(&bytes, &source, String::new(), &context).unwrap(), &source, &bytes);
         fs::create_dir(setup.user_dir()).unwrap();
         let victim = setup.dir.join("victim");
         fs::write(&victim, b"precious").unwrap();
@@ -419,7 +493,52 @@ mod tests {
 
         let Listed::Untrusted { signer, file_name, .. } = &installed.listed else { panic!("{:?}", installed.listed) };
         assert_eq!(*signer, stranger.signer());
-        assert!(file_name.starts_with("plugin-"), "{file_name}");
+        assert!(file_name.starts_with("stranger-"), "the chosen file's name stays: {file_name}");
+    }
+
+    #[test]
+    fn the_chosen_name_is_kept_safe() {
+        for (chosen, kept) in [
+            ("Amex DE (1).kfxplugin", "Amex-DE--1"),
+            ("../../etc/passwd", "passwd"),
+            ("..kfxplugin", "plugin"),
+            (".hidden.kfxplugin", "hidden"),
+            ("ü.kfxplugin", "plugin"),
+        ] {
+            assert_eq!(safe_stem(Path::new(chosen)), kept, "{chosen}");
+        }
+        assert_eq!(safe_stem(Path::new(&format!("{}.kfxplugin", "a".repeat(80)))).len(), MAX_KEPT_NAME_LEN);
+    }
+
+    /// An interrupted install's temporary copies go; nothing else does,
+    /// and a symlink of that name is never followed.
+    #[test]
+    fn stale_temp_copies_are_removed() {
+        let setup = Setup::new("install-stale");
+        let dir = setup.user_dir();
+        fs::create_dir(&dir).unwrap();
+        let stale = dir.join(".a-1.0.0-abcdef.kfxplugin.tmp-42-0011223344556677");
+        fs::write(&stale, b"half a copy").unwrap();
+        let bundle = dir.join("a-1.0.0-abcdef.kfxplugin");
+        fs::write(&bundle, b"bundle").unwrap();
+        let other = dir.join(".notes.tmp-1");
+        fs::write(&other, b"x").unwrap();
+        #[cfg(unix)]
+        let victim = {
+            let victim = setup.dir.join("victim");
+            fs::write(&victim, b"precious").unwrap();
+            std::os::unix::fs::symlink(&victim, dir.join(".b.kfxplugin.tmp-1-ff")).unwrap();
+            victim
+        };
+
+        assert_eq!(remove_stale_temp_files(&dir), 1);
+        assert!(!stale.exists() && bundle.exists() && other.exists());
+        #[cfg(unix)]
+        {
+            assert_eq!(fs::read(&victim).unwrap(), b"precious");
+            assert!(fs::symlink_metadata(dir.join(".b.kfxplugin.tmp-1-ff")).is_ok());
+        }
+        assert_eq!(remove_stale_temp_files(&setup.dir.join("missing")), 0);
     }
 
     #[test]

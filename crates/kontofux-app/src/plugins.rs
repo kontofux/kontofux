@@ -198,6 +198,9 @@ pub fn distrust(app: &App, service: &BankService, signer: &SignerId) -> Result<b
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalFailed {
     Refused(ApproveError),
+    /// An operation of the plugin is running: an approval could change the
+    /// secret it keeps while it uses it. Let it end first.
+    Running,
     /// The database is locked.
     Locked,
     /// Its signer's trust changed since it was listed: list it again.
@@ -210,8 +213,11 @@ fn trusted_as_listed(plugin: &VerifiedPlugin, registry: &PluginRegistry) -> bool
 }
 
 /// Records the user's approval of `plugin` (after they saw its permissions
-/// and agreed).
-pub fn approve_plugin(app: &App, plugin: &VerifiedPlugin) -> Result<(), ApprovalFailed> {
+/// and agreed). Refused while an operation of the plugin runs.
+pub fn approve_plugin(app: &App, service: &BankService, plugin: &VerifiedPlugin) -> Result<(), ApprovalFailed> {
+    if service.runs_plugin(&plugin.manifest.id) {
+        return Err(ApprovalFailed::Running);
+    }
     let dev_mode = crate::dev_mode::is_dev_mode();
     app.mutate(Change::Hidden, |database| {
         if !trusted_as_listed(plugin, database.plugins()) {
@@ -225,12 +231,25 @@ pub fn approve_plugin(app: &App, plugin: &VerifiedPlugin) -> Result<(), Approval
 /// The installed bundles, read on a worker thread with the session's
 /// registry (`None` while locked, or if the worker failed).
 pub fn installed(app: &App) -> impl Future<Output = Option<Vec<Listed>>> + 'static {
+    read_installed(app, false)
+}
+
+/// [`installed`]; with `tidy`, an interrupted install's temporary copies
+/// are removed first, unless an install runs.
+fn read_installed(app: &App, tidy: bool) -> impl Future<Output = Option<Vec<Listed>>> + 'static {
     let registry = app.session().as_ref().map(|session| session.database.plugins().clone());
     let directories = app.dirs().plugin_dirs();
+    let user_dir = app.dirs().user_plugins_dir();
     let dev_mode = crate::dev_mode::is_dev_mode();
     async move {
         let registry = registry?;
         let listed = crate::worker::run("plugin-catalog", move || {
+            if tidy && !install::install_running() {
+                let removed = install::remove_stale_temp_files(&user_dir);
+                if removed > 0 {
+                    log::info!("Removed {removed} temporary plugin copies an interrupted install left");
+                }
+            }
             discover(&directories, &ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode })
         })
         .await;
@@ -260,10 +279,14 @@ pub fn verified(listed: &[Listed]) -> Vec<VerifiedPlugin> {
 /// after an install. Returns the bundles as listed and the plugins it
 /// updated; `None` while locked.
 pub async fn refresh(app: &App) -> Option<(Vec<Listed>, Vec<PluginId>)> {
-    let listed = installed(app).await?;
+    let listed = read_installed(app, true).await?;
     let dev_mode = crate::dev_mode::is_dev_mode();
-    // Trust taken back meanwhile counts.
+    // Trust taken back meanwhile counts; nothing is updated while plugins
+    // aren't allowed.
     let updates = app.with_database(|database| {
+        if !database.plugins().allowed() {
+            return Vec::new();
+        }
         verified(&listed)
             .into_iter()
             .filter(|plugin| trusted_as_listed(plugin, database.plugins()))

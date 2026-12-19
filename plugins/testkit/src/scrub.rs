@@ -532,7 +532,10 @@ impl Scrubber {
         } else {
             return tag.to_owned();
         };
-        let named = attribute(tag, "name").is_some_and(|(_, name)| self.is_secret_field(name));
+        // An `<input>` is a form's field: named like a form's secret (`code`
+        // too).
+        let in_form = target == "value";
+        let named = attribute(tag, "name").is_some_and(|(_, name)| self.secrecy(name, in_form) != Secrecy::No);
         match (named, attribute(tag, target)) {
             (true, Some((range, _))) => format!("{}{SCRUBBED}{}", &tag[..range.start], &tag[range.end..]),
             _ => tag.to_owned(),

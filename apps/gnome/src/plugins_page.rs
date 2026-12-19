@@ -25,9 +25,9 @@ use gtk::{gio, glib};
 use kontofux_app::plugins::ForgetError;
 use kontofux_app::plugins::{self, ApprovalState, Listed, VerifiedPlugin};
 use kontofux_app::plugins_page::{
-    approval_error_text, busy_text, consent_question, disable_question, forget_question, install_message,
-    key_error_text, plugin_list, remove_error_text, remove_question, signer_text, switch_error_text, FileItem,
-    PluginItem, PluginList, PluginsPageTexts, TrustedDevelopersTexts,
+    approval_error_text, busy_text, consent_question, disable_question, distrust_question, forget_question,
+    install_message, key_error_text, plugin_list, remove_error_text, remove_question, signer_text, switch_error_text,
+    FileItem, PluginItem, PluginList, PluginsPageTexts, TrustedDevelopersTexts,
 };
 
 use crate::application::KontofuxApplication;
@@ -129,10 +129,18 @@ impl PluginsView {
         allow.set_subtitle(&self.texts.allow_subtitle);
         allow.set_active(allowed);
         let weak = Rc::downgrade(self);
+        let reverting = Rc::new(Cell::new(false));
         allow.connect_active_notify(move |row| {
+            if reverting.get() {
+                return;
+            }
             let Some(view) = weak.upgrade() else { return };
             let Some(app) = view.app.upgrade() else { return };
             if let Err(error) = plugins::set_allowed(app.core(), app.bank_service(), row.is_active()) {
+                // Shows what holds.
+                reverting.set(true);
+                row.set_active(!row.is_active());
+                reverting.set(false);
                 view.toast(&switch_error_text(error));
             }
         });
@@ -383,7 +391,7 @@ impl PluginsView {
         let plugin = plugin.clone();
         self.ask(&question, move |view| {
             let Some(app) = view.app.upgrade() else { return };
-            match plugins::approve_plugin(app.core(), &plugin) {
+            match plugins::approve_plugin(app.core(), app.bank_service(), &plugin) {
                 Ok(()) => view.toast(&view.texts.approved),
                 Err(error) => view.toast(&approval_error_text(error)),
             }
@@ -528,17 +536,20 @@ impl TrustedDevelopers {
             let remove = gtk::Button::builder().icon_name("user-trash-symbolic").valign(gtk::Align::Center).build();
             remove.add_css_class("flat");
             crate::widgets::set_tooltip_of_new(&remove, &self.texts.remove);
-            let (weak, signer) = (Rc::downgrade(self), key.signer);
-            remove.connect_clicked(move |_| {
-                let Some(developers) = weak.upgrade() else { return };
-                let Some(app) = developers.app.upgrade() else { return };
-                match plugins::distrust(app.core(), app.bank_service(), &signer) {
-                    Ok(_) => {
-                        developers.show();
-                        (developers.changed)();
+            let (weak, signer, question) = (Rc::downgrade(self), key.signer, distrust_question(&key.name, &key.signer));
+            remove.connect_clicked(move |button| {
+                let weak = weak.clone();
+                crate::widgets::ask(button, &question, move || {
+                    let Some(developers) = weak.upgrade() else { return };
+                    let Some(app) = developers.app.upgrade() else { return };
+                    match plugins::distrust(app.core(), app.bank_service(), &signer) {
+                        Ok(_) => {
+                            developers.show();
+                            (developers.changed)();
+                        }
+                        Err(error) => developers.toast(&key_error_text(error)),
                     }
-                    Err(error) => developers.toast(&key_error_text(error)),
-                }
+                });
             });
             row.add_suffix(&remove);
             self.keys_group.add(&row);

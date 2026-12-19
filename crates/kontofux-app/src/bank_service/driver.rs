@@ -398,6 +398,15 @@ impl BankService {
         self.active.borrow().as_ref().is_some_and(|active| active.sends_order)
     }
 
+    /// Whether the running operation runs the plugin `plugin`.
+    pub fn runs_plugin(&self, plugin: &PluginId) -> bool {
+        self.active
+            .borrow()
+            .as_ref()
+            .and_then(|active| active.plugin_launch.as_ref())
+            .is_some_and(|launch| launch.approval.plugin == *plugin)
+    }
+
     /// Stops the running operation at once if it runs the plugin `plugin`
     /// (with `None`, any plugin): for a plugin (or "Allow Plugins") just
     /// switched off. Its host is killed right away, so nothing more is sent
@@ -684,11 +693,17 @@ async fn run_with_pin(
         }
     };
 
-    let pin_context = request.connection().and_then(|connection| {
-        let name = setup_name
-            .or_else(|| app.session().as_ref().and_then(|session| connection_name(&session.database, connection)));
-        PinContext::of(connection, name.as_deref())
+    let name = setup_name.or_else(|| {
+        let connection = request.connection()?;
+        app.session().as_ref().and_then(|session| connection_name(&session.database, connection))
     });
+    // A plugin's session asks only in a plugin's words, whatever the
+    // request names (a new login has no connection yet): never for an
+    // online banking PIN.
+    let pin_context = match &plugin {
+        Some(run) => Some(PinContext::of_plugin(&run.code.plugin, name.as_deref())),
+        None => request.connection_kind().map(|kind| PinContext::of_kind(kind, name.as_deref())),
+    };
     let active = match Active::start(service, &request, pin_context, mode, plugin) {
         Ok(active) => active,
         Err(detail) => return (Err(BankFailure::Unavailable(detail)), setup_pin),
@@ -1165,8 +1180,26 @@ impl Active {
         }
     }
 
+    /// For a plugin's operation whose approval no longer keeps the secret
+    /// it started with (an approved update changed it, which deleted the
+    /// remembered ones; or it was forgotten): drops the operation's secret
+    /// handling, so nothing is answered from it or stored any more.
+    fn drop_stale_secret(&self) {
+        let Some(launch) = &self.plugin_launch else { return };
+        let started = &launch.approval;
+        let fits = self.app.with_database(|database| {
+            database.plugins().approval(&started.plugin).is_some_and(|approval| {
+                approval.signer == started.signer && approval.permissions.credentials == started.permissions.credentials
+            })
+        });
+        if fits != Some(true) && self.pin.borrow_mut().take().is_some() {
+            log::info!("The plugin's approval changed during its operation: its secret is neither used nor stored");
+        }
+    }
+
     /// Stores the PIN keeper's changes in the connection and saves.
     fn apply_pin_changes(&self) {
+        self.drop_stale_secret();
         let mut pin = self.pin.borrow_mut();
         let Some(pin) = pin.as_mut() else { return };
         let Some(connection_id) = pin.connection_id else {
@@ -1191,6 +1224,7 @@ impl Active {
             self.answer(id, Answer::Cancel);
             return;
         }
+        self.drop_stale_secret();
         let action =
             self.pin.borrow_mut().as_mut().map_or(PinPrompt::NotThisLogin, |pin| pin.keeper.on_prompt(&prompt));
         self.apply_pin_changes();

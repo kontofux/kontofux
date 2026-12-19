@@ -407,6 +407,17 @@ fn a_code_is_secret_in_queries_forms_and_redirects_only() {
     assert_eq!(scrubber.body(&[], json), json.to_vec(), "JSON's codes stay");
 }
 
+/// An `<input>` is a form field: `code` is secret there, as in a form;
+/// a `<meta>` named `code` isn't.
+#[test]
+fn an_input_named_code_is_scrubbed_like_a_form_field() {
+    let scrubber = recording(&[], &[]);
+    let html = headers(&[("content-type", "text/html")]);
+    let page = r#"<input name="code" value="123456"><meta name="code" content="page-code">"#;
+    let scrubbed = String::from_utf8(scrubber.body(&html, page.as_bytes())).unwrap();
+    assert_eq!(scrubbed, format!(r#"<input name="code" value="{SCRUBBED}"><meta name="code" content="page-code">"#));
+}
+
 #[test]
 fn unquoted_attributes_and_multipart_fields_are_scrubbed() {
     let scrubber = recording(&[], &[]);

@@ -182,6 +182,13 @@ fn a_recording_is_scrubbed_written_when_confirmed_and_replays() {
     // would add --scrub for it.
     assert!(written.contains(PAYEE));
 
+    // Recording again into the same directory is refused before the run:
+    // nothing is added to or mixed with the fixtures there.
+    let again = runner(&scratch, &os(&record_args(&scratch, &server, true)), &keys);
+    assert!(!again.status.success());
+    assert!(text(&again).contains("is not empty"), "{}", text(&again));
+    assert_eq!(std::fs::read_dir(scratch.dir("recorded")).unwrap().count(), 7);
+
     // The fixtures replay, with another key.
     let replayed = runner(&scratch, &os(&replay_args(&scratch, &scratch.dir("recorded"), "2026-12-19")), KEYS);
     // The replay's customer number differs from the recording's: both are

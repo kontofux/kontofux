@@ -538,6 +538,15 @@ fn print_event(event: &Event) {
     }
 }
 
+/// Fails unless the recording directory `dir` is empty.
+fn ensure_empty(dir: &std::path::Path) -> Result<(), String> {
+    let mut entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    match entries.next() {
+        None => Ok(()),
+        Some(_) => Err(format!("the recording directory {} is not empty: record into a new one", dir.display())),
+    }
+}
+
 /// Scrubs, reviews and (if confirmed) writes the recorded exchanges.
 fn finish_recording(
     recording: &Recording,
@@ -566,6 +575,9 @@ fn finish_recording(
         println!("nothing written: run again with --confirm-scrubbed once the review is clean");
         return Ok(());
     }
+    // Nothing is written into a directory with anything in it (another
+    // recording's fixtures or scrub.toml): all or nothing.
+    ensure_empty(&recording.dir)?;
     let mut written = fixture::write_dir(&recording.dir, &scrubbed).map_err(|e| e.to_string())?;
     if !secret_fields.is_empty() {
         // A replay scrubs its requests the same way.
@@ -592,6 +604,10 @@ pub fn run(args: RunArgs) -> Result<bool, String> {
     }
     for dir in std::iter::once(&state_dir).chain(&record_dir) {
         create_private_dir(dir)?;
+    }
+    if let Some(dir) = &record_dir {
+        // Checked before the run, so a live run isn't done in vain.
+        ensure_empty(dir)?;
     }
     let manifest_text = bundle::read_manifest(&args.manifest)?;
     let manifest = bundle::parse_manifest(&manifest_text)?;

@@ -664,6 +664,7 @@ pub fn approval_error_text(error: ApprovalFailed) -> String {
             gettext("Its developer is no longer trusted.")
         }
         ApprovalFailed::Locked => gettext("Unlock Kontofux to manage plugins."),
+        ApprovalFailed::Running => busy_text(),
     }
 }
 
@@ -686,6 +687,22 @@ pub fn key_error_text(error: KeyError) -> String {
         KeyError::Running => busy_text(),
         KeyError::Locked => gettext("Unlock Kontofux to manage plugins."),
         KeyError::BadName => gettext("Enter a name of one line."),
+    }
+}
+
+/// The question before no longer trusting the developer `name` (key
+/// `signer`).
+pub fn distrust_question(name: &str, signer: &SignerId) -> Question {
+    let body = format!(
+        "{}\n\n{}",
+        gettext("Plugins signed with this key no longer run, and new ones can't be approved. Their approvals and connections stay; trusting the key again brings them back."),
+        signer_text(signer, None)
+    );
+    Question {
+        message: UserMessage::alert(gettext("No Longer Trust “{name}”?").replace("{name}", name), body),
+        cancel: gettext("_Cancel"),
+        confirm: gettext("_Remove"),
+        destructive: true,
     }
 }
 

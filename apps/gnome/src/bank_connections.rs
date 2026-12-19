@@ -38,8 +38,8 @@ use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::bank_connections::{
-    connection_ref, connection_subtitle, removal_text, secret_group_texts, secret_status_text, unsettled_orders,
-    ConnectionInfo, PinStatus,
+    connection_ref, connection_subtitle, credentials_texts, removal_text, secret_control, secret_group_texts,
+    secret_status_text, unsettled_orders, ConnectionInfo, PinStatus, SecretControl,
 };
 use kontofux_app::bank_service::BankFailure;
 use kontofux_app::bank_setup::{accounts_not_linked_text, connection_of};
@@ -47,7 +47,6 @@ use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::plugins::{self, VerifiedPlugin};
 use kontofux_app::plugins_page::{connection_status, connection_status_text};
-use kontofux_core::plugin::PluginCredentials;
 
 /// How far back "Fetch Older Transactions" suggests to go, in days.
 const HISTORY_PRESELECTION_DAYS: i64 = 365;
@@ -81,8 +80,8 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
         busy: Cell::new(false),
         installed: RefCell::default(),
     });
-    connections.navigation.add(&connections.list_page());
     connections.read_plugins();
+    connections.navigation.add(&connections.list_page());
     // The dialog keeps the state alive while it is open.
     let keep = std::cell::RefCell::new(Some(Rc::clone(&connections)));
     dialog.connect_closed(move |_| {
@@ -106,11 +105,18 @@ impl Connections {
     /// then shows the list again with what each such connection needs.
     fn read_plugins(self: &Rc<Self>) {
         let Some(app) = self.app() else { return };
-        let uses_plugins = app
+        let (uses_plugins, allowed) = app
             .core()
-            .with_database(|database| database.bank_connections.iter().any(|c| c.kind.plugin().is_some()))
-            .unwrap_or(false);
+            .with_database(|database| {
+                (database.bank_connections.iter().any(|c| c.kind.plugin().is_some()), database.plugins().allowed())
+            })
+            .unwrap_or((false, false));
         if !uses_plugins {
+            return;
+        }
+        if !allowed {
+            // Nothing is read while plugins are off: that is all they need.
+            self.installed.replace(Some(Vec::new()));
             return;
         }
         let core = app.core().clone();
@@ -296,22 +302,19 @@ impl Connections {
             }
         }
         content.add(&login_group);
-        // A plugin's connection remembers a password only if its plugin
-        // keeps one the user types (an account service's credentials are
-        // entered in its setup).
-        let remembers = match connection.kind.plugin() {
-            None => Some(false),
-            Some(login) => app
-                .core()
+        // What the connection keeps: a PIN or password to remember, or an
+        // account service's credentials (entered in its setup).
+        let credentials = connection.kind.plugin().and_then(|login| {
+            app.core()
                 .with_database(|database| {
                     database.plugins().approval(&login.plugin).map(|approval| approval.permissions.credentials)
                 })
                 .flatten()
-                .filter(|credentials| *credentials == PluginCredentials::Password)
-                .map(|_| true),
-        };
-        if let Some(plugin) = remembers {
-            content.add(&self.pin_group(id, connection.pin, plugin));
+        });
+        match secret_control(&connection.kind, credentials, connection.pin) {
+            SecretControl::Remember { plugin } => content.add(&self.pin_group(id, connection.pin, plugin)),
+            SecretControl::Credentials { stored } => content.add(&self.credentials_group(id, stored)),
+            SecretControl::Nothing => {}
         }
 
         let accounts_group = adw::PreferencesGroup::new();
@@ -398,6 +401,37 @@ impl Connections {
         });
 
         Some(page(&connection.name, &content, None))
+    }
+
+    /// An account service's access credentials: whether they are stored,
+    /// and "Forget Credentials" (asks first).
+    fn credentials_group(self: &Rc<Self>, id: u64, stored: bool) -> adw::PreferencesGroup {
+        let texts = credentials_texts(stored);
+        let group = adw::PreferencesGroup::new();
+        group.set_plain_title(&texts.title);
+        group.set_plain_description(&texts.status);
+        if stored {
+            let forget = plain_text::button_row(&texts.forget);
+            forget.set_use_underline(true);
+            forget.add_css_class("destructive-action");
+            let (weak, question) = (Rc::downgrade(self), texts.question);
+            forget.connect_activated(move |row| {
+                let weak = weak.clone();
+                crate::widgets::ask(row, &question, move || {
+                    let Some(connections) = weak.upgrade() else { return };
+                    let Some(app) = connections.app() else { return };
+                    app.core().try_mutate(Change::Hidden, |database| {
+                        match database.change_pin_storage(id, PinChange::Forget) == Some(true) {
+                            true => Ok(()),
+                            false => Err(()),
+                        }
+                    });
+                    connections.rebuild(Some(id));
+                });
+            });
+            group.add(&forget);
+        }
+        group
     }
 
     /// "Remember PIN": on remembers the next PIN the bank accepts, off

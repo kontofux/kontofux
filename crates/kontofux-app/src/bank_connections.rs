@@ -11,9 +11,11 @@
 // remembered; and what removing a connection forgets.
 
 use kontofux_banking::ConnectionRef;
+use kontofux_core::plugin::PluginCredentials;
 use kontofux_core::{BankConnection, ConnectionKind, PinStorage, Timestamp};
 
 use crate::i18n::{gettext, ngettext};
+use crate::message::{Question, UserMessage};
 
 /// Whether a connection's PIN is remembered, without the PIN itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +109,72 @@ pub fn secret_status_text(status: PinStatus, plugin: bool) -> String {
     }
 }
 
+/// What a connection's details offer for its secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretControl {
+    /// "Remember PIN" (FinTS) or "Remember Password" (a plugin whose
+    /// connections keep a password).
+    Remember { plugin: bool },
+    /// An account service's access credentials, entered in the setup:
+    /// "Forget Credentials" while they are stored.
+    Credentials { stored: bool },
+    /// Nothing secret is kept (or its plugin isn't approved any more,
+    /// which removed what it kept).
+    Nothing,
+}
+
+/// What the details of a connection of `kind` offer for its secret;
+/// `credentials` is what its plugin's approval declares (`None` without an
+/// approval), `status` whether one is stored.
+pub fn secret_control(
+    kind: &ConnectionKind,
+    credentials: Option<PluginCredentials>,
+    status: PinStatus,
+) -> SecretControl {
+    match (kind, credentials) {
+        (ConnectionKind::FinTsPinTan(_), _) => SecretControl::Remember { plugin: false },
+        (ConnectionKind::Plugin(_), Some(PluginCredentials::Password)) => SecretControl::Remember { plugin: true },
+        (ConnectionKind::Plugin(_), Some(PluginCredentials::CredentialBundle)) => {
+            SecretControl::Credentials { stored: status == PinStatus::Stored }
+        }
+        (ConnectionKind::Plugin(_), Some(PluginCredentials::None) | None) => SecretControl::Nothing,
+    }
+}
+
+/// What the details say about an account service's access credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialsTexts {
+    pub title: String,
+    /// Whether they are stored.
+    pub status: String,
+    pub forget: String,
+    pub question: Question,
+}
+
+/// The texts of the access credentials of a connection (`stored` or not).
+pub fn credentials_texts(stored: bool) -> CredentialsTexts {
+    CredentialsTexts {
+        title: gettext("Access Credentials"),
+        status: if stored {
+            gettext("Stored in the encrypted database and given to this connection's plugin only.")
+        } else {
+            gettext("Not stored. Set up the connection again to enter them.")
+        },
+        forget: gettext("_Forget Credentials…"),
+        question: Question {
+            message: UserMessage::alert(
+                gettext("Forget the Access Credentials?"),
+                gettext(
+                    "They are deleted from the database. The connection, its accounts and transactions stay; to update them again, set up the connection again.",
+                ),
+            ),
+            cancel: gettext("_Cancel"),
+            confirm: gettext("_Forget"),
+            destructive: true,
+        },
+    }
+}
+
 /// "Bank code · login name" for a connection; a plugin's id for a plugin
 /// connection.
 pub fn connection_subtitle(connection: &ConnectionInfo) -> String {
@@ -151,6 +219,42 @@ mod tests {
     use kontofux_core::{BackendId, FinTsPinTan, LoginSecret, Timestamp, TrackedOrder, TrackedStatus};
 
     use super::*;
+
+    /// FinTS and password plugins remember a secret; an account service's
+    /// credentials can only be forgotten (they are entered in the setup);
+    /// a plugin keeping nothing, or no longer approved, offers nothing.
+    #[test]
+    fn what_the_details_offer_for_a_connection_s_secret() {
+        use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings, SignerId};
+        let fints = ConnectionKind::FinTsPinTan(FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example.com/".into(),
+            user_id: "erika".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let plugin = ConnectionKind::Plugin(PluginLogin {
+            plugin: PluginId::new("example-service").unwrap(),
+            signer: SignerId::from_bytes([1; 32]),
+            settings: PluginSettings::default(),
+        });
+        let bundle = Some(PluginCredentials::CredentialBundle);
+
+        assert_eq!(secret_control(&fints, None, PinStatus::Off), SecretControl::Remember { plugin: false });
+        assert_eq!(
+            secret_control(&plugin, Some(PluginCredentials::Password), PinStatus::Off),
+            SecretControl::Remember { plugin: true }
+        );
+        assert_eq!(secret_control(&plugin, bundle, PinStatus::Stored), SecretControl::Credentials { stored: true });
+        assert_eq!(secret_control(&plugin, bundle, PinStatus::Pending), SecretControl::Credentials { stored: false });
+        assert_eq!(secret_control(&plugin, Some(PluginCredentials::None), PinStatus::Stored), SecretControl::Nothing);
+        assert_eq!(secret_control(&plugin, None, PinStatus::Stored), SecretControl::Nothing);
+        let texts = credentials_texts(true);
+        assert!(texts.question.destructive);
+        assert!(texts.question.message.body.contains("accounts and transactions stay"));
+    }
 
     /// A plugin connection's secret is its password, never a PIN.
     #[test]

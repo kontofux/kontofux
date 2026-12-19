@@ -186,14 +186,29 @@ pub enum PinLogin {
 impl PinContext {
     /// The context of `connection` (named `name` in Kontofux, if known).
     pub fn of(connection: &ConnectionRef, name: Option<&str>) -> Option<Self> {
-        let login = match &connection.kind {
+        Some(Self::of_kind(&connection.kind, name))
+    }
+
+    /// The context of a login of `kind` (a connection's, or one being set
+    /// up), named `name` in Kontofux, if known.
+    pub fn of_kind(kind: &ConnectionKind, name: Option<&str>) -> Self {
+        let login = match kind {
             ConnectionKind::FinTsPinTan(login) => {
                 PinLogin::FinTs { bank_code: login.bank_code.clone(), login_name: login.user_id.clone() }
             }
             ConnectionKind::Plugin(login) => PinLogin::Plugin { plugin: login.plugin.to_string() },
         };
-        Some(Self { name: name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned), login })
+        Self { name: clean_name(name), login }
     }
+
+    /// The context of a login of the plugin `plugin`.
+    pub fn of_plugin(plugin: &kontofux_core::plugin::PluginId, name: Option<&str>) -> Self {
+        Self { name: clean_name(name), login: PinLogin::Plugin { plugin: plugin.to_string() } }
+    }
+}
+
+fn clean_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned)
 }
 
 /// The "Remember PIN" choice offered with a PIN prompt of a bank
