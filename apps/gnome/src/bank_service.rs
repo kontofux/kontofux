@@ -27,11 +27,10 @@ use gettextrs::{gettext, ngettext};
 use gtk::glib;
 use kontofux_app::bank_progress::CancelWarning;
 use kontofux_app::bank_service::{
-    bank_messages_texts, Answering, BankMessage, BankNotice, BankShell, HelperChannels, ProgressCancel, ProgressView,
-    Question, Reply,
+    bank_messages_texts, Answering, BankMessage, BankNotice, BankShell, ProgressCancel, ProgressView, Question, Reply,
 };
 use kontofux_app::host::LocalFuture;
-use kontofux_app::sign_in_window::{page_changed_texts, SignInTrust};
+use kontofux_app::sign_in_window::{page_changed_texts, SignInCommand, SignInTrust};
 use kontofux_banking::protocol::PromptId;
 use kontofux_banking::Prompt;
 
@@ -137,8 +136,8 @@ impl BankShell for GtkBankShell {
         }
     }
 
-    fn start_sign_in_window(&self, trust: SignInTrust) -> Result<HelperChannels, String> {
-        crate::sign_in_window::start(trust)
+    fn sign_in_window(&self, trust: SignInTrust) -> Result<SignInCommand, String> {
+        crate::sign_in_window::command(trust)
     }
 
     fn operation_finished(&self) {

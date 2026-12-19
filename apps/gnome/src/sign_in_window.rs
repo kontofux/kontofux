@@ -5,10 +5,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Starting the sign-in window of website plugins (`kontofux-login-window`,
-// installed to libexecdir) for the bank service, which writes it its
-// request and reads its answer (`kontofux_app::sign_in_window`). This
-// process never links WebKit: the window is a process of its own.
+// How the sign-in window of website plugins (`kontofux-login-window`,
+// installed to libexecdir) is started on this system, for the bank
+// service, which starts it and writes it its request
+// (`kontofux_app::sign_in_window`). This process never links WebKit: the
+// window is a process of its own.
 //
 // Natively it runs inside bubblewrap, with exactly what
 // `kontofux_sandbox::login_window::bubblewrap` gives it: no home
@@ -19,55 +20,50 @@
 // processes; the Flatpak's own sandbox hides the home directory.
 
 use std::ffi::OsString;
-use std::future::Future;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 
-use kontofux_app::bank_service::{HelperChannels, HelperProcess};
-use kontofux_app::sign_in_window::SignInTrust;
-use kontofux_platform::helper::{self, Process};
+use kontofux_app::sign_in_window::{SignInCommand, SignInTrust};
 use kontofux_sandbox::login_window::{
     bubblewrap, direct, gpu_devices, private_subdirs, root_entries, Display, Sandbox, Trust, BUBBLEWRAP,
 };
 
-/// Starts the window trusting `trust`, see the module documentation.
-pub(crate) fn start(trust: SignInTrust) -> Result<HelperChannels, String> {
+/// How the window is started trusting `trust`, see the module
+/// documentation; why not, if it can't be here.
+pub(crate) fn command(trust: SignInTrust) -> Result<SignInCommand, String> {
     let window = crate::config::LOGIN_WINDOW.ok_or("this build of Kontofux has no sign-in window")?;
     let window = Path::new(window);
     let environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let display =
         Display::from_environment(|name| std::env::var_os(name)).ok_or("there is no display to show it on")?;
-    let (command, private) = if Path::new("/.flatpak-info").exists() {
+    if Path::new("/.flatpak-info").exists() {
         if trust == SignInTrust::TestServer {
             return Err("in the Flatpak the sign-in window can't trust a test server only".into());
         }
         let private = private_dir()?;
         let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
-        (direct(window, &display, &environment, &private, bus), Some(private))
-    } else {
-        if !Path::new(BUBBLEWRAP).is_file() {
-            return Err(format!("the sign-in window needs bubblewrap ({BUBBLEWRAP})"));
-        }
-        let (root, gpu) = (root_entries(), gpu_devices());
-        let trust = match trust {
-            SignInTrust::System => Trust::System,
-            SignInTrust::TestServer => Trust::TestServer,
-        };
-        let sandbox = Sandbox { window, display: &display, environment: &environment, root: &root, gpu: &gpu, trust };
-        (bubblewrap(&sandbox), None)
+        let command = direct(window, &display, &environment, &private, bus);
+        return Ok(SignInCommand {
+            program: command.program,
+            args: command.args,
+            environment: command.environment,
+            private_dir: Some(private),
+        });
+    }
+    if !Path::new(BUBBLEWRAP).is_file() {
+        return Err(format!("the sign-in window needs bubblewrap ({BUBBLEWRAP})"));
+    }
+    let (root, gpu) = (root_entries(), gpu_devices());
+    let trust = match trust {
+        SignInTrust::System => Trust::System,
+        SignInTrust::TestServer => Trust::TestServer,
     };
-    let started = helper::start(&command.program, &command.args, &command.environment).map_err(|e| {
-        if let Some(private) = &private {
-            let _ = std::fs::remove_dir_all(private);
-        }
-        format!("can't start the sign-in window: {e}")
-    })?;
-    Ok(HelperChannels {
-        input: started.stdin,
-        output: started.stdout,
-        log: started.stderr,
-        process: Box::new(Window { process: started.process, private }),
+    let sandbox = Sandbox { window, display: &display, environment: &environment, root: &root, gpu: &gpu, trust };
+    let command = bubblewrap(&sandbox);
+    Ok(SignInCommand {
+        program: command.program,
+        args: command.args,
+        environment: command.environment,
+        private_dir: None,
     })
 }
 
@@ -83,44 +79,10 @@ fn private_dir() -> Result<PathBuf, String> {
     builder.mode(0o700);
     builder.create(&private).map_err(|e| format!("can't make its directory: {e}"))?;
     for dir in private_subdirs(&private) {
-        builder.create(&dir).map_err(|e| format!("can't make its directory: {e}"))?;
-    }
-    Ok(private)
-}
-
-/// The window's process; its private directory (Flatpak) goes with it.
-struct Window {
-    process: Process,
-    private: Option<PathBuf>,
-}
-
-impl HelperProcess for Window {
-    fn kill(&self) -> io::Result<()> {
-        self.process.kill()
-    }
-
-    fn has_ended(&self) -> bool {
-        self.process.has_ended()
-    }
-
-    fn exit_code(&self) -> Option<i32> {
-        self.process.exit_status().and_then(|status| status.code())
-    }
-
-    fn wait(&self) -> Pin<Box<dyn Future<Output = ()>>> {
-        let ended = self.process.wait();
-        Box::pin(async move {
-            ended.await;
-        })
-    }
-}
-
-impl Drop for Window {
-    fn drop(&mut self) {
-        if let Some(private) = &self.private {
-            if let Err(e) = std::fs::remove_dir_all(private) {
-                log::warn!("Can't remove the sign-in window's directory: {e}");
-            }
+        if let Err(e) = builder.create(&dir) {
+            let _ = std::fs::remove_dir_all(&private);
+            return Err(format!("can't make its directory: {e}"));
         }
     }
+    Ok(private)
 }

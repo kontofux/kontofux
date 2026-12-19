@@ -11,8 +11,9 @@
 //! The plugin's prompt names a login; the approved manifest, the
 //! connection and the PIN keeper's verdict on the password make the
 //! window's request (with "Remember Password" on and nothing stored, the
-//! user types the password in Kontofux's own dialog first). The shell
-//! starts the window's process; the request goes to it, its one answer
+//! user types the password in Kontofux's own dialog first). The shell says
+//! how the window's process is started (its sandbox); the request goes to
+//! it, its one answer
 //! comes back (at most [`MAX_REPLY_LEN`] bytes), and only the declared
 //! hosts' cookies go on to the plugin. The window is killed when the
 //! prompt closes or the operation ends. A password typed and remembered is
@@ -130,7 +131,7 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         Err(no_window) => return Some(refusal(no_window)),
     };
     let hosts = launch.approval.permissions.hosts.clone();
-    let channels = match active.shell.start_sign_in_window(trust) {
+    let channels = match active.shell.sign_in_window(trust).and_then(|command| active.window_launcher.start(command)) {
         Ok(channels) => channels,
         Err(why) => return Some(unavailable(&why)),
     };

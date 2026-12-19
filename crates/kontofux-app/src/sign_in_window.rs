@@ -25,7 +25,9 @@
 //! - **What the plugin gets**: the cookies of its declared hosts only
 //!   (checked here again), or why the sign-in ended.
 
+use std::ffi::OsString;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use kontofux_banking::sign_in::{
     Cookies, Fill, WindowEnd, WindowNetwork, WindowReply, WindowRequest, WindowTexts, MAX_SIGN_IN_SECS, MAX_TEST_CA_LEN,
@@ -46,6 +48,18 @@ pub enum SignInTrust {
     System,
     /// Only the test server's certificate authority (dev mode).
     TestServer,
+}
+
+/// How the shell's sign-in window is started: the program, its arguments
+/// and its whole environment (natively bubblewrap around the window, see
+/// `kontofux_sandbox::login_window`), and the private directory the shell
+/// made for it, which is removed once the window is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInCommand {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub environment: Vec<(OsString, OsString)>,
+    pub private_dir: Option<PathBuf>,
 }
 
 /// Dev mode's loopback test server, as the app's environment names it.

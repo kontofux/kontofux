@@ -36,13 +36,13 @@ use futures_channel::oneshot;
 use kontofux_app::bank_progress::CancelWarning;
 use kontofux_app::bank_service::{
     Answering, BankFailure, BankNotice, BankService, BankShell, HelperChannels, HelperLauncher, HelperProcess,
-    OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply,
+    OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply, WindowLauncher,
 };
 use kontofux_app::bank_sync::SyncReport;
 use kontofux_app::change::Change;
 use kontofux_app::host::{Host, LocalFuture};
 use kontofux_app::lifecycle::LockTrigger;
-use kontofux_app::sign_in_window::SignInTrust;
+use kontofux_app::sign_in_window::{SignInCommand, SignInTrust};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{PromptId, ServiceMessage};
 use kontofux_banking::sandbox::{LandlockReport, SandboxReport, SeccompReport};
@@ -728,9 +728,25 @@ impl BankShell for Shell {
         self.finished.set(self.finished.get() + 1);
     }
 
-    fn start_sign_in_window(&self, trust: SignInTrust) -> Result<HelperChannels, String> {
-        let script = self.windows.borrow_mut().pop_front().ok_or("no sign-in window here")?;
+    fn sign_in_window(&self, trust: SignInTrust) -> Result<SignInCommand, String> {
+        if self.windows.borrow().is_empty() {
+            return Err("no sign-in window here".into());
+        }
         self.window_trusts.borrow_mut().push(trust);
+        Ok(SignInCommand {
+            program: "/usr/bin/bwrap".into(),
+            args: vec!["--die-with-parent".into()],
+            environment: vec![],
+            private_dir: None,
+        })
+    }
+}
+
+/// The tests' sign-in windows: scripted by the shell, started in-process.
+impl WindowLauncher for Shell {
+    fn start(&self, command: SignInCommand) -> Result<HelperChannels, String> {
+        assert_eq!(command.program, std::path::Path::new("/usr/bin/bwrap"), "the shell's command");
+        let script = self.windows.borrow_mut().pop_front().ok_or("no sign-in window here")?;
         let pipe = || io::pipe().map_err(|e| e.to_string());
         let (mut requests, to_window) = pipe()?;
         let (output, stdout) = pipe()?;
@@ -2148,6 +2164,7 @@ fn banking_with_plugin_host(label: &str, behaviour: PluginBehaviour) -> (Banking
         "/usr/libexec/kontofux-plugin-host".into(),
         host.clone(),
     );
+    banking.service.set_window_launcher(banking.shell.clone());
     (banking, host)
 }
 

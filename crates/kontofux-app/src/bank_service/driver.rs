@@ -104,7 +104,7 @@ use kontofux_platform::helper::{Input, Output};
 use zeroize::Zeroizing;
 
 use self::sign_in::{OpenWindow, SignInContext};
-use super::launcher::{HelperLauncher, HelperProcess, PlatformLauncher};
+use super::launcher::{HelperLauncher, HelperProcess, PlatformLauncher, PlatformWindowLauncher, WindowLauncher};
 use super::progress::{InlineProgress, ProgressDisplay, ProgressHold};
 use super::shell::{BankNotice, BankShell, InlineStatus, Question};
 use super::{
@@ -154,6 +154,8 @@ pub struct BankService {
     /// Starts the plugin host of a plugin's operation, and where it is (for
     /// the gate); `None` in a build without one.
     plugin_host: Option<(PathBuf, Rc<dyn HelperLauncher>)>,
+    /// Starts a website plugin's sign-in window as the shell says.
+    window_launcher: RefCell<Rc<dyn WindowLauncher>>,
     active: RefCell<Option<Rc<Active>>>,
     /// What the backend can do; doesn't change while the app runs. Asked
     /// from the helper when first needed, not at startup: a helper start
@@ -331,6 +333,13 @@ impl BankService {
         Self::starting_with(app, shell, launcher, Some((host, plugin_launcher)))
     }
 
+    /// Starts the sign-in windows with `launcher` (the driver's tests,
+    /// which start none for real).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_window_launcher(&self, launcher: Rc<dyn WindowLauncher>) {
+        self.window_launcher.replace(launcher);
+    }
+
     fn starting_with(
         app: &App,
         shell: Rc<dyn BankShell>,
@@ -342,6 +351,7 @@ impl BankService {
             shell,
             launcher,
             plugin_host,
+            window_launcher: RefCell::new(Rc::new(PlatformWindowLauncher)),
             active: RefCell::default(),
             capabilities: AskedOnce::default(),
             syncing: Cell::new(false),
@@ -978,6 +988,8 @@ struct Active {
     sign_in_context: Option<SignInContext>,
     /// The sign-in window, while it is open.
     sign_in_window: RefCell<Option<OpenWindow>>,
+    /// Starts it.
+    window_launcher: Rc<dyn WindowLauncher>,
     /// The sign-in page lacked a field the plugin declares (told once the
     /// operation is over).
     page_changed: Cell<bool>,
@@ -1068,6 +1080,7 @@ impl Active {
             user_cancelled: Cell::new(false),
             sign_in_context,
             sign_in_window: RefCell::default(),
+            window_launcher: Rc::clone(&service.window_launcher.borrow()),
             page_changed: Cell::new(false),
             display,
             scope,

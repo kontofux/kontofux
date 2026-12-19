@@ -21,6 +21,8 @@ use std::pin::Pin;
 
 use kontofux_platform::helper::{self, Input, Output, Process};
 
+use crate::sign_in_window::SignInCommand;
+
 /// Starts the bank helper of one operation.
 pub trait HelperLauncher {
     /// Starts a helper with `args` and exactly `environment`; why not (for
@@ -53,6 +55,68 @@ pub trait HelperProcess {
 
     /// Resolves once it has ended.
     fn wait(&self) -> Pin<Box<dyn Future<Output = ()>>>;
+}
+
+/// Starts the sign-in window of a website plugin as the shell says
+/// ([`SignInCommand`]).
+pub trait WindowLauncher {
+    fn start(&self, command: SignInCommand) -> Result<HelperChannels, String>;
+}
+
+/// The app's: starts the command with `kontofux_platform::helper` (exactly
+/// its arguments and environment, no other descriptor of the app); the
+/// window's private directory goes when its process is dropped.
+pub struct PlatformWindowLauncher;
+
+impl WindowLauncher for PlatformWindowLauncher {
+    fn start(&self, command: SignInCommand) -> Result<HelperChannels, String> {
+        let private = PrivateDir(command.private_dir);
+        let started = helper::start(&command.program, &command.args, &command.environment)
+            .map_err(|e| format!("can't start the sign-in window ({}): {e}", command.program.display()))?;
+        Ok(HelperChannels {
+            input: started.stdin,
+            output: started.stdout,
+            log: started.stderr,
+            process: Box::new(Window { process: started.process, _private: private }),
+        })
+    }
+}
+
+/// A directory removed when dropped.
+struct PrivateDir(Option<PathBuf>);
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            if let Err(e) = std::fs::remove_dir_all(dir) {
+                log::warn!("Can't remove the sign-in window's directory: {e}");
+            }
+        }
+    }
+}
+
+/// The sign-in window's process, with its private directory.
+struct Window {
+    process: Process,
+    _private: PrivateDir,
+}
+
+impl HelperProcess for Window {
+    fn kill(&self) -> io::Result<()> {
+        self.process.kill()
+    }
+
+    fn has_ended(&self) -> bool {
+        self.process.has_ended()
+    }
+
+    fn exit_code(&self) -> Option<i32> {
+        HelperProcess::exit_code(&self.process)
+    }
+
+    fn wait(&self) -> Pin<Box<dyn Future<Output = ()>>> {
+        HelperProcess::wait(&self.process)
+    }
 }
 
 /// The app's launcher: starts the installed bank helper at `program`.

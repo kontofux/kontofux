@@ -25,12 +25,11 @@ use kontofux_banking::protocol::PromptId;
 use kontofux_banking::{Answer, Prompt, Severity};
 
 use super::driver::ProgressCancel;
-use super::launcher::HelperChannels;
 use super::BankMessage;
 use crate::bank_progress::CancelWarning;
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::host::LocalFuture;
-use crate::sign_in_window::SignInTrust;
+use crate::sign_in_window::{SignInCommand, SignInTrust};
 
 /// The user's reply to a [`Question`], once they gave it.
 pub type Answering = Pin<Box<dyn Future<Output = Reply>>>;
@@ -67,14 +66,14 @@ pub trait BankShell {
     /// window that is closing) may go on.
     fn operation_finished(&self);
 
-    /// Starts the sign-in window of a website plugin
+    /// How to start the sign-in window of a website plugin
     /// (`kontofux-login-window`, see [`crate::sign_in_window`]) trusting
-    /// `trust`, with its standard channels as the protocol: the app writes
-    /// it one request and reads its one answer. Natively inside its
-    /// sandbox (`kontofux_sandbox::login_window`), with nothing of the app
-    /// but that request. Why not, if this shell has no sign-in window or
-    /// can't start it.
-    fn start_sign_in_window(&self, trust: SignInTrust) -> Result<HelperChannels, String>;
+    /// `trust`: natively inside its sandbox
+    /// (`kontofux_sandbox::login_window`). The bank service starts it with
+    /// its standard channels as the protocol (one request, one answer) and
+    /// nothing else of the app. Why not, if this shell has no sign-in
+    /// window here.
+    fn sign_in_window(&self, trust: SignInTrust) -> Result<SignInCommand, String>;
 }
 
 /// A question of a bank operation, with what the app itself knows about

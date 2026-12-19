@@ -26,7 +26,7 @@ pub use self::driver::{
 // The tests' way of running helpers in-process (`BankService::with_launcher`);
 // the app always starts the installed one (`PlatformLauncher`).
 #[cfg(any(test, feature = "test-support"))]
-pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess};
+pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess, WindowLauncher};
 pub use self::progress::ProgressHold;
 pub use self::shell::{Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply};
 
