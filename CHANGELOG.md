@@ -85,12 +85,14 @@ file. A copy of the file as it was is kept next to it as
   in several names.
 - "Which banks work" in the user guide lists common German banks and cards
   and how Kontofux reaches them.
-- Dev mode (`--dev`) has demo plugins for trying all this without any real
-  service: a website plugin with its demo sign-in page, and an account
-  service.
+- Demo plugins for trying all this in dev mode (`--dev`) without any real
+  service, in a build made with `-Dplugins=demo-website,demo-aggregator`: a
+  website plugin with its demo sign-in page, and an account service.
 - For plugin developers ([docs/plugins.md](docs/plugins.md)): the plugin
   interface 1.0 (`kontofux:plugin@1.0.0`), with the promise that every
-  later Kontofux runs plugins built for it; the plugin SDK, the test kit
+  later Kontofux of the same major version (the 1.x worlds) runs plugins
+  built for it; a breaking change comes only with a new major version of
+  Kontofux. The plugin SDK, the test kit
   with a fake host and replayed fixtures, a template, and the runner
   `kontofux-plugin-dev` (run live, against a test server or replayed,
   record scrubbed fixtures, pack and check bundles). The Flatpak has the
@@ -118,6 +120,13 @@ file. A copy of the file as it was is kept next to it as
   switches its connection.
 - A bank request Kontofux can't make fails at once ("Kontofux could not make
   this request, so nothing was sent.") instead of after a wait.
+
+### Fixed
+
+- Other programs of your session could start Kontofux's actions over the
+  session bus without you, such as a synchronization or removing a budget.
+  Kontofux now ignores actions activated that way; only Quit (as GNOME
+  Shell's menu sends it) and showing its window still work.
 
 ## [0.0.7] - 2026-12-18
 

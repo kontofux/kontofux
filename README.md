@@ -83,7 +83,7 @@ how your bank behaves are welcome (see
   entries previewed, duplicates — also of synchronized transactions —
   skipped, and entries that only look like a booking from another source
   are shown side by side for you to decide.
-- CSV files of a dozen banks and services are recognised by built-in
+- The CSV files of nine banks and services are recognised by 13 built-in
   profiles (Sparkasse, ING, DKB, N26, Deutsche Bank, Consorsbank, Revolut,
   Wise, PayPal); any other table is mapped once, column by column, and
   saved as a profile of your own, which you can export and share (it holds

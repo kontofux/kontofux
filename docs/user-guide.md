@@ -787,8 +787,9 @@ their accounts and transactions but aren't updated. **Install from File…**
 installs a plugin file (`.kfxplugin`) you downloaded: Kontofux checks it,
 copies it into its own plugin folder (`plugins/` in
 [your data folder](#where-your-data-is); a file of the same name there is
-never replaced) and lists it under **Installed Plugins**. In the Flatpak a
-plugin can also come as a Flatpak extension, which updates with the app.
+never replaced) and lists it under **Installed Plugins**. In the Flatpak,
+plugins may later also come as Flatpak extensions, which update with the
+app; none is published yet.
 Kontofux never downloads plugins or looks for updates itself.
 
 **Who signed it.** Every plugin file is signed by its developer. Plugins

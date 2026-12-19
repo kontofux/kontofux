@@ -12,7 +12,8 @@ This guide is for plugin authors. How Kontofux runs plugins is in
 in the [threat model](threat-model.md).
 
 The plugin interface is **1.0** (`api = "1.0"`), released with Kontofux
-0.0.8: a plugin built for it keeps working with every later Kontofux
+0.0.8: a plugin built for it keeps working with every later Kontofux of the
+same major version, the one that serves the 1.x worlds
 ([Compatibility](#compatibility)).
 
 ## What a plugin is
@@ -466,9 +467,10 @@ permission, which the user approves (shown as what it adds).
 
 ## Compatibility
 
-Kontofux promises that a plugin keeps working with every later Kontofux:
-you build and sign it once, and a new Kontofux, with new features, doesn't
-break it. What is promised:
+Kontofux promises that a plugin keeps working with every later Kontofux of
+the same major version (which serves the 1.x worlds): you build and sign it
+once, and a new Kontofux, with new features, doesn't break it. What is
+promised:
 
 - **The world your plugin is built for never changes.** `api = "1.0"`
   is the world `kontofux:plugin@1.0.0` (`plugin-api/wit/1.0/`), exactly as
@@ -577,7 +579,8 @@ How users get it:
   Developers; there is deliberately no "trust this key" shortcut from a
   bundle. Unsigned bundles are refused outside dev mode.
 - **A Flatpak extension** of `io.github.kontofux.Kontofux.Plugin`
-  ([below](#flatpak-extensions)), which updates with the app.
+  ([below](#flatpak-extensions)), which updates with the app (the
+  extension point is there; no extension is published yet).
 - Copying a bundle into the plugin folder by hand works too; it is checked
   the same way.
 
@@ -638,7 +641,8 @@ their own repository,
 [kontofux/kontofux-plugins](https://github.com/kontofux/kontofux-plugins):
 each plugin with its tests, built in CI and signed there by a separate job
 that only runs for a release tag after a maintainer's approval
-([Releasing](releasing.md#the-plugin-signing-key)). Kontofux itself ships
+([Releasing](releasing.md#once-setting-up), "The plugin signing key").
+Kontofux itself ships
 no plugin; this repository keeps only the SDK, the test kit, the template
 and the demo plugins (and, until 0.0.8 is released, the open-banking.io
 plugin under development).

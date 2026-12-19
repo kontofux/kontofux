@@ -71,7 +71,11 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
       `kontofux-plugins.key`, both lines) and `PLUGIN_SIGNING_PASSWORD`.
       Only there, not as repository or organisation secrets: only the
       signing job uses the environment, and it waits for the reviewer's
-      approval before it gets them. Commit the public key there as
+      approval before it gets them. Add a tag ruleset there that lets only
+      maintainers create, update or delete the tags `*-v*`, and require
+      two-factor authentication for the organisation's members (Settings →
+      Authentication security): whoever can tag and approve can publish a
+      plugin every Kontofux trusts (docs/threat-model.md, "Supply chain"). Commit the public key there as
       `keys/kontofux-plugins.pub`: the workflow checks every signature with
       it. Then delete the secret key file from the machine it was made on;
       the offline backup and the environment keep it.
