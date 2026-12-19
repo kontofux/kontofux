@@ -29,7 +29,7 @@ app's crate is `kontofux-gnome`.
 | `crates/kontofux-sandbox` | Linux process hardening (Landlock, seccomp) |
 | `crates/kontofux-fuzz` | mutation-test harness for the parsers (tests only) |
 | `apps/gnome` | the GNOME app (crate `kontofux-gnome`, the `kontofux` binary): GTK4/libadwaita sources, UI files and action icons, its `meson.build`, and in `data/` the desktop file, AppStream metadata, GSettings schema, D-Bus service and app icons |
-| `plugin-api/wit` | the plugin interface, the WIT world `kontofux:plugin@0.1.0` (MIT OR Apache-2.0) |
+| `plugin-api/wit` | the plugin interface: one folder per released world, `1.0/` = `kontofux:plugin@1.0.0`, frozen once released ([Changing the plugin interface](#changing-the-plugin-interface); MIT OR Apache-2.0) |
 | `plugins/` | a cargo workspace of its own (MIT OR Apache-2.0): the plugin SDK, the test kit, the template and the demo plugins ([plugins](plugins.md)) |
 | `assets/fonts` | the IBAN font and its licence ([The IBAN font](#the-iban-font)) |
 | `po/` | translations ([Translations](#translations); the paths in `POTFILES.in` are relative to the repository root) |
@@ -178,7 +178,10 @@ endless loops, memory blow-ups, undeclared hosts, private addresses,
 oversize responses, too many prompts, secrets in the log. Their HTTPS goes
 only to a loopback server with certificates made up for each run; nothing
 reaches the network. They also build the demo plugins from `plugins/` and
-run them in the host binary (refused without `--demo`). The runner's tests
+run them in the host binary (refused without `--demo`). `tests/worlds.rs`
+pins every file of every released world of the plugin interface and runs
+each world's kept compatibility plugin against the current host
+([Changing the plugin interface](#changing-the-plugin-interface)). The runner's tests
 (`crates/kontofux-plugin-dev/tests`) build the template and replay its
 fixtures, record from a loopback server of its made-up API (scrubbed,
 reviewed, replayed again), all in throwaway directories with a made-up
@@ -284,6 +287,64 @@ CARGO_TARGET_DIR=target/xcheck cargo clippy --all-targets --locked \
   --target x86_64-pc-windows-msvc -- -D warnings   # likewise aarch64-apple-darwin
 rm -rf target/xcheck
 ```
+
+## Changing the plugin interface
+
+Plugins are built and released by others, independently of Kontofux, and
+every new Kontofux must keep running them ([plugins](plugins.md#compatibility)).
+So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
+
+- **A released world never changes.** `plugin-api/wit/1.0/` is
+  `kontofux:plugin@1.0.0` as Kontofux 0.0.8 released it; not even a
+  comment in it changes (`tests/worlds.rs` pins each file's SHA-256).
+- **A new feature is a new minor world.** Copy the newest folder to
+  `plugin-api/wit/1.<n+1>/`, set its `package` to `kontofux:plugin@1.<n+1>.0`
+  and only add to it: a new interface (with its own functions and types),
+  a new function in a new interface, a new type. Never change or remove a
+  function, a parameter, a record's fields, a variant's or enum's cases, or
+  a flag, and never add a case or a field to an existing type (the
+  component model checks types exactly, so that breaks every older
+  plugin); a changed type is a new type under a new name. What a plugin
+  exports goes into a new interface too, and that export is **optional**:
+  add it to the world's `optional_exports` in
+  `crates/kontofux-plugin-host/src/world.rs`, and call it only where
+  `PluginRuntime::world().offers(…)` says the plugin has it; a plugin of an
+  earlier world never has it.
+- **The host serves every released world.** Append the new world to
+  `WORLDS`, raise `PLUGIN_API` (`kontofux-banking::plugin`) to it and point
+  the host's bindings (`src/bindings.rs`), the SDK's (`plugins/sdk`, its
+  `API`) and the test guest's at the new folder. The newest bindings serve
+  the earlier worlds (wasmtime matches their `@1.m.0` imports to the
+  newest `@1.n.0` by name), so an earlier world needs no code of its own
+  as long as the rules above hold; where one can't be served that way, it
+  gets its own bindings and an adapter in the host, never a change of its
+  world. The manifest's `api` stays `major.minor`; a manifest of an
+  earlier world keeps its `api`.
+- **Each released world keeps its compatibility plugin.** Add
+  `crates/kontofux-plugin-host/tests/worlds/1.<n+1>/` (a copy of the newest
+  one, calling what the new world adds), build it once with its
+  `build.sh`, commit the `plugin.wasm`, and add the world's files to
+  `RELEASED` in `tests/worlds.rs` ([tests/worlds/README.md](../crates/kontofux-plugin-host/tests/worlds/README.md)).
+  Never rebuild or edit an earlier one: when a change makes one fail, the
+  change breaks plugins in users' hands; fix the change.
+- **The WASI the host provides** (`crates/kontofux-plugin-host/wit`, the
+  versions `wasi::is_provided` accepts) is part of the interface too:
+  never drop an interface or a version a released plugin imports.
+- **The manifest and the bundle format** change the same way: a new
+  manifest key is optional, documented with the Kontofux version that
+  added it (and the world, if it came with one), and never changes what an
+  older manifest means; keys a Kontofux doesn't know stay refused, so a
+  plugin that uses a new key sets `about.min_kontofux` (or `api`) to the
+  version that added it, and an older Kontofux says "needs a newer
+  Kontofux" instead of refusing the manifest. A new bundle format gets a
+  new format byte, and the reader keeps reading the earlier ones.
+- **A breaking change** needs a new major world (`2.0`), which only a new
+  major version of Kontofux brings, announced with it; that Kontofux keeps
+  running 1.x plugins through adapters where it can.
+
+Until Kontofux 0.0.8 is released, `1.0` may still change: then update its
+pins in `tests/worlds.rs` and build its compatibility plugin again (move
+the old `plugin.wasm` away first).
 
 ## Disk space
 

@@ -11,18 +11,14 @@ This guide is for plugin authors. How Kontofux runs plugins is in
 [architecture](architecture.md) ("Plugins"), what they can and can't reach
 in the [threat model](threat-model.md).
 
-The plugin interface is **0.x**: it may change until a website plugin has
-proved it, and Kontofux runs exactly the minor version it was built for
-(`api = "0.1"`).
-
-The world `kontofux:plugin@0.1.0` is not final until Kontofux 0.0.8 is
-released: until then it still changes without a new version number (build
-against the release's tag). From then on, every change gets a new version.
+The plugin interface is **1.0** (`api = "1.0"`), released with Kontofux
+0.0.8: a plugin built for it keeps working with every later Kontofux
+([Compatibility](#compatibility)).
 
 ## What a plugin is
 
-A plugin is a WebAssembly component of the world `kontofux:plugin@0.1.0`
-(`plugin-api/wit/plugin.wit`), built for the Rust target `wasm32-wasip2`,
+A plugin is a WebAssembly component of the world `kontofux:plugin@1.0.0`
+(`plugin-api/wit/1.0/plugin.wit`), built for the Rust target `wasm32-wasip2`,
 packed with its manifest into a signed bundle (`.kfxplugin`). Kontofux runs
 it in the plugin host, a separate, sandboxed process started for each
 operation, which gives the plugin nothing but the plugin interface:
@@ -121,7 +117,7 @@ sees "the plugin failed". A
 plugin that can't read all of a range says so (`incomplete`); it never
 passes partial data off as complete.
 
-### Deliberately not in 0.1
+### Deliberately not in 1.0
 
 - Documents (statements, PDFs), securities, orders: plugins only read
   accounts, balances and transactions.
@@ -151,8 +147,8 @@ plugin can have the licence you choose):
 Kontofux's own workspace (GPL-3.0-or-later, it links the plugin host), for
 plugin authors only, never installed with the app.
 
-Until the interface reaches 1.0 the kit is a git dependency on a tagged
-release; from 1.0 on it will be on crates.io:
+The kit is a git dependency on a tagged release of Kontofux (its SDK
+builds for the world its `API` names, here 1.0):
 
 ```toml
 [lib]
@@ -366,7 +362,7 @@ id = "my-bank"                  # [a-z][a-z0-9-]{0,23}
 name = "My Bank"
 version = "1.0.0"
 kind = "website"                # or "aggregator"
-api = "0.1"
+api = "1.0"                     # the plugin interface it is built for (the SDK's API)
 code = "<SHA-256 of the component>"   # kontofux-plugin-dev manifest sets it
 credentials = "password"        # website: none or password (for the sign-in window); aggregator: also credential-bundle
 account_types = ["checking", "credit-card"]
@@ -396,10 +392,65 @@ min_kontofux = "0.0.8"
 tested = "2026-12-01"
 ```
 
-Unknown fields are refused. The `fill` part may change between versions
+Unknown fields are refused (a typo never goes unnoticed); a field added by
+a later Kontofux is optional ([Compatibility](#compatibility)). The `fill`
+part may change between versions
 without asking the user (it follows the website); a new host, sign-in
 host, login `start` or `success`, link, account type or secret is a new
 permission, which the user approves (shown as what it adds).
+
+## Compatibility
+
+Kontofux promises that a plugin keeps working with every later Kontofux:
+you build and sign it once, and a new Kontofux, with new features, doesn't
+break it. What is promised:
+
+- **The world your plugin is built for never changes.** `api = "1.0"`
+  is the world `kontofux:plugin@1.0.0` (`plugin-api/wit/1.0/`), exactly as
+  Kontofux 0.0.8 released it. New features come as a new **minor** world
+  (`1.1`, `1.2`, …, each in a folder of its own) that only adds: new
+  interfaces, functions and types. Nothing your plugin uses changes or
+  goes away.
+- **Every later Kontofux runs every released 1.x world.** A plugin of 1.0
+  runs in a Kontofux whose newest world is 1.3; it simply doesn't use what
+  1.1 to 1.3 added. Kontofux's own tests run a plugin built for each
+  released world against every change, so a change that would break one
+  fails before it is released.
+- **What you implement stays what you implement.** A later world adds
+  exports only as optional ones: Kontofux calls them only in plugins that
+  have them, so your plugin never has to change to keep working.
+- **The manifest and the bundle format stay readable.** A key added to the
+  manifest later is optional; your manifest means what it meant. A later
+  bundle format is new; the one you packed stays readable.
+- **A breaking change** needs a new major world (`2.0`), which only a new
+  major version of Kontofux brings, announced ahead; where it can, that
+  Kontofux still runs 1.x plugins for a transition.
+
+What you do:
+
+- Set `api` to the world your plugin is built for: the SDK's `API` (the
+  SDK of a Kontofux release builds for that release's newest world). Kontofux
+  runs the code only as exactly that world: a manifest that names an older
+  world than the code is refused, so a plugin that runs for you runs for
+  every user whose Kontofux knows its world.
+- A plugin built for a world newer than a user's Kontofux knows is listed
+  there as "needs a newer version of Kontofux" and never runs. Build for
+  the oldest world that has what you need if you want to reach users of
+  older versions: use the SDK of that Kontofux release.
+- A manifest key added later is documented here with the Kontofux version
+  that added it. Kontofux refuses keys it doesn't know, so if you use one,
+  set `about.min_kontofux` to that version (or `api` to the world that
+  added it): an older Kontofux then says it needs a newer one instead of
+  calling your manifest invalid.
+- `min_kontofux` also states anything else your plugin needs of a later
+  Kontofux; it never makes an older one run it.
+
+The promise is about the built plugin, the manifest and the bundle: the
+SDK's and the test kit's Rust API follow their own version numbers, and a
+plugin's source may need changes to build with a later SDK.
+
+The test versions of the interface before 1.0 (`api = "0.1"`) were never
+released; Kontofux refuses them: build such a plugin again for 1.0.
 
 ## Signing and publishing
 

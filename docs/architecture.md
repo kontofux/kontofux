@@ -63,7 +63,7 @@ kontofux-gnome                              composition root: serve(adapter)
 | `kontofux-import` | The import of table files, pure and portable (§9 "File import"): detection of a table's header, column roles, formats and sign rule (`detect`), recognition by profiles (`matching`; the built-in ones in `profiles/`, `builtin`), the mapping of rows to neutral bookings with per-row errors (`mapping`), the profile file format (`profile`, TOML), which the helper parses for profile files the user imports, and the export of the user's profiles (`export`). The helper links it, so it never depends on `kontofux-core`. |
 | `kontofux-import-readers` | The readers of imported files, linked only by the bank helper (§9 "File import"): `WithFileReaders`, which wraps the helper's backend and answers `ImportFile` itself (passing camt and MT94x on to it), the text encodings (`text`), tables (`table`: CSV dialects, rows as plain text cells), QIF, OFX and ZIP bundles of statement files (`bundle`). Bounded on every axis; no file access, no network. |
 | `kontofux-bank-helper` | The bank helper executable (installed to libexecdir): parses its arguments, takes over its standard descriptors, sandboxes itself, runs the service loop with the kontofux-fints adapter (with `--demo-offline`: the offline demo backend). The only place that picks a backend. |
-| `kontofux-plugin-host` | The plugin host executable (installed to libexecdir, Linux only, Rust ≥ 1.95): runs one plugin, a WebAssembly component of the WIT world `kontofux:plugin@0.1.0` (`plugin-api/wit`), in wasmtime with its own small WASI subset, as a banking backend behind the service loop; does the plugin's HTTPS to the hosts its approval grants (public addresses only, rustls); bounds its memory, time, prompts and requests; drops its log unless named. Sandboxes itself like the helper (`PLUGIN_HOST`). Links no storage, database cryptography or banking library. |
+| `kontofux-plugin-host` | The plugin host executable (installed to libexecdir, Linux only, Rust ≥ 1.95): runs one plugin, a WebAssembly component of a released world of the plugin interface (`kontofux:plugin@1.0.0`, `plugin-api/wit/1.0`; every released 1.x world, `world.rs`), in wasmtime with its own small WASI subset, as a banking backend behind the service loop; does the plugin's HTTPS to the hosts its approval grants (public addresses only, rustls); bounds its memory, time, prompts and requests; drops its log unless named. Sandboxes itself like the helper (`PLUGIN_HOST`). Links no storage, database cryptography or banking library. |
 | `kontofux-login-window` | The sign-in window of website plugins (installed to libexecdir, Linux only, meson option `login_window`): GTK 4, libadwaita and WebKitGTK 6 in a process of its own, started inside bubblewrap; its checking CONNECT proxy, the navigation and content policy, the fill function, the cookie filter and dev mode's demo login page (§9 "The sign-in window"). Links no storage, database cryptography, banking library or plugin runtime; nothing else links WebKit (tested). |
 | `kontofux-sandbox` | Linux process hardening shared by both programs: no core dumps (app and helper); for the helper also non-dumpable, no new privileges, resource limits, closing inherited descriptors, Landlock and a seccomp deny list (raw system calls through `libc`). `policy`: what each kind of restricted process may do (resource limits, readable files, TCP ports, socket families, environment), one constant per kind (`BANK_HELPER`, `PLUGIN_HOST`), and applying it; `address`: which addresses a plugin may reach; `stdio`: the protocol and log channels off descriptors 0 to 2; `login_window`: how the sign-in window is started (bubblewrap's arguments, its environment allow list) and its network-only Landlock and its proxy's policies. |
 | `kontofux-fuzz` | Test-only: deterministic mutation harness (seeded mutator, XML value generator, allocation-tracking global allocator) for the `robustness` tests of every untrusted-input parser. No dependencies. |
@@ -2528,13 +2528,21 @@ a bundle of another.
   Unsigned bundles are read only in dev mode (signer `UNSIGNED_SIGNER`).
 - **Manifest** (`manifest`): TOML with unknown fields refused: id, name,
   version (`major.minor.patch`), kind (website, aggregator), the plugin
-  interface (`api = "0.1"`, exactly), the code's SHA-256, its secret
+  interface (`api = "1.0"`: a released world of this build's major version
+  up to its minor, `PluginApi::support`), the code's SHA-256, its secret
   (`credentials`), account types, `hosts` and `login_hosts` (exact host
   names, no IP literals or wildcards), `links`, `logins` (website plugins:
   `start`, `success` and the `fill` page on declared hosts, field
   selectors ≤ 256 bytes), `settings` (keys as `PluginSettings` takes them,
   plain one-line labels; a website plugin has exactly one `username`) and
-  `about` (licence, source, maintainers, `min_kontofux`, `tested`).
+  `about` (licence, source, maintainers, `min_kontofux`, `tested`). `api`
+  and `about.min_kontofux` are read first, ignoring every other key: a
+  manifest of a later interface, or one this version can't read that names
+  a later Kontofux, is listed as needing a newer Kontofux
+  (`Problem::NeedsNewerKontofux`, `NeedsKontofux`), as is a bundle of a
+  later format; 0.x interfaces (never released) are refused as invalid.
+  The manifest's `api` goes to the plugin host with the code
+  (`PluginCode::api`), which runs the code only as exactly that world.
 - **Catalog** (`catalog`, file I/O on worker threads): regular
   `*.kfxplugin` files of the plugin directories, never through a symlink
   and never waiting on a FIFO (`kontofux_platform::files`),
@@ -2638,8 +2646,9 @@ the app itself. The plugin host checks the cookies once more and adds them
 to the log's redaction. What the window can reach in each mode: [the
 threat model](threat-model.md) §6.
 
-The plugin side is the plugin interface (`plugin-api/wit`, MIT OR
-Apache-2.0) and the plugin kit, `plugins/`, a cargo workspace of its own
+The plugin side is the plugin interface (`plugin-api/wit/<version>/`, one
+folder per released world, frozen once released; MIT OR Apache-2.0) and
+the plugin kit, `plugins/`, a cargo workspace of its own
 that no crate of the app depends on: the SDK (`kontofux-plugin-sdk`, the
 interface's bindings, an HTTP client with cookies, exact amounts), the test
 kit (`kontofux-plugin-testkit`, a native fake host with the plugin host's
@@ -2648,6 +2657,23 @@ The plugin developer's runner, `crates/kontofux-plugin-dev`, runs a plugin
 in the plugin host's library (through `egress::Tap`, which only it sets,
 for replaying and recording) and packs bundles with this module's reader
 and checks. See [plugins](plugins.md).
+
+**Plugin interface versions.** The plugin host serves every released world
+of its major version (`kontofux_plugin_host::world::WORLDS`). Loading a
+component finds the one world all its `kontofux:plugin/…` imports and
+exports name (one version for all of them), refuses a later one than the
+host knows ("needs a newer Kontofux"), one before 1.0 and one other than
+its manifest's `api`, and checks its imports are that world's; then it
+links against the newest world's bindings, which serve every earlier
+world of the major version, since a later world only adds (wasmtime
+matches `@1.m.0` imports to the host's `@1.n.0` by name and checks each
+function's type; it would also match a later world's imports to an
+earlier host's, which is why the version is checked first). An export a
+later world adds is optional: the host calls it only where the component
+has it (`Fit::offers`). Each released world's files are pinned and its
+compatibility plugin (`tests/worlds/<version>/plugin.wasm`, built once
+and kept) runs against the current host in `tests/worlds.rs`. How to
+change the interface: [development](development.md#changing-the-plugin-interface).
 
 ### Login setup (FinTS PIN/TAN)
 
@@ -3953,6 +3979,7 @@ The reasoning behind the online banking design, for whoever changes it:
 | Removing a login is deleting its state in the app | no bank contact needed; nothing else holds login data |
 | Provisional entries keep what the bank announced (`Pending`, `Future`) | a future-dated entry (camt `FUTR`) is neither booked nor pending; it is shown as such and replaced like a pending one |
 | From 0.0.1 on, stored data stays readable | users' settings files, databases and attachments of every released version keep loading: a schema change comes with a migration and a test that loads data the previous version wrote, a removed setting is ignored when read; data paths and the app id never change. The app-helper protocol is internal (both are installed together) and changes with `PROTOCOL_VERSION` |
+| From 0.0.8 on, plugins keep working | the plugin world (`kontofux:plugin@1.0.0`), the manifest and the bundle format change only by additions: a new world gets a new minor version and a folder of its own, every released world stays as it is and the host serves all of them, a manifest key is optional and read only by the Kontofux that knows it; breaking changes need a new world major version, which only a new major version of Kontofux brings (docs/development.md, "Changing the plugin interface") |
 
 Open: the first run against a real bank; updating the bank directory
 between releases (today it is the library's embedded list).
