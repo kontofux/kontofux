@@ -229,6 +229,16 @@ mod tests {
         let packed = pack(&MANIFEST.replace("api = \"1.0\"", "api = \"1.1\""), CODE_1_0, &Signing::Unsigned);
         assert!(packed.is_err(), "a later api needs a newer Kontofux anyway");
         assert!(check_api(&manifest, b"\0asm\x0d\0\x01\0").is_err(), "not a component");
+        // Packing checks it too: code of another world under a 1.0 manifest.
+        let mut later = CODE_1_0.to_vec();
+        let (from, to) = (b"@1.0.0", b"@1.1.0");
+        let mut at = 0;
+        while let Some(found) = later[at..].windows(from.len()).position(|window| window == from) {
+            later[at + found..at + found + from.len()].copy_from_slice(to);
+            at += found + from.len();
+        }
+        let error = pack(MANIFEST, &later, &Signing::Unsigned).unwrap_err();
+        assert!(error.contains("but the code is built for 1.1"), "{error}");
     }
 
     #[test]

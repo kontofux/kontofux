@@ -139,7 +139,7 @@ fn uuid(text: &str) -> bool {
 /// `<decimal> <ISO 4217>`, exactly in that currency's minor units.
 fn amount(text: &str) -> Option<Money> {
     let (number, code) = text.split_once(' ')?;
-    let currency = Currency::new(code).ok().filter(|_| code.bytes().all(|b| b.is_ascii_uppercase()))?;
+    let currency = Currency::new(code).ok()?;
     Money::parse_decimal(number, currency).ok()
 }
 
@@ -335,6 +335,7 @@ mod tests {
         }
         assert!(invalid(Of::Transaction, "uetr", "123e4567-e89b-12d3-a456-42661417400"));
         assert!(invalid(Of::Transaction, "uetr", "123e4567e89b12d3a456426614174000"));
+        assert!(invalid(Of::Transaction, "uetr", "123e4567-e89b-12d3-a456-426614174000-0000"));
         for amount in ["1.50", "1,50 EUR", "1.505 EUR", "1.50 eur", "1.50 XYZ1", "-1.50 EUR", "1.50  EUR", "EUR 1.50"] {
             assert!(invalid(Of::Transaction, "charges", amount), "{amount}");
         }
