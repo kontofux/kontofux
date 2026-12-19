@@ -163,9 +163,9 @@ impl Detection {
 /// to prefer them: the user's first). `today` reads two-digit years.
 ///
 /// A profile that matches the header exactly is taken. One that is only
-/// similar is taken if it reads the file: at least [`KIND_SHARE_PERCENT`]
-/// of the sampled rows map with it, and its sign rule agrees with what the
-/// cells show; else the cells decide, as without a profile.
+/// similar is taken if it reads the file: at least 90 % of the sampled
+/// rows map with it, and its sign rule agrees with what the cells show;
+/// else the cells decide, as without a profile.
 pub fn detect(table: &TableRead, profiles: &[ProfileCandidate<'_>], today: Date) -> Detection {
     let search = table.rows.len().min(HEADER_SEARCH_ROWS);
     let labels: Vec<Option<String>> = table.rows[..search].iter().map(row_label).collect();
