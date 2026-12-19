@@ -15,6 +15,14 @@
         "--device=dri",
         "--system-talk-name=org.freedesktop.login1"
     ],
+    "add-extensions" : {
+        "io.github.kontofux.Kontofux.Plugin" : {
+            "directory" : "plugins",
+            "subdirectories" : true,
+            "no-autodownload" : true,
+            "autodelete" : true
+        }
+    },
     "cleanup" : [
         "/include",
         "/lib/cmake",
@@ -35,7 +43,14 @@
             "buildsystem" : "meson",
             "subdir" : "kontofux",
             "config-opts" : [
-                "--buildtype=release"
+                "--buildtype=release",
+                "-Dplugin_host=enabled",
+                "-Dlogin_window=enabled",
+                "-Dplugins=[]",
+                "-Dplugin_extensions_dir=/app/plugins"
+            ],
+            "post-install" : [
+                "install -d /app/plugins"
             ],
             "build-options" : {
                 "append-path" : "/usr/lib/sdk/rust-stable/bin",
@@ -56,6 +71,7 @@
                         "_flatpak",
                         "_install",
                         "target",
+                        "plugins/target",
                         "cargo-sources.json"
                     ]
                 },

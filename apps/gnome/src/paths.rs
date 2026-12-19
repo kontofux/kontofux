@@ -33,7 +33,8 @@
 //   `glib::user_runtime_dir()` there is deliberately no fallback to a
 //   disk-backed or shared directory (viewing documents is then unavailable);
 // - the bank helper is the one the build installed (`config::BANK_HELPER`),
-//   the plugin host and the build's plugins likewise, if it has them.
+//   the plugin host, the build's plugins and the plugin extensions
+//   directory likewise, if it has them.
 
 use std::path::PathBuf;
 
@@ -48,6 +49,7 @@ pub(crate) fn app_dirs() -> AppDirs {
         PathBuf::from(crate::config::BANK_HELPER),
     )
     .with_plugins(crate::config::PLUGIN_HOST.map(PathBuf::from), crate::config::PLUGINS_DIR.map(PathBuf::from))
+    .with_plugin_extensions(crate::config::PLUGIN_EXTENSIONS_DIR.map(PathBuf::from))
 }
 
 #[cfg(test)]

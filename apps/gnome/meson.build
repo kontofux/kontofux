@@ -40,6 +40,18 @@ if plugin_host
 else
   cargo_opt += [ '--exclude', plugin_host_name ]
 endif
+# Plugin extensions (the Flatpak's extension point): only with the host,
+# and only an absolute directory.
+plugin_extensions_dir = get_option('plugin_extensions_dir')
+if plugin_extensions_dir != ''
+  if not plugin_host
+    error('-Dplugin_extensions_dir needs -Dplugin_host=enabled')
+  endif
+  if not plugin_extensions_dir.startswith('/')
+    error('-Dplugin_extensions_dir must be an absolute directory, not @0@'.format(plugin_extensions_dir))
+  endif
+  cargo_env += [ 'KONTOFUX_PLUGIN_EXTENSIONS_DIR=' + plugin_extensions_dir ]
+endif
 # The sign-in window of website plugins (meson option `login_window`,
 # only with the plugin host): installed to libexecdir. It links WebKitGTK,
 # which the app itself never does.

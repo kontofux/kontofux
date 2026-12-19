@@ -66,6 +66,12 @@ pub const LOGIN_WINDOW: Option<&str> = option_env!("KONTOFUX_LOGIN_WINDOW");
 /// `None` in a build without plugin support.
 pub const PLUGINS_DIR: Option<&str> = option_env!("KONTOFUX_PLUGINS_DIR");
 
+/// Where plugin extensions are found (meson option `plugin_extensions_dir`;
+/// the Flatpak's `/app/plugins`, its extension point
+/// `io.github.kontofux.Kontofux.Plugin`): each subdirectory holds one
+/// extension's bundles. `None` in a build without them.
+pub const PLUGIN_EXTENSIONS_DIR: Option<&str> = option_env!("KONTOFUX_PLUGIN_EXTENSIONS_DIR");
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -17,3 +17,9 @@ option('login_window', type: 'feature', value: 'enabled',
 # wasm32-wasip2 (`rustup target add wasm32-wasip2`); none by default.
 option('plugins', type: 'array', value: [],
        description: 'In-tree plugins to build and install (for dev mode)')
+# Where plugin extensions are found: a directory whose subdirectories
+# each hold the signed bundles of one extension. The Flatpak sets it to
+# /app/plugins, its extension point io.github.kontofux.Kontofux.Plugin
+# (docs/building.md, "Flatpak"). Needs `plugin_host`; empty: none.
+option('plugin_extensions_dir', type: 'string', value: '',
+       description: 'Directory of plugin extensions (the Flatpak: /app/plugins)')

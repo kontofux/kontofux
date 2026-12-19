@@ -249,7 +249,10 @@ mod tests {
     #[test]
     fn the_helper_path_is_absolute() {
         assert!(Path::new(crate::config::BANK_HELPER).is_absolute());
-        for path in [crate::config::PLUGIN_HOST, crate::config::PLUGINS_DIR].into_iter().flatten() {
+        for path in [crate::config::PLUGIN_HOST, crate::config::PLUGINS_DIR, crate::config::PLUGIN_EXTENSIONS_DIR]
+            .into_iter()
+            .flatten()
+        {
             assert!(Path::new(path).is_absolute(), "{path}");
         }
     }

@@ -250,7 +250,10 @@ fn read_installed(app: &App, tidy: bool) -> impl Future<Output = Option<Vec<List
                     log::info!("Removed {removed} temporary plugin copies an interrupted install left");
                 }
             }
-            discover(&directories, &ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode })
+            discover(
+                &directories.list(),
+                &ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode },
+            )
         })
         .await;
         match listed {

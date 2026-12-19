@@ -87,7 +87,10 @@ pub async fn seed_new_dev_database(app: &App) {
         // Only unsigned demo plugins are approved: no developer key is
         // trusted in a new database.
         let registry = kontofux_core::PluginRegistry::default();
-        discover(&directories, &ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode: true })
+        discover(
+            &directories.list(),
+            &ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode: true },
+        )
     })
     .await;
     let Ok(listed) = listed else {

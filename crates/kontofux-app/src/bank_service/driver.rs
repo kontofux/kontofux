@@ -822,7 +822,7 @@ async fn prepare_plugin(
     let directories = app.dirs().plugin_dirs();
     let listed = worker::run("plugin-catalog", move || {
         let context = ReadContext { roots: &TrustRoots::built_in(), registry: &registry, dev_mode };
-        discover(&directories, &context)
+        discover(&directories.list(), &context)
     })
     .await
     .map_err(|_| BankFailure::PluginMissing)?;
