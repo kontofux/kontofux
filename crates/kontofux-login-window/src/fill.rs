@@ -24,6 +24,10 @@ use kontofux_banking::sign_in::WindowRequest;
 /// The isolated script world the fill function runs in.
 pub const WORLD: &str = "kontofux-fill";
 
+/// The script message handler (in [`WORLD`] only) by which the fill
+/// function says the user edited the filled-in password.
+pub const EDITED_HANDLER: &str = "kontofuxEdited";
+
 /// The body of the fill function: its arguments are the variables `page`,
 /// `username_field`, `password_field`, `username`, `password` (strings),
 /// `fill_username` and `fill_password` (numbers: 1 to fill in, 0 not; WebKit
@@ -57,6 +61,18 @@ if (fill_username) {
 }
 if (fill_password) {
   type(pass, password);
+  // The user changing the filled-in password (typing, pasting) makes the
+  // site's verdict not the remembered password's: say so, once, with no
+  // content. Only real input counts (a page's script can't fake it), and
+  // only this world can post to the handler.
+  // (Not `once`: a page's own, untrusted event first would end it.)
+  let told = false;
+  pass.addEventListener("input", (event) => {
+    if (event.isTrusted && !told) {
+      told = true;
+      window.webkit.messageHandlers.kontofuxEdited.postMessage(1);
+    }
+  });
 }
 return "filled";
 "#;

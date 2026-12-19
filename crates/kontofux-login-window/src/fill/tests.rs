@@ -54,6 +54,10 @@ fn the_function_names_exactly_its_arguments() {
         assert!(FILL_FUNCTION.contains(&format!("return {answer};")), "{answer}");
     }
     assert_eq!(FILL_FUNCTION.matches("return").count(), 5, "{FILL_FUNCTION}");
+    // The edit signal: only real input, only its own handler, no content.
+    assert!(FILL_FUNCTION.contains("if (event.isTrusted && !told)"));
+    assert!(FILL_FUNCTION.contains(&format!("window.webkit.messageHandlers.{EDITED_HANDLER}.postMessage(1)")));
+    assert_eq!(FILL_FUNCTION.matches("postMessage").count(), 1);
 }
 
 #[test]

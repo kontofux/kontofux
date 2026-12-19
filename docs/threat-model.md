@@ -350,7 +350,15 @@ It is two processes: the **launcher**, which the app starts, and the
 **window** (GTK and WebKit), which the launcher starts. Both fail closed:
 without Landlock with network rules (Linux 6.7 or later) nothing runs, and
 the sign-in is "unavailable" ("needs Linux 6.7 or later" in the log),
-natively and in the Flatpak alike.
+natively and in the Flatpak alike; likewise natively where unprivileged
+user namespaces are refused (bubblewrap and the window's own network
+namespace need them). On Ubuntu 24.04 and later AppArmor refuses them to
+programs without a profile allowing it
+(`kernel.apparmor_restrict_unprivileged_userns`), so the native sign-in
+window is unavailable there: a distribution package would ship an
+AppArmor profile for `kontofux-login-window` with `userns,` (as
+bubblewrap-using browsers do); Kontofux doesn't ship one now. The Flatpak
+isn't affected.
 
 - The **launcher** runs the checking proxy and, in dev mode, the demo
   page, each in threads with their own Landlock domain and seccomp filter
@@ -384,7 +392,14 @@ natively and in the Flatpak alike.
   "missing" or "moved". Kontofux never submits the form and reads nothing
   of the page; at the success address it reads the cookies. The window
   says whether the form page loaded again after the fill (the site refused
-  what was filled in): a password the user typed is stored only if not.
+  what was filled in) and whether the user edited the filled-in password
+  (the fill function listens for real input on that field and reports
+  only that yes or no, through a message handler only its world can
+  reach): a password the user typed is stored only if neither. A site that
+  shows its error without loading the form page again, then accepts a
+  password the user typed into a field of its own, can still make a
+  mistyped password be stored (it is then rejected and replaced the next
+  time the plugin reports it wrong).
 - **TLS** is WebKit's own (GnuTLS through glib-networking, the system's
   trust store): a documented exception to "rustls only" (§5). Dev mode
   reaches only the window's own demo page (on loopback, its certificate
@@ -395,7 +410,7 @@ What the window can reach, per mode:
 
 | | Natively (inside bubblewrap) | In the Flatpak |
 |---|---|---|
-| Files | what bubblewrap shows: `/usr`, the allow-listed parts of `/etc` and `/sys`, the GPU, the display's socket, its private `/tmp`; no home directory, no Kontofux data, no `/run` | Landlock's allow list: `/usr` and `/app` (with their programs), `/etc`, `/sys`, `/proc`, `/run` (the display's and bus sockets, the host's fonts), `/tmp`, `/dev/shm`, its private directory, the GPU; nothing of the home directory, where Kontofux's data is (not tested in a Flatpak build yet: O5) |
+| Files | what bubblewrap shows: `/usr`, the allow-listed parts of `/etc` and `/sys`, the GPU, the display's socket, its private `/tmp`; no home directory, no Kontofux data, no `/run` | Landlock's allow list: `/usr` and `/app` (with their programs), `/etc`, `/sys`, `/proc`, `/run/host` (the host's fonts and icons), `/run/udev`, `/tmp`, `/dev/shm`, its private directory, the GPU; nothing of the home directory, where Kontofux's data is, nor of the rest of `/run`: not the runtime directory with Kontofux's decrypted copies of opened documents, not the document portal's files (tested in the Flatpak-like mode; not yet in a Flatpak build: O5). Connecting to the display's and the bus's sockets needs no read right |
 | Network | a network namespace of its own: only its own loopback, so no address, no UDP, none of the host's abstract Unix sockets; the proxy only over its Unix socket | the app's network: TCP only to its forwarder's port, but to **any address** on that port number, and **UDP unrestricted** (Landlock has no UDP rules) |
 | Unix sockets | pathname sockets it can see: the display's, the proxy's | pathname sockets it can see, **the session bus among them** (WebKit needs it for the Flatpak portal that sandboxes its web processes): it can talk to the portals and to the app's own bus name as the app; actions activated over the bus do nothing in Kontofux |
 | Other processes | none outside its PID namespace; Landlock: no ptrace, no memory reading, no signals (ABI 6) | the app and its other processes are visible; Landlock: no ptrace, no memory reading, no signals (ABI 6) |

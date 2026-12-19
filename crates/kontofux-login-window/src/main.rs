@@ -177,6 +177,8 @@ fn run_launcher(mut input: File, output: &File, log: File) -> Result<Option<Wind
         .stderr(Stdio::from(log))
         .spawn()
         .map_err(|e| format!("can't start the window: {e}"))?;
+    // The job (with the password) and its frame are wiped once handed over
+    // (`Secret`, `Zeroizing`); only the window keeps the password then.
     let frame = encode_message(&WindowJob { request, demo_certificate }).map_err(|e| e.to_string());
     let sent = frame.and_then(|frame| match window.stdin.take() {
         Some(mut stdin) => stdin.write_all(&frame).map_err(|e| format!("can't hand the window its request: {e}")),
@@ -191,6 +193,12 @@ fn run_launcher(mut input: File, output: &File, log: File) -> Result<Option<Wind
     // The window answers; should this fail, it is stopped first, so that
     // only one answer is ever written.
     let watching = policy::login_launcher_restrictions().apply().map_err(|e| e.to_string()).and_then(|applied| {
+        // Fail closed, as for its threads.
+        let enforced = matches!(applied.landlock, kontofux_sandbox::landlock::LandlockStatus::Enforced { .. })
+            && applied.seccomp == kontofux_sandbox::seccomp::SeccompStatus::Enforced;
+        if !enforced {
+            return Err(format!("its own restrictions aren't enforced here ({applied:?})"));
+        }
         log::debug!("sign-in launcher: Landlock {:?}, seccomp {:?}", applied.landlock, applied.seccomp);
         std::thread::Builder::new()
             .name("sign-in-app".into())

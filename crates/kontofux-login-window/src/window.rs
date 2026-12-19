@@ -31,7 +31,9 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use kontofux_banking::sign_in::{Cookie, Cookies, WindowEnd, WindowReply, WindowRequest};
-use kontofux_login_window::fill::{Argument, FillArguments, Filled, Password, FILL_FUNCTION, TRIES_MS, WORLD};
+use kontofux_login_window::fill::{
+    Argument, FillArguments, Filled, Password, EDITED_HANDLER, FILL_FUNCTION, TRIES_MS, WORLD,
+};
 use kontofux_login_window::policy::{self, Declared};
 use webkit6::prelude::*;
 use webkit6::{
@@ -57,6 +59,8 @@ struct SignIn {
     /// The form page finished loading again after it was filled in (the
     /// site refused what was filled in, or the user started over).
     form_again: Cell<bool>,
+    /// The user edited the filled-in password (the fill function said so).
+    password_edited: Cell<bool>,
     /// The fill page loaded and a field stayed missing.
     missing: Cell<bool>,
     /// Counts the top frame's loads, so a fill attempt of an earlier load
@@ -114,6 +118,7 @@ pub fn run(
         filled: Cell::new(false),
         password_filled: Cell::new(false),
         form_again: Cell::new(false),
+        password_edited: Cell::new(false),
         missing: Cell::new(false),
         loads: Cell::new(0),
         main_loop: main_loop.clone(),
@@ -121,6 +126,17 @@ pub fn run(
 
     let session = network_session(&sign_in, proxy_port, certificate.as_deref());
     let manager = UserContentManager::new();
+    {
+        // Only the fill function's isolated world can post here.
+        manager.register_script_message_handler(EDITED_HANDLER, Some(WORLD));
+        let sign_in = Rc::downgrade(&sign_in);
+        manager.connect_script_message_received(Some(EDITED_HANDLER), move |_, _| {
+            if let Some(sign_in) = sign_in.upgrade() {
+                log::info!("sign-in window: the filled-in password was edited");
+                sign_in.password_edited.set(true);
+            }
+        });
+    }
     let view =
         WebView::builder().network_session(&session).user_content_manager(&manager).settings(&settings()).build();
     connect_policies(&sign_in, &view);
@@ -351,7 +367,8 @@ fn check_success(sign_in: &Rc<SignIn>, session: &NetworkSession, url: &str) -> b
             Ok(cookies) => {
                 log::info!("sign-in window: signed in, {} cookies of the declared hosts", cookies.len());
                 let fields_missing = sign_in.fields_missing();
-                let password_worked = sign_in.password_filled.get() && !sign_in.form_again.get();
+                let password_worked =
+                    sign_in.password_filled.get() && !sign_in.form_again.get() && !sign_in.password_edited.get();
                 sign_in.finish(WindowReply::SignedIn { cookies, fields_missing, password_worked });
             }
             Err(too_large) => {

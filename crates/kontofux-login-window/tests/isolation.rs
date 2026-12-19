@@ -152,6 +152,21 @@ fn as_in_the_flatpak_the_window_cant_read_the_app_s_memory_or_files() {
     if abi >= 6 {
         assert!(reached.refused("abstract"), "{reached:?}");
     }
+
+    // Nor the runtime directory, where Kontofux keeps decrypted copies of
+    // opened documents (`kontofux/documents`; here in a directory of this
+    // test's own, never the app's) and the document portal its files.
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else { return };
+    let dir = runtime.join(format!("kontofux-isolation-{}", std::process::id()));
+    let documents = dir.join("kontofux").join("documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let copy = documents.join("statement.pdf");
+    std::fs::write(&copy, b"a decrypted statement").unwrap();
+    let mut args = targets.args("flatpak");
+    *args.last_mut().unwrap() = copy.display().to_string();
+    let reached = run(Command::new(WINDOW).args(args));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(reached.refused("file"), "a document in the runtime directory: {reached:?}");
 }
 
 /// Natively the window has a network namespace of its own: no TCP, no UDP,

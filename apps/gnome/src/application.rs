@@ -109,7 +109,8 @@ mod imp {
             groups.extend(
                 application.windows().into_iter().filter_map(|window| window.dynamic_cast::<gio::ActionMap>().ok()),
             );
-            self.remote.borrow_mut().push(crate::remote_actions::disable_all(groups.iter()));
+            let disabled = crate::remote_actions::disable_all(groups.iter(), crate::remote_actions::ALLOWED);
+            self.remote.borrow_mut().push(disabled);
             self.parent_before_emit(platform_data);
         }
 

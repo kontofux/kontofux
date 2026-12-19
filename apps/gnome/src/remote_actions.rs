@@ -16,40 +16,60 @@
 // notifications with actions): while GApplication emits a remote
 // activation (between `before_emit` and `after_emit`, which GLib and GTK
 // call only for those), every action is disabled, and a disabled
-// `GSimpleAction` ignores its activation. Activating the application
-// itself (presenting its window) still works.
+// `GSimpleAction` ignores its activation; a stateful action's state, which
+// a remote `SetState` would change even so, is put back afterwards (no
+// action of Kontofux acts on a state change: its state only mirrors what
+// its activation chose). `app.quit` stays enabled: it only closes the
+// windows, each asking about unsaved changes as usual, and GNOME Shell's
+// "Quit" uses it. Activating the application itself (presenting its
+// window) still works.
 
-use gtk::gio;
 use gtk::prelude::*;
+use gtk::{gio, glib};
 
-/// The actions disabled for one remote activation, enabled again by
-/// [`Disabled::restore`].
+/// The actions allowed remotely, by name.
+pub(crate) const ALLOWED: &[&str] = &["quit"];
+
+/// The actions disabled for one remote activation, and the states of the
+/// stateful ones, put back by [`Disabled::restore`].
 #[must_use]
-pub(crate) struct Disabled(Vec<gio::SimpleAction>);
+pub(crate) struct Disabled {
+    disabled: Vec<gio::SimpleAction>,
+    states: Vec<(gio::SimpleAction, glib::Variant)>,
+}
 
 /// Disables every enabled action of `groups` (the application, its
-/// windows).
-pub(crate) fn disable_all<'a>(groups: impl IntoIterator<Item = &'a gio::ActionMap>) -> Disabled {
-    let mut disabled = Vec::new();
+/// windows) but those named in `allowed`, and notes every state.
+pub(crate) fn disable_all<'a>(groups: impl IntoIterator<Item = &'a gio::ActionMap>, allowed: &[&str]) -> Disabled {
+    let (mut disabled, mut states) = (Vec::new(), Vec::new());
     for group in groups {
         let Some(names) = group.dynamic_cast_ref::<gio::ActionGroup>().map(|group| group.list_actions()) else {
             continue;
         };
         for name in names {
             let action = group.lookup_action(&name).and_then(|action| action.downcast::<gio::SimpleAction>().ok());
-            if let Some(action) = action.filter(|action| action.is_enabled()) {
+            let Some(action) = action else { continue };
+            if let Some(state) = action.state() {
+                states.push((action.clone(), state));
+            }
+            if action.is_enabled() && !allowed.contains(&name.as_str()) {
                 action.set_enabled(false);
                 disabled.push(action);
             }
         }
     }
-    Disabled(disabled)
+    Disabled { disabled, states }
 }
 
 impl Disabled {
     pub(crate) fn restore(self) {
-        for action in self.0 {
+        for action in self.disabled {
             action.set_enabled(true);
+        }
+        for (action, state) in self.states {
+            if action.state().as_ref() != Some(&state) {
+                action.set_state(&state);
+            }
         }
     }
 }
@@ -76,12 +96,31 @@ mod tests {
         group.add_action(&off);
         let map: gio::ActionMap = group.clone().upcast();
 
-        let disabled = disable_all([&map]);
+        let disabled = disable_all([&map], ALLOWED);
         group.activate_action("synchronize", None);
         assert_eq!(ran.get(), 0, "nothing ran while disabled");
         disabled.restore();
         group.activate_action("synchronize", None);
         assert_eq!(ran.get(), 1);
         assert!(!off.is_enabled(), "an action that was off stays off");
+    }
+
+    /// `quit` stays allowed; a state changed meanwhile is put back.
+    #[test]
+    fn quit_stays_allowed_and_a_state_is_put_back() {
+        let group = gio::SimpleActionGroup::new();
+        let quit = gio::SimpleAction::new("quit", None);
+        group.add_action(&quit);
+        let period =
+            gio::SimpleAction::new_stateful("report-period", Some(glib::VariantTy::STRING), &"salary".to_variant());
+        group.add_action(&period);
+        let map: gio::ActionMap = group.clone().upcast();
+
+        let disabled = disable_all([&map], ALLOWED);
+        assert!(quit.is_enabled());
+        group.change_action_state("report-period", &"month".to_variant());
+        assert_eq!(period.state(), Some("month".to_variant()), "a remote SetState changes it meanwhile");
+        disabled.restore();
+        assert_eq!(period.state(), Some("salary".to_variant()));
     }
 }

@@ -2631,7 +2631,8 @@ restricts its files too); it doesn't run if that isn't enforced. WebKit
 runs an ephemeral network session with the forwarder as its proxy for
 everything, a content filter and a navigation policy for the declared
 hosts (`policy`), fills the form once with the fixed function in an
-isolated world (`fill`), notes whether the form page loads again, and at
+isolated world (`fill`), notes whether the form page loads again and whether the user edited
+the filled-in password (a yes/no from the fill function), and at
 the success address reads the cookies (`Cookies::for_hosts`) and answers
 the app itself. The plugin host checks the cookies once more and adds them
 to the log's redaction. What the window can reach in each mode: [the

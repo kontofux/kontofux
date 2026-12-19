@@ -298,12 +298,17 @@ pub fn login_window_landlock(forwarder_port: u16) -> landlock::Policy {
 
 /// What the sign-in window may read in the Flatpak: the runtime and the
 /// app (and run their programs: WebKit's processes), configuration,
-/// devices' and processes' information, `/run` (the display's socket, the
-/// host's fonts) and the sandbox's description. Never the home directory,
-/// where the Flatpak keeps Kontofux's data.
+/// devices' and processes' information, the host's fonts and icons
+/// (`/run/host`), the device database (`/run/udev`, Mesa) and the
+/// sandbox's description. Never the home directory, where the Flatpak keeps
+/// Kontofux's data, nor the rest of `/run`: the runtime directory holds
+/// Kontofux's decrypted copies of opened documents (`kontofux/documents`)
+/// and the document portal's files. (Connecting to the display's and the
+/// bus's sockets there needs no Landlock right.)
 pub const LOGIN_WINDOW_FLATPAK_EXECUTABLE: &[&str] = &["/usr", "/app"];
 /// See [`LOGIN_WINDOW_FLATPAK_EXECUTABLE`].
-pub const LOGIN_WINDOW_FLATPAK_READABLE: &[&str] = &["/etc", "/sys", "/proc", "/run", "/.flatpak-info"];
+pub const LOGIN_WINDOW_FLATPAK_READABLE: &[&str] =
+    &["/etc", "/sys", "/proc", "/run/host", "/run/udev", "/.flatpak-info"];
 /// Writable in the Flatpak besides its private directory: shared memory
 /// and the sandbox's own temporary directory.
 pub const LOGIN_WINDOW_FLATPAK_WRITABLE: &[&str] = &["/dev/shm", "/tmp"];

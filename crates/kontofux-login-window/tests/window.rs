@@ -116,7 +116,17 @@ type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
 
 const FORM: &str = r#"<!DOCTYPE html><html><head><title>Sign in</title></head><body>
 <form method="post" action="/post"><input id="user" name="user"><input id="pass" name="pass" type="password"></form>
-<script>document.getElementById("pass").addEventListener("change", () => document.forms[0].submit());</script>
+<script>
+const pass = document.getElementById("pass");
+pass.addEventListener("change", () => {
+  // The page's own (untrusted) input event, once the window listens: not
+  // the user editing it.
+  setTimeout(() => {
+    pass.dispatchEvent(new Event("input", { bubbles: true }));
+    setTimeout(() => document.forms[0].submit(), 200);
+  }, 100);
+});
+</script>
 </body></html>"#;
 
 /// A form whose post leads back to it (the site refused the password); the
