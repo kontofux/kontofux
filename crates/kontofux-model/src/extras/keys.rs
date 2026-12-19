@@ -698,6 +698,6 @@ keys! {
     POSSIBLE_DUPLICATE = 243: Flag in [];
     /// Of a transaction: the name of the card holder it was paid by, where
     /// an account has cards in several names (an import file's card holder
-    /// column).
+    /// column, a card service's data; no FinTS bank says it).
     CARD_HOLDER = 244: Text in [Transaction];
 }
