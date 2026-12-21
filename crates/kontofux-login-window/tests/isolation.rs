@@ -11,7 +11,8 @@
 //! compromised web engine would try. Its parent here is this test, in the
 //! place of the app: it must not be able to read the parent's memory
 //! (`/proc/<pid>/mem`), reach a TCP port or UDP socket of this machine, an
-//! abstract Unix socket, or a file in the home directory.
+//! abstract Unix socket, or a file in the home directory; given the
+//! accessibility bus, it reaches only that socket more.
 //!
 //! No display is needed. Skipped where Landlock has no network rules
 //! (unless `KONTOFUX_TEST_REQUIRE_SANDBOX=1`); the bubblewrap case also
@@ -182,11 +183,10 @@ fn natively_the_window_reaches_no_network_and_not_the_app_s_memory() {
     assert!(!targets.udp_arrived(), "a datagram left its namespace");
 }
 
-/// Inside bubblewrap, as the app starts it: also no file of the home
-/// directory, and the app's process not even visible.
-#[test]
-fn inside_bubblewrap_the_window_reaches_nothing_of_the_app() {
-    let Some(_) = landlock_abi() else { return };
+/// The probe inside bubblewrap as the app starts the window (with the
+/// accessibility bus's socket `accessibility`), and what it was given to
+/// reach; `None` where bubblewrap can't run here.
+fn probe_in_bubblewrap(label: &str, accessibility: Option<&Path>) -> Option<(Reached, Targets)> {
     let mut probe = vec!["--unshare-user".to_owned(), "--ro-bind".into(), "/usr".into(), "/usr".into()];
     for (name, entry) in root_entries() {
         if let RootEntry::Link(target) = entry {
@@ -196,12 +196,13 @@ fn inside_bubblewrap_the_window_reaches_nothing_of_the_app() {
     probe.push("/usr/bin/true".into());
     if !Command::new("/usr/bin/bwrap").args(&probe).status().is_ok_and(|status| status.success()) {
         eprintln!("skipped: bubblewrap can't run here");
-        return;
+        return None;
     }
-    let targets = Targets::new("bwrap");
+    let targets = Targets::new(label);
     let environment: Vec<_> = std::env::vars_os().collect();
     // No display is used: a stand-in for its socket.
-    let socket = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("isolation-display-{}", std::process::id()));
+    let socket =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("isolation-display-{label}-{}", std::process::id()));
     std::fs::write(&socket, b"").unwrap();
     let display = Display::Wayland { socket: socket.clone() };
     let (root, gpu) = (root_entries(), gpu_devices());
@@ -212,13 +213,74 @@ fn inside_bubblewrap_the_window_reaches_nothing_of_the_app() {
         root: &root,
         gpu: &gpu,
         trust: Trust::System,
-        accessibility: None,
+        accessibility,
     });
     command.args.extend(targets.args("native").into_iter().map(Into::into));
     let reached = run(Command::new(&command.program).args(&command.args).env_clear().envs(command.environment));
     let _ = std::fs::remove_file(&socket);
+    Some((reached, targets))
+}
+
+/// Inside bubblewrap, as the app starts it: also no file of the home
+/// directory, and the app's process not even visible.
+#[test]
+fn inside_bubblewrap_the_window_reaches_nothing_of_the_app() {
+    let Some(_) = landlock_abi() else { return };
+    let Some((reached, targets)) = probe_in_bubblewrap("bwrap", None) else { return };
     for what in ["memory", "tcp", "abstract", "file"] {
         assert!(reached.refused(what), "{what}: {reached:?}");
     }
+    assert_eq!(reached.get("accessibility"), "none", "{reached:?}");
     assert!(!targets.udp_arrived(), "a datagram left its namespace");
+}
+
+/// A Unix socket of this test standing in for the accessibility bus,
+/// removed on drop.
+struct BusStandIn {
+    path: PathBuf,
+    _listener: UnixListener,
+}
+
+impl BusStandIn {
+    fn new(label: &str) -> Self {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("a11y-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        BusStandIn { path, _listener: listener }
+    }
+}
+
+impl Drop for BusStandIn {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// While the screen reader is on, the window reaches the accessibility
+/// bus's socket it was given, and still nothing else: natively through
+/// its own network namespace and Landlock domain, in the Flatpak through
+/// its file-system Landlock (connecting needs no Landlock right there).
+#[test]
+fn with_the_accessibility_bus_the_window_reaches_only_that_more() {
+    let Some(abi) = landlock_abi() else { return };
+    let bus = BusStandIn::new("native");
+    if let Some((reached, targets)) = probe_in_bubblewrap("bwrap-a11y", Some(&bus.path)) {
+        assert_eq!(reached.get("accessibility"), "reached", "{reached:?}");
+        for what in ["memory", "tcp", "abstract", "file"] {
+            assert!(reached.refused(what), "{what}: {reached:?}");
+        }
+        assert!(!targets.udp_arrived(), "a datagram left its namespace");
+    }
+
+    let bus = BusStandIn::new("flatpak");
+    let targets = Targets::new("flatpak-a11y");
+    let address = format!("unix:path={}", bus.path.display());
+    let reached = run(Command::new(WINDOW).args(targets.args("flatpak")).env("AT_SPI_BUS_ADDRESS", address));
+    assert_eq!(reached.get("accessibility"), "reached", "{reached:?}");
+    for what in ["memory", "tcp", "file"] {
+        assert!(reached.refused(what), "{what}: {reached:?}");
+    }
+    if abi >= 6 {
+        assert!(reached.refused("abstract"), "{reached:?}");
+    }
 }

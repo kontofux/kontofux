@@ -18,6 +18,7 @@
 //! untrusted: a shell shows it as plain text only.
 
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -29,10 +30,13 @@ use super::BankMessage;
 use crate::bank_progress::CancelWarning;
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::host::LocalFuture;
-use crate::sign_in_window::{SignInCommand, SignInTrust};
+use crate::sign_in_window::{ScreenReading, SignInCommand, SignInTrust};
 
 /// The user's reply to a [`Question`], once they gave it.
 pub type Answering = Pin<Box<dyn Future<Output = Reply>>>;
+
+/// What [`BankShell::screen_reading`] found out, once it did.
+pub type ScreenReadingFuture = Pin<Box<dyn Future<Output = ScreenReading>>>;
 
 /// The shell's side of bank operations; see the module documentation.
 pub trait BankShell {
@@ -71,9 +75,19 @@ pub trait BankShell {
     /// `trust`: natively inside its sandbox
     /// (`kontofux_sandbox::login_window`). The bank service starts it with
     /// its standard channels as the protocol (one request, one answer) and
-    /// nothing else of the app. Why not, if this shell has no sign-in
+    /// nothing else of the app. `accessibility` is the accessibility bus's
+    /// socket the window gets (see
+    /// [`crate::sign_in_window::accessibility_bus`]); the shell passes it
+    /// on only if it is a socket. Why not, if this shell has no sign-in
     /// window here.
-    fn sign_in_window(&self, trust: SignInTrust) -> Result<SignInCommand, String>;
+    fn sign_in_window(&self, trust: SignInTrust, accessibility: Option<&Path>) -> Result<SignInCommand, String>;
+
+    /// Whether the desktop's screen reader is on and, only then, the
+    /// accessibility bus's address as the app has it (looked up on the
+    /// app's own connections, never handed to the window): asked each time
+    /// a sign-in window starts. Off where the shell can't tell; it resolves
+    /// within a few seconds.
+    fn screen_reading(&self) -> ScreenReadingFuture;
 }
 
 /// A question of a bank operation, with what the app itself knows about

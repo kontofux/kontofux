@@ -118,7 +118,21 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         Err(no_window) => return Some(refusal(no_window)),
     };
 
+    // The accessibility bus only while the screen reader is on, as it is
+    // now (`sign_in_window::accessibility_bus`).
+    let reading = weak.upgrade()?.shell.screen_reading();
+    let reading = reading.await;
+    let accessibility = sign_in_window::accessibility_bus(&reading);
+    if reading.screen_reader_on && accessibility.is_none() {
+        log::warn!("The screen reader is on, but the sign-in window can't be given the accessibility bus");
+    }
+
     let active = weak.upgrade()?;
+    // The operation or prompt may have ended meanwhile.
+    if !active.session.borrow().is_prompt_open(id) || active.finished.get() {
+        active.end_turn(id);
+        return None;
+    }
     let launch = active.plugin_launch.as_ref()?;
     let source = SignInSource {
         permissions: &launch.approval.permissions,
@@ -131,7 +145,8 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         Err(no_window) => return Some(refusal(no_window)),
     };
     let hosts = launch.approval.permissions.hosts.clone();
-    let channels = match active.shell.sign_in_window(trust).and_then(|command| active.window_launcher.start(command)) {
+    let command = active.shell.sign_in_window(trust, accessibility.as_deref());
+    let channels = match command.and_then(|command| active.window_launcher.start(command)) {
         Ok(channels) => channels,
         Err(why) => return Some(unavailable(&why)),
     };

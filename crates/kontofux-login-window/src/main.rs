@@ -331,13 +331,18 @@ mod probe {
         let abstract_socket = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
             .and_then(|address| UnixStream::connect_addr(&address));
         let read = std::fs::read(file).is_ok();
+        // The accessibility bus, if it was given one (a plain path here).
+        let accessibility = std::env::var("AT_SPI_BUS_ADDRESS")
+            .ok()
+            .map(|address| address.strip_prefix("unix:path=").is_some_and(|path| UnixStream::connect(path).is_ok()));
         println!(
-            "memory={} tcp={} udp-sent={} abstract={} file={}",
+            "memory={} tcp={} udp-sent={} abstract={} file={} accessibility={}",
             outcome(memory),
             outcome(tcp.is_ok()),
             outcome(udp.is_ok()),
             outcome(abstract_socket.is_ok()),
-            outcome(read)
+            outcome(read),
+            accessibility.map_or("none", outcome)
         );
         ExitCode::SUCCESS
     }

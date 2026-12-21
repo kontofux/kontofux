@@ -64,7 +64,9 @@ file. A copy of the file as it was is kept next to it as
   your password. With **Remember Password** the password is filled in too,
   once a sign-in with it worked. If the site changed so that its form
   can't be filled in, you can still sign in by hand and are told that the
-  plugin needs an update.
+  plugin needs an update. While GNOME's screen reader is on, screen readers
+  can read the sign-in page (not yet in the Flatpak); the window then has
+  access to what screen readers can read on the desktop.
 - An optional plugin for [open-banking.io](https://open-banking.io), an
   account service that reaches many European banks through PSD2, with your
   own (paid) account there; published, signed by the Kontofux project, in

@@ -19,6 +19,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -28,6 +29,7 @@ use gtk::glib;
 use kontofux_app::bank_progress::CancelWarning;
 use kontofux_app::bank_service::{
     bank_messages_texts, Answering, BankMessage, BankNotice, BankShell, ProgressCancel, ProgressView, Question, Reply,
+    ScreenReadingFuture,
 };
 use kontofux_app::host::LocalFuture;
 use kontofux_app::sign_in_window::{page_changed_texts, SignInCommand, SignInTrust};
@@ -136,8 +138,12 @@ impl BankShell for GtkBankShell {
         }
     }
 
-    fn sign_in_window(&self, trust: SignInTrust) -> Result<SignInCommand, String> {
-        crate::sign_in_window::command(trust)
+    fn sign_in_window(&self, trust: SignInTrust, accessibility: Option<&Path>) -> Result<SignInCommand, String> {
+        crate::sign_in_window::command(trust, accessibility)
+    }
+
+    fn screen_reading(&self) -> ScreenReadingFuture {
+        crate::sign_in_window::screen_reading()
     }
 
     fn operation_finished(&self) {

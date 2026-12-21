@@ -831,7 +831,11 @@ window shows only the hosts the plugin declared and stops anything else
 and closes once you are signed in, handing the plugin only the session
 cookies of its hosts: the plugin never gets your password. **Cancel**
 cancels the operation. The window needs Linux 6.7 or later; where it can't
-start locked down, it doesn't start. Screen readers can't read its page yet.
+start locked down, it doesn't start. While GNOME's screen reader is on,
+screen readers can read its page; the window then has access to everything
+screen readers can read on your desktop (not in the Flatpak, where Kontofux
+can't tell whether the screen reader is on, so the page can't be read there
+yet).
 
 With **Remember Password** (in the setup or the connection's details)
 Kontofux asks for the password once in its own dialog, the window fills it

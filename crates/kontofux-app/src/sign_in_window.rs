@@ -122,6 +122,74 @@ pub fn test_server(
     Some(TestServer { address, ca: read(&ca)? })
 }
 
+/// What the shell found out about screen reading as a sign-in window
+/// starts ([`crate::bank_service::BankShell::screen_reading`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScreenReading {
+    /// The desktop's screen reader is on; `false` where the shell can't
+    /// tell.
+    pub screen_reader_on: bool,
+    /// The accessibility bus's D-Bus address as the app has it, looked up
+    /// only while the screen reader is on.
+    pub bus_address: Option<String>,
+}
+
+/// The longest path a Unix socket address holds (`sun_path` less its
+/// terminating NUL).
+const MAX_SOCKET_PATH: usize = 107;
+
+/// The socket of the accessibility bus the sign-in window gets, so that
+/// screen readers can read its page: only while the screen reader is on,
+/// and only a Unix socket the address names by path (the first such entry;
+/// nothing but a `guid` beside the path), absolute, without `.` or `..`,
+/// short enough. Anything else (abstract sockets, which the window can't
+/// reach, other transports, a malformed address): none, and the window has
+/// no accessibility bus, as when the screen reader is off. Never the
+/// session bus: the shell looks the address up on its own connection, the
+/// window gets only this socket. Whether it is a socket at all the shell
+/// checks before binding it.
+pub fn accessibility_bus(reading: &ScreenReading) -> Option<PathBuf> {
+    if !reading.screen_reader_on {
+        return None;
+    }
+    reading.bus_address.as_deref()?.split(';').find_map(unix_socket_path)
+}
+
+/// The path of one D-Bus server address `unix:path=…[,guid=…]`.
+fn unix_socket_path(address: &str) -> Option<PathBuf> {
+    let mut path = None;
+    for pair in address.strip_prefix("unix:")?.split(',') {
+        match pair.split_once('=')? {
+            ("path", value) if path.is_none() => path = Some(unescape_address_value(value)?),
+            ("guid", _) => {}
+            _ => return None,
+        }
+    }
+    let path = path?;
+    let plain = path.strip_prefix('/')?.split('/').all(|part| part != "." && part != "..");
+    (plain && path.len() <= MAX_SOCKET_PATH && !path.contains('\0')).then(|| PathBuf::from(path))
+}
+
+/// A D-Bus address value with its `%XX` escapes undone; `None` if it holds
+/// a byte that must be escaped, a broken escape or isn't UTF-8.
+fn unescape_address_value(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = after.get(..2).filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
+            bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            rest = &after[2..];
+        } else if byte.is_ascii_alphanumeric() || b"-_/.*".contains(&byte) {
+            bytes.push(byte);
+            rest = after;
+        } else {
+            return None;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// The window's texts: the connection's name (or, while it is set up,
 /// none) and the plugin's.
 pub fn texts(connection: Option<&str>, plugin_name: &str) -> WindowTexts {

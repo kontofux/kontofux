@@ -20,7 +20,8 @@
 //! - `/proc` of its own PID namespace, a minimal `/dev` and the GPU's
 //!   device nodes;
 //! - its own executable, the display's socket (only the one in use) and
-//!   the X authority file;
+//!   the X authority file; while the screen reader is on, the
+//!   accessibility bus's socket ([`Sandbox::accessibility`]);
 //! - a fresh temporary file system as `/tmp`, where its private home,
 //!   cache and runtime directory live: it is gone when the window ends,
 //!   however it ends;
@@ -172,10 +173,11 @@ pub struct Sandbox<'a> {
     pub gpu: &'a [PathBuf],
     pub trust: Trust,
     /// The accessibility bus's socket, for screen readers: bound into the
-    /// window and named in `AT_SPI_BUS_ADDRESS`. `None` (the window has no
-    /// accessibility bus): it would let a compromised window read every
-    /// application's accessible contents. Meant for "only while the screen
-    /// reader is on", once that is decided.
+    /// window (only this socket, never the session bus) and named in
+    /// `AT_SPI_BUS_ADDRESS`. Given only while the screen reader is on
+    /// (`kontofux_app::sign_in_window::accessibility_bus`): through it a
+    /// compromised window could read and operate every accessible
+    /// application (docs/threat-model.md, "The sign-in window").
     pub accessibility: Option<&'a Path>,
 }
 
@@ -314,9 +316,7 @@ pub fn bubblewrap(sandbox: &Sandbox<'_>) -> Command {
     if let Some(bus) = sandbox.accessibility {
         let inside = runtime.join("at-spi-bus");
         push(&mut args, &[a("--ro-bind"), bus.as_os_str(), inside.as_os_str()]);
-        let mut address = OsString::from("unix:path=");
-        address.push(inside.as_os_str());
-        display.push(("AT_SPI_BUS_ADDRESS", address));
+        display.push(("AT_SPI_BUS_ADDRESS", unix_path_address(&inside)));
     }
     let window = sandbox.window.as_os_str();
     push(&mut args, &[a("--ro-bind"), window, window, a("--chdir"), a("/"), a("--"), window]);
@@ -324,17 +324,36 @@ pub fn bubblewrap(sandbox: &Sandbox<'_>) -> Command {
     Command { program: PathBuf::from(BUBBLEWRAP), args, environment }
 }
 
+/// The D-Bus address of the Unix socket at `path`, its bytes escaped as
+/// D-Bus addresses require.
+pub fn unix_path_address(path: &Path) -> OsString {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut address = String::from("unix:path=");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_/.*".contains(&byte) {
+            address.push(char::from(byte));
+        } else {
+            let _ = write!(address, "%{byte:02x}");
+        }
+    }
+    address.into()
+}
+
 /// The command in the Flatpak, where the window is started directly: its
 /// private directories below `private` (a fresh directory the caller made,
-/// mode 0700, and removes afterwards), the display as the app has it, and
-/// the session bus, through which WebKit reaches the Flatpak portal that
-/// sandboxes its web processes.
+/// mode 0700, and removes afterwards), the display as the app has it, the
+/// session bus, through which WebKit reaches the Flatpak portal that
+/// sandboxes its web processes, and the accessibility bus's socket only if
+/// given (as [`Sandbox::accessibility`]; the window sees it at the same
+/// path).
 pub fn direct(
     window: &Path,
     display: &Display,
     environment: &[(OsString, OsString)],
     private: &Path,
     session_bus: Option<OsString>,
+    accessibility: Option<&Path>,
 ) -> Command {
     let mut shown: Vec<(&str, OsString)> = Vec::new();
     let var = |name: &str| environment.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
@@ -355,8 +374,19 @@ pub fn direct(
     if let Some(bus) = session_bus {
         shown.push(("DBUS_SESSION_BUS_ADDRESS", bus));
     }
+    if let Some(bus) = accessibility {
+        shown.push(("AT_SPI_BUS_ADDRESS", unix_path_address(bus)));
+    }
     let environment = window_environment(passed_environment(environment), private, &shown);
     Command { program: window.to_path_buf(), args: Vec::new(), environment }
+}
+
+/// Whether `path` is a Unix socket itself (not a link to one): what the
+/// caller checks before giving it to the window as its accessibility bus,
+/// so that nothing else is ever bound there.
+pub fn is_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
 }
 
 /// What each of [`ROOT_DIRS`] is on this system.

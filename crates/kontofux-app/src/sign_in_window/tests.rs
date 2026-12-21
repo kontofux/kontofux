@@ -192,3 +192,69 @@ fn the_window_s_password_verdict_survives_the_frame() {
         assert_eq!(outcome(Some(decoded), &hosts).password_worked, worked);
     }
 }
+
+fn reading(screen_reader_on: bool, address: &str) -> ScreenReading {
+    ScreenReading { screen_reader_on, bus_address: Some(address.into()) }
+}
+
+/// The window gets the accessibility bus only while the screen reader is
+/// on, and then only its socket's path.
+#[test]
+fn the_accessibility_bus_comes_only_with_the_screen_reader() {
+    let bus = "unix:path=/run/user/1000/at-spi/bus_0,guid=2b8a6e1f0c4d4f0e9a7b3c5d6e7f8091";
+    assert_eq!(accessibility_bus(&reading(false, bus)), None);
+    assert_eq!(accessibility_bus(&ScreenReading::default()), None);
+    assert_eq!(accessibility_bus(&ScreenReading { screen_reader_on: true, bus_address: None }), None);
+    assert_eq!(accessibility_bus(&reading(true, bus)), Some(PathBuf::from("/run/user/1000/at-spi/bus_0")));
+    assert_eq!(
+        accessibility_bus(&reading(true, "unix:path=/run/flatpak/at-spi-bus")),
+        Some(PathBuf::from("/run/flatpak/at-spi-bus"))
+    );
+}
+
+/// Of several addresses the first Unix socket by path; escapes undone.
+#[test]
+fn the_accessibility_bus_is_the_first_socket_by_path() {
+    let several = "unix:abstract=/tmp/dbus-1,guid=00;tcp:host=127.0.0.1,port=4000;unix:path=/run/a;unix:path=/run/b";
+    assert_eq!(accessibility_bus(&reading(true, several)), Some(PathBuf::from("/run/a")));
+    assert_eq!(
+        accessibility_bus(&reading(true, "unix:guid=00,path=/run/user/1000/at%2dspi/bus%20%c3%a4")),
+        Some(PathBuf::from("/run/user/1000/at-spi/bus ä"))
+    );
+}
+
+/// Anything but an absolute, plain path of a Unix socket within the
+/// socket address's length gives the window no accessibility bus.
+#[test]
+fn an_unusable_accessibility_bus_address_gives_none() {
+    let long = format!("unix:path=/{}", "a".repeat(MAX_SOCKET_PATH));
+    let longest = format!("unix:path=/{}", "a".repeat(MAX_SOCKET_PATH - 1));
+    assert_eq!(accessibility_bus(&reading(true, &longest)).map(|path| path.as_os_str().len()), Some(MAX_SOCKET_PATH));
+    for address in [
+        "",
+        "unix:abstract=/tmp/dbus-XYZ",
+        "unix:tmpdir=/tmp",
+        "unix:dir=/run/user/1000",
+        "unix:runtime=yes",
+        "tcp:host=localhost,port=4000",
+        "unix:path=/run/a,abstract=/tmp/x",
+        "unix:path=/run/a,path=/run/b",
+        "unix:path=/run/a,",
+        "unix:path",
+        "UNIX:path=/run/a",
+        "unix:path=run/a",
+        "unix:path=",
+        "unix:path=/run/../home/erika/.local/share/kontofux/database.kfxdb",
+        "unix:path=/run/./a",
+        "unix:path=/run/a b",
+        "unix:path=/run/a%00b",
+        "unix:path=/run/a%2",
+        "unix:path=/run/a%zz",
+        "unix:path=/run/a%+1",
+        "unix:path=/run/a%ff",
+        "unix:path=/run/a\\b",
+        long.as_str(),
+    ] {
+        assert_eq!(accessibility_bus(&reading(true, address)), None, "{address}");
+    }
+}

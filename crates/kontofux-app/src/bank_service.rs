@@ -28,7 +28,9 @@ pub use self::driver::{
 #[cfg(any(test, feature = "test-support"))]
 pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess, WindowLauncher};
 pub use self::progress::ProgressHold;
-pub use self::shell::{Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply};
+pub use self::shell::{
+    Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply, ScreenReadingFuture,
+};
 
 use std::ffi::OsString;
 use std::fmt;

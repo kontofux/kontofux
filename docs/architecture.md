@@ -2630,7 +2630,14 @@ in Kontofux's own password dialog first and stored once the window reached
 the success address; nothing without remembering). The shell says how the
 window starts (`BankShell::sign_in_window`: natively bubblewrap around
 `kontofux-login-window`, `kontofux_sandbox::login_window`; in the Flatpak
-the window itself, with a private directory); the driver starts it like a
+the window itself, with a private directory) and, as each window starts,
+whether the screen reader is on (`BankShell::screen_reading`: GNOME reads
+`screen-reader-enabled` of `org.gnome.desktop.a11y.applications`, off in
+the Flatpak, where it can't be read, and only then looks up the
+accessibility bus's address, `AT_SPI_BUS_ADDRESS` or `org.a11y.Bus` on the
+app's own session-bus connection); `sign_in_window::accessibility_bus`
+turns that into the bus's socket the window gets (a Unix socket by path,
+or none), which the shell binds only if it is a socket; the driver starts it like a
 helper (`kontofux_platform::helper`: exactly that environment, three
 pipes), sends the request, reads the one answer (≤ 80 KiB), kills the
 window when the prompt or operation ends, and answers the plugin with

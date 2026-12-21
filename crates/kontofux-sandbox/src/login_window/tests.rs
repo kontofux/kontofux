@@ -234,6 +234,7 @@ fn in_the_flatpak_the_window_gets_the_session_bus_and_private_directories() {
         &environment,
         Path::new("/var/cache/sign-in-1"),
         Some("unix:path=/run/flatpak/bus".into()),
+        None,
     );
     assert_eq!(command.program, PathBuf::from("/app/libexec/kontofux-login-window"));
     assert!(command.args.is_empty());
@@ -248,24 +249,90 @@ fn in_the_flatpak_the_window_gets_the_session_bus_and_private_directories() {
     assert_eq!(private_subdirs(Path::new("/p")).len(), 7);
 }
 
-/// No accessibility bus by default; given one, only its socket is bound
-/// and named.
-#[test]
-fn the_accessibility_bus_is_bound_only_when_given() {
-    assert!(!environment(&command(&x11(), Trust::System)).contains_key("AT_SPI_BUS_ADDRESS"));
-    let environment_list = env(APP_ENVIRONMENT);
-    let (root, gpu) = (root(), Vec::new());
-    let display = x11();
-    let with_bus = bubblewrap(&Sandbox {
+fn with_accessibility(accessibility: Option<&Path>) -> Command {
+    let environment = env(APP_ENVIRONMENT);
+    let (root, gpu, display) = (root(), [PathBuf::from("/dev/dri")], x11());
+    bubblewrap(&Sandbox {
         window: Path::new("/usr/libexec/kontofux-login-window"),
         display: &display,
-        environment: &environment_list,
+        environment: &environment,
         root: &root,
         gpu: &gpu,
         trust: Trust::System,
-        accessibility: Some(Path::new("/run/user/1000/at-spi/bus_0")),
-    });
+        accessibility,
+    })
+}
+
+/// Natively, the accessibility bus adds exactly its socket, bound into the
+/// private runtime directory, and its address; everything else (the
+/// namespaces, the binds, the environment) stays as it is without it, and
+/// neither has the session bus.
+#[test]
+fn the_accessibility_bus_adds_only_its_socket() {
+    let without = with_accessibility(None);
+    let with = with_accessibility(Some(Path::new("/run/user/1000/at-spi/bus_0")));
     let inside = format!("{PRIVATE_DIR}/runtime/at-spi-bus");
-    assert!(args(&with_bus).windows(3).any(|w| w == ["--ro-bind", "/run/user/1000/at-spi/bus_0", inside.as_str()]));
-    assert_eq!(environment(&with_bus)["AT_SPI_BUS_ADDRESS"], format!("unix:path={inside}"));
+
+    let (without_args, with_args) = (args(&without), args(&with));
+    let added = ["--ro-bind", "/run/user/1000/at-spi/bus_0", inside.as_str()];
+    let at = with_args.windows(3).position(|w| w == added).expect("the socket is bound");
+    let mut rest = with_args.clone();
+    rest.drain(at..at + 3);
+    assert_eq!(rest, without_args, "nothing else changes");
+    assert_eq!(with.program, without.program);
+
+    let (without_env, mut with_env) = (environment(&without), environment(&with));
+    assert!(!without_env.contains_key("AT_SPI_BUS_ADDRESS"));
+    assert_eq!(with_env.remove("AT_SPI_BUS_ADDRESS"), Some(format!("unix:path={inside}")));
+    assert_eq!(with_env, without_env, "nothing else changes");
+    for command in [&without, &with] {
+        assert!(!environment(command).contains_key("DBUS_SESSION_BUS_ADDRESS"));
+        assert!(!args(command).iter().any(|arg| arg.contains("/run/user/1000/bus")), "no session bus");
+    }
+}
+
+/// In the Flatpak the window sees the socket at the same path: only its
+/// address is added.
+#[test]
+fn in_the_flatpak_the_accessibility_bus_adds_only_its_address() {
+    let environment = env(APP_ENVIRONMENT);
+    let start = |accessibility| {
+        direct(
+            Path::new("/app/libexec/kontofux-login-window"),
+            &x11(),
+            &environment,
+            Path::new("/var/cache/sign-in-1"),
+            Some("unix:path=/run/flatpak/bus".into()),
+            accessibility,
+        )
+    };
+    let without = start(None);
+    let with = start(Some(Path::new("/run/flatpak/at-spi-bus")));
+    assert_eq!((&with.program, &with.args), (&without.program, &without.args));
+    let (without_env, mut with_env) = (self::environment(&without), self::environment(&with));
+    assert!(!without_env.contains_key("AT_SPI_BUS_ADDRESS"));
+    assert_eq!(with_env.remove("AT_SPI_BUS_ADDRESS").as_deref(), Some("unix:path=/run/flatpak/at-spi-bus"));
+    assert_eq!(with_env, without_env, "nothing else changes");
+}
+
+/// The socket's path is escaped as D-Bus addresses require.
+#[test]
+fn a_socket_s_address_is_escaped() {
+    assert_eq!(unix_path_address(Path::new("/run/a-b_c.d/e*")), "unix:path=/run/a-b_c.d/e*");
+    assert_eq!(unix_path_address(Path::new("/run/a b,c;d=ä%")), "unix:path=/run/a%20b%2cc%3bd%3d%c3%a4%25");
+}
+
+/// Only a socket itself counts, not a link to one, a file or nothing.
+#[test]
+fn only_a_socket_is_a_socket() {
+    use std::os::unix::net::UnixListener;
+    let dir = std::env::temp_dir().join(format!("kontofux-login-window-socket-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (socket, link, file) = (dir.join("bus"), dir.join("link"), dir.join("file"));
+    let _listener = UnixListener::bind(&socket).unwrap();
+    std::os::unix::fs::symlink(&socket, &link).unwrap();
+    std::fs::write(&file, b"").unwrap();
+    let found = [&socket, &link, &file, &dir, &dir.join("missing")].map(|path| is_socket(path));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, [true, false, false, false, false]);
 }
