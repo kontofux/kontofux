@@ -263,7 +263,7 @@ fn with_accessibility(accessibility: Option<&Path>) -> Command {
     })
 }
 
-/// Natively, the accessibility bus adds exactly its socket, bound into the
+/// Natively, the accessibility proxy adds exactly its socket, bound into the
 /// private runtime directory, and its address; everything else (the
 /// namespaces, the binds, the environment) stays as it is without it, and
 /// neither has the session bus.
@@ -335,4 +335,148 @@ fn only_a_socket_is_a_socket() {
     let found = [&socket, &link, &file, &dir, &dir.join("missing")].map(|path| is_socket(path));
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(found, [true, false, false, false, false]);
+}
+
+/// A private temporary directory of this test, removed on drop.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("kontofux-a11y-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        ScratchDir(path)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The proxy runs sandboxed with only the bus, its directory and its
+/// program, toward the bus's socket by path, with exactly Flatpak's
+/// publish-only rules: no rule to call, hear, own or talk to anything else.
+#[test]
+fn the_accessibility_proxy_lets_the_window_only_publish() {
+    let command = accessibility_proxy(
+        Path::new("/usr/bin/xdg-dbus-proxy"),
+        Path::new("/run/user/1000/at-spi/bus_0"),
+        Path::new("/run/user/1000/kontofux-a11y-1"),
+        &root(),
+    );
+    assert_eq!(command.program, PathBuf::from("/usr/bin/bwrap"));
+    assert!(command.environment.is_empty(), "no environment");
+    let args = args(&command);
+    let end = args.iter().position(|arg| arg == "--").unwrap();
+    let (sandbox, proxy) = (&args[..end], &args[end + 1..]);
+    for option in ["--die-with-parent", "--new-session", "--unshare-all"] {
+        assert!(sandbox.iter().any(|arg| arg == option), "{option}");
+    }
+    let sources: Vec<String> =
+        ["--ro-bind", "--bind", "--dev-bind"].iter().flat_map(|option| binds(sandbox, option)).collect();
+    assert_eq!(
+        sources,
+        ["/usr", "/sbin", "/run/user/1000/at-spi/bus_0", "/usr/bin/xdg-dbus-proxy", "/run/user/1000/kontofux-a11y-1"]
+    );
+    assert_eq!(binds(sandbox, "--bind"), ["/run/user/1000/kontofux-a11y-1"], "only its directory is writable");
+    assert_eq!(
+        proxy,
+        [
+            "/usr/bin/xdg-dbus-proxy",
+            "--fd=1",
+            "unix:path=/run/user/1000/at-spi/bus_0",
+            "/run/user/1000/kontofux-a11y-1/at-spi-bus",
+            "--filter",
+            "--sloppy-names",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Embed@/org/a11y/atspi/accessible/root",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Unembed@/org/a11y/atspi/accessible/root",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.Registry.GetRegisteredEvents@/org/a11y/atspi/registry",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetKeystrokeListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetDeviceEventListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersSync@/org/a11y/atspi/registry/deviceeventcontroller",
+            "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersAsync@/org/a11y/atspi/registry/deviceeventcontroller",
+            "--broadcast=org.a11y.atspi.Registry=org.a11y.atspi.Registry.EventListenerRegistered@/org/a11y/atspi/registry",
+            "--broadcast=org.a11y.atspi.Registry=org.a11y.atspi.Registry.EventListenerDeregistered@/org/a11y/atspi/registry",
+        ]
+    );
+}
+
+/// The proxy is the first executable on `PATH` (absolute entries only),
+/// else in /usr/libexec.
+#[test]
+fn the_accessibility_proxy_is_found_on_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = ScratchDir::new("find");
+    let (first, second, plain) = (scratch.0.join("first"), scratch.0.join("second"), scratch.0.join("plain"));
+    for dir in [&first, &second, &plain] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join(ACCESSIBILITY_PROXY), b"").unwrap();
+    }
+    for dir in [&first, &second] {
+        std::fs::set_permissions(dir.join(ACCESSIBILITY_PROXY), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path =
+        std::env::join_paths(["relative", plain.to_str().unwrap(), second.to_str().unwrap(), first.to_str().unwrap()])
+            .unwrap();
+    assert_eq!(find_accessibility_proxy(Some(&path)), Some(second.join(ACCESSIBILITY_PROXY)));
+    let elsewhere = find_accessibility_proxy(Some(plain.as_os_str()));
+    assert!(elsewhere.is_none_or(|found| found == Path::new("/usr/libexec").join(ACCESSIBILITY_PROXY)));
+}
+
+/// A proxy that doesn't start, or ends without listening, gives none, and
+/// its directory is gone.
+#[test]
+fn a_proxy_that_doesn_t_listen_gives_none() {
+    for program in ["/nonexistent/xdg-dbus-proxy", "/usr/bin/true"] {
+        let scratch = ScratchDir::new("fails");
+        let dir = scratch.0.join("proxy");
+        std::fs::create_dir(&dir).unwrap();
+        let command = Command { program: program.into(), args: Vec::new(), environment: Vec::new() };
+        let started = AccessibilityProxy::start(&command, dir.clone());
+        assert!(started.is_err(), "{program}");
+        assert!(!dir.exists(), "{program}: its directory is removed");
+    }
+}
+
+/// With xdg-dbus-proxy and bubblewrap here: the proxy listens in its
+/// directory, passes a connection on to the bus, and is gone with its
+/// directory once dropped.
+#[test]
+fn the_accessibility_proxy_listens_until_dropped() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let program = find_accessibility_proxy(std::env::var_os("PATH").as_deref());
+    let Some(program) = program.filter(|_| Path::new(BUBBLEWRAP).is_file()) else {
+        assert!(!crate::tests_require_sandbox(), "xdg-dbus-proxy and bubblewrap are required");
+        eprintln!("skipped: no xdg-dbus-proxy or bubblewrap here");
+        return;
+    };
+    let scratch = ScratchDir::new("listens");
+    let bus_path = scratch.0.join("bus");
+    let bus = UnixListener::bind(&bus_path).unwrap();
+    let dir = scratch.0.join("proxy");
+    std::fs::create_dir(&dir).unwrap();
+    let command = accessibility_proxy(&program, &bus_path, &dir, &root_entries());
+    let proxy = match AccessibilityProxy::start(&command, dir.clone()) {
+        Ok(proxy) => proxy,
+        Err(why) => {
+            assert!(!crate::tests_require_sandbox(), "the proxy didn't start: {why}");
+            eprintln!("skipped: the proxy can't run here ({why})");
+            return;
+        }
+    };
+    let socket = proxy.socket();
+    assert_eq!(socket, dir.join(ACCESSIBILITY_PROXY_SOCKET));
+    let client = UnixStream::connect(&socket).unwrap();
+    bus.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while bus.accept().is_err() {
+        assert!(std::time::Instant::now() < deadline, "the proxy didn't connect to the bus");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(client);
+    drop(proxy);
+    assert!(!dir.exists(), "its directory is removed");
+    assert!(UnixStream::connect(&socket).is_err());
 }

@@ -11,8 +11,8 @@
 //! compromised web engine would try. Its parent here is this test, in the
 //! place of the app: it must not be able to read the parent's memory
 //! (`/proc/<pid>/mem`), reach a TCP port or UDP socket of this machine, an
-//! abstract Unix socket, or a file in the home directory; given the
-//! accessibility bus, it reaches only that socket more.
+//! abstract Unix socket, or a file in the home directory; given an
+//! accessibility channel, it reaches only that socket more.
 //!
 //! No display is needed. Skipped where Landlock has no network rules
 //! (unless `KONTOFUX_TEST_REQUIRE_SANDBOX=1`); the bubblewrap case also
@@ -25,7 +25,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use kontofux_sandbox::login_window::{bubblewrap, gpu_devices, root_entries, Display, RootEntry, Sandbox, Trust};
+use kontofux_sandbox::login_window::{
+    accessibility_proxy, bubblewrap, find_accessibility_proxy, gpu_devices, root_entries, AccessibilityProxy, Display,
+    RootEntry, Sandbox, Trust,
+};
 
 const WINDOW: &str = env!("CARGO_BIN_EXE_kontofux-login-window");
 
@@ -195,6 +198,7 @@ fn probe_in_bubblewrap(label: &str, accessibility: Option<&Path>) -> Option<(Rea
     }
     probe.push("/usr/bin/true".into());
     if !Command::new("/usr/bin/bwrap").args(&probe).status().is_ok_and(|status| status.success()) {
+        assert!(!kontofux_sandbox::tests_require_sandbox(), "bubblewrap is required");
         eprintln!("skipped: bubblewrap can't run here");
         return None;
     }
@@ -238,7 +242,7 @@ fn inside_bubblewrap_the_window_reaches_nothing_of_the_app() {
 /// removed on drop.
 struct BusStandIn {
     path: PathBuf,
-    _listener: UnixListener,
+    listener: UnixListener,
 }
 
 impl BusStandIn {
@@ -246,7 +250,45 @@ impl BusStandIn {
         let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("a11y-{label}-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
-        BusStandIn { path, _listener: listener }
+        BusStandIn { path, listener }
+    }
+}
+
+impl BusStandIn {
+    /// Whether a connection arrived (waits a little).
+    fn connected(&self) -> bool {
+        self.listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if self.listener.accept().is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}
+
+/// The window's accessibility proxy toward `bus`, as the app starts it;
+/// `None` (or a failure, if required) where xdg-dbus-proxy can't run.
+fn start_proxy(bus: &Path) -> Option<AccessibilityProxy> {
+    let required = kontofux_sandbox::tests_require_sandbox();
+    let Some(program) = find_accessibility_proxy(std::env::var_os("PATH").as_deref()) else {
+        assert!(!required, "xdg-dbus-proxy is required");
+        eprintln!("skipped: no xdg-dbus-proxy here");
+        return None;
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("a11y-proxy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let command = accessibility_proxy(&program, bus, &dir, &root_entries());
+    match AccessibilityProxy::start(&command, dir) {
+        Ok(proxy) => Some(proxy),
+        Err(why) => {
+            assert!(!required, "the accessibility proxy didn't start: {why}");
+            eprintln!("skipped: the accessibility proxy can't run here ({why})");
+            None
+        }
     }
 }
 
@@ -257,19 +299,25 @@ impl Drop for BusStandIn {
 }
 
 /// While the screen reader is on, the window reaches the accessibility
-/// bus's socket it was given, and still nothing else: natively through
-/// its own network namespace and Landlock domain, in the Flatpak through
-/// its file-system Landlock (connecting needs no Landlock right there).
+/// channel it was given, and still nothing else: natively only the socket
+/// of its accessibility proxy (which passes the connection on to the bus),
+/// through its own network namespace and Landlock domain; in the Flatpak
+/// the Flatpak's channel through its file-system Landlock (connecting
+/// needs no Landlock right there).
 #[test]
 fn with_the_accessibility_bus_the_window_reaches_only_that_more() {
     let Some(abi) = landlock_abi() else { return };
     let bus = BusStandIn::new("native");
-    if let Some((reached, targets)) = probe_in_bubblewrap("bwrap-a11y", Some(&bus.path)) {
-        assert_eq!(reached.get("accessibility"), "reached", "{reached:?}");
-        for what in ["memory", "tcp", "abstract", "file"] {
-            assert!(reached.refused(what), "{what}: {reached:?}");
+    if let Some(proxy) = start_proxy(&bus.path) {
+        let socket = proxy.socket();
+        if let Some((reached, targets)) = probe_in_bubblewrap("bwrap-a11y", Some(&socket)) {
+            assert_eq!(reached.get("accessibility"), "reached", "{reached:?}");
+            for what in ["memory", "tcp", "abstract", "file"] {
+                assert!(reached.refused(what), "{what}: {reached:?}");
+            }
+            assert!(!targets.udp_arrived(), "a datagram left its namespace");
+            assert!(bus.connected(), "the proxy passed the window's connection on to the bus");
         }
-        assert!(!targets.udp_arrived(), "a datagram left its namespace");
     }
 
     let bus = BusStandIn::new("flatpak");

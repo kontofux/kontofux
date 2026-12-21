@@ -34,7 +34,7 @@ use super::{forward_log, read_exact, with_timeout, Active, EXIT_TIMEOUT};
 use crate::bank_progress::UserTurn;
 use crate::bank_prompts::RememberOffer;
 use crate::bank_service::shell::Question;
-use crate::sign_in_window::{self, network, test_server, window_request, NoWindow, SignInSource};
+use crate::sign_in_window::{self, network, test_server, window_request, NoWindow, ScreenReading, SignInSource};
 use crate::worker;
 
 /// What a sign-in needs of the operation's connection.
@@ -118,18 +118,23 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         Err(no_window) => return Some(refusal(no_window)),
     };
 
-    // The accessibility bus only while the screen reader is on, as it is
-    // now (`sign_in_window::accessibility_bus`).
+    // How screen readers reach it, as things are now
+    // (`sign_in_window::accessibility_channel`); then the shell gets the
+    // window's command ready (natively with the accessibility proxy).
     let reading = weak.upgrade()?.shell.screen_reading();
     let reading = reading.await;
-    let accessibility = sign_in_window::accessibility_bus(&reading);
-    if reading.screen_reader_on && accessibility.is_none() {
+    let accessibility = sign_in_window::accessibility_channel(&reading);
+    if matches!(reading, ScreenReading::Desktop { screen_reader_on: true, .. }) && accessibility.is_none() {
         log::warn!("The screen reader is on, but the sign-in window can't be given the accessibility bus");
     }
+    let command = weak.upgrade()?.shell.sign_in_window(trust, accessibility);
+    let command = command.await;
 
     let active = weak.upgrade()?;
-    // The operation or prompt may have ended meanwhile.
-    if !active.session.borrow().is_prompt_open(id) || active.finished.get() {
+    // The operation or prompt may have ended, or the user cancelled,
+    // meanwhile: no window then (the command, and with it anything the
+    // shell started for it, is dropped).
+    if !active.session.borrow().is_prompt_open(id) || active.finished.get() || active.cancel_requested.get() {
         active.end_turn(id);
         return None;
     }
@@ -145,7 +150,6 @@ async fn run(weak: &Weak<Active>, id: PromptId, login: &str) -> Option<Answer> {
         Err(no_window) => return Some(refusal(no_window)),
     };
     let hosts = launch.approval.permissions.hosts.clone();
-    let command = active.shell.sign_in_window(trust, accessibility.as_deref());
     let channels = match command.and_then(|command| active.window_launcher.start(command)) {
         Ok(channels) => channels,
         Err(why) => return Some(unavailable(&why)),

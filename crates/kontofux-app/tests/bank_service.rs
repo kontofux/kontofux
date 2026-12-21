@@ -42,7 +42,7 @@ use kontofux_app::bank_sync::SyncReport;
 use kontofux_app::change::Change;
 use kontofux_app::host::{Host, LocalFuture};
 use kontofux_app::lifecycle::LockTrigger;
-use kontofux_app::sign_in_window::{ScreenReading, SignInCommand, SignInTrust};
+use kontofux_app::sign_in_window::{AccessibilityChannel, Companion, ScreenReading, SignInCommand, SignInTrust};
 use kontofux_banking::framing;
 use kontofux_banking::protocol::{PromptId, ServiceMessage};
 use kontofux_banking::sandbox::{LandlockReport, SandboxReport, SeccompReport};
@@ -656,10 +656,15 @@ struct Shell {
     window_requests: Arc<Mutex<Vec<WindowRequest>>>,
     /// How each was started.
     window_trusts: RefCell<Vec<SignInTrust>>,
-    /// The accessibility bus each was given.
-    window_accessibility: RefCell<Vec<Option<std::path::PathBuf>>>,
+    /// How each was to reach screen readers.
+    window_accessibility: RefCell<Vec<Option<AccessibilityChannel>>>,
     /// What it says about screen reading (off by default).
     screen_reading: RefCell<ScreenReading>,
+    /// Set: the screen reading is answered only once the test sends it.
+    screen_reading_held: Cell<bool>,
+    held_screen_reading: RefCell<Option<oneshot::Sender<ScreenReading>>>,
+    /// How many of the windows' companions are gone.
+    companions_dropped: Rc<Cell<usize>>,
     window_processes: RefCell<Vec<FakeProcess>>,
     script: RefCell<VecDeque<Scripted>>,
     asked: RefCell<Vec<Question>>,
@@ -735,23 +740,39 @@ impl BankShell for Shell {
     fn sign_in_window(
         &self,
         trust: SignInTrust,
-        accessibility: Option<&std::path::Path>,
-    ) -> Result<SignInCommand, String> {
+        accessibility: Option<AccessibilityChannel>,
+    ) -> kontofux_app::bank_service::SignInWindowFuture {
         if self.windows.borrow().is_empty() {
-            return Err("no sign-in window here".into());
+            return Box::pin(std::future::ready(Err("no sign-in window here".into())));
         }
         self.window_trusts.borrow_mut().push(trust);
-        self.window_accessibility.borrow_mut().push(accessibility.map(std::path::Path::to_path_buf));
-        Ok(SignInCommand {
+        self.window_accessibility.borrow_mut().push(accessibility);
+        let companion = DropCounter(Rc::clone(&self.companions_dropped));
+        Box::pin(std::future::ready(Ok(SignInCommand {
             program: "/usr/bin/bwrap".into(),
             args: vec!["--die-with-parent".into()],
             environment: vec![],
             private_dir: None,
-        })
+            companion: Some(Companion::new(companion)),
+        })))
     }
 
     fn screen_reading(&self) -> kontofux_app::bank_service::ScreenReadingFuture {
+        if self.screen_reading_held.get() {
+            let (reading, read) = oneshot::channel();
+            self.held_screen_reading.replace(Some(reading));
+            return Box::pin(async move { read.await.unwrap_or_default() });
+        }
         Box::pin(std::future::ready(self.screen_reading.borrow().clone()))
+    }
+}
+
+/// Counts its drops.
+struct DropCounter(Rc<Cell<usize>>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -3060,26 +3081,73 @@ fn a_changed_sign_in_page_is_told_after_the_operation() {
     assert_eq!(*banking.shell.told.borrow(), [BankNotice::SignInPageChanged { plugin: "Test Site".into() }]);
 }
 
-/// While the screen reader is on, the window gets the accessibility bus's
-/// socket the shell found; an address it can't be given leaves it without.
+/// While the screen reader is on, the window is to reach screen readers
+/// through the proxy toward the bus the shell found; an address it can't
+/// be given leaves it without. Each window's companion goes with it.
 #[test]
 fn the_sign_in_window_gets_the_accessibility_bus_while_the_screen_reader_is_on() {
     let (banking, host) =
         banking_with_plugin_host("bank-sign-in-a11y", PluginBehaviour::SignsIn { verdict: None, then_fails: false });
     let (connection, _) = install_test_site(&banking, kontofux_core::PinStorage::Off);
     for address in ["unix:path=/run/user/1000/at-spi/bus_0,guid=00", "unix:abstract=/tmp/dbus-1"] {
-        banking
-            .shell
-            .screen_reading
-            .replace(ScreenReading { screen_reader_on: true, bus_address: Some(address.into()) });
+        banking.shell.screen_reading.replace(ScreenReading::Desktop {
+            screen_reader_on: true,
+            bus_address: Some(address.into()),
+            session_bus_address: Some("unix:path=/run/user/1000/bus".into()),
+        });
         banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
         banking.run(refresh(connection.clone())).unwrap();
     }
-    assert_eq!(lock(&host.signed_in).len(), 2, "signed in both times");
+    banking.shell.screen_reading.replace(ScreenReading::Flatpak);
+    banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
+    banking.run(refresh(connection)).unwrap();
+    assert_eq!(lock(&host.signed_in).len(), 3, "signed in each time");
     assert_eq!(
         *banking.shell.window_accessibility.borrow(),
-        [Some(std::path::PathBuf::from("/run/user/1000/at-spi/bus_0")), None]
+        [
+            Some(AccessibilityChannel::ThroughProxy("/run/user/1000/at-spi/bus_0".into())),
+            None,
+            Some(AccessibilityChannel::Filtered("/run/flatpak/at-spi-bus".into())),
+        ]
     );
+    assert_eq!(banking.shell.companions_dropped.get(), 3, "gone with their windows");
+}
+
+/// An operation cancelled while the screen reading is still being found
+/// out opens no window.
+#[test]
+fn a_sign_in_cancelled_while_its_screen_reading_is_asked_opens_no_window() {
+    let (banking, host) = banking_with_plugin_host(
+        "bank-sign-in-a11y-cancel",
+        PluginBehaviour::SignsIn { verdict: None, then_fails: false },
+    );
+    let (connection, _) = install_test_site(&banking, kontofux_core::PinStorage::Off);
+    banking.shell.screen_reading_held.set(true);
+    banking.shell.windows.borrow_mut().push_back(WindowScript::StaysOpen);
+    let result = banking.start(refresh(connection));
+    let deadline = Instant::now() + PATIENCE;
+    while banking.shell.held_screen_reading.borrow().is_none() {
+        assert!(Instant::now() < deadline, "the screen reading wasn't asked");
+        banking.fixture.host.run_ready();
+        thread::sleep(Duration::from_millis(1));
+    }
+    banking.service.cancel();
+    banking.fixture.host.run_ready();
+    let reading = ScreenReading::Desktop {
+        screen_reader_on: true,
+        bus_address: Some("unix:path=/run/user/1000/at-spi/bus_0".into()),
+        session_bus_address: None,
+    };
+    let _ = banking.shell.held_screen_reading.take().unwrap().send(reading);
+    banking.fixture.host.run_until(|| result.borrow().is_some());
+    assert!(result.take().unwrap().is_err());
+    assert!(banking.shell.window_processes.borrow().is_empty(), "no window started");
+    assert_eq!(
+        banking.shell.companions_dropped.get(),
+        banking.shell.window_trusts.borrow().len(),
+        "nothing left running"
+    );
+    assert!(lock(&host.signed_in).iter().all(|seen| !seen.contains('@')), "no cookies");
 }
 
 /// How the window ended reaches the plugin; without a window it says so.

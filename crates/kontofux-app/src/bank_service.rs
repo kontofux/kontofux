@@ -30,6 +30,7 @@ pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess, WindowLa
 pub use self::progress::ProgressHold;
 pub use self::shell::{
     Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply, ScreenReadingFuture,
+    SignInWindowFuture,
 };
 
 use std::ffi::OsString;

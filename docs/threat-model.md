@@ -438,42 +438,55 @@ What the window can reach, per mode:
 | Unix sockets | pathname sockets it can see: the display's, the proxy's | pathname sockets it can see, **the session bus among them** (WebKit needs it for the Flatpak portal that sandboxes its web processes): it can talk to the portals and to the app's own bus name as the app; actions activated over the bus do nothing in Kontofux |
 | Other processes | none outside its PID namespace; Landlock: no ptrace, no memory reading, no signals (ABI 6) | the app and its other processes are visible; Landlock: no ptrace, no memory reading, no signals (ABI 6) |
 | Display | the display's socket: on **X11** any client can read other windows' contents and every keystroke and inject input (an X11 property, not Kontofux's), on **Wayland** only its own window | the same |
-| Accessibility bus | only while GNOME's screen reader is on: the desktop's accessibility bus (its socket only, see below) | none given: Kontofux can't tell there whether the screen reader is on. The Flatpak's own filtered accessibility proxy is a pathname socket it can see |
+| Accessibility | only while GNOME's screen reader is on: its own accessibility proxy's socket, filtered so that it can only publish its own contents (see below); never the desktop's accessibility bus itself | always the Flatpak's filtered accessibility channel (`/run/flatpak/at-spi-bus`), the same filter |
 
-**The accessibility bus.** Screen readers read a window through the
-desktop's accessibility bus (AT-SPI), a D-Bus bus of its own beside the
-session bus. The window gets it only while GNOME's screen reader is on
-(`screen-reader-enabled` of `org.gnome.desktop.a11y.applications`, read as
-each sign-in window starts; `kontofux_app::sign_in_window::accessibility_bus`
-decides). The app looks the bus's address up itself (`AT_SPI_BUS_ADDRESS`,
-else `org.a11y.Bus` on its own session-bus connection); the window gets
-only the bus's socket, bound into its private runtime directory and named
-in `AT_SPI_BUS_ADDRESS`, never the session bus, and only a Unix socket by
-path (an abstract one, which the window couldn't reach from its network
-namespace, means no accessibility bus); everything else stays as without
-it (tested: bubblewrap's arguments and environment, and the isolation
-probe, which reaches the socket and still nothing else). The bus isn't
-filtered: whatever is on it may talk to whatever else is. (A filtering
-proxy like the Flatpak's, which lets an application only publish its own
-contents, is a possible later hardening; not tried, because WebKit joins
-the page's accessible contents to the window's by a call from the window
-to its web process, which such a filter may refuse.) So while the screen reader is on, a **compromised window** could
-read through it what screen readers read in every accessible application
-of the session (Kontofux's main window with its accounts, balances and
-transactions, other programs' windows and their text; toolkits don't
-expose a password field's contents), follow focus and text changes, and
-operate those applications through their accessibility interfaces
-(activate buttons and menu items, change text fields): it could act in
-another program as the user, and so get out of its sandbox. It still
-reads no file, reaches no network but its proxy and sees no other
-process. With the screen reader off it has no accessibility bus. In the
-Flatpak the screen reader setting can't be read (the Flatpak has no dconf
-access, and the settings portal doesn't share
-`org.gnome.desktop.a11y.applications`), so the window gets no
-accessibility bus there. It could connect to the Flatpak's accessibility
-proxy (`/run/flatpak/at-spi-bus`) anyway, which the Flatpak filters so
-that its applications can only publish their own accessible contents, not
-read or operate other applications'.
+**Screen readers.** Screen readers read a window through the desktop's
+accessibility bus (AT-SPI), a D-Bus bus of its own beside the session bus,
+on which, unfiltered, every program may call and watch every other. The
+window never gets that bus itself: only a **filtered channel** on which it
+can publish its own accessible contents and nothing else, with the rules
+Flatpak gives its applications (`ACCESSIBILITY_PROXY_RULES`): register its
+contents with the registry (`Embed`, `Unembed`), ask which events and keys
+are listened for, tell the registry about its own key events, and hear the
+registry's listener changes. It can't call, watch or hear any other
+program, the screen reader included; the screen reader still calls the
+window (a filtering proxy lets calls to its client through). In the
+**Flatpak** that channel is the Flatpak's own (`/run/flatpak/at-spi-bus`,
+which the window could connect to anyway); the window always gets it (the
+screen reader setting can't be read there). **Natively** the window gets
+it only while GNOME's screen reader is on (`screen-reader-enabled` of
+`org.gnome.desktop.a11y.applications`, read as each sign-in window
+starts; `kontofux_app::sign_in_window::accessibility_channel` decides).
+The app looks the bus's address up itself (`AT_SPI_BUS_ADDRESS`, else
+`org.a11y.Bus` on its own session-bus connection; only a Unix socket by
+path, never the session bus's) and starts `xdg-dbus-proxy` toward it for
+this window only, with those rules, in a bubblewrap sandbox of its own
+(it reads what the window sends: new namespaces, `/usr` read-only, the
+bus's socket and its own directory only, no environment); the window gets
+only the proxy's socket, bound into its private runtime directory and
+named in `AT_SPI_BUS_ADDRESS`. The proxy ends with the window (and with
+the app). Without xdg-dbus-proxy, or if it doesn't start, the window has
+no accessibility channel ("install xdg-dbus-proxy for screen readers" in
+the log). Everything else stays as without it (tested: bubblewrap's
+arguments and environment, the proxy's rules, and the isolation probe,
+which reaches the proxy's socket, through it the bus, and still nothing
+else).
+
+What a **compromised window** can still do through the filtered channel:
+learn which programs listen for which events and keys (not the keys
+themselves), send the screen reader key events as if typed in its own
+window (so it could trigger the screen reader's own commands), and make
+the screen reader say whatever it likes about its own window (as any page
+can show whatever it likes). Without the filter it could have read what
+screen readers read in every accessible program (Kontofux's main window
+with its accounts and transactions among them), probably the keys typed
+in some, and operated them as the user, and so left its sandbox: that is
+why the desktop's bus itself is never passed. Whether screen readers can
+read the web page itself through the filter natively isn't known yet:
+WebKit joins the page's accessible contents to the window's by a call from
+the window to its web process, which the filter allows only to names the
+Flatpak gives sub-sandboxes (`<app id>.Sandboxed.*`); natively WebKit's web
+process may own no such name.
 
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
@@ -660,11 +673,13 @@ Not wiped, by design or out of reach (residual):
   function exactly as if the user typed it; a sign-in page its owner
   changed to send it elsewhere can't be told apart (as with any browser's
   password manager).
-- While GNOME's screen reader is on, the native sign-in window has the
-  accessibility bus: a compromised window could then read and operate
-  every accessible application of the session, Kontofux's main window
-  included (§6). In the Flatpak it has none, so screen readers can't read
-  the sign-in page there.
+- The sign-in window reaches screen readers only through a filtered
+  accessibility channel (natively its own proxy, only while the screen
+  reader is on; in the Flatpak the Flatpak's): a compromised window can
+  then learn which programs listen for keys, send the screen reader key
+  events of its own window and make it say things about its own window,
+  nothing more (§6). Natively it needs xdg-dbus-proxy, and whether the web
+  page is read there is still to be checked.
 - Copies of the password in GLib (the fill function's arguments, a
   `GVariant`), in JavaScriptCore and in the page are not wiped (§8).
 
@@ -699,8 +714,8 @@ Not wiped, by design or out of reach (residual):
   are trusted without asking.
 - A plugin's sign-in window shows the website's own page and its address:
   check the address before you type anything. Kontofux fills in only what
-  you chose to remember there. While the screen reader is on, the window
-  has access to everything screen readers can read on your desktop.
+  you chose to remember there. For screen readers the window can only
+  publish its own contents, never read or operate other programs.
 - Keep the system (or the Flatpak runtime) and Kontofux updated: the
   trusted certificates, glibc and the kernel (Landlock, seccomp) are part
   of the protection.

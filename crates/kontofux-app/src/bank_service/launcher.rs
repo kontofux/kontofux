@@ -65,19 +65,20 @@ pub trait WindowLauncher {
 
 /// The app's: starts the command with `kontofux_platform::helper` (exactly
 /// its arguments and environment, no other descriptor of the app); the
-/// window's private directory goes when its process is dropped.
+/// window's private directory and its companion go when its process is dropped.
 pub struct PlatformWindowLauncher;
 
 impl WindowLauncher for PlatformWindowLauncher {
     fn start(&self, command: SignInCommand) -> Result<HelperChannels, String> {
         let private = PrivateDir(command.private_dir);
+        let companion = command.companion;
         let started = helper::start(&command.program, &command.args, &command.environment)
             .map_err(|e| format!("can't start the sign-in window ({}): {e}", command.program.display()))?;
         Ok(HelperChannels {
             input: started.stdin,
             output: started.stdout,
             log: started.stderr,
-            process: Box::new(Window { process: started.process, _private: private }),
+            process: Box::new(Window { process: started.process, _companion: companion, _private: private }),
         })
     }
 }
@@ -95,9 +96,11 @@ impl Drop for PrivateDir {
     }
 }
 
-/// The sign-in window's process, with its private directory.
+/// The sign-in window's process, with what the shell started for it and
+/// its private directory (dropped in this order, after the process).
 struct Window {
     process: Process,
+    _companion: Option<crate::sign_in_window::Companion>,
     _private: PrivateDir,
 }
 

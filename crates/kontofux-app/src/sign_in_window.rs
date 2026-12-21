@@ -53,14 +53,35 @@ pub enum SignInTrust {
 
 /// How the shell's sign-in window is started: the program, its arguments
 /// and its whole environment (natively bubblewrap around the window, see
-/// `kontofux_sandbox::login_window`), and the private directory the shell
-/// made for it, which is removed once the window is gone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `kontofux_sandbox::login_window`), the private directory the shell
+/// made for it, which is removed once the window is gone, and what else of
+/// the shell's lives exactly as long as the window.
+#[derive(Debug)]
 pub struct SignInCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
     pub private_dir: Option<PathBuf>,
+    pub companion: Option<Companion>,
+}
+
+/// Something the shell started for one sign-in window (natively the
+/// accessibility bus's filtering proxy), dropped (and so stopped) once the
+/// window is gone or couldn't start.
+pub struct Companion {
+    _held: Box<dyn std::any::Any>,
+}
+
+impl Companion {
+    pub fn new(companion: impl std::any::Any) -> Self {
+        Companion { _held: Box::new(companion) }
+    }
+}
+
+impl std::fmt::Debug for Companion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Companion")
+    }
 }
 
 /// Dev mode's loopback test server, as the app's environment names it.
@@ -124,35 +145,79 @@ pub fn test_server(
 
 /// What the shell found out about screen reading as a sign-in window
 /// starts ([`crate::bank_service::BankShell::screen_reading`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScreenReading {
-    /// The desktop's screen reader is on; `false` where the shell can't
-    /// tell.
-    pub screen_reader_on: bool,
-    /// The accessibility bus's D-Bus address as the app has it, looked up
-    /// only while the screen reader is on.
-    pub bus_address: Option<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenReading {
+    /// Inside the Flatpak, whose own filtered accessibility channel
+    /// ([`FLATPAK_ACCESSIBILITY_CHANNEL`]) its applications have anyway.
+    Flatpak,
+    /// On the desktop itself.
+    Desktop {
+        /// The desktop's screen reader is on; `false` where the shell can't
+        /// tell.
+        screen_reader_on: bool,
+        /// The accessibility bus's D-Bus address as the app has it, looked
+        /// up only while the screen reader is on.
+        bus_address: Option<String>,
+        /// The session bus's address as the app has it: never the window's
+        /// accessibility bus.
+        session_bus_address: Option<String>,
+    },
+}
+
+impl Default for ScreenReading {
+    /// On the desktop, the screen reader off.
+    fn default() -> Self {
+        ScreenReading::Desktop { screen_reader_on: false, bus_address: None, session_bus_address: None }
+    }
+}
+
+/// The Flatpak's accessibility channel: its proxy of the desktop's
+/// accessibility bus, filtered so that an application can only publish
+/// its own accessible contents (register with the registry and answer
+/// screen readers), never call or watch other applications.
+pub const FLATPAK_ACCESSIBILITY_CHANNEL: &str = "/run/flatpak/at-spi-bus";
+
+/// How the sign-in window reaches screen readers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessibilityChannel {
+    /// The desktop's accessibility bus at this socket, which the window
+    /// never gets itself: only the socket of a filtering proxy the shell
+    /// starts toward it, with the Flatpak's rules
+    /// (`kontofux_sandbox::login_window::ACCESSIBILITY_PROXY_RULES`).
+    ThroughProxy(PathBuf),
+    /// An already filtered channel at this socket (the Flatpak's), given
+    /// as it is.
+    Filtered(PathBuf),
 }
 
 /// The longest path a Unix socket address holds (`sun_path` less its
 /// terminating NUL).
 const MAX_SOCKET_PATH: usize = 107;
 
-/// The socket of the accessibility bus the sign-in window gets, so that
-/// screen readers can read its page: only while the screen reader is on,
-/// and only a Unix socket the address names by path (the first such entry;
-/// nothing but a `guid` beside the path), absolute, without `.` or `..`,
-/// short enough. Anything else (abstract sockets, which the window can't
-/// reach, other transports, a malformed address): none, and the window has
-/// no accessibility bus, as when the screen reader is off. Never the
-/// session bus: the shell looks the address up on its own connection, the
-/// window gets only this socket. Whether it is a socket at all the shell
-/// checks before binding it.
-pub fn accessibility_bus(reading: &ScreenReading) -> Option<PathBuf> {
-    if !reading.screen_reader_on {
-        return None;
+/// How the sign-in window reaches screen readers, so that they can read
+/// its page; `None`: not at all. In the Flatpak always its filtered
+/// channel. On the desktop only while the screen reader is on, and only
+/// through a filtering proxy toward a Unix socket the bus's address names
+/// by path (the first such entry; nothing but a `guid` beside the path),
+/// absolute, without `.` or `..`, short enough, and not the session bus's.
+/// Anything else (abstract sockets, which the proxy's sandbox can't reach,
+/// other transports, a malformed address): none. Whether a path is a
+/// socket at all the shell checks before using it.
+pub fn accessibility_channel(reading: &ScreenReading) -> Option<AccessibilityChannel> {
+    match reading {
+        ScreenReading::Flatpak => Some(AccessibilityChannel::Filtered(PathBuf::from(FLATPAK_ACCESSIBILITY_CHANNEL))),
+        ScreenReading::Desktop { screen_reader_on: false, .. } => None,
+        ScreenReading::Desktop { screen_reader_on: true, bus_address, session_bus_address } => {
+            let session = session_bus_address.as_deref().map(socket_paths).unwrap_or_default();
+            let bus = socket_paths(bus_address.as_deref()?).into_iter().next()?;
+            (!session.contains(&bus)).then_some(AccessibilityChannel::ThroughProxy(bus))
+        }
     }
-    reading.bus_address.as_deref()?.split(';').find_map(unix_socket_path)
+}
+
+/// The sockets by path an address list names, in order.
+fn socket_paths(addresses: &str) -> Vec<PathBuf> {
+    addresses.split(';').filter_map(unix_socket_path).collect()
 }
 
 /// The path of one D-Bus server address `unix:path=…[,guid=…]`.

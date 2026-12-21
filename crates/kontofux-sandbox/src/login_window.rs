@@ -20,8 +20,8 @@
 //! - `/proc` of its own PID namespace, a minimal `/dev` and the GPU's
 //!   device nodes;
 //! - its own executable, the display's socket (only the one in use) and
-//!   the X authority file; while the screen reader is on, the
-//!   accessibility bus's socket ([`Sandbox::accessibility`]);
+//!   the X authority file; while the screen reader is on, the socket of
+//!   the accessibility proxy ([`Sandbox::accessibility`]);
 //! - a fresh temporary file system as `/tmp`, where its private home,
 //!   cache and runtime directory live: it is gone when the window ends,
 //!   however it ends;
@@ -172,12 +172,11 @@ pub struct Sandbox<'a> {
     /// The GPU's device nodes (`/dev/dri`, `/dev/nvidia*`) that exist.
     pub gpu: &'a [PathBuf],
     pub trust: Trust,
-    /// The accessibility bus's socket, for screen readers: bound into the
-    /// window (only this socket, never the session bus) and named in
+    /// The socket of the accessibility proxy ([`AccessibilityProxy`]), for
+    /// screen readers: bound into the window (only this socket, never the
+    /// session bus or the desktop's accessibility bus itself) and named in
     /// `AT_SPI_BUS_ADDRESS`. Given only while the screen reader is on
-    /// (`kontofux_app::sign_in_window::accessibility_bus`): through it a
-    /// compromised window could read and operate every accessible
-    /// application (docs/threat-model.md, "The sign-in window").
+    /// (`kontofux_app::sign_in_window::accessibility_channel`).
     pub accessibility: Option<&'a Path>,
 }
 
@@ -235,6 +234,22 @@ fn push(args: &mut Vec<OsString>, parts: &[&OsStr]) {
     args.extend(parts.iter().map(|part| part.to_os_string()));
 }
 
+/// The root's directories of [`ROOT_DIRS`] as they are on this system:
+/// links into `/usr`, or bound read-only.
+fn push_root(args: &mut Vec<OsString>, root: &[(&str, RootEntry)]) {
+    for (name, entry) in root {
+        if !ROOT_DIRS.contains(name) {
+            continue;
+        }
+        let at = PathBuf::from("/").join(name);
+        match entry {
+            RootEntry::Link(target) => push(args, &[OsStr::new("--symlink"), target.as_os_str(), at.as_os_str()]),
+            RootEntry::Directory => push(args, &[OsStr::new("--ro-bind"), at.as_os_str(), at.as_os_str()]),
+            RootEntry::Missing => {}
+        }
+    }
+}
+
 /// The native command: bubblewrap around the window (see the module
 /// documentation).
 pub fn bubblewrap(sandbox: &Sandbox<'_>) -> Command {
@@ -255,17 +270,7 @@ pub fn bubblewrap(sandbox: &Sandbox<'_>) -> Command {
             a("/usr"),
         ],
     );
-    for (name, entry) in sandbox.root {
-        if !ROOT_DIRS.contains(name) {
-            continue;
-        }
-        let at = PathBuf::from("/").join(name);
-        match entry {
-            RootEntry::Link(target) => push(&mut args, &[a("--symlink"), target.as_os_str(), at.as_os_str()]),
-            RootEntry::Directory => push(&mut args, &[a("--ro-bind"), at.as_os_str(), at.as_os_str()]),
-            RootEntry::Missing => {}
-        }
-    }
+    push_root(&mut args, sandbox.root);
     push(&mut args, &[a("--dir"), a("/etc")]);
     let trusted: &[&str] = match sandbox.trust {
         Trust::System => ETC_TRUST,
@@ -344,7 +349,7 @@ pub fn unix_path_address(path: &Path) -> OsString {
 /// private directories below `private` (a fresh directory the caller made,
 /// mode 0700, and removes afterwards), the display as the app has it, the
 /// session bus, through which WebKit reaches the Flatpak portal that
-/// sandboxes its web processes, and the accessibility bus's socket only if
+/// sandboxes its web processes, and the accessibility channel's socket only if
 /// given (as [`Sandbox::accessibility`]; the window sees it at the same
 /// path).
 pub fn direct(
@@ -382,11 +387,177 @@ pub fn direct(
 }
 
 /// Whether `path` is a Unix socket itself (not a link to one): what the
-/// caller checks before giving it to the window as its accessibility bus,
+/// caller checks before using it for the window's accessibility channel,
 /// so that nothing else is ever bound there.
 pub fn is_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
+}
+
+/// The accessibility proxy's program, `xdg-dbus-proxy` (Flatpak's and
+/// WebKit's; Kontofux doesn't ship it).
+pub const ACCESSIBILITY_PROXY: &str = "xdg-dbus-proxy";
+
+/// What the accessibility proxy lets the window do on the desktop's
+/// accessibility bus: Flatpak's rules for its applications (Flatpak's
+/// `flatpak-run-dbus.c`; WebKit's for its web processes are the same).
+/// Filtered, unique names visible; the window may register its own
+/// accessible contents with the registry (`Embed`, `Unembed`), ask which
+/// events and keys are listened for and tell the registry about its own
+/// key events, and hear the registry's listener changes. It can't call or
+/// hear any other application, the screen reader included; screen readers
+/// still call it (a filtering proxy lets calls to its client through).
+pub const ACCESSIBILITY_PROXY_RULES: &[&str] = &[
+    "--filter",
+    "--sloppy-names",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Embed@/org/a11y/atspi/accessible/root",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.Socket.Unembed@/org/a11y/atspi/accessible/root",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.Registry.GetRegisteredEvents@/org/a11y/atspi/registry",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetKeystrokeListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.GetDeviceEventListeners@/org/a11y/atspi/registry/deviceeventcontroller",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersSync@/org/a11y/atspi/registry/deviceeventcontroller",
+    "--call=org.a11y.atspi.Registry=org.a11y.atspi.DeviceEventController.NotifyListenersAsync@/org/a11y/atspi/registry/deviceeventcontroller",
+    "--broadcast=org.a11y.atspi.Registry=org.a11y.atspi.Registry.EventListenerRegistered@/org/a11y/atspi/registry",
+    "--broadcast=org.a11y.atspi.Registry=org.a11y.atspi.Registry.EventListenerDeregistered@/org/a11y/atspi/registry",
+];
+
+/// The name of the proxy's socket in its directory.
+pub const ACCESSIBILITY_PROXY_SOCKET: &str = "at-spi-bus";
+
+/// How long the proxy may take to listen.
+pub const ACCESSIBILITY_PROXY_READY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where the accessibility proxy's program is: the first executable
+/// [`ACCESSIBILITY_PROXY`] in the absolute directories of `path` (the
+/// app's `PATH`), else in `/usr/libexec`.
+pub fn find_accessibility_proxy(path: Option<&OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dirs = path.map(|path| std::env::split_paths(path).collect::<Vec<_>>()).unwrap_or_default();
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .chain([PathBuf::from("/usr/libexec")])
+        .map(|dir| dir.join(ACCESSIBILITY_PROXY))
+        .find(|program| {
+            std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// The accessibility proxy's command: `program` (xdg-dbus-proxy) toward the
+/// desktop's accessibility bus at `bus` with [`ACCESSIBILITY_PROXY_RULES`],
+/// listening at [`ACCESSIBILITY_PROXY_SOCKET`] in `dir` (a fresh private
+/// directory), telling it is ready and watching for its end on its
+/// standard output (`--fd=1`). In a bubblewrap sandbox of its own, since it
+/// reads what the window sends: new namespaces (the network's too: it
+/// reaches the bus by path), `/usr` read-only, the bus's socket and `dir`
+/// only; no environment. It dies with the app.
+pub fn accessibility_proxy(program: &Path, bus: &Path, dir: &Path, root: &[(&str, RootEntry)]) -> Command {
+    let mut args: Vec<OsString> = Vec::new();
+    let a = |text: &'static str| OsStr::new(text);
+    push(
+        &mut args,
+        &[a("--die-with-parent"), a("--new-session"), a("--unshare-all"), a("--ro-bind"), a("/usr"), a("/usr")],
+    );
+    push_root(&mut args, root);
+    let socket = dir.join(ACCESSIBILITY_PROXY_SOCKET);
+    push(
+        &mut args,
+        &[
+            a("--proc"),
+            a("/proc"),
+            a("--dev"),
+            a("/dev"),
+            a("--ro-bind"),
+            bus.as_os_str(),
+            bus.as_os_str(),
+            a("--bind"),
+            dir.as_os_str(),
+            dir.as_os_str(),
+            a("--ro-bind"),
+            program.as_os_str(),
+            program.as_os_str(),
+            a("--chdir"),
+            a("/"),
+            a("--"),
+            program.as_os_str(),
+            a("--fd=1"),
+        ],
+    );
+    args.push(unix_path_address(bus));
+    args.push(socket.into_os_string());
+    args.extend(ACCESSIBILITY_PROXY_RULES.iter().map(OsString::from));
+    Command { program: PathBuf::from(BUBBLEWRAP), args, environment: Vec::new() }
+}
+
+/// The running accessibility proxy of one sign-in window: stopped, and its
+/// directory removed, when dropped.
+#[derive(Debug)]
+pub struct AccessibilityProxy {
+    process: std::process::Child,
+    /// The other end of its standard output: closing it ends the proxy.
+    _watch: std::os::unix::net::UnixStream,
+    dir: PathBuf,
+}
+
+impl AccessibilityProxy {
+    /// Starts `command` ([`accessibility_proxy`], whose directory `dir` the
+    /// caller made and this removes again) and waits, at most
+    /// [`ACCESSIBILITY_PROXY_READY`], until it listens. Blocks: call it off
+    /// the UI thread. Why not, if it didn't start or listen.
+    pub fn start(command: &Command, dir: PathBuf) -> Result<Self, String> {
+        use std::io::Read;
+        let fail = |dir: &Path, why: String| {
+            let _ = std::fs::remove_dir_all(dir);
+            Err(why)
+        };
+        let (mut watch, theirs) = match std::os::unix::net::UnixStream::pair() {
+            Ok(pair) => pair,
+            Err(e) => return fail(&dir, format!("can't make its channel: {e}")),
+        };
+        let started = std::process::Command::new(&command.program)
+            .args(&command.args)
+            .env_clear()
+            .envs(command.environment.iter().cloned())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+            .spawn();
+        let mut process = match started {
+            Ok(process) => process,
+            Err(e) => return fail(&dir, format!("can't start it: {e}")),
+        };
+        let mut ready = [0u8; 1];
+        let listening = watch
+            .set_read_timeout(Some(ACCESSIBILITY_PROXY_READY))
+            .and_then(|()| watch.read(&mut ready))
+            .map_err(|e| e.to_string())
+            .and_then(|read| if read == 1 { Ok(()) } else { Err("it ended".into()) })
+            .and_then(|()| {
+                let socket = dir.join(ACCESSIBILITY_PROXY_SOCKET);
+                if is_socket(&socket) {
+                    Ok(())
+                } else {
+                    Err("it made no socket".into())
+                }
+            });
+        if let Err(why) = listening {
+            let _ = process.kill();
+            let _ = process.wait();
+            return fail(&dir, format!("it didn't listen: {why}"));
+        }
+        Ok(AccessibilityProxy { process, _watch: watch, dir })
+    }
+
+    /// The socket the window gets.
+    pub fn socket(&self) -> PathBuf {
+        self.dir.join(ACCESSIBILITY_PROXY_SOCKET)
+    }
+}
+
+impl Drop for AccessibilityProxy {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// What each of [`ROOT_DIRS`] is on this system.

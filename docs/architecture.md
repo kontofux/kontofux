@@ -2630,14 +2630,24 @@ in Kontofux's own password dialog first and stored once the window reached
 the success address; nothing without remembering). The shell says how the
 window starts (`BankShell::sign_in_window`: natively bubblewrap around
 `kontofux-login-window`, `kontofux_sandbox::login_window`; in the Flatpak
-the window itself, with a private directory) and, as each window starts,
-whether the screen reader is on (`BankShell::screen_reading`: GNOME reads
-`screen-reader-enabled` of `org.gnome.desktop.a11y.applications`, off in
-the Flatpak, where it can't be read, and only then looks up the
-accessibility bus's address, `AT_SPI_BUS_ADDRESS` or `org.a11y.Bus` on the
-app's own session-bus connection); `sign_in_window::accessibility_bus`
-turns that into the bus's socket the window gets (a Unix socket by path,
-or none), which the shell binds only if it is a socket; the driver starts it like a
+the window itself, with a private directory) and how it reaches screen
+readers: as each window starts, `BankShell::screen_reading` says "in the
+Flatpak", or whether GNOME's screen reader is on (`screen-reader-enabled`
+of `org.gnome.desktop.a11y.applications`) and only then the accessibility
+bus's address (`AT_SPI_BUS_ADDRESS` or `org.a11y.Bus` on the app's own
+session-bus connection) and the session bus's;
+`sign_in_window::accessibility_channel` turns that into the Flatpak's
+filtered channel (`/run/flatpak/at-spi-bus`, always), a proxy toward the
+bus's socket (a Unix socket by path, not the session bus's), or none.
+`BankShell::sign_in_window` (async) then uses a socket only if it is one
+and, for the proxy, starts `xdg-dbus-proxy` with Flatpak's publish-only
+rules in a bubblewrap sandbox of its own
+(`kontofux_sandbox::login_window::accessibility_proxy`,
+`AccessibilityProxy`, off the UI thread), whose socket alone the window
+gets; the proxy is the command's `Companion`, which lives as long as the
+window's process (or goes if the window doesn't start); without
+xdg-dbus-proxy there is no channel. The driver opens no window if the
+prompt or operation ended or the user cancelled meanwhile; it starts it like a
 helper (`kontofux_platform::helper`: exactly that environment, three
 pipes), sends the request, reads the one answer (≤ 80 KiB), kills the
 window when the prompt or operation ends, and answers the plugin with

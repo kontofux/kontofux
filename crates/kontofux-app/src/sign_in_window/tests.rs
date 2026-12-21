@@ -194,21 +194,57 @@ fn the_window_s_password_verdict_survives_the_frame() {
 }
 
 fn reading(screen_reader_on: bool, address: &str) -> ScreenReading {
-    ScreenReading { screen_reader_on, bus_address: Some(address.into()) }
+    ScreenReading::Desktop {
+        screen_reader_on,
+        bus_address: Some(address.into()),
+        session_bus_address: Some("unix:path=/run/user/1000/bus".into()),
+    }
 }
 
-/// The window gets the accessibility bus only while the screen reader is
-/// on, and then only its socket's path.
+fn proxied(path: &str) -> Option<AccessibilityChannel> {
+    Some(AccessibilityChannel::ThroughProxy(PathBuf::from(path)))
+}
+
+/// On the desktop the window reaches screen readers only while the screen
+/// reader is on, and then only through the proxy toward the bus's socket.
 #[test]
 fn the_accessibility_bus_comes_only_with_the_screen_reader() {
     let bus = "unix:path=/run/user/1000/at-spi/bus_0,guid=2b8a6e1f0c4d4f0e9a7b3c5d6e7f8091";
-    assert_eq!(accessibility_bus(&reading(false, bus)), None);
-    assert_eq!(accessibility_bus(&ScreenReading::default()), None);
-    assert_eq!(accessibility_bus(&ScreenReading { screen_reader_on: true, bus_address: None }), None);
-    assert_eq!(accessibility_bus(&reading(true, bus)), Some(PathBuf::from("/run/user/1000/at-spi/bus_0")));
+    assert_eq!(accessibility_channel(&reading(false, bus)), None);
+    assert_eq!(accessibility_channel(&ScreenReading::default()), None);
+    let unknown = ScreenReading::Desktop { screen_reader_on: true, bus_address: None, session_bus_address: None };
+    assert_eq!(accessibility_channel(&unknown), None);
+    assert_eq!(accessibility_channel(&reading(true, bus)), proxied("/run/user/1000/at-spi/bus_0"));
+}
+
+/// In the Flatpak always its own filtered channel, at exactly its path.
+#[test]
+fn in_the_flatpak_the_window_gets_its_filtered_channel() {
     assert_eq!(
-        accessibility_bus(&reading(true, "unix:path=/run/flatpak/at-spi-bus")),
-        Some(PathBuf::from("/run/flatpak/at-spi-bus"))
+        accessibility_channel(&ScreenReading::Flatpak),
+        Some(AccessibilityChannel::Filtered(PathBuf::from("/run/flatpak/at-spi-bus")))
+    );
+}
+
+/// Never the session bus, under whichever of its addresses.
+#[test]
+fn the_session_bus_is_never_the_accessibility_bus() {
+    let session = |bus: &str, session: &str| ScreenReading::Desktop {
+        screen_reader_on: true,
+        bus_address: Some(bus.into()),
+        session_bus_address: Some(session.into()),
+    };
+    assert_eq!(accessibility_channel(&session("unix:path=/run/user/1000/bus", "unix:path=/run/user/1000/bus")), None);
+    assert_eq!(
+        accessibility_channel(&session(
+            "unix:path=/run/user/1000/bus,guid=00",
+            "unix:abstract=/tmp/x;unix:path=/run/user/1000/%62us"
+        )),
+        None
+    );
+    assert_eq!(
+        accessibility_channel(&session("unix:path=/run/user/1000/at-spi/bus", "unix:path=/run/user/1000/bus")),
+        proxied("/run/user/1000/at-spi/bus")
     );
 }
 
@@ -216,10 +252,10 @@ fn the_accessibility_bus_comes_only_with_the_screen_reader() {
 #[test]
 fn the_accessibility_bus_is_the_first_socket_by_path() {
     let several = "unix:abstract=/tmp/dbus-1,guid=00;tcp:host=127.0.0.1,port=4000;unix:path=/run/a;unix:path=/run/b";
-    assert_eq!(accessibility_bus(&reading(true, several)), Some(PathBuf::from("/run/a")));
+    assert_eq!(accessibility_channel(&reading(true, several)), proxied("/run/a"));
     assert_eq!(
-        accessibility_bus(&reading(true, "unix:guid=00,path=/run/user/1000/at%2dspi/bus%20%c3%a4")),
-        Some(PathBuf::from("/run/user/1000/at-spi/bus ä"))
+        accessibility_channel(&reading(true, "unix:guid=00,path=/run/user/1000/at%2dspi/bus%20%c3%a4")),
+        proxied("/run/user/1000/at-spi/bus ä")
     );
 }
 
@@ -229,7 +265,10 @@ fn the_accessibility_bus_is_the_first_socket_by_path() {
 fn an_unusable_accessibility_bus_address_gives_none() {
     let long = format!("unix:path=/{}", "a".repeat(MAX_SOCKET_PATH));
     let longest = format!("unix:path=/{}", "a".repeat(MAX_SOCKET_PATH - 1));
-    assert_eq!(accessibility_bus(&reading(true, &longest)).map(|path| path.as_os_str().len()), Some(MAX_SOCKET_PATH));
+    let Some(AccessibilityChannel::ThroughProxy(path)) = accessibility_channel(&reading(true, &longest)) else {
+        panic!("the longest path")
+    };
+    assert_eq!(path.as_os_str().len(), MAX_SOCKET_PATH);
     for address in [
         "",
         "unix:abstract=/tmp/dbus-XYZ",
@@ -255,6 +294,6 @@ fn an_unusable_accessibility_bus_address_gives_none() {
         "unix:path=/run/a\\b",
         long.as_str(),
     ] {
-        assert_eq!(accessibility_bus(&reading(true, address)), None, "{address}");
+        assert_eq!(accessibility_channel(&reading(true, address)), None, "{address}");
     }
 }

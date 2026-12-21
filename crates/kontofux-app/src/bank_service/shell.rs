@@ -18,7 +18,6 @@
 //! untrusted: a shell shows it as plain text only.
 
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -30,13 +29,17 @@ use super::BankMessage;
 use crate::bank_progress::CancelWarning;
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::host::LocalFuture;
-use crate::sign_in_window::{ScreenReading, SignInCommand, SignInTrust};
+use crate::sign_in_window::{AccessibilityChannel, ScreenReading, SignInCommand, SignInTrust};
 
 /// The user's reply to a [`Question`], once they gave it.
 pub type Answering = Pin<Box<dyn Future<Output = Reply>>>;
 
 /// What [`BankShell::screen_reading`] found out, once it did.
 pub type ScreenReadingFuture = Pin<Box<dyn Future<Output = ScreenReading>>>;
+
+/// How [`BankShell::sign_in_window`] starts the window, once it is ready
+/// to; why not, if it can't.
+pub type SignInWindowFuture = Pin<Box<dyn Future<Output = Result<SignInCommand, String>>>>;
 
 /// The shell's side of bank operations; see the module documentation.
 pub trait BankShell {
@@ -75,17 +78,22 @@ pub trait BankShell {
     /// `trust`: natively inside its sandbox
     /// (`kontofux_sandbox::login_window`). The bank service starts it with
     /// its standard channels as the protocol (one request, one answer) and
-    /// nothing else of the app. `accessibility` is the accessibility bus's
-    /// socket the window gets (see
-    /// [`crate::sign_in_window::accessibility_bus`]); the shell passes it
-    /// on only if it is a socket. Why not, if this shell has no sign-in
+    /// nothing else of the app. `accessibility` is how the window reaches
+    /// screen readers (see
+    /// [`crate::sign_in_window::accessibility_channel`]): the shell uses a
+    /// socket only if it is one, and for
+    /// [`AccessibilityChannel::ThroughProxy`] starts the filtering proxy
+    /// (the command's [`crate::sign_in_window::Companion`]) and gives the
+    /// window only the proxy's socket; if it can't, the window has none.
+    /// Resolves within a few seconds; why not, if this shell has no sign-in
     /// window here.
-    fn sign_in_window(&self, trust: SignInTrust, accessibility: Option<&Path>) -> Result<SignInCommand, String>;
+    fn sign_in_window(&self, trust: SignInTrust, accessibility: Option<AccessibilityChannel>) -> SignInWindowFuture;
 
-    /// Whether the desktop's screen reader is on and, only then, the
-    /// accessibility bus's address as the app has it (looked up on the
-    /// app's own connections, never handed to the window): asked each time
-    /// a sign-in window starts. Off where the shell can't tell; it resolves
+    /// Whether the app runs in the Flatpak, else whether the desktop's
+    /// screen reader is on and, only then, the accessibility bus's address
+    /// as the app has it (looked up on the app's own connections, never
+    /// handed to the window) and the session bus's: asked each time a
+    /// sign-in window starts. Off where the shell can't tell; it resolves
     /// within a few seconds.
     fn screen_reading(&self) -> ScreenReadingFuture;
 }

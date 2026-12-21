@@ -25,6 +25,7 @@ compile from source.
 | Pango | ≥ 1.56 (GNOME 48; comes with GTK) |
 | WebKitGTK 6.0 | ≥ 2.42, development files (`webkitgtk-6.0`), for the sign-in window of website plugins (`-Dlogin_window=disabled` builds without it) |
 | bubblewrap | `/usr/bin/bwrap`, at run time: the app starts the sign-in window inside it (WebKitGTK needs it anyway); the window also needs Linux 6.7 or later (Landlock network rules) and unprivileged user namespaces, else website plugins can't sign in (Ubuntu 24.04 and later refuse those to programs without an AppArmor profile allowing `userns`: a package for such a system needs one for `kontofux-login-window`; none is shipped) |
+| xdg-dbus-proxy | optional, at run time (`PATH` or `/usr/libexec`): screen readers reach the native sign-in window only through it (Flatpak's publish-only filter, see the threat model §6); without it the window opens without them. WebKitGTK's own sandbox uses it too, so distributions usually install it with WebKitGTK |
 | A C compiler (gcc or clang) | any recent version (aws-lc, the TLS cryptography, compiles C sources) |
 | kontofux-fints | checked out next to this repository, see [below](#the-kontofux-fints-library) |
 | gettext, desktop-file-utils, AppStream | for translations and the metadata checks |
