@@ -35,14 +35,20 @@ use sha2::{Digest, Sha256};
 
 use super::bundle::{BundleHead, PUBLIC_KEY_LEN};
 
-/// **PLACEHOLDER: no project key is built in yet.** The project's plugin
-/// signing key, as the second line of its `minisign.pub` file (the base64
-/// line starting with `RW`). Until the project's maintainer sets it, no
-/// signer is trusted by default: plugins run only from developers the user
-/// trusts, and unsigned ones only in dev mode. How to set it:
-/// `docs/releasing.md`, "The plugin signing key". The private key never
-/// enters this repository.
-pub const PROJECT_PUBLIC_KEY: Option<&str> = None;
+/// The project's plugin signing key, as the second line of its
+/// `kontofux-plugins.pub` file (the base64 line starting with `RW`):
+/// plugins it signed are trusted without asking. Its fingerprint
+/// ([`PROJECT_KEY_FINGERPRINT`]) is published with the release notes. The
+/// private key never enters this repository; how it was made, where it is
+/// kept and how to change it: `docs/releasing.md`, "Once: setting up".
+/// `None` would trust no signer by default (a release refuses it).
+pub const PROJECT_PUBLIC_KEY: Option<&str> = Some("RWRRrOboYaSSURQItsSyqXb7rYqYL2qq8aplkpzM65e/oyK41jwtbq/C");
+
+/// The fingerprint of [`PROJECT_PUBLIC_KEY`] as published (the SHA-256 of
+/// its 42 bytes, as [`fingerprint_text`] shows it): a test checks the two
+/// agree, so neither changes alone.
+pub const PROJECT_KEY_FINGERPRINT: &str =
+    "72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0";
 
 /// The signer recorded for an unsigned bundle, which only dev mode reads
 /// (no public key hashes to all zeros).
@@ -191,8 +197,8 @@ pub struct TrustRoots {
 }
 
 impl TrustRoots {
-    /// The key built into this version ([`PROJECT_PUBLIC_KEY`]; none while
-    /// it is the placeholder).
+    /// The key built into this version ([`PROJECT_PUBLIC_KEY`]; none if it
+    /// were `None`).
     pub fn built_in() -> Self {
         let project = PROJECT_PUBLIC_KEY.and_then(decode_public_key).map(|key| signer_of(&key));
         Self { project: project.into_iter().collect() }
@@ -391,17 +397,29 @@ mod tests {
         assert_eq!(roots.trust(&copy, registry), Trust::Untrusted);
     }
 
-    /// The placeholder trusts nobody; a key the maintainer sets must be a
-    /// valid minisign public key.
+    /// The built-in key is a valid minisign public key, the only trust
+    /// root, and has the published fingerprint.
     #[test]
-    fn the_built_in_project_key_is_none_or_a_valid_key() {
-        match PROJECT_PUBLIC_KEY {
-            None => assert_eq!(TrustRoots::built_in(), TrustRoots::default()),
-            Some(line) => {
-                let key = decode_public_key(line).expect("PROJECT_PUBLIC_KEY is a minisign public key");
-                assert_eq!(TrustRoots::built_in(), TrustRoots::of(vec![signer_of(&key)]));
-            }
-        }
+    fn the_built_in_project_key_is_the_published_one() {
+        let line = PROJECT_PUBLIC_KEY.expect("the project's key is built in");
+        let key = decode_public_key(line).expect("PROJECT_PUBLIC_KEY is a minisign public key");
+        assert_eq!(TrustRoots::built_in(), TrustRoots::of(vec![signer_of(&key)]));
+        assert_eq!(fingerprint_text(&signer_of(&key)), PROJECT_KEY_FINGERPRINT);
+        assert_eq!(key_id_text(key[2..10].try_into().unwrap()), "5192A461E8E6AC51");
+    }
+
+    /// Without a project key nobody is trusted by default: every key-signed
+    /// bundle needs a developer the user trusts.
+    #[test]
+    fn without_a_project_key_no_signer_is_trusted_by_default() {
+        let (key, developer) = (TestKey::new(), TestKey::new());
+        let mut database = Database::empty();
+        database.trust_signer(TrustedKey { signer: developer.signer(), name: "Erika".into() });
+        let signer = |key: &TestKey| Signer::Key { signer: key.signer(), key_id: key.key_id() };
+        let roots = TrustRoots::default();
+        assert_eq!(roots.trust(&signer(&key), database.plugins()), Trust::Untrusted);
+        assert_eq!(roots.trust(&signer(&developer), database.plugins()), Trust::Developer("Erika".into()));
+        assert_eq!(roots.trust(&Signer::Unsigned, database.plugins()), Trust::Unsigned);
     }
 
     #[test]

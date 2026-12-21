@@ -642,7 +642,8 @@ their own repository,
 each plugin with its tests, built in CI and signed there by a separate job
 that only runs for a release tag after a maintainer's approval
 ([Releasing](releasing.md#once-setting-up), "The plugin signing key").
-Kontofux itself ships
+The project's key has the fingerprint `72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`: Kontofux shows it for a
+plugin signed with it. Kontofux itself ships
 no plugin; this repository keeps only the SDK, the test kit, the template
 and the demo plugins (and, until 0.0.8 is released, the open-banking.io
 plugin under development).

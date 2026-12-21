@@ -793,7 +793,8 @@ app; none is published yet.
 Kontofux never downloads plugins or looks for updates itself.
 
 **Who signed it.** Every plugin file is signed by its developer. Plugins
-signed by the Kontofux project are trusted. A plugin by another developer is
+signed by the Kontofux project are trusted (its key's fingerprint:
+`72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`). A plugin by another developer is
 installed, but used only once you add that developer under **Trusted
 Developers…**: compare the fingerprint Kontofux shows with the one the
 developer published (on their website, not in the file or a message), then

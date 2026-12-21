@@ -2522,8 +2522,8 @@ a bundle of another.
   plugin. The signer
   (`SignerId`) is the SHA-256 of the carried key's 42 bytes; minisign's key
   id is shown only as "key id (unverified)" beside the fingerprint. Trusted
-  are the project's key (`PROJECT_PUBLIC_KEY`, built in; a placeholder until
-  set, docs/releasing.md) and the developers' keys the user added. Another
+  are the project's key (`PROJECT_PUBLIC_KEY`, built in, with its published
+  fingerprint `PROJECT_KEY_FINGERPRINT`; docs/releasing.md) and the developers' keys the user added. Another
   signer's bundle is listed by its file name and fingerprint only.
   Unsigned bundles are read only in dev mode (signer `UNSIGNED_SIGNER`).
 - **Manifest** (`manifest`): TOML with unknown fields refused: id, name,

@@ -268,8 +268,9 @@ fn a_plugin_connection_s_status_is_the_gate_s_verdict() {
     };
     let installed = [plugin.clone()];
 
-    // The trust roots built into this build have no project key: a project
-    // plugin can't run here, which the gate says as needing approval.
+    // Its signer isn't the project key built into this build: a plugin
+    // that claims project trust with another key can't run here, which the
+    // gate says as needing approval.
     assert_eq!(status(&database, &installed, host).as_deref(), Some("Plugin needs approval"));
     assert_eq!(status(&database, &[], host).as_deref(), Some("Plugin not installed"));
     assert_eq!(status(&database, &installed, None).as_deref(), Some("Plugins not supported"));

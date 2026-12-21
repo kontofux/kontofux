@@ -56,7 +56,9 @@ file. A copy of the file as it was is kept next to it as
   plugin runs in a sandboxed process of its own for every operation,
   reaches only its approved hosts and gets only its own connection's data.
   Plugin connections read balances and transactions; **New Bank
-  Connection…** then asks whether to use FinTS or a plugin.
+  Connection…** then asks whether to use FinTS or a plugin. The project's
+  plugin signing key has the fingerprint
+  `72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`.
 - Website plugins sign in through Kontofux's sign-in window every time: the
   site's own login page in a locked-down window (only the plugin's hosts,
   nothing kept on disk), your user name filled in; you sign in yourself,
