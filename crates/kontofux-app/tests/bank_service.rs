@@ -3093,7 +3093,7 @@ fn the_sign_in_window_gets_the_accessibility_bus_while_the_screen_reader_is_on()
         banking.shell.screen_reading.replace(ScreenReading::Desktop {
             screen_reader_on: true,
             bus_address: Some(address.into()),
-            session_bus_address: Some("unix:path=/run/user/1000/bus".into()),
+            session_buses: vec!["/run/user/1000/bus".into()],
         });
         banking.shell.windows.borrow_mut().push_back(signed_in_reply(false));
         banking.run(refresh(connection.clone())).unwrap();
@@ -3136,7 +3136,7 @@ fn a_sign_in_cancelled_while_its_screen_reading_is_asked_opens_no_window() {
     let reading = ScreenReading::Desktop {
         screen_reader_on: true,
         bus_address: Some("unix:path=/run/user/1000/at-spi/bus_0".into()),
-        session_bus_address: None,
+        session_buses: Vec::new(),
     };
     let _ = banking.shell.held_screen_reading.take().unwrap().send(reading);
     banking.fixture.host.run_until(|| result.borrow().is_some());

@@ -2638,12 +2638,15 @@ bus's address (`AT_SPI_BUS_ADDRESS` or `org.a11y.Bus` on the app's own
 session-bus connection) and the session bus's;
 `sign_in_window::accessibility_channel` turns that into the Flatpak's
 filtered channel (`/run/flatpak/at-spi-bus`, always), a proxy toward the
-bus's socket (a Unix socket by path, not the session bus's), or none.
+bus's socket (a Unix socket by path, not the session bus's:
+`session_bus_sockets`, and the shell compares them as files,
+`usable_accessibility_bus`), or none.
 `BankShell::sign_in_window` (async) then uses a socket only if it is one
 and, for the proxy, starts `xdg-dbus-proxy` with Flatpak's publish-only
 rules in a bubblewrap sandbox of its own
-(`kontofux_sandbox::login_window::accessibility_proxy`,
-`AccessibilityProxy`, off the UI thread), whose socket alone the window
+(`kontofux_sandbox::login_window::accessibility_proxy`;
+`AccessibilityProxy::spawn` on the main thread, which its
+`--die-with-parent` is tied to, `wait_ready` off it), whose socket alone the window
 gets; the proxy is the command's `Companion`, which lives as long as the
 window's process (or goes if the window doesn't start); without
 xdg-dbus-proxy there is no channel. The driver opens no window if the

@@ -434,38 +434,54 @@ fn a_proxy_that_doesn_t_listen_gives_none() {
         let dir = scratch.0.join("proxy");
         std::fs::create_dir(&dir).unwrap();
         let command = Command { program: program.into(), args: Vec::new(), environment: Vec::new() };
-        let started = AccessibilityProxy::start(&command, dir.clone());
+        let started = AccessibilityProxy::spawn(&command, dir.clone()).and_then(|mut proxy| proxy.wait_ready());
         assert!(started.is_err(), "{program}");
         assert!(!dir.exists(), "{program}: its directory is removed");
     }
 }
 
-/// With xdg-dbus-proxy and bubblewrap here: the proxy listens in its
-/// directory, passes a connection on to the bus, and is gone with its
-/// directory once dropped.
-#[test]
-fn the_accessibility_proxy_listens_until_dropped() {
-    use std::os::unix::net::{UnixListener, UnixStream};
+/// The real proxy toward a stand-in bus in `scratch`, spawned on this
+/// thread; `None` (or a failure, if required) where it can't run here.
+fn real_proxy(scratch: &ScratchDir) -> Option<(AccessibilityProxy, std::os::unix::net::UnixListener)> {
     let program = find_accessibility_proxy(std::env::var_os("PATH").as_deref());
     let Some(program) = program.filter(|_| Path::new(BUBBLEWRAP).is_file()) else {
         assert!(!crate::tests_require_sandbox(), "xdg-dbus-proxy and bubblewrap are required");
         eprintln!("skipped: no xdg-dbus-proxy or bubblewrap here");
-        return;
+        return None;
     };
-    let scratch = ScratchDir::new("listens");
     let bus_path = scratch.0.join("bus");
-    let bus = UnixListener::bind(&bus_path).unwrap();
+    let bus = std::os::unix::net::UnixListener::bind(&bus_path).unwrap();
     let dir = scratch.0.join("proxy");
     std::fs::create_dir(&dir).unwrap();
     let command = accessibility_proxy(&program, &bus_path, &dir, &root_entries());
-    let proxy = match AccessibilityProxy::start(&command, dir.clone()) {
-        Ok(proxy) => proxy,
-        Err(why) => {
-            assert!(!crate::tests_require_sandbox(), "the proxy didn't start: {why}");
-            eprintln!("skipped: the proxy can't run here ({why})");
-            return;
-        }
-    };
+    Some((AccessibilityProxy::spawn(&command, dir).unwrap(), bus))
+}
+
+/// With xdg-dbus-proxy and bubblewrap here: the proxy listens in its
+/// directory (waited for on another thread, as the app does), passes a
+/// connection on to the bus, and is gone with its directory once dropped.
+#[test]
+fn the_accessibility_proxy_listens_until_dropped() {
+    use std::os::unix::net::UnixStream;
+    let scratch = ScratchDir::new("listens");
+    let Some((mut proxy, bus)) = real_proxy(&scratch) else { return };
+    let dir = scratch.0.join("proxy");
+    let (proxy_back, ready) = std::thread::spawn(move || {
+        let ready = proxy.wait_ready();
+        (proxy, ready)
+    })
+    .join()
+    .unwrap();
+    let mut proxy = proxy_back;
+    if let Err(why) = ready {
+        assert!(!crate::tests_require_sandbox(), "the proxy didn't start: {why}");
+        eprintln!("skipped: the proxy can't run here ({why})");
+        return;
+    }
+    // The waiting thread has ended: the proxy runs on (it is tied to the
+    // thread that spawned it, this one).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(proxy.is_running(), "the proxy ended with the thread that waited for it");
     let socket = proxy.socket();
     assert_eq!(socket, dir.join(ACCESSIBILITY_PROXY_SOCKET));
     let client = UnixStream::connect(&socket).unwrap();
@@ -479,4 +495,75 @@ fn the_accessibility_proxy_listens_until_dropped() {
     drop(proxy);
     assert!(!dir.exists(), "its directory is removed");
     assert!(UnixStream::connect(&socket).is_err());
+}
+
+/// The proxy dies with the app (bubblewrap's `--die-with-parent`): here a
+/// shell stands in for the app, starts the proxy's command and is killed.
+#[test]
+fn the_proxy_ends_with_the_app() {
+    let scratch = ScratchDir::new("app-dies");
+    let program = find_accessibility_proxy(std::env::var_os("PATH").as_deref());
+    let Some(program) = program.filter(|_| Path::new(BUBBLEWRAP).is_file()) else {
+        assert!(!crate::tests_require_sandbox(), "xdg-dbus-proxy and bubblewrap are required");
+        eprintln!("skipped: no xdg-dbus-proxy or bubblewrap here");
+        return;
+    };
+    let bus = scratch.0.join("bus");
+    let _bus = std::os::unix::net::UnixListener::bind(&bus).unwrap();
+    let dir = scratch.0.join("proxy");
+    std::fs::create_dir(&dir).unwrap();
+    let command = accessibility_proxy(&program, &bus, &dir, &root_entries());
+    // The "app": starts the proxy (its standard output a pipe it never
+    // reads, so the proxy stays), says its pid, then waits.
+    let mut app = std::process::Command::new("/bin/sh")
+        .args(["-c", "\"$@\" > /dev/null & echo $!; exec sleep 30", "sh"])
+        .arg(&command.program)
+        .args(&command.args)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(app.stdout.take().unwrap()), &mut line).unwrap();
+    let pid: u32 = line.trim().parse().unwrap();
+    let alive = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(alive(), "the proxy runs while the app does");
+    app.kill().unwrap();
+    app.wait().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while alive() {
+        assert!(std::time::Instant::now() < deadline, "the proxy outlived the app");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Only a socket that isn't the session bus's under any name may be the
+/// accessibility bus: not through a hard link to it, nor through a
+/// directory linked to its directory.
+#[test]
+fn the_session_bus_isn_t_usable_under_another_name() {
+    use std::os::unix::net::UnixListener;
+    let scratch = ScratchDir::new("session");
+    let runtime = scratch.0.join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    let session = runtime.join("bus");
+    let _session = UnixListener::bind(&session).unwrap();
+    let a11y = runtime.join("at-spi-bus");
+    let _a11y = UnixListener::bind(&a11y).unwrap();
+    let hard = scratch.0.join("hard-link");
+    std::fs::hard_link(&session, &hard).unwrap();
+    let alias = scratch.0.join("alias");
+    std::os::unix::fs::symlink(&runtime, &alias).unwrap();
+    let sessions = [session.clone()];
+
+    assert!(usable_accessibility_bus(&a11y, &sessions));
+    assert!(usable_accessibility_bus(&alias.join("at-spi-bus"), &sessions), "a linked directory is fine");
+    for refused in [&session, &hard, &alias.join("bus"), &scratch.0.join("missing")] {
+        assert!(!usable_accessibility_bus(refused, &sessions), "{}", refused.display());
+    }
+    assert!(is_same_file(&hard, &session) && is_same_file(&alias.join("bus"), &session));
+    assert!(!is_same_file(&a11y, &session) && !is_same_file(&scratch.0.join("missing"), &session));
 }

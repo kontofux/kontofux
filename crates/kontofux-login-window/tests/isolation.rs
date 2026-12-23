@@ -282,7 +282,7 @@ fn start_proxy(bus: &Path) -> Option<AccessibilityProxy> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     let command = accessibility_proxy(&program, bus, &dir, &root_entries());
-    match AccessibilityProxy::start(&command, dir) {
+    match AccessibilityProxy::spawn(&command, dir).and_then(|mut proxy| proxy.wait_ready().map(|()| proxy)) {
         Ok(proxy) => Some(proxy),
         Err(why) => {
             assert!(!required, "the accessibility proxy didn't start: {why}");

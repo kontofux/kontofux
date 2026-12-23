@@ -68,7 +68,8 @@ file. A copy of the file as it was is kept next to it as
   can't be filled in, you can still sign in by hand and are told that the
   plugin needs an update. Screen readers can read the sign-in window
   (natively while GNOME's screen reader is on, with xdg-dbus-proxy
-  installed): it can only publish its own contents to them, never read or
+  installed; in the Flatpak the website's page is expected to be readable
+  too): it can only publish its own contents to them, never read or
   operate other programs.
 - An optional plugin for [open-banking.io](https://open-banking.io), an
   account service that reaches many European banks through PSD2, with your

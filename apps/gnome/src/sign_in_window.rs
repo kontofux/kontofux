@@ -38,10 +38,12 @@ use std::path::{Path, PathBuf};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use kontofux_app::bank_service::{ScreenReadingFuture, SignInWindowFuture};
-use kontofux_app::sign_in_window::{AccessibilityChannel, Companion, ScreenReading, SignInCommand, SignInTrust};
+use kontofux_app::sign_in_window::{
+    session_bus_sockets, AccessibilityChannel, Companion, ScreenReading, SignInCommand, SignInTrust,
+};
 use kontofux_sandbox::login_window::{
     accessibility_proxy, bubblewrap, direct, find_accessibility_proxy, gpu_devices, is_socket, private_subdirs,
-    root_entries, AccessibilityProxy, Display, Sandbox, Trust, BUBBLEWRAP,
+    root_entries, usable_accessibility_bus, AccessibilityProxy, Display, Sandbox, Trust, BUBBLEWRAP,
 };
 
 /// GNOME's screen reader setting.
@@ -62,10 +64,14 @@ pub(crate) fn command(trust: SignInTrust, accessibility: Option<AccessibilityCha
         let flatpak = in_flatpak();
         let channel = match accessibility {
             Some(AccessibilityChannel::Filtered(socket)) if flatpak => usable_socket(socket).map(Channel::Filtered),
-            Some(AccessibilityChannel::ThroughProxy(bus)) if !flatpak => match usable_socket(bus) {
-                Some(bus) => start_proxy(bus).await.map(Channel::Proxy),
-                None => None,
-            },
+            Some(AccessibilityChannel::ThroughProxy(bus)) if !flatpak => {
+                if usable_accessibility_bus(&bus, &session_buses()) {
+                    start_proxy(bus).await.map(Channel::Proxy)
+                } else {
+                    log::warn!("The accessibility bus isn't a socket of its own: the sign-in window opens without it");
+                    None
+                }
+            }
             Some(other) => {
                 log::warn!("The sign-in window can't use {other:?} here: it opens without an accessibility channel");
                 None
@@ -106,10 +112,20 @@ async fn start_proxy(bus: PathBuf) -> Option<AccessibilityProxy> {
         .inspect_err(|e| log::warn!("The sign-in window's accessibility proxy {e}"))
         .ok()?;
     let command = accessibility_proxy(&program, &bus, &dir, &root_entries());
-    let started = gio::spawn_blocking(move || AccessibilityProxy::start(&command, dir)).await;
-    match started {
-        Ok(Ok(proxy)) => Some(proxy),
-        Ok(Err(why)) => {
+    // Spawned here, on the main thread, which lives as long as the app:
+    // the proxy's `--die-with-parent` is tied to the spawning thread (see
+    // `AccessibilityProxy::spawn`); only the waiting is done elsewhere.
+    let mut proxy = AccessibilityProxy::spawn(&command, dir)
+        .inspect_err(|why| log::warn!("The sign-in window's accessibility proxy failed ({why}): it opens without it"))
+        .ok()?;
+    let waited = gio::spawn_blocking(move || {
+        let ready = proxy.wait_ready();
+        (proxy, ready)
+    })
+    .await;
+    match waited {
+        Ok((proxy, Ok(()))) => Some(proxy),
+        Ok((_, Err(why))) => {
             log::warn!("The sign-in window's accessibility proxy failed ({why}): it opens without it");
             None
         }
@@ -193,17 +209,16 @@ pub(crate) fn screen_reading() -> ScreenReadingFuture {
             Ok(address) if !address.is_empty() => Some(address),
             _ => session_bus_a11y_address().await,
         };
-        ScreenReading::Desktop { screen_reader_on: true, bus_address, session_bus_address: session_bus_address() }
+        ScreenReading::Desktop { screen_reader_on: true, bus_address, session_buses: session_buses() }
     })
 }
 
-/// The session bus's address as GLib finds it: `DBUS_SESSION_BUS_ADDRESS`,
-/// else the runtime directory's `bus`.
-fn session_bus_address() -> Option<String> {
-    match std::env::var("DBUS_SESSION_BUS_ADDRESS") {
-        Ok(address) if !address.is_empty() => Some(address),
-        _ => glib::user_runtime_dir().join("bus").to_str().map(|path| format!("unix:path={path}")),
-    }
+/// The session bus's sockets (`session_bus_sockets`: what
+/// `DBUS_SESSION_BUS_ADDRESS` names, and always the runtime directory's
+/// `bus`).
+fn session_buses() -> Vec<PathBuf> {
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    session_bus_sockets(address.as_deref(), Some(&glib::user_runtime_dir()))
 }
 
 /// GNOME's screen reader setting; off without its schema or key.

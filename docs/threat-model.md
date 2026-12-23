@@ -459,13 +459,17 @@ it only while GNOME's screen reader is on (`screen-reader-enabled` of
 starts; `kontofux_app::sign_in_window::accessibility_channel` decides).
 The app looks the bus's address up itself (`AT_SPI_BUS_ADDRESS`, else
 `org.a11y.Bus` on its own session-bus connection; only a Unix socket by
-path, never the session bus's) and starts `xdg-dbus-proxy` toward it for
+path, never the session bus's: not by any path its address names nor the
+runtime directory's `bus`, compared as files, so not through a link or
+another name either) and starts `xdg-dbus-proxy` toward it for
 this window only, with those rules, in a bubblewrap sandbox of its own
 (it reads what the window sends: new namespaces, `/usr` read-only, the
 bus's socket and its own directory only, no environment); the window gets
 only the proxy's socket, bound into its private runtime directory and
-named in `AT_SPI_BUS_ADDRESS`. The proxy ends with the window (and with
-the app). Without xdg-dbus-proxy, or if it doesn't start, the window has
+named in `AT_SPI_BUS_ADDRESS`. The proxy ends with the window and with
+the app (bubblewrap's `--die-with-parent`, tested; it is started from the
+app's main thread, since the kernel's parent-death signal belongs to the
+thread that starts a process). Without xdg-dbus-proxy, or if it doesn't start, the window has
 no accessibility channel ("install xdg-dbus-proxy for screen readers" in
 the log). Everything else stays as without it (tested: bubblewrap's
 arguments and environment, the proxy's rules, and the isolation probe,

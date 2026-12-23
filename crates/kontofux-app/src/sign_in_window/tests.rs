@@ -197,7 +197,7 @@ fn reading(screen_reader_on: bool, address: &str) -> ScreenReading {
     ScreenReading::Desktop {
         screen_reader_on,
         bus_address: Some(address.into()),
-        session_bus_address: Some("unix:path=/run/user/1000/bus".into()),
+        session_buses: vec![PathBuf::from("/run/user/1000/bus")],
     }
 }
 
@@ -212,7 +212,7 @@ fn the_accessibility_bus_comes_only_with_the_screen_reader() {
     let bus = "unix:path=/run/user/1000/at-spi/bus_0,guid=2b8a6e1f0c4d4f0e9a7b3c5d6e7f8091";
     assert_eq!(accessibility_channel(&reading(false, bus)), None);
     assert_eq!(accessibility_channel(&ScreenReading::default()), None);
-    let unknown = ScreenReading::Desktop { screen_reader_on: true, bus_address: None, session_bus_address: None };
+    let unknown = ScreenReading::Desktop { screen_reader_on: true, bus_address: None, session_buses: Vec::new() };
     assert_eq!(accessibility_channel(&unknown), None);
     assert_eq!(accessibility_channel(&reading(true, bus)), proxied("/run/user/1000/at-spi/bus_0"));
 }
@@ -229,23 +229,32 @@ fn in_the_flatpak_the_window_gets_its_filtered_channel() {
 /// Never the session bus, under whichever of its addresses.
 #[test]
 fn the_session_bus_is_never_the_accessibility_bus() {
-    let session = |bus: &str, session: &str| ScreenReading::Desktop {
+    let runtime = Some(Path::new("/run/user/1000"));
+    let session = |bus: &str, session: Option<&str>| ScreenReading::Desktop {
         screen_reader_on: true,
         bus_address: Some(bus.into()),
-        session_bus_address: Some(session.into()),
+        session_buses: session_bus_sockets(session, runtime),
     };
-    assert_eq!(accessibility_channel(&session("unix:path=/run/user/1000/bus", "unix:path=/run/user/1000/bus")), None);
+    for (bus, address) in [
+        ("unix:path=/run/user/1000/bus", Some("unix:path=/run/user/1000/bus")),
+        ("unix:path=/run/user/1000/bus,guid=00", Some("unix:abstract=/tmp/x;unix:path=/run/user/1000/%62us")),
+        ("unix:path=/run/dbus/session", Some("unix:abstract=/tmp/x;unix:path=/run/dbus/session")),
+        // Wherever the address points, the runtime directory's bus too.
+        ("unix:path=/run/user/1000/bus", Some("unix:runtime=yes")),
+        ("unix:path=/run/user/1000/bus", Some("not an address")),
+        ("unix:path=/run/user/1000/bus", None),
+    ] {
+        assert_eq!(accessibility_channel(&session(bus, address)), None, "{bus} with {address:?}");
+    }
     assert_eq!(
-        accessibility_channel(&session(
-            "unix:path=/run/user/1000/bus,guid=00",
-            "unix:abstract=/tmp/x;unix:path=/run/user/1000/%62us"
-        )),
-        None
-    );
-    assert_eq!(
-        accessibility_channel(&session("unix:path=/run/user/1000/at-spi/bus", "unix:path=/run/user/1000/bus")),
+        accessibility_channel(&session("unix:path=/run/user/1000/at-spi/bus", Some("unix:path=/run/user/1000/bus"))),
         proxied("/run/user/1000/at-spi/bus")
     );
+    assert_eq!(
+        session_bus_sockets(Some("unix:path=/run/a;unix:abstract=/x;unix:path=/run/b"), runtime),
+        [PathBuf::from("/run/a"), PathBuf::from("/run/b"), PathBuf::from("/run/user/1000/bus")]
+    );
+    assert_eq!(session_bus_sockets(None, None), Vec::<PathBuf>::new());
 }
 
 /// Of several addresses the first Unix socket by path; escapes undone.

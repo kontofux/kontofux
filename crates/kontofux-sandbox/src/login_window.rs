@@ -493,23 +493,31 @@ pub fn accessibility_proxy(program: &Path, bus: &Path, dir: &Path, root: &[(&str
 #[derive(Debug)]
 pub struct AccessibilityProxy {
     process: std::process::Child,
-    /// The other end of its standard output: closing it ends the proxy.
-    _watch: std::os::unix::net::UnixStream,
+    /// The other end of its standard output: it says it is ready there,
+    /// and closing it ends the proxy.
+    watch: std::os::unix::net::UnixStream,
     dir: PathBuf,
 }
 
 impl AccessibilityProxy {
     /// Starts `command` ([`accessibility_proxy`], whose directory `dir` the
-    /// caller made and this removes again) and waits, at most
-    /// [`ACCESSIBILITY_PROXY_READY`], until it listens. Blocks: call it off
-    /// the UI thread. Why not, if it didn't start or listen.
-    pub fn start(command: &Command, dir: PathBuf) -> Result<Self, String> {
-        use std::io::Read;
+    /// caller made and the proxy removes again); [`Self::wait_ready`] then
+    /// waits until it listens. Fast (it doesn't wait).
+    ///
+    /// **Call it from a thread that lives as long as the proxy is needed**
+    /// (the app's main thread), never from a worker pool's. Bubblewrap's
+    /// `--die-with-parent` keeps a crashed app from leaving the proxy
+    /// behind (tested); it rests on the kernel's parent-death signal, which
+    /// fires when the *thread* that started a process ends, and a pool's
+    /// idle thread ends after a while, mid sign-in. Bubblewrap 0.12 ties
+    /// only its sandboxed process to itself and survives the spawning
+    /// thread; other versions may not, so the thread matters.
+    pub fn spawn(command: &Command, dir: PathBuf) -> Result<Self, String> {
         let fail = |dir: &Path, why: String| {
             let _ = std::fs::remove_dir_all(dir);
             Err(why)
         };
-        let (mut watch, theirs) = match std::os::unix::net::UnixStream::pair() {
+        let (watch, theirs) = match std::os::unix::net::UnixStream::pair() {
             Ok(pair) => pair,
             Err(e) => return fail(&dir, format!("can't make its channel: {e}")),
         };
@@ -520,35 +528,38 @@ impl AccessibilityProxy {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(theirs)))
             .spawn();
-        let mut process = match started {
-            Ok(process) => process,
-            Err(e) => return fail(&dir, format!("can't start it: {e}")),
-        };
+        match started {
+            Ok(process) => Ok(AccessibilityProxy { process, watch, dir }),
+            Err(e) => fail(&dir, format!("can't start it: {e}")),
+        }
+    }
+
+    /// Waits, at most [`ACCESSIBILITY_PROXY_READY`], until the proxy
+    /// listens; why not, if it didn't (then dropping it stops it and
+    /// removes its directory). Blocks: call it off the UI thread (any
+    /// thread: only [`Self::spawn`] ties the proxy to its thread).
+    pub fn wait_ready(&mut self) -> Result<(), String> {
+        use std::io::Read;
         let mut ready = [0u8; 1];
-        let listening = watch
+        let socket = self.socket();
+        let watch = &mut self.watch;
+        watch
             .set_read_timeout(Some(ACCESSIBILITY_PROXY_READY))
             .and_then(|()| watch.read(&mut ready))
             .map_err(|e| e.to_string())
             .and_then(|read| if read == 1 { Ok(()) } else { Err("it ended".into()) })
-            .and_then(|()| {
-                let socket = dir.join(ACCESSIBILITY_PROXY_SOCKET);
-                if is_socket(&socket) {
-                    Ok(())
-                } else {
-                    Err("it made no socket".into())
-                }
-            });
-        if let Err(why) = listening {
-            let _ = process.kill();
-            let _ = process.wait();
-            return fail(&dir, format!("it didn't listen: {why}"));
-        }
-        Ok(AccessibilityProxy { process, _watch: watch, dir })
+            .and_then(|()| if is_socket(&socket) { Ok(()) } else { Err("it made no socket".into()) })
+            .map_err(|why| format!("it didn't listen: {why}"))
     }
 
     /// The socket the window gets.
     pub fn socket(&self) -> PathBuf {
         self.dir.join(ACCESSIBILITY_PROXY_SOCKET)
+    }
+
+    /// Whether its process is still running.
+    pub fn is_running(&mut self) -> bool {
+        self.process.try_wait().is_ok_and(|status| status.is_none())
     }
 }
 
@@ -558,6 +569,24 @@ impl Drop for AccessibilityProxy {
         let _ = self.process.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Whether `a` and `b` are the same file (device and inode, links and
+/// other names of it followed); `false` if either can't be read.
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Whether `bus` may be the accessibility bus the proxy reaches: a socket
+/// itself ([`is_socket`]) and none of `session_buses` (the session bus's
+/// sockets, `kontofux_app::sign_in_window::session_bus_sockets`) under
+/// another name.
+pub fn usable_accessibility_bus(bus: &Path, session_buses: &[PathBuf]) -> bool {
+    is_socket(bus) && !session_buses.iter().any(|session| is_same_file(bus, session))
 }
 
 /// What each of [`ROOT_DIRS`] is on this system.

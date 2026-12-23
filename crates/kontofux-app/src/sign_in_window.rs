@@ -28,7 +28,7 @@
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kontofux_banking::sign_in::{
     Cookies, Fill, WindowEnd, WindowNetwork, WindowReply, WindowRequest, WindowTexts, MAX_SIGN_IN_SECS, MAX_TEST_CA_LEN,
@@ -158,16 +158,16 @@ pub enum ScreenReading {
         /// The accessibility bus's D-Bus address as the app has it, looked
         /// up only while the screen reader is on.
         bus_address: Option<String>,
-        /// The session bus's address as the app has it: never the window's
-        /// accessibility bus.
-        session_bus_address: Option<String>,
+        /// The session bus's sockets ([`session_bus_sockets`]): never the
+        /// window's accessibility bus.
+        session_buses: Vec<PathBuf>,
     },
 }
 
 impl Default for ScreenReading {
     /// On the desktop, the screen reader off.
     fn default() -> Self {
-        ScreenReading::Desktop { screen_reader_on: false, bus_address: None, session_bus_address: None }
+        ScreenReading::Desktop { screen_reader_on: false, bus_address: None, session_buses: Vec::new() }
     }
 }
 
@@ -207,12 +207,22 @@ pub fn accessibility_channel(reading: &ScreenReading) -> Option<AccessibilityCha
     match reading {
         ScreenReading::Flatpak => Some(AccessibilityChannel::Filtered(PathBuf::from(FLATPAK_ACCESSIBILITY_CHANNEL))),
         ScreenReading::Desktop { screen_reader_on: false, .. } => None,
-        ScreenReading::Desktop { screen_reader_on: true, bus_address, session_bus_address } => {
-            let session = session_bus_address.as_deref().map(socket_paths).unwrap_or_default();
+        ScreenReading::Desktop { screen_reader_on: true, bus_address, session_buses } => {
             let bus = socket_paths(bus_address.as_deref()?).into_iter().next()?;
-            (!session.contains(&bus)).then_some(AccessibilityChannel::ThroughProxy(bus))
+            (!session_buses.contains(&bus)).then_some(AccessibilityChannel::ThroughProxy(bus))
         }
     }
+}
+
+/// The session bus's sockets, which the window's accessibility bus must
+/// never be: those its `address` (`DBUS_SESSION_BUS_ADDRESS`) names by
+/// path and, always (also for `unix:runtime=yes`, an unreadable address or
+/// none), `bus` in the user's `runtime_dir`, where it usually is. The shell
+/// compares them as files too (the same socket under another path).
+pub fn session_bus_sockets(address: Option<&str>, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut sockets = address.map(socket_paths).unwrap_or_default();
+    sockets.extend(runtime_dir.map(|dir| dir.join("bus")));
+    sockets
 }
 
 /// The sockets by path an address list names, in order.
