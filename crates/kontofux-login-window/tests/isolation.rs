@@ -15,8 +15,12 @@
 //! accessibility channel, it reaches only that socket more.
 //!
 //! No display is needed. Skipped where Landlock has no network rules
-//! (unless `KONTOFUX_TEST_REQUIRE_SANDBOX=1`); the bubblewrap case also
-//! where bubblewrap can't run.
+//! (unless `KONTOFUX_TEST_REQUIRE_SANDBOX=1`); what runs natively also where
+//! unprivileged user namespaces, bubblewrap or xdg-dbus-proxy can't be used,
+//! as in CI's containers (unless `KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1`).
+
+// A release build's window program has no probe.
+#![cfg(debug_assertions)]
 
 use std::net::{TcpListener, UdpSocket};
 use std::os::linux::net::SocketAddrExt;
@@ -27,7 +31,7 @@ use std::time::Duration;
 
 use kontofux_sandbox::login_window::{
     accessibility_proxy, bubblewrap, find_accessibility_proxy, gpu_devices, root_entries, AccessibilityProxy, Display,
-    RootEntry, Sandbox, Trust,
+    Sandbox, Trust,
 };
 
 const WINDOW: &str = env!("CARGO_BIN_EXE_kontofux-login-window");
@@ -173,11 +177,30 @@ fn as_in_the_flatpak_the_window_cant_read_the_app_s_memory_or_files() {
     assert!(reached.refused("file"), "a document in the runtime directory: {reached:?}");
 }
 
+/// Whether a process may make a user and network namespace of its own here,
+/// asked of util-linux's `unshare`, not of the window's own code; else
+/// skipped (or failed).
+fn own_network_works() -> bool {
+    let status = Command::new("/usr/bin/unshare")
+        .args(["--user", "--map-current-user", "--net", "/usr/bin/true"])
+        .stderr(Stdio::null())
+        .status();
+    if status.as_ref().is_ok_and(|status| status.success()) {
+        return true;
+    }
+    assert!(!kontofux_sandbox::tests_require_login_window(), "unprivileged user namespaces are required: {status:?}");
+    eprintln!("skipped: no unprivileged user namespaces here ({status:?})");
+    false
+}
+
 /// Natively the window has a network namespace of its own: no TCP, no UDP,
 /// no abstract socket of this machine, and not the parent's memory.
 #[test]
 fn natively_the_window_reaches_no_network_and_not_the_app_s_memory() {
     let Some(_) = landlock_abi() else { return };
+    if !own_network_works() {
+        return;
+    }
     let targets = Targets::new("native");
     let reached = run(Command::new(WINDOW).args(targets.args("native")));
     assert!(reached.refused("memory"), "{reached:?}");
@@ -190,16 +213,7 @@ fn natively_the_window_reaches_no_network_and_not_the_app_s_memory() {
 /// accessibility bus's socket `accessibility`), and what it was given to
 /// reach; `None` where bubblewrap can't run here.
 fn probe_in_bubblewrap(label: &str, accessibility: Option<&Path>) -> Option<(Reached, Targets)> {
-    let mut probe = vec!["--unshare-user".to_owned(), "--ro-bind".into(), "/usr".into(), "/usr".into()];
-    for (name, entry) in root_entries() {
-        if let RootEntry::Link(target) = entry {
-            probe.extend(["--symlink".into(), target.display().to_string(), format!("/{name}")]);
-        }
-    }
-    probe.push("/usr/bin/true".into());
-    if !Command::new("/usr/bin/bwrap").args(&probe).status().is_ok_and(|status| status.success()) {
-        assert!(!kontofux_sandbox::tests_require_sandbox(), "bubblewrap is required");
-        eprintln!("skipped: bubblewrap can't run here");
+    if !kontofux_sandbox::tests_can_use_bubblewrap() {
         return None;
     }
     let targets = Targets::new(label);
@@ -270,11 +284,13 @@ impl BusStandIn {
 }
 
 /// The window's accessibility proxy toward `bus`, as the app starts it;
-/// `None` (or a failure, if required) where xdg-dbus-proxy can't run.
+/// `None` (or a failure, if required) where it can't run.
 fn start_proxy(bus: &Path) -> Option<AccessibilityProxy> {
-    let required = kontofux_sandbox::tests_require_sandbox();
+    if !kontofux_sandbox::tests_can_use_bubblewrap() {
+        return None;
+    }
     let Some(program) = find_accessibility_proxy(std::env::var_os("PATH").as_deref()) else {
-        assert!(!required, "xdg-dbus-proxy is required");
+        assert!(!kontofux_sandbox::tests_require_login_window(), "xdg-dbus-proxy is required");
         eprintln!("skipped: no xdg-dbus-proxy here");
         return None;
     };
@@ -282,14 +298,9 @@ fn start_proxy(bus: &Path) -> Option<AccessibilityProxy> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     let command = accessibility_proxy(&program, bus, &dir, &root_entries());
-    match AccessibilityProxy::spawn(&command, dir).and_then(|mut proxy| proxy.wait_ready().map(|()| proxy)) {
-        Ok(proxy) => Some(proxy),
-        Err(why) => {
-            assert!(!required, "the accessibility proxy didn't start: {why}");
-            eprintln!("skipped: the accessibility proxy can't run here ({why})");
-            None
-        }
-    }
+    let mut proxy = AccessibilityProxy::spawn(&command, dir).unwrap();
+    proxy.wait_ready().expect("the accessibility proxy starts");
+    Some(proxy)
 }
 
 impl Drop for BusStandIn {

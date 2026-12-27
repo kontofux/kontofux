@@ -66,11 +66,12 @@ file. A copy of the file as it was is kept next to it as
   your password. With **Remember Password** the password is filled in too,
   once a sign-in with it worked. If the site changed so that its form
   can't be filled in, you can still sign in by hand and are told that the
-  plugin needs an update. Screen readers can read the sign-in window
+  plugin needs an update. The sign-in window is open to screen readers
   (natively while GNOME's screen reader is on, with xdg-dbus-proxy
-  installed; in the Flatpak the website's page is expected to be readable
-  too): it can only publish its own contents to them, never read or
-  operate other programs.
+  installed), but whether they can also read the website's page in it
+  hasn't been checked yet, neither natively nor in the Flatpak. It can
+  only publish its own contents to them, never read or operate other
+  programs.
 - Support for plugins of account services, which reach banks through PSD2
   with your own access to the service: their connections show when your
   bank's consent at the service ends (from 14 days before, in **Bank

@@ -194,9 +194,9 @@ pub enum AccessibilityChannel {
 /// terminating NUL).
 const MAX_SOCKET_PATH: usize = 107;
 
-/// How the sign-in window reaches screen readers, so that they can read
-/// its page; `None`: not at all. In the Flatpak always its filtered
-/// channel. On the desktop only while the screen reader is on, and only
+/// How the sign-in window reaches screen readers (whether they can also read
+/// the website's page through it isn't checked yet); `None`: not at all. In
+/// the Flatpak always its filtered channel. On the desktop only while the screen reader is on, and only
 /// through a filtering proxy toward a Unix socket the bus's address names
 /// by path (the first such entry; nothing but a `guid` beside the path),
 /// absolute, without `.` or `..`, short enough, and not the session bus's.

@@ -509,9 +509,7 @@ impl AccessibilityProxy {
     /// `--die-with-parent` keeps a crashed app from leaving the proxy
     /// behind (tested); it rests on the kernel's parent-death signal, which
     /// fires when the *thread* that started a process ends, and a pool's
-    /// idle thread ends after a while, mid sign-in. Bubblewrap 0.12 ties
-    /// only its sandboxed process to itself and survives the spawning
-    /// thread; other versions may not, so the thread matters.
+    /// idle thread ends after a while, mid sign-in.
     pub fn spawn(command: &Command, dir: PathBuf) -> Result<Self, String> {
         let fail = |dir: &Path, why: String| {
             let _ = std::fs::remove_dir_all(dir);

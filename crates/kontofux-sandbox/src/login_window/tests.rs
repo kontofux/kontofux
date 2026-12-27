@@ -440,15 +440,24 @@ fn a_proxy_that_doesn_t_listen_gives_none() {
     }
 }
 
+/// The real proxy's program, if it can run here in bubblewrap; else `None`
+/// (or a failure, if required).
+fn real_proxy_program() -> Option<PathBuf> {
+    if !crate::tests_can_use_bubblewrap() {
+        return None;
+    }
+    let program = find_accessibility_proxy(std::env::var_os("PATH").as_deref());
+    if program.is_none() {
+        assert!(!crate::tests_require_login_window(), "xdg-dbus-proxy is required");
+        eprintln!("skipped: no xdg-dbus-proxy here");
+    }
+    program
+}
+
 /// The real proxy toward a stand-in bus in `scratch`, spawned on this
 /// thread; `None` (or a failure, if required) where it can't run here.
 fn real_proxy(scratch: &ScratchDir) -> Option<(AccessibilityProxy, std::os::unix::net::UnixListener)> {
-    let program = find_accessibility_proxy(std::env::var_os("PATH").as_deref());
-    let Some(program) = program.filter(|_| Path::new(BUBBLEWRAP).is_file()) else {
-        assert!(!crate::tests_require_sandbox(), "xdg-dbus-proxy and bubblewrap are required");
-        eprintln!("skipped: no xdg-dbus-proxy or bubblewrap here");
-        return None;
-    };
+    let program = real_proxy_program()?;
     let bus_path = scratch.0.join("bus");
     let bus = std::os::unix::net::UnixListener::bind(&bus_path).unwrap();
     let dir = scratch.0.join("proxy");
@@ -473,11 +482,7 @@ fn the_accessibility_proxy_listens_until_dropped() {
     .join()
     .unwrap();
     let mut proxy = proxy_back;
-    if let Err(why) = ready {
-        assert!(!crate::tests_require_sandbox(), "the proxy didn't start: {why}");
-        eprintln!("skipped: the proxy can't run here ({why})");
-        return;
-    }
+    ready.expect("the proxy starts");
     // The waiting thread has ended: the proxy runs on (it is tied to the
     // thread that spawned it, this one).
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -497,44 +502,65 @@ fn the_accessibility_proxy_listens_until_dropped() {
     assert!(UnixStream::connect(&socket).is_err());
 }
 
+/// Whether the process `pid` runs (a zombie doesn't).
+fn is_alive(pid: libc::pid_t) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
+}
+
+/// The stand-in for the app and the proxy it started, both killed on drop
+/// if they still run (a failed assertion leaves nothing behind).
+struct StandInApp {
+    process: std::process::Child,
+    proxy: Option<libc::pid_t>,
+}
+
+impl Drop for StandInApp {
+    fn drop(&mut self) {
+        if let Some(proxy) = self.proxy.filter(|pid| is_alive(*pid)) {
+            // SAFETY: a plain signal to the process this test started,
+            // which still runs.
+            unsafe { libc::kill(proxy, libc::SIGKILL) };
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
 /// The proxy dies with the app (bubblewrap's `--die-with-parent`): here a
 /// shell stands in for the app, starts the proxy's command and is killed.
 #[test]
 fn the_proxy_ends_with_the_app() {
+    let Some(program) = real_proxy_program() else { return };
     let scratch = ScratchDir::new("app-dies");
-    let program = find_accessibility_proxy(std::env::var_os("PATH").as_deref());
-    let Some(program) = program.filter(|_| Path::new(BUBBLEWRAP).is_file()) else {
-        assert!(!crate::tests_require_sandbox(), "xdg-dbus-proxy and bubblewrap are required");
-        eprintln!("skipped: no xdg-dbus-proxy or bubblewrap here");
-        return;
-    };
     let bus = scratch.0.join("bus");
     let _bus = std::os::unix::net::UnixListener::bind(&bus).unwrap();
     let dir = scratch.0.join("proxy");
     std::fs::create_dir(&dir).unwrap();
     let command = accessibility_proxy(&program, &bus, &dir, &root_entries());
-    // The "app": starts the proxy (its standard output a pipe it never
-    // reads, so the proxy stays), says its pid, then waits.
-    let mut app = std::process::Command::new("/bin/sh")
+    // The "app": starts the proxy, says its pid, then waits. The proxy
+    // would end once its standard output hangs up; here that is /dev/null,
+    // which never does, so only the app's death can end it.
+    let process = std::process::Command::new("/bin/sh")
         .args(["-c", "\"$@\" > /dev/null & echo $!; exec sleep 30", "sh"])
         .arg(&command.program)
         .args(&command.args)
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    let mut app = StandInApp { process, proxy: None };
     let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(app.stdout.take().unwrap()), &mut line).unwrap();
-    let pid: u32 = line.trim().parse().unwrap();
-    let alive = || {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
-    };
+    let mut said = std::io::BufReader::new(app.process.stdout.take().unwrap());
+    std::io::BufRead::read_line(&mut said, &mut line).unwrap();
+    let proxy = line.trim().parse().unwrap();
+    app.proxy = Some(proxy);
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(alive(), "the proxy runs while the app does");
-    app.kill().unwrap();
-    app.wait().unwrap();
+    assert!(is_alive(proxy), "the proxy runs while the app does");
+    app.process.kill().unwrap();
+    app.process.wait().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while alive() {
+    while is_alive(proxy) {
         assert!(std::time::Instant::now() < deadline, "the proxy outlived the app");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

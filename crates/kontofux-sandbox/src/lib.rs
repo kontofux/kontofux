@@ -56,6 +56,41 @@ pub fn tests_require_sandbox() -> bool {
     std::env::var_os(REQUIRE_SANDBOX_ENV_VAR).is_some_and(|value| value == "1")
 }
 
+/// Environment variable that makes the tests of the sign-in window and its
+/// accessibility proxy fail instead of skipping where what they need is
+/// missing: a display, bubblewrap, xdg-dbus-proxy, unprivileged user
+/// namespaces. Not set in CI, whose containers allow no user namespaces.
+pub const REQUIRE_LOGIN_WINDOW_ENV_VAR: &str = "KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW";
+
+/// Whether tests must fail rather than skip where the sign-in window or
+/// its proxy can't run ([`REQUIRE_LOGIN_WINDOW_ENV_VAR`] is `1`). For test
+/// suites only.
+pub fn tests_require_login_window() -> bool {
+    std::env::var_os(REQUIRE_LOGIN_WINDOW_ENV_VAR).is_some_and(|value| value == "1")
+}
+
+/// Whether bubblewrap works here, with every namespace and a `/proc` of its
+/// own as the sign-in window and its proxy need it; where not, says that
+/// the test is skipped, or panics if it must run
+/// ([`tests_require_login_window`]). For test suites only.
+pub fn tests_can_use_bubblewrap() -> bool {
+    let mut command = std::process::Command::new(login_window::BUBBLEWRAP);
+    command.args(["--unshare-all", "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev"]);
+    for (name, entry) in login_window::root_entries() {
+        if let login_window::RootEntry::Link(target) = entry {
+            command.arg("--symlink").arg(target).arg(format!("/{name}"));
+        }
+    }
+    let output = command.arg("/usr/bin/true").output();
+    if output.as_ref().is_ok_and(|output| output.status.success()) {
+        return true;
+    }
+    let why = output.map_or_else(|e| e.to_string(), |output| String::from_utf8_lossy(&output.stderr).into_owned());
+    assert!(!tests_require_login_window(), "bubblewrap is required, but can't run here: {why}");
+    eprintln!("skipped: bubblewrap can't run here ({})", why.trim());
+    false
+}
+
 /// Upper bounds for [`harden_process`]. Each limit only ever lowers the
 /// current one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

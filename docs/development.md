@@ -168,7 +168,8 @@ resolving, the trust store loading, no socket for offline requests) skip
 with a note where the kernel can't enforce them.
 `KONTOFUX_TEST_REQUIRE_SANDBOX=1` makes them fail instead; CI sets it, and
 set it locally too (where the kernel has Landlock and seccomp) to be sure
-they actually ran.
+they actually ran. It covers only these two; what needs bubblewrap or user
+namespaces, which CI's containers don't allow, has a flag of its own (below).
 
 The plugin host's tests (`crates/kontofux-plugin-host/tests`) build a test
 plugin from `tests/guest` for `wasm32-wasip2` (`rustup target add
@@ -207,7 +208,11 @@ unshown); `KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1` makes them fail instead.
 builds only) isolates itself as the window does in each mode (the
 Flatpak's, natively without and inside bubblewrap) and tries to read its
 parent's memory, reach TCP, UDP, an abstract socket and a file in the home
-directory. Run them locally with it. They start one window at a time
+directory. The native modes need unprivileged user namespaces, bubblewrap
+and, for the accessibility channel, xdg-dbus-proxy, and so do the tests of
+the real accessibility proxy in `crates/kontofux-sandbox`; without them they
+skip too unless the same flag is set, and the Flatpak's mode still runs. Run
+them locally with it. They start one window at a time
 (WebKit's processes take a few hundred MB).
 
 A few tests of `kontofux-gnome` build real widgets (`display_test.rs`), for
