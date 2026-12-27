@@ -106,6 +106,36 @@ changed meanwhile. Deleting an account also deletes its transactions,
 stored statements, bank link and payment orders; Kontofux lists them before
 it asks.
 
+## Dates
+
+Dates in numbers look as your system writes them (in GNOME: Settings → System →
+Region & Language → **Formats**), whatever language the texts are in. To choose
+another format, open Preferences → Localization → **Date Format**; its list
+shows the last day of the year in each: 31.12.2026, 31/12/2026, 31-12-2026,
+12/31/2026 and 2026-12-31. It applies at once. Headings, charts and sentences
+name the month ("31 December 2026") in the language of the texts.
+
+Every field for a date can be typed in and has a calendar at its end. When you
+leave the field, the date is written out in your format, so you see which day
+Kontofux understood. You can type it
+
+- in your format, also without leading zeros (1.5.2026),
+- as 2026-12-31 or 31.12.2026, whatever format you use,
+- with slashes or dashes and the year at the end (03/04/2026) in the order of
+  your format. With 2026-12-31 as your format, such a date is refused: it could
+  be two different days, and Kontofux doesn't guess.
+
+The year needs four digits. A date that can't be read is marked, stays as you
+typed it, and nothing is saved or sent until it is corrected.
+
+Files are independent of this: a table file is read in the **Date Format** of
+its columns (see [Table files](#table-files-csv)), and the names of backups,
+copies and statements always have dates like 2026-12-31.
+
+The Flatpak may lack the data of a less common region; dates then look like
+2026-12-31 or as usual in the language of the texts. Choose your format in
+Preferences in that case.
+
 ## Accounts and groups
 
 The **+** button above the account list opens a menu: **New Account…** adds
@@ -1297,7 +1327,7 @@ takes the removal back. A removed file can be imported again.
 Main menu → **New Transfer…**, or an account's context menu → **New
 Transfer…** / **Standing Orders** / **Scheduled Transfers**. Where your bank
 offers them, a transfer can be an instant transfer or be executed on a
-chosen date; standing orders can be created, changed (also from a later
+chosen date (**Execute On**, typed or picked in the calendar); standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
 

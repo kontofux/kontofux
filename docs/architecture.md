@@ -435,9 +435,10 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
 IPC) checks again (`#[serde(try_from)]`, same encoding as a plain
-`{year, month, day}`). Statement files and bank data (in the helper) and
-typed dates
-(`Date::parse_input`: `YYYY-MM-DD` or `DD.MM.YYYY`) all go through it.
+`{year, month, day}`). Statement files, bank data (in the helper) and
+typed dates (kontofux-app's `dates::parse`) all go through it. Its `Display`
+and `parse_iso` are `YYYY-MM-DD`, for machines only; how people see and type
+dates is "Dates" in §8.
 
 `payment_orders` stays empty until milestone 7.
 
@@ -2182,6 +2183,48 @@ environment variable, and changing the environment of a running,
 multi-threaded process is undefined behaviour. A language chosen in
 Preferences is saved and takes effect after a restart; the Preferences
 window says so.
+
+### Dates
+
+One module shows and reads every date: `kontofux_app::dates`. A test
+(`dates/guard.rs`) scans the sources of kontofux-app and the GNOME app for dates
+written, read or picked by hand.
+
+- **In numbers** (`format_date`, `format_timestamp`, `format_moment`): one of
+  five `DateStyle`s (`dates/numeric.rs`, pure functions of the style). Which
+  one: the user's (`Settings::date_style`, `date-style` in `settings.xml`,
+  absent for the system's; added in 0.0.9, older versions ignore it), else the
+  system's, else the language's (the msgid `{year}-{month}-{day}`).
+- **The system's** (`dates::system_style`, `dates/system.rs`): `i18n::init` has
+  GLib write a sample day with `%x` in `LC_TIME`'s locale; its order and
+  separator give the style. Without the locale's data the locale's name
+  decides, by a table that a test compares with the installed locales. A Flatpak
+  runtime only has the locales of the installed languages (`flatpak config`,
+  by default those the system's `LANG` and `LC_*` name): for others the C
+  library would write 12/28/26 as in its "C" locale, which is therefore never
+  asked, and set none of the categories, which is why `i18n::init` then sets
+  each by itself. German dates have dots in every country (the C library has
+  2026-12-28 for Austria, Belgium and Luxembourg).
+- **With the month's name** (`format_long_date`, `format_month`, …) in the
+  language of the texts, whatever the style. Accessible texts use it:
+  `dates::in_words` replaces the dates in a text, `IbanText::spoken` and
+  `plain_text::action_row` do it for labels.
+- **Typed** (`dates::parse`): the year first, or `31.12.2026`, in every style;
+  with `/` or `-` and the year last only in the style's order, else refused.
+- **Fields** are `date_row::DateRow` in the GNOME app (an `AdwEntryRow` with a
+  calendar and a note below), whose rules are `kontofux_app::date_row`. It keeps
+  the day it read while the text was typed (`Entered`), so another style shows
+  the same day (`restyle_all`) and never reads the old text anew. `read()` gives
+  a date, none for an empty row, or the problem: an unreadable date is never
+  taken for none, which for a transfer would mean "at once".
+
+The style is one value of the process, like the translator, set by `App::new`
+and `App::update_settings` before observers refresh their views: texts are made
+in some hundred places, also on worker threads. Nothing for machines uses it:
+the database, `settings.xml`, the helper's protocol, FinTS, import profiles,
+plugins, file names, fingerprints, logs. The crates that make those don't depend
+on kontofux-app, and `tests/date_style.rs` compares what they write with each
+style.
 
 ## 9. Online banking
 

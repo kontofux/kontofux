@@ -33,6 +33,16 @@ A release's section is also its release notes on GitHub.
   correct the payee's name. The corrected transfer is reviewed, checked by
   your bank and authorized like any other.
 
+- **Date Format** in Preferences → Localization: dates like 31.12.2026 are
+  shown and typed as your system writes them, or in the format you choose
+  (31.12.2026, 31/12/2026, 31-12-2026, 12/31/2026 or 2026-12-31). A change
+  applies at once. Imported files, file names and what is sent to your bank
+  don't depend on it.
+- **Dates can be typed everywhere**, also in transfers and standing orders, and
+  every date field has a calendar. Other ways to write a date are understood
+  too, 2026-12-31 always; one that could mean two days, such as 03/04/2026, is
+  read only in the order of your date format, never guessed.
+
 - Where your bank names the sum of an account's pending transactions but
   Kontofux got none of them, **Edit Account** says so. If pending transactions
   your bank's app shows are missing in Kontofux, two lines in the log tell what
@@ -44,6 +54,10 @@ A release's section is also its release notes on GitHub.
 - The **+** button above the transactions starts a new transfer for accounts
   you can send money from; **Add Transaction…** moved to its menu. For
   accounts kept by hand (and groups with one) it still adds a transaction.
+- Dates in numbers follow your system's date format instead of the language of
+  the texts: with English texts and German formats, for example, you see
+  31.12.2026 instead of 2026-12-31. Dates with the month's name stay in the
+  language of the texts, and screen readers read every date that way.
 - **Transfer To** is no longer offered for accounts whose bank offers no
   transfers, and for accounts of plugins, which only read.
 

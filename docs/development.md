@@ -480,7 +480,11 @@ msgfmt -c --statistics -o /dev/null po/de.po
 ```
 
 Write whole sentences rather than composing them from pieces (word order and
-case differ between languages), and use `ngettext` for counts. To add a
+case differ between languages), and use `ngettext` for counts. Dates in texts
+come from `kontofux_app::dates` (`format_date` in numbers, in the user's date
+format; `format_long_date` with the month's name, also for everything a screen
+reader gets), and a field for a date is the GNOME app's `date_row::DateRow`;
+a test finds dates made by hand. To add a
 language, add its code to `po/LINGUAS` and create `po/<code>.po` from the
 template (e.g. with `msginit`).
 
