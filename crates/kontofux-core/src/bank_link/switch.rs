@@ -26,7 +26,7 @@ use std::fmt;
 
 use super::LinkDecision;
 use crate::{
-    AccountLink, AccountType, BankAccount, Database, Date, LinkError, TrackedStatus, TransactionSource,
+    AccountLink, AccountType, BankAccount, Database, Date, LinkError, TrackedStatus, Transaction, TransactionSource,
     POSSIBLE_DUPLICATE_DAYS,
 };
 
@@ -41,6 +41,12 @@ pub const SOURCE_OVERLAP_DAYS: i64 = 10;
 /// and is only sure to be one of them if the days as far around that one
 /// were read too. The entries of these days are never stored.
 const SOURCE_OVERLAP_MARGIN_DAYS: i64 = 2 * POSSIBLE_DUPLICATE_DAYS;
+
+/// How many days after a new source's first day the comparison ends at the
+/// latest, also where a pending entry from before is still there: holds on
+/// a card last up to a month, and one the user changed stays when the bank
+/// drops it.
+const SOURCE_OVERLAP_PENDING_DAYS: i64 = 30;
 
 /// From which day on a switched account's bookings come from its new
 /// source.
@@ -84,20 +90,22 @@ impl Database {
     /// syncs still compare the days before that with the account's
     /// bookings: until it has fetched [`SOURCE_OVERLAP_DAYS`] days past its
     /// first day, and as long as pending entries it brought in dated before
-    /// that day wait for their bookings.
+    /// that day wait for their bookings, but no longer than
+    /// 30 days.
     pub fn in_source_overlap(&self, link: &AccountLink) -> bool {
         let Some(start) = link.source_start else {
             return false;
         };
-        let recent = link.synced_through.is_none_or(|through| through < start.add_days(SOURCE_OVERLAP_DAYS));
+        let within = |days| link.synced_through.is_none_or(|through| through < start.add_days(days));
         let source = TransactionSource::BankSync { connection_id: link.connection_id };
-        recent
-            || self.transactions.iter().any(|tx| {
-                !tx.status.is_booked()
-                    && tx.provenance.source == source
-                    && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == link.account_id
-                    && tx.booking_date < start
-            })
+        let awaits_a_booking = |tx: &Transaction| {
+            !tx.status.is_booked()
+                && tx.provenance.source == source
+                && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == link.account_id
+                && tx.booking_date < start
+        };
+        within(SOURCE_OVERLAP_DAYS)
+            || (within(SOURCE_OVERLAP_PENDING_DAYS) && self.transactions.iter().any(awaits_a_booking))
     }
 
     /// The first day whose bookings `link`'s syncs keep, if it took its

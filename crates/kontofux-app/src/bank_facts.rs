@@ -12,8 +12,9 @@
 //
 // The balance of the pending transactions is only shown: some banks send the
 // account's balance including them in its place, so it is never added to one.
-// Where the bank sent that sum without the transactions, the row says so:
-// else the user looks for them in Kontofux.
+// Where Kontofux has none of the transactions, the row says so: else the
+// user looks for them. Not why: the bank may have sent none, or entries that
+// aren't marked as pending or are in another currency.
 // The amount that can be seized is stored, but not shown.
 
 use crate::i18n::{gettext, ngettext};
@@ -51,7 +52,7 @@ pub fn bank_facts(database: &Database, account: &Account, settings: Settings) ->
     let pending_text = amount(pending).map(|sum| match has_only_the_sum(database, account) {
         // Translators: below the sum of the pending transactions ("Vorgemerkte
         // Umsätze") in the account's details.
-        true => format!("{sum}\n{}", gettext("Your bank sent only this sum, no single transactions.")),
+        true => format!("{sum}\n{}", gettext("Kontofux has no single transactions for this sum.")),
         false => sum,
     });
     let credit_line = amount(extras.get(keys::CREDIT_LINE)).or_else(|| {
@@ -89,11 +90,10 @@ pub fn bank_facts(database: &Database, account: &Account, settings: Settings) ->
     BankFacts { as_of: extras.get(keys::BALANCE_AT).map(format_moment).filter(|_| !facts.is_empty()), facts }
 }
 
-/// Whether the bank sent no pending transaction with the sum of them it
-/// named for `account`: its transactions were read completely up to the day
-/// of that balance (an incomplete read leaves pending ones out), and
-/// Kontofux has no pending one from a bank or file, nor had one the user
-/// deleted.
+/// Whether Kontofux has none of the pending transactions whose sum the bank
+/// named for `account`, though its transactions were read completely up to
+/// the day of that balance (an incomplete read leaves pending ones out), and
+/// not because the user deleted one.
 fn has_only_the_sum(database: &Database, account: &Account) -> bool {
     let read_through = database.account_link(account.id).and_then(|link| link.synced_through);
     let complete = read_through.is_some_and(|through| account.balance_date.is_some_and(|day| day <= through));
@@ -392,8 +392,7 @@ mod tests {
 
     #[test]
     fn a_sum_of_pending_transactions_without_any_says_so() {
-        const ONLY_THE_SUM: &str =
-            "Pending Transactions: -45,00 €\nYour bank sent only this sum, no single transactions.";
+        const ONLY_THE_SUM: &str = "Pending Transactions: -45,00 €\nKontofux has no single transactions for this sum.";
         assert_eq!(pending_row(|_| {}), ONLY_THE_SUM);
         assert_eq!(pending_row(|db| db.transactions.push(from_bank(BookingStatus::Booked))), ONLY_THE_SUM);
         let by_hand = Transaction { provenance: Default::default(), ..from_bank(BookingStatus::Pending) };

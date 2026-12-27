@@ -3120,7 +3120,8 @@ Its syncs (`Database::apply_sync_batch`,
   `SOURCE_OVERLAP_DAYS` (10) before `source_start` while
   `Database::in_source_overlap` (until the link synced through
   `source_start + 10`, and as long as pending entries it brought in dated
-  before `source_start` wait for their bookings), `source_start` itself
+  before `source_start` wait for their bookings, at most until
+  `source_start + 30`), `source_start` itself
   after that, so an older range asked for later never brings the earlier
   source's days in twice. `sync::transaction_range` asks for no more than
   `Database::reads_bookings_from`: during the overlap six days more (twice the

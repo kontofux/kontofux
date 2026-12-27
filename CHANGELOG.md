@@ -20,8 +20,8 @@ A release's section is also its release notes on GitHub.
   correct the payee's name. The corrected transfer is reviewed, checked by
   your bank and authorized like any other.
 
-- Where your bank names only the sum of an account's pending transactions
-  and sends none of them, **Edit Account** says so. If pending transactions
+- Where your bank names the sum of an account's pending transactions but
+  Kontofux got none of them, **Edit Account** says so. If pending transactions
   your bank's app shows are missing in Kontofux, a line in the log tells what
   the bank sent, without personal data (see "Pending transactions are
   missing" in the user guide).
@@ -67,9 +67,13 @@ A release's section is also its release notes on GitHub.
   day of the switch, unmarked. They stay away now, also when you delete the
   transaction they were recognised as. Copies that are there already stay:
   delete the one you don't want.
-- **Remove Import** deleted transactions the account's new connection had
-  reported too but Kontofux had left out, and no synchronization brought them
-  back. They stay now, like others your bank has reported.
+- **Remove Import** could delete the only copy of a transaction your bank had
+  reported too, which no synchronization brings back: one Kontofux had left
+  out because of the imported one after switching the account to another
+  connection, or one whose copy from the bank you had deleted. Both stay now,
+  and the question says how many. (What version 0.0.8 left out isn't known
+  any more once an account was synchronized for ten days after the switch:
+  look at what goes before you remove an older import of such an account.)
 
 ## [0.0.8] - 2026-12-27
 

@@ -19,9 +19,9 @@
 //! did; [`Database::transactions_of_import`] says how many of its
 //! transactions are left.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::{Database, MoneyError, Transaction};
+use crate::{Database, Date, Money, MoneyError, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
 
 /// What removing an import does with the transactions it brought in, each
 /// list by transaction id, in stored order.
@@ -40,6 +40,11 @@ pub struct ImportRemoval {
     /// Unchanged, but a later import still in the history holds them too
     /// ([`crate::ImportedIn::also_in`]): kept as that import's.
     pub also_imported: Vec<u64>,
+    /// Unchanged, but the user deleted a booking of the bank's that may be
+    /// the same: no sync brings that one again, so this may be the only copy
+    /// left. Kept, also where they only happen to have the same amount within
+    /// a few days: one too many is seen and deleted, one lost isn't.
+    pub bank_copy_deleted: Vec<u64>,
 }
 
 impl ImportRemoval {
@@ -50,7 +55,7 @@ impl ImportRemoval {
 
     /// How many stay with the import: then its record stays too.
     fn still_named(&self) -> usize {
-        self.changed.len() + self.reported_by_bank.len()
+        self.changed.len() + self.reported_by_bank.len() + self.bank_copy_deleted.len()
     }
 }
 
@@ -59,6 +64,7 @@ impl Database {
     /// `None` if there is no record of it.
     pub fn import_removal(&self, batch: u64) -> Option<ImportRemoval> {
         self.import_batch(batch)?;
+        let deleted = DeletedOfBank::of(self);
         let mut removal = ImportRemoval::default();
         for tx in self.transactions.iter() {
             let Some(imported) = tx.provenance.import_batch.as_ref().filter(|imported| imported.batch == batch) else {
@@ -70,6 +76,8 @@ impl Database {
                 &mut removal.changed
             } else if self.later_import(imported).is_some() {
                 &mut removal.also_imported
+            } else if deleted.may_be(tx) {
+                &mut removal.bank_copy_deleted
             } else {
                 &mut removal.removed
             };
@@ -147,6 +155,30 @@ impl Database {
         let content = tx.provenance.fingerprint.is_some_and(|stored| stored.key != tx.fingerprint_key());
         let recurring = self.report_settings.manual_recurring.iter().any(|marked| marked.transaction == tx.id);
         moved || content || recurring || self.has_user_data(tx)
+    }
+}
+
+/// The bookings from bank syncs the user deleted, by account and amount.
+struct DeletedOfBank(HashMap<(u64, Money), Vec<Date>>);
+
+impl DeletedOfBank {
+    fn of(database: &Database) -> Self {
+        let mut days: HashMap<(u64, Money), Vec<Date>> = HashMap::new();
+        for deleted in database.dismissed_bookings.iter().filter(|deleted| deleted.booked) {
+            if matches!(deleted.source, TransactionSource::BankSync { .. }) {
+                days.entry((deleted.account_id, deleted.amount)).or_default().push(deleted.booking_date);
+            }
+        }
+        Self(days)
+    }
+
+    /// Whether one of them may be the booking `tx`: of its amount, at most
+    /// [`POSSIBLE_DUPLICATE_DAYS`] days from it.
+    fn may_be(&self, tx: &Transaction) -> bool {
+        let account = tx.provenance.origin_account_id.unwrap_or(tx.account_id);
+        let days = self.0.get(&(account, tx.amount));
+        let near = |day: &Date| day.days_until(tx.booking_date).abs() <= POSSIBLE_DUPLICATE_DAYS;
+        tx.status.is_booked() && days.is_some_and(|days| days.iter().any(near))
     }
 }
 

@@ -431,6 +431,22 @@ fn the_new_source_s_pending_entries_before_the_switch_keep_the_overlap_open() {
     assert_eq!(summary.switch_left_out, None, "said on the first sync only");
 }
 
+/// One the user changed stays when the bank drops it, and never gets a
+/// booking: it doesn't keep the comparison going for good.
+#[test]
+fn a_pending_entry_that_is_never_booked_doesn_t_keep_the_overlap_open_for_good() {
+    let (mut db, account) = switched(vec![booked("Old", -100, day(12), None)]);
+    db.apply_sync_batch(second_batch(account, day(5), day(25), vec![pending("Taxi", -2_500, day(19))])).unwrap();
+    let taxi = db.transactions.iter().position(|tx| tx.counterparty == "Taxi").unwrap();
+    db.transactions.make_mut(taxi).comment = Some("to the station".into());
+    // The first day is the 21st: open until the 20th of June.
+    for (to, open) in [(in_june(1), true), (in_june(19), true), (in_june(20), false)] {
+        db.apply_sync_batch(second_batch(account, day(5), to, Vec::new())).unwrap();
+        assert_eq!(db.in_source_overlap(db.account_link(account).unwrap()), open, "through {to}");
+    }
+    assert_eq!(find(&db, "Taxi").len(), 1, "the entry stays");
+}
+
 /// A booking of another source after the switch (a statement file): an
 /// entry after the overlap may be it too.
 #[test]
@@ -808,6 +824,61 @@ fn removing_an_import_keeps_what_the_new_source_reported() {
     assert_eq!((removal.reported_by_bank.len(), removal.removed.len()), (2, 1));
     let left: Vec<&str> = of_account(&db, account).iter().map(|tx| tx.counterparty.as_str()).collect();
     assert_eq!(left, ["Old", "Card Shop", "Landlord"]);
+}
+
+/// The user keeps the file's copy of a booking and deletes the bank's: no
+/// sync brings that one again, so removing the import must keep the file's.
+#[test]
+fn removing_an_import_keeps_a_booking_whose_bank_copy_was_deleted() {
+    use crate::import::DuplicateDecisions;
+    use crate::{ImportFormat, ImportPart, ImportRecord};
+    for switches in [true, false] {
+        let (mut db, account) = setup();
+        let mut first = batch(account, vec![booked("Old", -100, day(12), None)]);
+        first.transactions.as_mut().unwrap().to = day(20);
+        db.apply_sync_batch(first).unwrap();
+        let from_file = |name: &str, minor, on| {
+            let source = TransactionSource::FileImport(ImportFormat::Csv);
+            Transaction {
+                provenance: TransactionProvenance { source, ..TransactionProvenance::default() },
+                ..booked(name, minor, on, None)
+            }
+        };
+        let entries = vec![
+            from_file("Card Shop", -700, day(19)),
+            from_file("Same amount, four days before", -700, day(14)),
+            from_file("Other amount", -701, day(19)),
+        ];
+        let file = ParsedStatement { transactions: entries, ..ParsedStatement::default() };
+        let record = ImportRecord { file_name: "bookings.csv".into(), format: ImportFormat::Csv, profile: None };
+        let part = ImportPart { position: 0, statement: &file, account_id: account };
+        let import = db.import_file(&record, &[part], &DuplicateDecisions::default(), IMPORT_DAY, Timestamp(0));
+        let import = import.batch.unwrap();
+        if switches {
+            let kind = db.bank_connection(CONNECTION).unwrap().kind.clone();
+            db.add_bank_connection("Aggregator".into(), kind, BackendId::new("fake").unwrap(), None);
+            let remote =
+                BankAccount { backend_ref: Some("x".into()), currency: Some(Currency::EUR), ..Default::default() };
+            db.switch_account_source(account, SECOND, &remote, SwitchStart::Continue).unwrap();
+        }
+        let sync = |db: &mut Database, to| {
+            let copy = booked("KARTENZAHLUNG", -700, day(18), Some("B1"));
+            let mut sync = second_batch(account, day(5), to, vec![copy]);
+            sync.connection_id = if switches { SECOND } else { CONNECTION };
+            db.apply_sync_batch(sync).unwrap();
+        };
+        sync(&mut db, day(20));
+        let copy = find(&db, "KARTENZAHLUNG")[0].id;
+        db.remove_transaction(copy).unwrap();
+        sync(&mut db, day(21));
+
+        let removal = db.remove_import(import).unwrap().unwrap();
+
+        assert_eq!((removal.bank_copy_deleted.len(), removal.removed.len()), (1, 2), "switches: {switches}");
+        let left: Vec<&str> = of_account(&db, account).iter().map(|tx| tx.counterparty.as_str()).collect();
+        assert_eq!(left, ["Old", "Card Shop"], "switches: {switches}");
+        assert!(db.import_batch(import).is_some(), "it still names its import");
+    }
 }
 
 /// The days before the overlap that are read only to compare are no news;

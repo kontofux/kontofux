@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 15:43+0100\n"
+"POT-Creation-Date: 2026-12-27 15:56+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -759,7 +759,7 @@ msgstr "Import-_Verlauf"
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:846 apps/gnome/src/payment_dialog.rs:672
+#: apps/gnome/resources/window.ui:846 apps/gnome/src/payment_dialog.rs:670
 #: apps/gnome/src/payment_orders_view.rs:128
 #: apps/gnome/src/payment_orders_view.rs:161 apps/gnome/src/unlock_page.rs:573
 msgid "_Payment Orders"
@@ -1006,7 +1006,7 @@ msgid "Add Transaction"
 msgstr "Transaktion hinzufügen"
 
 #: crates/kontofux-app/src/add_button.rs:58
-#: apps/gnome/src/payment_dialog.rs:207 apps/gnome/src/payment_dialog.rs:387
+#: apps/gnome/src/payment_dialog.rs:205 apps/gnome/src/payment_dialog.rs:385
 msgid "New Transfer"
 msgstr "Neue Überweisung"
 
@@ -1100,7 +1100,7 @@ msgstr ""
 #: apps/gnome/src/depot_dialogs.rs:865 apps/gnome/src/depot_dialogs.rs:953
 #: apps/gnome/src/depot_dialogs.rs:1250 apps/gnome/src/depot_dialogs.rs:1392
 #: apps/gnome/src/import_dialog.rs:340 apps/gnome/src/import_history.rs:103
-#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:523
+#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:521
 #: apps/gnome/src/payment_orders_view.rs:493
 #: crates/kontofux-app/src/plugins_page.rs:553
 #: crates/kontofux-app/src/plugins_page.rs:572
@@ -1505,7 +1505,7 @@ msgstr "Geben Sie das Passwort ein, mit dem diese Sicherung angelegt wurde."
 #: crates/kontofux-app/src/bank_prompts.rs:456
 #: apps/gnome/src/held_orders.rs:269 apps/gnome/src/import_columns.rs:108
 #: apps/gnome/src/import_dialog.rs:527 apps/gnome/src/import_dialog.rs:551
-#: apps/gnome/src/payment_dialog.rs:317
+#: apps/gnome/src/payment_dialog.rs:315
 msgid "_Continue"
 msgstr "_Weiter"
 
@@ -2313,43 +2313,43 @@ msgstr "Weiterer Text"
 
 #. Translators: below the sum of the pending transactions ("Vorgemerkte
 #. Umsätze") in the account's details.
-#: crates/kontofux-app/src/bank_facts.rs:54
-msgid "Your bank sent only this sum, no single transactions."
-msgstr "Ihre Bank hat nur diese Summe gesendet, keine einzelnen Umsätze."
+#: crates/kontofux-app/src/bank_facts.rs:55
+msgid "Kontofux has no single transactions for this sum."
+msgstr "Kontofux hat keine einzelnen Umsätze zu dieser Summe."
 
 #. Translators: the bank's name for a kind of account, e.g.
 #. "Girokonto Komfort".
-#: crates/kontofux-app/src/bank_facts.rs:64
+#: crates/kontofux-app/src/bank_facts.rs:65
 msgid "Account Product"
 msgstr "Kontoprodukt"
 
 #. Translators: the amount of the transactions the bank announced but
 #. hasn't booked yet ("Vorgemerkte Umsätze").
-#: crates/kontofux-app/src/bank_facts.rs:67
+#: crates/kontofux-app/src/bank_facts.rs:68
 msgid "Pending Transactions"
 msgstr "Vorgemerkte Umsätze"
 
 #. Translators: how much the bank lets the account be overdrawn
 #. ("Kreditlinie").
-#: crates/kontofux-app/src/bank_facts.rs:71
+#: crates/kontofux-app/src/bank_facts.rs:72
 msgid "Credit Line"
 msgstr "Kreditlinie"
 
 #. Translators: how much of the money available was used already
 #. ("Bereits verfügt").
-#: crates/kontofux-app/src/bank_facts.rs:74
+#: crates/kontofux-app/src/bank_facts.rs:75
 msgid "Already Used"
 msgstr "Bereits verfügt"
 
 #. Translators: how much the account is overdrawn beyond its credit
 #. line ("Überziehung").
-#: crates/kontofux-app/src/bank_facts.rs:77
+#: crates/kontofux-app/src/bank_facts.rs:78
 msgid "Overdraft Beyond the Credit Line"
 msgstr "Überziehung"
 
 #. Translators: the day a credit card account is charged
 #. ("Fälligkeit").
-#: crates/kontofux-app/src/bank_facts.rs:80
+#: crates/kontofux-app/src/bank_facts.rs:81
 msgid "Due Date"
 msgstr "Fälligkeit"
 
@@ -3052,7 +3052,7 @@ msgstr ""
 
 #: apps/gnome/src/bank_service.rs:184 apps/gnome/src/bank_service.rs:199
 #: apps/gnome/src/bank_service.rs:212 apps/gnome/src/bank_sync.rs:169
-#: apps/gnome/src/payment_dialog.rs:200
+#: apps/gnome/src/payment_dialog.rs:198
 #: apps/gnome/src/payment_orders_view.rs:127
 #: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:572
 #: apps/gnome/src/widgets.rs:42
@@ -3088,7 +3088,7 @@ msgid "Another bank operation is still running."
 msgstr "Ein anderer Bankvorgang läuft noch."
 
 #: crates/kontofux-app/src/bank_service.rs:183
-#: apps/gnome/src/payment_dialog.rs:564
+#: apps/gnome/src/payment_dialog.rs:562
 msgid "Unlock your database first."
 msgstr "Entsperren Sie zuerst Ihre Datenbank."
 
@@ -3130,7 +3130,7 @@ msgid "The operation was cancelled."
 msgstr "Der Vorgang wurde abgebrochen."
 
 #: crates/kontofux-app/src/bank_service.rs:197
-#: apps/gnome/src/payment_dialog.rs:562
+#: apps/gnome/src/payment_dialog.rs:560
 msgid "The order could not be stored, so it was not sent."
 msgstr ""
 "Der Auftrag konnte nicht gespeichert werden und wurde daher nicht gesendet."
@@ -7189,6 +7189,20 @@ msgstr[0] "{n} Umsatz, den Ihre Bank seitdem gemeldet hat, bleibt."
 msgstr[1] "{n} Umsätze, die Ihre Bank seitdem gemeldet hat, bleiben."
 
 #: crates/kontofux-app/src/import_history.rs:194
+msgid ""
+"{n} entry stays because you deleted a booking of the same amount from your "
+"bank, which won’t come back."
+msgid_plural ""
+"{n} entries stay because you deleted bookings of the same amounts from your "
+"bank, which won’t come back."
+msgstr[0] ""
+"{n} Umsatz bleibt, weil Sie einen Umsatz Ihrer Bank mit demselben Betrag "
+"gelöscht haben, der nicht wiederkommt."
+msgstr[1] ""
+"{n} Umsätze bleiben, weil Sie Umsätze Ihrer Bank mit denselben Beträgen "
+"gelöscht haben, die nicht wiederkommen."
+
+#: crates/kontofux-app/src/import_history.rs:204
 msgid "{n} entry a later import holds too stays with that import."
 msgid_plural "{n} entries a later import holds too stay with that import."
 msgstr[0] ""
@@ -7196,7 +7210,7 @@ msgstr[0] ""
 msgstr[1] ""
 "{n} Umsätze, die auch ein späterer Import enthält, bleiben bei diesem Import."
 
-#: crates/kontofux-app/src/import_history.rs:202
+#: crates/kontofux-app/src/import_history.rs:212
 msgid ""
 "Details the import added to other entries and an account balance it took "
 "over stay as they are; pending entries its bookings replaced don’t come "
@@ -7209,20 +7223,20 @@ msgstr ""
 "entfernten Umsätze zu Zahlungsaufträgen und Wertpapierbuchungen gehen "
 "verloren."
 
-#: crates/kontofux-app/src/import_history.rs:209
+#: crates/kontofux-app/src/import_history.rs:219
 msgid "{n} entry removed"
 msgid_plural "{n} entries removed"
 msgstr[0] "{n} Umsatz entfernt"
 msgstr[1] "{n} Umsätze entfernt"
 
-#: crates/kontofux-app/src/import_history.rs:214
+#: crates/kontofux-app/src/import_history.rs:224
 msgid "{n} kept"
 msgid_plural "{n} kept"
 msgstr[0] "{n} behalten"
 msgstr[1] "{n} behalten"
 
 #. Translators: e.g. "12 entries removed · 3 kept".
-#: crates/kontofux-app/src/import_history.rs:216
+#: crates/kontofux-app/src/import_history.rs:226
 msgid "{removed} · {kept}"
 msgstr "{removed} · {kept}"
 
@@ -7813,7 +7827,7 @@ msgstr "„{original}“ wird als „{sent}“ gesendet"
 msgid "Review"
 msgstr "Überprüfen"
 
-#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:240
+#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:238
 #: apps/gnome/src/payment_orders_view.rs:383
 msgid "From Account"
 msgstr "Von Konto"
@@ -8235,11 +8249,11 @@ msgstr "Onlinebanking wird geprüft …"
 msgid "Payments Not Available"
 msgstr "Zahlungen nicht verfügbar"
 
-#: apps/gnome/src/payment_dialog.rs:195
+#: apps/gnome/src/payment_dialog.rs:193
 msgid "No Account for Transfers"
 msgstr "Kein Konto für Überweisungen"
 
-#: apps/gnome/src/payment_dialog.rs:197
+#: apps/gnome/src/payment_dialog.rs:195
 msgid ""
 "Transfers are sent from accounts in euro that are linked to a bank "
 "connection, if the bank offers transfers for them. You have no such account "
@@ -8250,36 +8264,36 @@ msgstr ""
 "anbietet. Ein solches Konto haben Sie noch nicht."
 
 #. Translators: in place of the account a transfer is sent from.
-#: apps/gnome/src/payment_dialog.rs:238
+#: apps/gnome/src/payment_dialog.rs:236
 msgid "Choose an Account"
 msgstr "Konto auswählen"
 
-#: apps/gnome/src/payment_dialog.rs:295
+#: apps/gnome/src/payment_dialog.rs:293
 msgid "Instant Transfer"
 msgstr "Echtzeitüberweisung"
 
-#: apps/gnome/src/payment_dialog.rs:296
+#: apps/gnome/src/payment_dialog.rs:294
 msgid "Arrives within seconds; your bank may charge a fee"
 msgstr ""
 "Kommt innerhalb von Sekunden an; Ihre Bank kann dafür eine Gebühr verlangen"
 
-#: apps/gnome/src/payment_dialog.rs:297
+#: apps/gnome/src/payment_dialog.rs:295
 msgid "Execute On (Optional)"
 msgstr "Ausführen am (optional)"
 
-#: apps/gnome/src/payment_dialog.rs:297
+#: apps/gnome/src/payment_dialog.rs:295
 msgid "As Soon as Possible"
 msgstr "So bald wie möglich"
 
-#: apps/gnome/src/payment_dialog.rs:441
+#: apps/gnome/src/payment_dialog.rs:439
 msgid "Transfer Not Possible"
 msgstr "Überweisung nicht möglich"
 
-#: apps/gnome/src/payment_dialog.rs:511
+#: apps/gnome/src/payment_dialog.rs:509
 msgid "Send a Similar Payment Again?"
 msgstr "Ähnliche Zahlung erneut senden?"
 
-#: apps/gnome/src/payment_dialog.rs:513
+#: apps/gnome/src/payment_dialog.rs:511
 msgid ""
 "You already sent a payment of the same amount to this IBAN from this "
 "account. If its outcome is unknown, check your account first: sending it "
@@ -8289,31 +8303,31 @@ msgstr ""
 "diese IBAN gesendet. Ist ihr Ergebnis unbekannt, prüfen Sie zuerst Ihr "
 "Konto: Erneutes Senden kann doppelt zahlen."
 
-#: apps/gnome/src/payment_dialog.rs:524
+#: apps/gnome/src/payment_dialog.rs:522
 msgid "_Review Anyway"
 msgstr "Trotzdem _prüfen"
 
-#: apps/gnome/src/payment_dialog.rs:558
+#: apps/gnome/src/payment_dialog.rs:556
 msgid "The order doesn't match what you reviewed, so it was not sent."
 msgstr ""
 "Der Auftrag entspricht nicht dem, was Sie geprüft haben, und wurde daher "
 "nicht gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:572
+#: apps/gnome/src/payment_dialog.rs:570
 msgid "Your database could not be saved, so nothing was sent to the bank."
 msgstr ""
 "Ihre Datenbank konnte nicht gespeichert werden, daher wurde nichts an die "
 "Bank gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:696
+#: apps/gnome/src/payment_dialog.rs:694
 msgid "_Done"
 msgstr "_Fertig"
 
-#: apps/gnome/src/payment_dialog.rs:723
+#: apps/gnome/src/payment_dialog.rs:721
 msgid "Correct and _Try Again"
 msgstr "Korrigieren und _erneut versuchen"
 
-#: apps/gnome/src/payment_dialog.rs:744
+#: apps/gnome/src/payment_dialog.rs:742
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"
 
@@ -13416,3 +13430,6 @@ msgstr "HBCI"
 #: apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in:62
 msgid "SEPA"
 msgstr "SEPA"
+
+#~ msgid "Your bank sent only this sum, no single transactions."
+#~ msgstr "Ihre Bank hat nur diese Summe gesendet, keine einzelnen Umsätze."

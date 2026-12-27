@@ -892,8 +892,8 @@ Bank**, with the day it is of: the kind of account, transactions announced but
 not booked yet, the credit line and how much of it is used, limits for transfers,
 interest rates, and when a credit card is charged. Kontofux only shows these; some
 banks give the whole balance under **Pending Transactions**, so it is never added
-to yours. If your bank names that sum but sends none of the transactions,
-the row says so.
+to yours. If Kontofux got none of the transactions that sum is for, the row
+says so.
 
 To fetch balances and transactions, press the **Synchronize** button in the
 header bar (Ctrl+R): all linked accounts are updated, the first time with the
@@ -978,9 +978,9 @@ the new one adds those from then on. Around the switch both may report the
 same booking: Kontofux leaves out what it recognises and marks the rest as
 **Possible duplicate** (see [Importing transactions from files](#importing-transactions-from-files)),
 and the synchronization's summary says how many. What both booked in the
-last three days before the first synchronization is always marked, as another
-payment of the same amount may still follow: if it is there twice, delete one
-of the two. If the earlier connection
+last three days before the first synchronization may be there twice and
+marked, as another payment of the same amount can still follow: delete one of
+the two then. If the earlier connection
 never fetched the account's transactions, you choose the first day the new
 one adds bookings for. Older history can't be fetched through the new
 connection later, so the earlier connection's days never come in twice. A
@@ -1159,8 +1159,10 @@ there · …", and how many of its entries are still there). **Remove Import**
 removes the entries an import added, after a question that says how many go
 and what stays: entries you changed (edited, categorised, commented,
 reviewed, given an attachment, moved), entries your bank has reported since
-(the next synchronization would bring them back), and entries a later import
-holds too (they stay with that import). Details the import added to other
+(they stand for your bank's), entries a later import holds too (they stay
+with that import), and entries that may be a transaction from your bank you
+deleted (the same amount within three days): your bank's copy won't come
+back, so this may be the only one. If it is another one, delete it yourself. Details the import added to other
 entries and an account balance it took over stay; pending entries its
 bookings replaced don't come back. A backup is made first, and **Undo**
 takes the removal back. A removed file can be imported again.
