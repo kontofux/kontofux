@@ -62,6 +62,9 @@ A release's section is also its release notes on GitHub.
   day of the switch, unmarked. They stay away now, also when you delete the
   transaction they were recognised as. Copies that are there already stay:
   delete the one you don't want.
+- **Remove Import** deleted transactions the account's new connection had
+  reported too but Kontofux had left out, and no synchronization brought them
+  back. They stay now, like others your bank has reported.
 
 ## [0.0.8] - 2026-12-27
 

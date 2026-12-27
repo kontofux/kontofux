@@ -766,6 +766,50 @@ fn the_copy_of_a_deleted_booking_stays_away_too() {
     assert_eq!(sync(&mut db, day(26)).new_transactions, 1);
 }
 
+/// A booking matched with one a file import brought in stands for the
+/// bank's from then on, as one recognised by its texts does: the new source
+/// won't bring it again, so removing the import must keep it.
+#[test]
+fn removing_an_import_keeps_what_the_new_source_reported() {
+    use crate::import::DuplicateDecisions;
+    use crate::{ImportFormat, ImportPart, ImportRecord};
+    let (mut db, account) = setup();
+    let mut first = batch(account, vec![booked("Old", -100, day(12), None)]);
+    first.transactions.as_mut().unwrap().to = day(20);
+    db.apply_sync_batch(first).unwrap();
+    let from_file = |tx: Transaction| {
+        let source = TransactionSource::FileImport(ImportFormat::Csv);
+        Transaction { provenance: TransactionProvenance { source, ..TransactionProvenance::default() }, ..tx }
+    };
+    let rent = Transaction { purpose: "Miete Wohnung 3 links".into(), ..booked("Landlord", -80_000, day(14), None) };
+    let entries = vec![
+        from_file(booked("Card Shop", -700, day(15), None)),
+        from_file(rent.clone()),
+        from_file(booked("Only in the file", -900, day(16), None)),
+    ];
+    let file = ParsedStatement { transactions: entries, ..ParsedStatement::default() };
+    let record = ImportRecord { file_name: "bookings.csv".into(), format: ImportFormat::Csv, profile: None };
+    let part = ImportPart { position: 0, statement: &file, account_id: account };
+    let import = db.import_file(&record, &[part], &DuplicateDecisions::default(), IMPORT_DAY, Timestamp(0));
+    let import = import.batch.unwrap();
+    let kind = db.bank_connection(CONNECTION).unwrap().kind.clone();
+    db.add_bank_connection("Aggregator".into(), kind, BackendId::new("fake").unwrap(), None);
+    let remote = BankAccount { backend_ref: Some("x".into()), currency: Some(Currency::EUR), ..Default::default() };
+    db.switch_account_source(account, SECOND, &remote, SwitchStart::Continue).unwrap();
+    let theirs = vec![
+        booked("CARD PAYMENT", -700, day(16), Some("B1")),
+        Transaction { counterparty: "LANDLORD".into(), ..rent },
+    ];
+    let summary = db.apply_sync_batch(second_batch(account, day(5), day(25), theirs)).unwrap();
+    assert_eq!((summary.duplicates, summary.new_transactions), (2, 0));
+
+    let removal = db.remove_import(import).unwrap().unwrap();
+
+    assert_eq!((removal.reported_by_bank.len(), removal.removed.len()), (2, 1));
+    let left: Vec<&str> = of_account(&db, account).iter().map(|tx| tx.counterparty.as_str()).collect();
+    assert_eq!(left, ["Old", "Card Shop", "Landlord"]);
+}
+
 /// The days before the overlap that are read only to compare are no news;
 /// more of them, or none at all, are said as ever.
 #[test]

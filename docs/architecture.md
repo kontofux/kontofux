@@ -3156,7 +3156,9 @@ Its syncs (`Database::apply_sync_batch`,
   the comparison above: whether an entry is the only one of its amount, or
   its key is unique, changes with what else a sync reads, and once decided it
   must not come back, nor may another entry be taken for that booking. The
-  booking learns nothing from it. A deleted booking keeps the note with its
+  booking learns nothing from it. A booking an import brought in counts as
+  reported by the bank from then on, so "Remove Import" keeps it: the new
+  source wouldn't bring it again. A deleted booking keeps the note with its
   cross-source keys, so the other source's copy stays away too. An account
   0.0.8 left entries out of has no notes; during the overlap the next sync
   judges those days anew and adds them, and marks set before stay;

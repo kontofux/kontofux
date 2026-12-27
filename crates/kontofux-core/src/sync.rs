@@ -857,8 +857,10 @@ impl Database {
             }
         }
         // A held entry that succeeds a pending entry is its booking; any
-        // other is the booking the account has from its earlier source.
+        // other is the booking the account has from its earlier source: that
+        // one stands for the bank's from now on.
         let left_out: Vec<usize> = (0..held_count).filter(|&i| !held_taken[i] || held_dropped[i]).collect();
+        self.note_reported_by_bank(&left_out.iter().map(|&i| held_for[i]).collect());
         let mut unused: HashSet<u64> = HashSet::with_capacity(left_out.len());
         for i in left_out {
             let entry = Arc::clone(&self.transactions[first_held + i]);
