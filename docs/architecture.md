@@ -3371,15 +3371,16 @@ vanished meanwhile):
   and not the same one, or at most 3 days apart with the same one.
   `duplicates::same_party` is stricter there than what an import proposes, as
   nobody is asked: all of the shorter name must be in the longer one, one
-  shared word ("REWE Berlin", "ALDI Berlin") isn't enough, and neither is the
-  purpose. Any other entry with such a booking near it is stored and marked
+  shared word ("REWE Berlin", "ALDI Berlin") isn't enough, a name under four
+  letters ("dm") must be equal in full, and the purpose doesn't count. Any other entry with such a booking near it is stored and marked
   `POSSIBLE_DUPLICATE`: so are the copies of the first and last 3 days a first
   sync reads, and equal amounts within 3 days of each other. One with none
   near it is new and unmarked: a booking the file lacks is never marked. What
   an entry was taken for is noted on the booking (`sync/also_reported.rs`,
   "One source per account" below), which makes every later sync recognise it,
   and it counts as reported by the bank, so "Remove Import" keeps it.
-  `SyncSummary::matched_elsewhere` (with the latest three of them) and
+  `SyncSummary::matched_elsewhere` (with three of them, first the ones where a side
+  names no counterparty) and
   `possible_duplicates` say it once in the sync's report; a booking's details
   show the bank's version of it for good ("Also Reported by Your Bank",
   `kontofux_core::also_reported`). Where the source was just switched, the

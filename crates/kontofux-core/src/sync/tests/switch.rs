@@ -1136,11 +1136,21 @@ fn a_file_s_booking_in_another_account_only_marks() {
 }
 
 #[test]
-fn the_latest_three_that_were_left_out_are_named() {
-    let entries: Vec<Transaction> = [3, 9, 1, 7, 5].map(|on| booked(" Shop ", -i64::from(on), day(on), None)).into();
-    let matched = MatchedElsewhere::of(entries.iter());
-    assert_eq!(matched.count, 5);
-    let named: Vec<_> =
-        matched.first.iter().map(|entry| (entry.day, entry.amount, entry.counterparty.as_str())).collect();
-    assert_eq!(named, [9, 7, 5].map(|on| (day(on), eur(-i64::from(on)), "Shop")));
+fn of_those_left_out_three_are_named_the_doubtful_ones_first() {
+    let named = |pairs: &[(u32, &str, &str)]| {
+        let entry = |on: u32, party: &str| booked(party, -i64::from(on), day(on), None);
+        let pairs: Vec<_> = pairs.iter().map(|&(on, bank, file)| (entry(on, bank), entry(on, file))).collect();
+        let matched = MatchedElsewhere::of(pairs.iter().map(|(entry, booking)| (entry, booking)));
+        assert_eq!(matched.count, pairs.len());
+        for entry in &matched.first {
+            assert_eq!(entry.amount, eur(-i64::from(entry.day.day())));
+        }
+        matched.first.into_iter().map(|entry| (entry.day, entry.counterparty)).collect::<Vec<_>>()
+    };
+    let shop = |on| (day(on), "Shop".to_owned());
+
+    assert_eq!(named(&[3, 9, 1, 7, 5].map(|on| (on, " Shop ", "SHOP"))), [9, 7, 5].map(shop));
+    // Only the amount and the day say that these are the same.
+    let doubtful = [(3, "Shop", "Shop"), (9, "Shop", "Shop"), (1, "Shop", " "), (7, "Shop", "Shop"), (2, "", "Shop")];
+    assert_eq!(named(&doubtful), [(day(2), String::new()), shop(1), shop(9)]);
 }

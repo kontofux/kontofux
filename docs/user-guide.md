@@ -1350,9 +1350,10 @@ three days, and either both are of the same day and don't name different
 people or shops, or they are a few days apart and name the same. The others
 that look like one of the file are added and marked: those of the first and
 last three days your bank sends, for example, and equal amounts every day or
-two. The synchronization's summary says how many were left out and names the
-latest, and the details of a transaction show under **Also Reported by Your
-Bank** which one was left out for it.
+two. The synchronization's summary says how many were left out and names up
+to three, first those where one of the two names no person or shop (worth a
+look: only the amount and the day are the same). The details of a transaction
+show under **Also Reported by Your Bank** which one was left out for it.
 
 Kontofux can be wrong there, if the file has a payment your bank doesn't know
 and your bank one the file lacks. To get back what was left out: delete the
@@ -1377,7 +1378,10 @@ reviewed, given an attachment, moved), entries your bank has reported since
 (they stand for your bank's), entries a later import holds too (they stay
 with that import), and entries that may be a transaction from your bank you
 deleted (the same amount within two weeks): your bank's copy won't come
-back, so this may be the only one. If it is another one, delete it yourself. Details the import added to other
+back, so this may be the only one. If it is another one, delete it yourself.
+After **Allow Deleted Transactions Again…** Kontofux no longer knows which you
+deleted: fetch that time with **Fetch Older Transactions…** first, then remove
+the import, or the only copy may go. Details the import added to other
 entries and an account balance it took over stay; pending entries its
 bookings replaced don't come back. A backup is made first, and **Undo**
 takes the removal back. A removed file can be imported again.

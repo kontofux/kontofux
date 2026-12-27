@@ -228,7 +228,7 @@ fn a_sync_notes_what_it_left_out_and_marked() {
             format_date(first_day)
         )
     );
-    let start = "40 bookings were left out as ones the account has from another source, the latest: \
+    let start = "40 bookings were left out as ones the account has from another source, among them: \
                  2026-05-19, -12,50 €, A name that goes on and on, longer than…; 2026-05-18, ";
     assert!(notes[2].starts_with(start), "{}", notes[2]);
     assert_eq!(notes[2].matches("; ").count(), 2);

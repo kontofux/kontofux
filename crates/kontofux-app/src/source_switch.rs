@@ -330,10 +330,10 @@ pub fn sync_notes(summary: &kontofux_core::SyncSummary, settings: Settings) -> V
                 crate::bank_sync::count(matched.count),
             ),
             true => ngettext(
-                // Translators: {list} names the latest three by day, amount
-                // and counterparty.
-                "{n} booking was left out as one the account has from another source, the latest: {list}",
-                "{n} bookings were left out as ones the account has from another source, the latest: {list}",
+                // Translators: {list} names three of them by day, amount and
+                // counterparty.
+                "{n} booking was left out as one the account has from another source, among them: {list}",
+                "{n} bookings were left out as ones the account has from another source, among them: {list}",
                 crate::bank_sync::count(matched.count),
             ),
         };
