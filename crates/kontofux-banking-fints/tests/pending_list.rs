@@ -13,17 +13,23 @@
 
 mod support;
 
+use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::{AccountData, AccountFetch, AccountRef, DateRange, FetchRequest, FetchedData};
-use kontofux_banking::{BankBackend, BankError, BankErrorKind, Event, Prompt, SupportedOperations, Validate};
+use kontofux_banking::{
+    BankBackend, BankError, BankErrorKind, Event, Operation, Prompt, SupportedOperations, Validate,
+};
 use kontofux_banking_app::sync::{self, ConnectionPlan, PlannedAccount, SyncOptions, SyncScope};
+use kontofux_banking_fints::access::Connector;
+use kontofux_banking_fints::FintsBackend;
 use kontofux_core::extras::keys;
 use kontofux_core::{
     AccountType, BackendId, BankAccount, Currency, Database, LinkDecision, Money, SyncSummary, Timestamp, Transaction,
 };
-use kontofux_fints_banking::transport::Delivery;
-use kontofux_fints_banking::ReturnCode;
+use kontofux_fints_banking::blocking::Transport;
+use kontofux_fints_banking::transport::{self, Delivery};
+use kontofux_fints_banking::{ProductId, ReturnCode};
 use kontofux_fints_testkit::bank::{
-    At, Fault, MockAccount, MockElectronicStatement, MockPendingItems, MockStatement, Sca, Scenario,
+    At, Fault, MockAccount, MockBank, MockElectronicStatement, MockPendingItems, MockStatement, Sca, Scenario,
     Transaction as Request,
 };
 use kontofux_fints_testkit::fixtures;
@@ -341,6 +347,57 @@ fn a_failed_second_login_leaves_what_was_read() {
 
 fn only(iban: &str) -> MockAccount {
     MockAccount::new(fixtures::iban(iban), fixtures::HOLDER)
+}
+
+/// The mock bank, and a user who cancels while it is asked for its list.
+struct CancelsAtTheList(MockBank, ScriptedInteraction);
+
+impl Transport for CancelsAtTheList {
+    fn round_trip(&mut self, request: &[u8]) -> Result<Vec<u8>, transport::Error> {
+        if request.windows(5).any(|bytes| bytes == b"HKVMK") {
+            self.1.cancel();
+        }
+        Transport::round_trip(&mut self.0, request)
+    }
+}
+
+impl Connector for CancelsAtTheList {
+    type Transport = Self;
+
+    fn connect(&self, _: &str) -> Result<Self, BankError> {
+        Ok(Self(self.0.clone(), self.1.clone()))
+    }
+
+    fn is_demo(&self) -> bool {
+        false
+    }
+
+    fn registration(&self) -> Option<ProductId> {
+        Some(fixtures::product().id().clone())
+    }
+}
+
+/// That is no failure of the bank's.
+#[test]
+fn a_sync_cancelled_at_the_list_does_not_count_against_it() {
+    let app = App::new(bank().fault(At::Transaction(VMK), Fault::Cancelled(Delivery::Unknown)));
+    let script = ScriptedInteraction::new();
+    answers(&script, &[fixtures::PIN]);
+    let mut backend = FintsBackend::new(CancelsAtTheList(app.mock.clone(), script.clone()));
+    let op = Operation::new(backend.id(), Box::new(script), app.state.clone());
+    let request = FetchRequest {
+        accounts: IBANS.map(transactions_of).into(),
+        movements_without_tan: true,
+        statements: Vec::new(),
+    };
+
+    let fetched = backend.fetch_account_data(&op, &connection(), &request).unwrap();
+
+    assert_eq!(app.mock.ledger().sent("HKVMK").len(), 1);
+    let first = fetched.accounts[0].outcome.as_ref().unwrap();
+    assert_eq!((counts(first), first.pending), ((3, 0), PendingReport::Unknown));
+    assert_eq!(first.pending_list_failure, None);
+    assert_eq!(fetched.accounts[1].outcome.as_ref().unwrap_err().kind, BankErrorKind::Cancelled);
 }
 
 /// The app didn't want it: the bank isn't asked, and nothing failed.
