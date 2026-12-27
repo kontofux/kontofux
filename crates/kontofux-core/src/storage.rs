@@ -1908,7 +1908,6 @@ mod tests {
         assert!(modified(&backup) <= modified(&blob_file), "the blob is retired after the backup's content");
     }
 
-    /// The file is linked only while it is what this session last wrote.
     /// Regression: a backup of the version before a change linked the file
     /// although a save of the change had replaced it already.
     #[test]
@@ -1928,6 +1927,7 @@ mod tests {
         assert_eq!(unlocked.file.back_up(BackupReason::BeforeImport, at(1), now), Ok(()));
     }
 
+    /// The file is linked only while it is what this session last wrote.
     #[test]
     fn a_file_changed_in_place_is_not_backed_up() {
         let dir = TempDir::new("storage-back-up-changed");
