@@ -1068,6 +1068,10 @@ fn similar_orders_look_at_each_payment_and_never_at_an_empty_iban() {
     assert_eq!(similar(&order_of(collective(&[(second, 500)]))), [several]);
     assert_eq!(similar(&order_of(collective(&[("", 0)]))), [0; 0]);
     assert_eq!(similar(&login_order(Some(bank))), [0; 0]);
+
+    db.add_payment_order(order_of(collective(&[("", 500)])), NOW).unwrap();
+    let nameless = order_of(collective(&[("", 500)]));
+    assert!(db.similar_orders(&nameless, NOW).is_empty(), "two without an IBAN aren't the same");
 }
 
 /// A returned debit carries its creditor's reference: neither that nor the
