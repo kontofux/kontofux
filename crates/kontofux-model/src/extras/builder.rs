@@ -98,6 +98,10 @@ impl ExtrasBuilder {
 impl RecordBuilder {
     write_values!(|scalar| scalar);
 
+    pub(super) fn from_items(items: Vec<Item<Scalar>>) -> Self {
+        RecordBuilder { items }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

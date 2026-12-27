@@ -14,7 +14,9 @@
 //! range it makes a new one each time. What is read later is the bank's last
 //! word and replaces what it says again; what it doesn't repeat (a sync
 //! reads fewer days of the same statement than the last one) stays, also
-//! the entries that are no bookings which it doesn't list.
+//! the entries that are no bookings which it doesn't list, and the balances
+//! of other days: the oldest ones say how far back the history is right
+//! (`crate::known_balance`).
 
 use std::collections::HashMap;
 
@@ -63,7 +65,12 @@ impl Database {
                 // Two statements of one read, e.g. the pending entries after
                 // the booked ones: neither is later than the other.
                 std::collections::hash_map::Entry::Occupied(place) => {
-                    read[*place.get()].extras.fill_from(&extras);
+                    let first = &mut read[*place.get()].extras;
+                    let mut both = first.clone();
+                    both.fill_from(&extras);
+                    *first = with_balances(both, first, &extras, |a, b| {
+                        says_the_same(a, b) && a.get(keys::AMOUNT) == b.get(keys::AMOUNT)
+                    });
                 }
                 std::collections::hash_map::Entry::Vacant(place) => {
                     place.insert(read.len());
@@ -118,11 +125,14 @@ impl Database {
 /// `keys::NESTED` numbers them.
 const ENTRY_LISTS: [Key<[Record]>; 3] = [keys::INFORMATION_ENTRIES, keys::UNUSABLE_ENTRIES, keys::UNCOUNTED_MOVEMENTS];
 
+/// The most balances one statement keeps from several reads.
+const MAX_BALANCES: usize = 100;
+
 /// What a statement read again says (`latest`) with what was `stored` of
 /// it. The latest values win, but a read of fewer days lists fewer entries:
 /// the stored ones it doesn't list stay (unless there is no room for them),
 /// and of the entries that couldn't be read, the read that counted more is
-/// kept.
+/// kept. Of the balances, one of the same kind and day is replaced.
 fn merged(latest: &BankExtras, stored: &BankExtras) -> BankExtras {
     let mut merged = latest.with_entries_of(stored, &ENTRY_LISTS, Scope::Statement).unwrap_or_else(|| latest.clone());
     let unreadable = |extras: &BankExtras| extras.get(keys::UNREADABLE).unwrap_or(0);
@@ -132,7 +142,85 @@ fn merged(latest: &BankExtras, stored: &BankExtras) -> BankExtras {
         merged = without.build();
     }
     merged.fill_from(stored);
-    merged
+    with_balances(merged, latest, stored, says_the_same)
+}
+
+/// Whether two balances are of the same kind and day.
+fn says_the_same(a: &Record, b: &Record) -> bool {
+    a.get(keys::BALANCE_KIND) == b.get(keys::BALANCE_KIND) && a.get(keys::DAY) == b.get(keys::DAY)
+}
+
+/// `merged`, made of what the statements `first` and `other` say, with the
+/// balances of both: those of `first`, then those of `other` that aren't
+/// `known` among them (beyond [`MAX_BALANCES`] only the oldest of these). The
+/// credit lines go with their balances, numbered anew; where `first` names
+/// any, those of `other`'s known balances are left out.
+///
+/// A balance of `other` that is of the day the bank made that statement, or
+/// a later one, isn't that day's last word. It notes when that was
+/// ([`keys::AS_OF`]), as `merged` says only when `first` was made.
+fn with_balances(
+    merged: BankExtras,
+    first: &BankExtras,
+    other: &BankExtras,
+    known: impl Fn(&Record, &Record) -> bool,
+) -> BankExtras {
+    let others = other.records(keys::BALANCES);
+    if others.is_empty() {
+        return merged;
+    }
+    let mut balances = first.records(keys::BALANCES).to_vec();
+    let own = balances.len();
+    let mut added: Vec<usize> =
+        (0..others.len()).filter(|&at| !balances.iter().any(|balance| known(balance, &others[at]))).collect();
+    added.sort_by_key(|&at| others[at].get(keys::DAY));
+    added.truncate(MAX_BALANCES.saturating_sub(own));
+    added.sort_unstable();
+
+    let made = other.get(keys::PREPARED_AT);
+    balances.extend(added.iter().map(|&at| {
+        let balance = &others[at];
+        let day = balance.get(keys::DAY);
+        let unfinished = made.filter(|made| day.is_some_and(|day| day >= made.date));
+        match unfinished.filter(|_| balance.get(keys::AS_OF).is_none()) {
+            Some(made) => {
+                let mut noted = balance.edit();
+                noted.put(keys::AS_OF, made);
+                noted.build().unwrap_or_else(|| balance.clone())
+            }
+            None => balance.clone(),
+        }
+    }));
+
+    // Where the balances of `other` are now, from 1.
+    let own_lines = first.records(keys::CREDIT_LINES);
+    let place = |number: i64| {
+        let at = usize::try_from(number.checked_sub(1)?).ok()?;
+        let balance = others.get(at)?;
+        let place = match added.iter().position(|&added| added == at) {
+            Some(index) => own + index,
+            None if own_lines.is_empty() => balances[..own].iter().position(|own| known(own, balance))?,
+            None => return None,
+        };
+        i64::try_from(place + 1).ok()
+    };
+    let lines = other.records(keys::CREDIT_LINES).iter().filter_map(|line| {
+        let mut moved = line.edit();
+        moved.put(keys::BALANCE_NUMBER, place(line.get(keys::BALANCE_NUMBER)?)?);
+        moved.build()
+    });
+    let lines: Vec<Record> = own_lines.iter().cloned().chain(lines).collect();
+
+    let mut joined = merged.edit();
+    for (list, records) in [(keys::BALANCES, balances), (keys::CREDIT_LINES, lines)] {
+        joined.remove(list.number());
+        joined.records(list, records);
+    }
+    let joined = joined.build();
+    match joined.check(Scope::Statement) {
+        Ok(()) => joined,
+        Err(_) => merged,
+    }
 }
 
 /// `extras` without what the account has fields for, as the bank says it
@@ -161,6 +249,7 @@ fn without_known(extras: BankExtras, account: &Account) -> BankExtras {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extras::{ExactAmount, Moment};
     use crate::{AccountType, Currency, Money};
 
     const TODAY: Date = Date::new(2026, 11, 16).unwrap();
@@ -267,6 +356,120 @@ mod tests {
         database.record_statements(id, vec![booked, BankStatement { day: None, extras: pending.build() }], TODAY);
         assert_eq!(kept(&database), [(TODAY, None, Some("booked"))]);
         assert_eq!(database.statement_records[0].extras.get(keys::UNREADABLE), Some(1));
+    }
+
+    const OPENING: i64 = 1;
+    const CLOSING: i64 = 2;
+
+    /// A statement of the 10th made on `made`: its balances (kind, day and
+    /// amount) and credit lines (the number of a balance, and a name).
+    fn with_balances_of(made: Date, balances: &[(i64, Date, i64)], lines: &[(i64, &str)]) -> BankStatement {
+        let mut extras = BankExtras::builder();
+        extras.put(keys::PREPARED_AT, Moment { date: made, time: None });
+        let balance = |&(kind, day, minor): &(i64, Date, i64)| {
+            let mut record = Record::builder();
+            let amount = ExactAmount::of(Money::from_minor(minor, Currency::EUR));
+            record.put(keys::BALANCE_KIND, kind).put(keys::DAY, day).put(keys::AMOUNT, amount);
+            record.build().unwrap()
+        };
+        let line = |&(number, name): &(i64, &str)| {
+            let mut record = Record::builder();
+            record.put(keys::BALANCE_NUMBER, number).text(keys::LABEL, name);
+            record.build().unwrap()
+        };
+        extras.records(keys::BALANCES, balances.iter().map(balance).collect());
+        extras.records(keys::CREDIT_LINES, lines.iter().map(line).collect());
+        BankStatement { day: Some(day(10)), extras: extras.build() }
+    }
+
+    /// Kind, day of the month, amount and the day it is said to be of, and
+    /// the credit lines with the number of their balance.
+    type Balances<'a> = (Vec<(i64, u32, i64, Option<u32>)>, Vec<(i64, &'a str)>);
+
+    fn balances_kept(database: &Database) -> Balances<'_> {
+        let [record] = &database.statement_records[..] else { panic!("one statement") };
+        let balance = |record: &Record| {
+            let amount = record.get(keys::AMOUNT).and_then(ExactAmount::to_money).unwrap();
+            let as_of = record.get(keys::AS_OF).map(|moment| moment.date.day());
+            (record.get(keys::BALANCE_KIND).unwrap(), record.get(keys::DAY).unwrap().day(), amount.minor(), as_of)
+        };
+        let line = |record: &'_ Record| record.get(keys::BALANCE_NUMBER).unwrap();
+        let lines = record.extras.records(keys::CREDIT_LINES);
+        (
+            record.extras.records(keys::BALANCES).iter().map(balance).collect(),
+            lines.iter().map(|record| (line(record), record.text(keys::LABEL).unwrap())).collect(),
+        )
+    }
+
+    /// The first sync of a day reads 90 days, the next one 10: the opening
+    /// balance of the first proves far more of the history.
+    #[test]
+    fn a_shorter_read_of_a_statement_keeps_the_older_balances() {
+        let (mut database, id) = database();
+        let first = [(OPENING, day(1), 500), (CLOSING, day(10), 900)];
+        database.record_statements(id, vec![with_balances_of(day(10), &first, &[(1, "old"), (2, "now")])], TODAY);
+
+        let second = [(CLOSING, day(10), 950), (OPENING, day(8), 700)];
+        let again = with_balances_of(day(11), &second, &[(1, "newer")]);
+        database.record_statements(id, vec![again.clone()], TODAY);
+
+        // The closing balance is the later read's; the old opening one comes
+        // after its own, and its credit line with it.
+        let expected = (
+            vec![(CLOSING, 10, 950, None), (OPENING, 8, 700, None), (OPENING, 1, 500, None)],
+            vec![(1, "newer"), (3, "old")],
+        );
+        assert_eq!(balances_kept(&database), expected);
+
+        let before = database.clone();
+        database.record_statements(id, vec![again], TODAY);
+        assert_eq!(database, before, "read again, nothing changes");
+    }
+
+    #[test]
+    fn credit_lines_only_the_earlier_read_names_go_to_the_same_balances() {
+        let (mut database, id) = database();
+        let first = [(OPENING, day(1), 500), (CLOSING, day(10), 900)];
+        database.record_statements(id, vec![with_balances_of(day(10), &first, &[(2, "closing"), (1, "old")])], TODAY);
+        let second = [(CLOSING, day(10), 950)];
+        database.record_statements(id, vec![with_balances_of(day(11), &second, &[])], TODAY);
+        assert_eq!(balances_kept(&database).1, [(1, "closing"), (2, "old")]);
+    }
+
+    /// Which moment a balance is of would be lost with the time its
+    /// statement was made: read at noon, it isn't the day's last word.
+    #[test]
+    fn a_kept_balance_of_the_day_it_was_made_says_so() {
+        let (mut database, id) = database();
+        let first = [(CLOSING, day(9), 800), (CLOSING, day(10), 900), (OPENING, day(10), 810)];
+        database.record_statements(id, vec![with_balances_of(day(10), &first, &[])], TODAY);
+        database.record_statements(id, vec![with_balances_of(day(12), &[], &[])], TODAY);
+        let kept = [(CLOSING, 9, 800, None), (CLOSING, 10, 900, Some(10)), (OPENING, 10, 810, Some(10))];
+        assert_eq!(balances_kept(&database).0, kept);
+    }
+
+    #[test]
+    fn two_statements_of_one_read_keep_the_balances_of_both() {
+        let (mut database, id) = database();
+        let one = with_balances_of(day(12), &[(OPENING, day(9), 1), (CLOSING, day(10), 2)], &[(1, "a")]);
+        let two = with_balances_of(day(12), &[(OPENING, day(9), 1), (CLOSING, day(10), 3)], &[(2, "b")]);
+        database.record_statements(id, vec![one, two], TODAY);
+        let kept = vec![(OPENING, 9, 1, None), (CLOSING, 10, 2, None), (CLOSING, 10, 3, None)];
+        assert_eq!(balances_kept(&database), (kept, vec![(1, "a"), (3, "b")]), "neither is later than the other");
+    }
+
+    #[test]
+    fn of_many_balances_the_oldest_stay() {
+        let (mut database, id) = database();
+        let start = Date::new(2026, 1, 1).unwrap();
+        // One read a day of a statement whose day stays the same.
+        for read in 0..150 {
+            let opening = [(OPENING, start.add_days(read), read)];
+            database.record_statements(id, vec![with_balances_of(day(12), &opening, &[])], TODAY);
+        }
+        let kept: Vec<i64> = balances_kept(&database).0.into_iter().map(|(_, _, minor, _)| minor).collect();
+        assert_eq!(kept.len(), MAX_BALANCES);
+        assert_eq!((kept[0], kept.iter().min()), (149, Some(&0)), "the newest and the oldest");
     }
 
     #[test]

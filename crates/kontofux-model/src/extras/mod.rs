@@ -322,6 +322,12 @@ impl Record {
         RecordBuilder::default()
     }
 
+    /// A builder that starts with everything in this record, keys this build
+    /// doesn't know included.
+    pub fn edit(&self) -> RecordBuilder {
+        RecordBuilder::from_items(self.0.to_vec())
+    }
+
     /// This record of the list `list` as one that belongs to the `owner`th
     /// record (from 1) of another list ([`keys::NESTED`]).
     fn nested_in(&self, list: u16, owner: i64) -> Record {

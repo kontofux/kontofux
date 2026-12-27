@@ -3083,7 +3083,11 @@ vanished meanwhile):
   replace the stored ones, and what it doesn't repeat stays: also the entries
   that are no bookings which a read of fewer days doesn't list (joined with
   what is nested in them, as far as the set's limits allow), and the count of
-  unreadable entries of the read that counted more; two statements of
+  unreadable entries of the read that counted more, and the balances of
+  other kinds and days (at most 100 per statement, the oldest first; their
+  credit lines are numbered on, and one of the day its statement was made
+  notes so in `AS_OF`): the first sync's opening balance proves far more of the
+  history than the second one's of the same day (`known_balance.rs`); two statements of
   one read that can't be told apart are one record, the first one's values
   first. What the account itself says (holder, IBAN, BIC, currency, …) isn't
   kept again. Imported files do the same, and so do a depot's statements of
