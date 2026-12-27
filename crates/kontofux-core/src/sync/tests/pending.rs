@@ -167,6 +167,8 @@ fn what_a_batch_replaces() {
     for report in NOT_KNOWN {
         assert!(rule(report).covers(&future), "only ever named with the booked ones");
         assert!(!rule(report).covers(&named(day(12))) && !rule(report).covers(&listed(day(12))));
+        let later = Replaces { today: day(12).add_days(MAX_PENDING_DAYS), ..rule(report) };
+        assert!(!later.covers(&named(day(12))) && later.covers(&named(day(11))), "after a month all the same");
         let partial = Replaces { names_some: true, ..rule(report) };
         assert!(!partial.covers(&listed(day(12))), "a part of the list");
     }
@@ -261,17 +263,21 @@ fn an_item_that_may_be_another_payment_stays_beside_a_booking() {
         reference(pending("B", -500, day(19)), "NOTPROVIDED"),
         booked("Bar", -900, day(19), None),
         pending("Bar", -950, day(19)),
+        // A booking stands for one item, however it is recognised.
+        Transaction { purpose: "pending".into(), ..booked("Kino", -1_100, day(19), None) },
+        pending("Kino", -1_100, day(19)),
+        Transaction { purpose: "another film".into(), ..pending("Kino", -1_100, day(19)) },
         // Nobody named.
         booked("", -700, day(19), None),
         pending("", -700, day(19)),
     ];
     sync(&mut db, account, day(20), LISTED, entries.clone());
-    assert_eq!(still_pending(&db), ["", "B", "Bar", "Cafe", "Kiosk", "Rent"]);
+    assert_eq!(still_pending(&db), ["", "B", "Bar", "Cafe", "Kino", "Kiosk", "Rent"]);
 
     // With the booked ones a bank says both: nothing is taken out.
     let (mut db, account) = setup();
     sync(&mut db, account, day(20), WITH_BOOKED, entries);
-    assert_eq!(still_pending(&db).len(), 7);
+    assert_eq!(still_pending(&db).len(), 9);
 }
 
 // -- The TAN ---------------------------------------------------------------------
