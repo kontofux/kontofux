@@ -1675,11 +1675,12 @@ released yet.
 
 **While the current version is unreleased**, it may still change (with its
 fixture, never with a migration), so no user's database may be written in it.
-`CURRENT_VERSION_RELEASED` in `schema/mod.rs` says so: while it is `false`, a
-build that doesn't run with `--dev` refuses to unlock, create, check, restore
-or start over a database before it touches a file (`kontofux-app`'s
+`LAST_RELEASED_VERSION` in `schema/mod.rs` says so: while `CURRENT_VERSION` is
+above it (so from the commit on that raises the version), a build that doesn't
+run with `--dev` refuses to unlock, create, check, restore or start over a
+database or to delete a backup before it touches a file (`kontofux-app`'s
 `data_guard.rs`; no setting or environment variable changes that). The release
-commit sets it to `true`; `release.py check --release` refuses `false`. After
+commit makes them equal; `release.py check --release` refuses anything else. After
 such a change of the format, developers delete their `kontofux_dev`.
 
 | Version | Written by | Frozen in | Migration |
@@ -1687,7 +1688,7 @@ such a change of the format, developers delete their `kontofux_dev`.
 | 1 | 0.0.1 | `schema/v1.rs` | `v1::migrate` → 2: `AccountType::Depot`, the depot fields of `AccountServices` (`holdings`, `depot_movements`: `BankDecides` until the bank's next report; `holdings_tan_required: false`) and `AccountLink.depot_synced_through` (`None`), `Account.reference` (`ReferenceChoice::Unset`), the counters `security` and `security_entry` (0) and the four depot collections (empty) are new; nothing else changes meaning. |
 | 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types. |
 | 3 | 0.0.4 | `schema/v3.rs` | `v3::migrate` → 4: `AccountGroup.show_total` (false), `AccountLink.statement_fetch` (no schedule, no attempt) and `AccountServices.statements_tan_required` (false until the bank's next report) are new; nothing else changes. `v2::migrate` produces these types (versions 1 and 2 reach 4 through it). |
-| 4 | 0.0.7 | `schema/v4.rs` | `v4::migrate` → 5: `ConnectionKind::Plugin` and the `ImportFormat`s `Csv`, `Qif`, `Ofx` and `Spreadsheet` (appended, no stored value changes), `Account.same_as` (none), `AccountLink.source_start` (none), `TransactionProvenance.import_batch` (none), the counters `import_batch` and `import_profile` (0), `import_batches` and `import_profiles` (empty) and `plugins` (not allowed, nothing approved or trusted) are new; nothing else changes meaning, and no plugin runs after an update. `v3::migrate` produces these types (versions 1 to 3 reach 5 through it); the value checks (dates, currencies, decimals, ISINs, …) are `v4`'s. `BankExtras` and `BackendState`'s opaque data are decoded as they are, `BankExtras` with the current type: its shapes may only change with a new version, which then freezes today's. |
+| 4 | 0.0.7 | `schema/v4.rs` | `v4::migrate` → 5: `ConnectionKind::Plugin` and the `ImportFormat`s `Csv`, `Qif`, `Ofx` and `Spreadsheet` (appended, no stored value changes), `Account.same_as` (none), `AccountLink.source_start` (none), `TransactionProvenance.import_batch` (none), the counters `import_batch` and `import_profile` (0), `import_batches` and `import_profiles` (empty) and `plugins` (not allowed, nothing approved or trusted) are new; nothing else changes meaning, and no plugin runs after an update. `v3::migrate` produces these types (versions 1 to 3 reach 5 through it); the values are checked (dates, currencies, decimals, ISINs, …) by `v5`'s migration. `BankExtras` and `BackendState`'s opaque data are decoded as they are, `BankExtras` with the current type: its shapes may only change with a new version, which then freezes today's. |
 | 5 | 0.0.8, 0.0.9 | `schema/v5.rs` | `v5::migrate` → 6: `Account.card_payment` (none), `AccountLink.extras` (none), `AccountServices.more` and `BankConnection.services` (nothing offered until the bank's next report), `ManualRecurring.earlier` and `ReportSettings.rejected_continuations` (empty), `held_orders` (empty: never read, not "none") and the kinds of `PaymentOrderKind` from `InternalTransfer` on (appended, no stored value changes) are new; nothing else changes meaning. `v4::migrate` produces these types (versions 1 to 4 reach 6 through it); the value checks are `v5`'s, and `BankExtras` is decoded with the current type, as in `v4`. |
 | 6 | not released | — (current) | — |
 

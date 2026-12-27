@@ -232,6 +232,7 @@ fn an_unfinished_version_touches_no_database() {
     assert_eq!(unlocked, Err(UnlockError::UnfinishedVersion));
     assert_eq!(check(Some(PASSWORD)).unwrap_err(), RestoreError::UnfinishedVersion);
     assert_eq!(fixture.host.wait(app.restore_backup(checked, || true)), Err(RestoreError::UnfinishedVersion));
+    assert_eq!(fixture.host.wait(app.delete_backup(backup.id.clone())), Err(()));
     assert!(before == files_below(app.dirs().app_data_dir()), "nothing was written");
 }
 

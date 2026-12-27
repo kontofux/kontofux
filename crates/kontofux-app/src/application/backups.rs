@@ -308,7 +308,9 @@ impl App {
     /// Deletes the backup `id`.
     pub fn delete_backup(&self, id: BackupId) -> impl Future<Output = Result<(), ()>> + 'static {
         let path = self.dirs().database_path();
+        let allowed = self.may_open_data();
         async move {
+            allowed.map_err(|UnfinishedVersion| log::warn!("Not deleting a backup: {}", UnfinishedVersion::text()))?;
             let deleted = worker::run("kontofux-backups", move || kontofux_core::delete_backup(&path, &id)).await;
             match deleted {
                 Ok(Ok(())) => Ok(()),

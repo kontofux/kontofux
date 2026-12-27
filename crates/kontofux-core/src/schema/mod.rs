@@ -28,7 +28,7 @@
 // Kontofux 0.0.1, the first release, wrote schema version 1, 0.0.2 version 2,
 // 0.0.4 version 3, 0.0.7 version 4 and 0.0.8 version 5: users have such
 // databases, so the encoding of a released version never changes. Version 6
-// is the current one, not released yet (`CURRENT_VERSION_RELEASED`). Data a
+// is the current one, not released yet (`LAST_RELEASED_VERSION`). Data a
 // bank sends that is stored later needs no new version: it gets a key of
 // `kontofux_model::extras`. Each older version is frozen in its own module
 // (`v1` to `v5`) and migrated step by step to the current version when it is
@@ -53,14 +53,17 @@ use crate::Database;
 /// older one, migrating them.
 pub(crate) const CURRENT_VERSION: u32 = 6;
 
-/// Whether a release wrote (or is about to write) [`CURRENT_VERSION`]. While
-/// it is `false` the format may still change, and the app opens only the demo
-/// data of `--dev` (`kontofux_app::data_guard`): users' files would become
-/// unreadable for the released versions, and for later builds of this one.
-/// Set to `false` before the version is raised, and to `true` only by the
-/// commit that prepares the release (docs/releasing.md);
-/// `build-aux/release.py check --release` refuses `false`.
-pub(crate) const CURRENT_VERSION_RELEASED: bool = false;
+/// The newest schema version a release wrote (or is about to write). While
+/// [`CURRENT_VERSION`] is above it, the current format may still change, and
+/// the app opens only the demo data of `--dev` (`kontofux_app::data_guard`):
+/// users' files would become unreadable for the released versions, and for
+/// later builds of this one. Raised only by the commit that prepares the
+/// release (docs/releasing.md); `build-aux/release.py check --release` refuses
+/// a tree in which it is behind.
+pub(crate) const LAST_RELEASED_VERSION: u32 = 5;
+
+/// Whether the version this build writes is released.
+pub(crate) const CURRENT_VERSION_RELEASED: bool = CURRENT_VERSION <= LAST_RELEASED_VERSION;
 
 /// Decodes a payload of `schema_version`, migrating an older version to the
 /// current one. Newer versions were already refused by the envelope;
@@ -134,7 +137,7 @@ pub(crate) mod tests {
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
     /// fail. Extend it whenever a persisted type or variant is added, with a
     /// new schema version and fixture once version 6 is released
-    /// (`CURRENT_VERSION_RELEASED`); until then the fixture is generated
+    /// (`LAST_RELEASED_VERSION`); until then the fixture is generated
     /// again.
     pub(crate) fn sample_database() -> Database {
         let eur = |minor| Money::from_minor(minor, Currency::EUR);

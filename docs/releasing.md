@@ -137,11 +137,11 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    `apps/gnome/src/config.rs`) and CI's "Release files" job
    (`build-aux/release.py check`) fail until all of them agree.
 
-   **Mark the database format as released**: set `CURRENT_VERSION_RELEASED`
-   in `crates/kontofux-core/src/schema/mod.rs` to `true`, if it is `false`
-   (the release has a new schema version). Until then the app opens only the
-   demo data of `--dev`, never a user's database. From this commit on, the
-   format and its fixture never change again
+   **Mark the database format as released**: set `LAST_RELEASED_VERSION` in
+   `crates/kontofux-core/src/schema/mod.rs` to the value of
+   `CURRENT_VERSION`, if it is lower (the release has a new schema version).
+   Until then the app opens only the demo data of `--dev`, never a user's
+   database. From this commit on, the format and its fixture never change again
    ([architecture](architecture.md#6-schema-versioning-and-migration-policy)).
 2. **Try the Flatpak by hand** (installed with `build-aux/flatpak/build.sh`,
    [building](building.md#flatpak)), with the FinTS product registration in

@@ -10,7 +10,7 @@ Usage:
       CHANGELOG.md; with --tag also that TAG is vX.Y.Z of that version;
       with --release also what only a release needs: the project's plugin
       key built in (PROJECT_PUBLIC_KEY, not the placeholder None), and the
-      database format marked as released (CURRENT_VERSION_RELEASED)
+      database format marked as released (LAST_RELEASED_VERSION)
   release.py notes VERSION
       prints CHANGELOG.md's section of VERSION without its heading (the
       release notes)
@@ -46,9 +46,9 @@ SECTION_END_RE = re.compile(r"^(#{1,2} |\[[^\]]+\]: )")
 # `None`, or `Some("RW…")`, the second line of its minisign.pub file.
 PROJECT_KEY_RE = re.compile(r'^pub const PROJECT_PUBLIC_KEY: Option<&str> = (None|Some\("([^"]*)"\));$', re.MULTILINE)
 
-# Whether the database format of the build is released, as schema/mod.rs
-# declares it.
-SCHEMA_RELEASED_RE = re.compile(r"^pub\(crate\) const CURRENT_VERSION_RELEASED: bool = (true|false);$", re.MULTILINE)
+# The database formats schema/mod.rs declares: the one the build writes and
+# the newest one a release wrote.
+SCHEMA_VERSION_RE = r"^pub\(crate\) const {}: u32 = ([0-9]+);$"
 
 
 class ReleaseError(Exception):
@@ -139,16 +139,22 @@ def project_public_key(text):
     return key
 
 
+def schema_version(text, constant):
+    """The database format `constant` of schema/mod.rs names."""
+    found = re.findall(SCHEMA_VERSION_RE.format(constant), text, re.MULTILINE)
+    if len(found) != 1:
+        raise ReleaseError(f"{SCHEMA} doesn't declare {constant} once in the form the release checks")
+    return int(found[0])
+
+
 def schema_released(text):
     """ReleaseError unless schema/mod.rs says that the database format is
     released: the app of such a build opens only demo data."""
-    found = SCHEMA_RELEASED_RE.findall(text)
-    if len(found) != 1:
-        raise ReleaseError(f"{SCHEMA} doesn't declare CURRENT_VERSION_RELEASED once in the form the release checks")
-    if found[0] != "true":
+    current, released = (schema_version(text, name) for name in ("CURRENT_VERSION", "LAST_RELEASED_VERSION"))
+    if released != current:
         raise ReleaseError(
-            "CURRENT_VERSION_RELEASED is false: the released app would refuse to open its users' databases "
-            '(docs/releasing.md, "Preparing a release", step 1)'
+            f"LAST_RELEASED_VERSION is {released}, CURRENT_VERSION {current}: unless they are equal, the released app "
+            "would refuse to open its users' databases (docs/releasing.md, \"Preparing a release\", step 1)"
         )
 
 
