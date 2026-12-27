@@ -420,7 +420,7 @@ pub struct AccountData {
     /// transactions are there all the same. Only where it was wanted
     /// ([`AccountFetch::pending_list`]).
     pub pending_list_failure: Option<PendingListFailure>,
-    /// Entries (and balances) the backend received but couldn't represent
+    /// Entries the backend received but couldn't represent
     /// exactly — e.g. an amount with more decimals than its currency has —
     /// and therefore left out.
     pub skipped_entries: u32,

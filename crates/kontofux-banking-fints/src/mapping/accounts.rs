@@ -16,7 +16,8 @@
 //!   `<8-digit bank code>/<number>` (or with a space) and is split then.
 //! - The booked balance is the statement's closing balance (camt `CLBD`,
 //!   MT940 `:62F:`), the available one its `CLAV`/`:64:`; a balance the app
-//!   can't hold exactly is left out and counted as skipped.
+//!   can't hold exactly is left out and logged (it is no entry, so it isn't
+//!   counted as a skipped one).
 
 use kontofux_banking::types::{AccountData, AccountRef, Balance, ImportedAccount};
 use kontofux_banking::validate::MAX_SHORT_TEXT;
@@ -35,14 +36,14 @@ pub fn imported_account(statement: &Statement, budget: &mut Budget) -> ImportedA
     let party = statement.account();
     let short = |text: &str| bounded(text, MAX_SHORT_TEXT);
     let mapped = statements([statement], budget);
-    let mut data = AccountData {
+    let data = AccountData {
+        booked_balance: balance(statement, BalanceKind::Closing),
+        available_balance: balance(statement, BalanceKind::Available),
         transactions: Some(mapped.entries),
         statements: mapped.statements,
         skipped_entries: mapped.skipped,
         ..AccountData::default()
     };
-    data.booked_balance = balance(statement, BalanceKind::Closing, &mut data.skipped_entries);
-    data.available_balance = balance(statement, BalanceKind::Available, &mut data.skipped_entries);
     ImportedAccount {
         account: account_ref(
             party.iban().map(|iban| iban.as_str().to_owned()),
@@ -56,17 +57,14 @@ pub fn imported_account(statement: &Statement, budget: &mut Budget) -> ImportedA
     }
 }
 
-/// The balance of `kind`, if the statement has one the app can hold;
-/// one it can't is counted in `skipped`.
-fn balance(statement: &Statement, kind: BalanceKind, skipped: &mut u32) -> Option<Balance> {
+/// The balance of `kind`, if the statement has one the app can hold.
+fn balance(statement: &Statement, kind: BalanceKind) -> Option<Balance> {
     let balance = statement.balance(kind)?;
-    match money(balance.amount()) {
-        Some(amount) => Some(Balance { amount, date: balance.date().and_then(date) }),
-        None => {
-            *skipped = skipped.saturating_add(1);
-            None
-        }
-    }
+    let Some(amount) = money(balance.amount()) else {
+        log::warn!("a statement's balance can't be represented and is left out");
+        return None;
+    };
+    Some(Balance { amount, date: balance.date().and_then(date) })
 }
 
 /// The account a statement names: by IBAN, else by bank code and number,

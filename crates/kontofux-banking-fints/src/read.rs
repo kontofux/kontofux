@@ -281,17 +281,16 @@ fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, 
     extras.bound(&mut data.balance_details);
     let booked = balances.booked();
     let date = mapping::date(booked.date());
-    let mut balance = |amount| match money(amount) {
-        Some(amount) => Some(Balance { amount, date }),
-        None => {
-            data.skipped_entries = data.skipped_entries.saturating_add(1);
-            None
-        }
+    // Not counted with the skipped entries: a balance is none.
+    let balance = |amount| {
+        let Some(amount) = money(amount) else {
+            log::warn!("a balance can't be represented and is left out");
+            return None;
+        };
+        Some(Balance { amount, date })
     };
-    let booked_balance = balance(booked.amount());
-    let available_balance = balances.available().and_then(&mut balance);
-    data.booked_balance = booked_balance;
-    data.available_balance = available_balance;
+    data.booked_balance = balance(booked.amount());
+    data.available_balance = balances.available().and_then(balance);
 }
 
 /// The transactions of `account` (the `index`th of the request) in
