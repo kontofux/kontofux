@@ -868,3 +868,108 @@ fn securities_a_corporate_action_brought_anew_have_the_cost_the_user_adds() {
     statement(&mut database, day(2026, 12, 1), &[]);
     assert_eq!(realised(&database, share, 2026).0, Realised::Known(eur(6_000)));
 }
+
+// Units missing for long that equal the newest trade by chance.
+
+/// The gains of the sales, in their order.
+fn gains(database: &Database, security_id: u64) -> Vec<Option<Money>> {
+    figures(database, security_id).ledger.disposals.iter().map(|disposal| disposal.gain).collect()
+}
+
+/// 10 units at 93 € and 10 at 94 € from the bank, which holds 10 older ones
+/// (at 60 €) too; 10 sold on 14 December. The user enters the older ones on
+/// the 18th.
+fn older_units_like_the_newest_trade(set_up_before: bool) -> (Database, u64) {
+    let (mut database, etf) = depot();
+    from_bank(&mut database, etf, day(2026, 10, 5), buy(10, 9_300));
+    from_bank(&mut database, etf, day(2026, 11, 5), buy(10, 9_400));
+    if set_up_before {
+        statement(&mut database, day(2026, 12, 10), &[(etf, 30, None, 9_600)]);
+    }
+    from_bank(&mut database, etf, day(2026, 12, 14), sell(10, 9_600));
+    statement(&mut database, day(2026, 12, 17), &[(etf, 20, None, 9_600)]);
+    enter(&mut database, etf, day(2026, 12, 18), stock(10, 60_000));
+    statement(&mut database, day(2026, 12, 22), &[(etf, 20, None, 9_600)]);
+    (database, etf)
+}
+
+#[test]
+fn older_units_that_equal_a_sale_aren_t_taken_for_it_booked_late() {
+    let (database, etf) = older_units_like_the_newest_trade(false);
+    assert_eq!(realised(&database, etf, 2026).0, Realised::Unknown, "+360 €, not +30 €");
+}
+
+#[test]
+fn older_units_that_equal_a_sale_leave_later_sales_open_too() {
+    let (mut database, etf) = older_units_like_the_newest_trade(true);
+    from_bank(&mut database, etf, day(2027, 1, 5), sell(10, 9_600));
+    statement(&mut database, day(2027, 1, 11), &[(etf, 10, None, 9_600)]);
+    assert_eq!(gains(&database, etf), [None, None], "the second is +30 €, not +20 €");
+}
+
+#[test]
+fn older_units_a_statement_showed_by_chance_were_there_all_along() {
+    // The statement of the 17th lacks what the sale took, that of the 22nd
+    // is too late for it.
+    let (mut database, etf) = depot();
+    from_bank(&mut database, etf, day(2026, 10, 5), buy(10, 9_300));
+    from_bank(&mut database, etf, day(2026, 11, 5), buy(10, 9_400));
+    from_bank(&mut database, etf, day(2026, 12, 14), sell(10, 9_600));
+    statement(&mut database, day(2026, 12, 17), &[(etf, 20, None, 9_600)]);
+    statement(&mut database, day(2026, 12, 22), &[(etf, 20, None, 9_600)]);
+    enter(&mut database, etf, day(2026, 12, 23), stock(10, 60_000));
+    statement(&mut database, day(2026, 12, 28), &[(etf, 20, None, 9_600)]);
+    from_bank(&mut database, etf, day(2027, 1, 5), sell(10, 9_600));
+    statement(&mut database, day(2027, 1, 11), &[(etf, 10, None, 9_600)]);
+    assert_eq!(gains(&database, etf), [None, None], "the second is +30 €, not +20 €");
+}
+
+#[test]
+fn a_sale_entered_too_late_isn_t_taken_for_a_purchase_booked_late() {
+    let (mut database, etf) = depot();
+    from_bank(&mut database, etf, day(2026, 10, 5), buy(10, 5_000));
+    from_bank(&mut database, etf, day(2026, 12, 1), buy(10, 9_000));
+    statement(&mut database, day(2026, 12, 3), &[(etf, 10, None, 9_600)]);
+    from_bank(&mut database, etf, day(2026, 12, 7), sell(5, 9_600));
+    enter(&mut database, etf, day(2026, 12, 11), sell(10, 9_600));
+    statement(&mut database, day(2026, 12, 11), &[(etf, 5, None, 9_600)]);
+    assert_eq!(gains(&database, etf)[0], None, "+30 €, not +230 €");
+}
+
+#[test]
+fn a_split_entered_for_the_bank_s_delivery_counts_without_an_earlier_statement() {
+    // Set up after the split of 5 November: 260 € - 250 € for the sale.
+    let split_on = |entered: Date, left_out: bool| {
+        let (mut database, share) = depot();
+        from_bank(&mut database, share, day(2026, 10, 5), buy(10, 10_000));
+        let kind = received(30);
+        let delivery = if left_out {
+            corporate_action(&mut database, share, day(2026, 11, 5), kind)
+        } else {
+            from_bank(&mut database, share, day(2026, 11, 5), kind)
+        };
+        from_bank(&mut database, share, day(2026, 11, 20), sell(10, 2_600));
+        statement(&mut database, day(2026, 12, 1), &[(share, 30, None, 2_600)]);
+        database.set_security_entry_counted(delivery, false).unwrap();
+        enter(&mut database, share, entered, EntryKind::Split { new: 4, old: 1 });
+        assert_eq!(figures(&database, share).quantity_match, Some(QuantityMatch::Equal));
+        realised(&database, share, 2026).0
+    };
+    let gain = Realised::Known(eur(1_000));
+    assert_eq!(split_on(day(2026, 11, 5), true), gain);
+    assert_eq!((split_on(day(2026, 10, 29), true), split_on(day(2026, 11, 12), true)), (gain, gain), "7 days");
+    assert_eq!(split_on(day(2026, 11, 13), true), Realised::Unknown, "8 days: another one");
+    assert_eq!(split_on(day(2026, 11, 5), false), Realised::Unknown, "the bank told of no corporate action");
+}
+
+#[test]
+fn an_older_stock_beside_a_left_out_corporate_action_still_explains_nothing() {
+    let (mut database, share) = depot();
+    from_bank(&mut database, share, day(2026, 10, 5), buy(10, 10_000));
+    let delivery = corporate_action(&mut database, share, day(2026, 11, 5), received(30));
+    database.set_security_entry_counted(delivery, false).unwrap();
+    enter(&mut database, share, day(2026, 11, 5), stock(30, 30_000));
+    from_bank(&mut database, share, day(2026, 11, 20), sell(10, 10_400));
+    statement(&mut database, day(2026, 12, 1), &[(share, 30, None, 10_400)]);
+    assert_eq!(realised(&database, share, 2026).0, Realised::Unknown, "only a split replaces one");
+}

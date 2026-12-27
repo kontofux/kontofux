@@ -528,9 +528,12 @@ the only mutators; they validate everything and keep these invariants:
   - No purchase, transfer in or split of the user's stands for units from
     before its day: the last statement before that day shows no more units
     than the entries (or nothing else came in since one that didn't), or
-    without one, the user's entries begin the history. An old stock entered
-    as of today would be sold last instead of first. Nor does a sale of the
-    user's stand for units that were gone before its day.
+    without one, the user's entries begin the history, or a split replaces a
+    corporate action of the bank's that the user left out, at most seven days
+    away. An old stock entered as of today would be sold last instead of
+    first. Nor does a sale of the user's stand for units that were gone before
+    its day. Here a late trade is no excuse: units missing for long may equal
+    it by chance.
   - No corporate action sent as a movement (`MOVEMENT_KIND` 2) moved units
     while others were held: a split sent as a delivery changes what each unit
     cost. Leaving the entry out and adding the split gives the gain. Units

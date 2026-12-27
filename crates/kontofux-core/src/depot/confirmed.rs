@@ -102,6 +102,8 @@ pub(super) struct Record<'a> {
     kept_by_user: bool,
     /// Not all entries are a bank's as it sent them.
     has_own_entries: bool,
+    /// The days of the bank's corporate actions the user left out.
+    left_out_actions: Vec<Date>,
 }
 
 impl<'a> Record<'a> {
@@ -129,6 +131,10 @@ impl<'a> Record<'a> {
             statements,
             kept_by_user: !from_bank && has_own_entries,
             has_own_entries,
+            left_out_actions: of_security()
+                .filter(|entry| entry.state == EntryState::Excluded && is_corporate_action(entry))
+                .map(|entry| entry.date)
+                .collect(),
         }
     }
 
@@ -183,10 +189,19 @@ impl<'a> Record<'a> {
         !self.fits(statement) && traded.is_none_or(|traded| traded < statement.1)
     }
 
+    /// [`Self::lacks_units`] without allowing for trades booked late, for
+    /// judging the day of an entry of the user's: units missing for long may
+    /// equal the newest trade by chance, and no later statement would tell.
+    fn lacks_units_strictly(&self, statement: Stated) -> bool {
+        let traded = self.moved(StatementCut::Traded, Decimal::ZERO, None, statement.0);
+        !self.agrees(statement) && traded.is_none_or(|traded| traded < statement.1)
+    }
+
     /// Whether the entries held units on the day of `statement` that the
-    /// bank no longer did.
-    fn lacks_disposal(&self, statement: Stated) -> bool {
-        !self.fits(statement) && !self.lacks_units(statement)
+    /// bank no longer did; as strict.
+    fn lacks_disposal_strictly(&self, statement: Stated) -> bool {
+        let traded = self.moved(StatementCut::Traded, Decimal::ZERO, None, statement.0);
+        !self.agrees(statement) && traded.is_none_or(|traded| traded > statement.1)
     }
 
     /// The last statement of a day before `date`.
@@ -242,7 +257,7 @@ impl<'a> Record<'a> {
         let gone = |entry: &&SecurityEntry| {
             own(entry)
                 && disposal(entry)
-                && self.last_before(entry.date).is_some_and(|statement| self.lacks_disposal(statement))
+                && self.last_before(entry.date).is_some_and(|statement| self.lacks_disposal_strictly(statement))
         };
         let disposed =
             self.entries.iter().map(|(entry, _)| *entry).filter(gone).map(|entry| (entry.id, entry.date)).collect();
@@ -254,14 +269,23 @@ impl<'a> Record<'a> {
     /// that took effect before it).
     fn may_be_older(&self, earlier: &[&SecurityEntry], entry: &SecurityEntry) -> bool {
         let (Some(oldest), Some(newest)) = (earlier.first(), earlier.last()) else { return false };
-        let Some(statement) = self.last_before(entry.date) else { return oldest.source != EntrySource::Manual };
-        if !self.lacks_units(statement) {
+        let Some(statement) = self.last_before(entry.date) else {
+            return oldest.source != EntrySource::Manual && !self.replaces_action(entry);
+        };
+        if !self.lacks_units_strictly(statement) {
             return false;
         }
         // They came in after the last statement that didn't show them.
         let without = self.statements.iter().rev().filter(|(as_of, _)| *as_of < statement.0);
-        let without = without.copied().find(|statement| !self.lacks_units(*statement));
+        let without = without.copied().find(|statement| !self.lacks_units_strictly(*statement));
         without.is_none_or(|(as_of, _)| newest.date > as_of)
+    }
+
+    /// Whether the user's `entry` is the split they entered for a corporate
+    /// action of the bank's that they left out: that one tells its day.
+    fn replaces_action(&self, entry: &SecurityEntry) -> bool {
+        matches!(entry.kind, EntryKind::Split { .. })
+            && self.left_out_actions.iter().any(|day| day.days_until(entry.date).abs() <= BOOKING_DAYS)
     }
 
     /// Forgets what the sales among `disposals` cost and earned where the
@@ -319,6 +343,11 @@ impl<'a> Record<'a> {
     }
 }
 
+/// Whether the bank sent `entry` as the movement of a corporate action.
+fn is_corporate_action(entry: &SecurityEntry) -> bool {
+    entry.extras.get(keys::MOVEMENT_KIND) == Some(kind_number(MovementIndicator::CorporateAction))
+}
+
 /// Whether a corporate action the bank sent as a movement `counts`, one that
 /// moved units while others were held: the lots of `entries` (one security's,
 /// in the order they took effect) then have the wrong cost each. Once nothing
@@ -327,10 +356,9 @@ pub(super) fn reshaped<'a>(
     entries: impl IntoIterator<Item = &'a SecurityEntry>,
     counts: impl Fn(&EntryKind) -> bool,
 ) -> bool {
-    let action = Some(kind_number(MovementIndicator::CorporateAction));
     let (mut held, mut reshaped) = (Decimal::ZERO, false);
     for entry in entries {
-        reshaped |= !held.is_zero() && entry.extras.get(keys::MOVEMENT_KIND) == action && counts(&entry.kind);
+        reshaped |= !held.is_zero() && is_corporate_action(entry) && counts(&entry.kind);
         let Ok(after) = ledger::moved(held, &entry.kind) else { return true };
         held = after;
         reshaped &= !held.is_zero();
