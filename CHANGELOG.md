@@ -90,6 +90,8 @@ A release's section is also its release notes on GitHub.
   that the file can be imported again. Statements without a number or a full
   period are listed by the end of their period, if your bank names it, instead
   of the day they arrived.
+- A click on an empty area of a page or dialog ends typing: the text field
+  loses its frame and blinking cursor. What you typed stays.
 
 ### Fixed
 

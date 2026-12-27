@@ -1630,8 +1630,7 @@ beyond the fields"). The rules:
 version 3, 0.0.7 (totals of groups, automatic statements) version 4 and
 0.0.8 (imports of more formats, plugins) version 5, the current one; 0.0.3
 was never released. The fixtures of released versions (`db-v1-sample.kfxdb`
-to `db-v4-sample.kfxdb`, and `db-v5-sample.kfxdb` once 0.0.8 is released)
-are never changed.
+to `db-v5-sample.kfxdb`) are never changed.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
@@ -2255,6 +2254,16 @@ the database, `settings.xml`, the helper's protocol, FinTS, import profiles,
 plugins, file names, fingerprints, logs. The crates that make those don't depend
 on kontofux-app, and `tests/date_style.rs` compares what they write with each
 style.
+
+### Leaving a text field
+
+GTK leaves the keyboard focus, with its frame and cursor, in a text field when
+an empty area is clicked. `unfocus::install`, one gesture on the window, takes
+it away then, for every page and every dialog in the window; no field does
+anything for it, and each learns of it as of any other loss of the focus. The
+gesture comes after everything else that takes a click and claims none, so no
+click does less than before. The focus goes to the navigation page or dialog the
+field is in (else to nothing), so that Escape and Tab work on from there.
 
 ## 9. Online banking
 

@@ -316,6 +316,7 @@ mod imp {
             let obj = self.obj();
 
             obj.setup_gactions();
+            crate::unfocus::install(&*obj);
             if let Some(settings) = crate::window_state::settings() {
                 crate::window_state::restore(&settings, &*obj);
                 let _ = self.window_settings.set(settings);
