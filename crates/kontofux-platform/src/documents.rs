@@ -22,19 +22,21 @@
 //! says what it protects in its section of the threat model. Removing works
 //! the same on every Unix system (macOS runs these tests too) and does
 //! nothing elsewhere.
+//!
+//! Copies the user asks for go into a folder the user chooses
+//! ([`write_new_copy`]), on every system: a file there is never replaced.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(unix)]
-use std::ffi::{CString, OsStr};
+use std::ffi::CString;
+use std::ffi::OsStr;
 #[cfg(all(unix, any(target_os = "linux", test)))]
 use std::fs::DirBuilder;
-#[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
-#[cfg(all(unix, any(target_os = "linux", test)))]
-use std::io::Write;
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(all(unix, any(target_os = "linux", test)))]
@@ -64,6 +66,74 @@ pub fn safe_file_name(name: &str) -> String {
     } else {
         cleaned.to_owned()
     }
+}
+
+/// What became of a copy for a folder of the user ([`write_new_copy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copied {
+    /// The new file holds it.
+    Written,
+    /// A file of that name holds exactly the same already.
+    AlreadyThere,
+    /// Something else has that name: nothing was written.
+    NameTaken,
+}
+
+/// Writes `data` to the new file `name` in `folder`, which the user chose,
+/// readable by the user only (on Unix). Whatever has that name already, a
+/// symbolic link too, is neither replaced nor followed: the system creates
+/// the file only if nothing is there. A file that can't be written
+/// completely is removed again.
+pub fn write_new_copy(folder: &Path, name: &str, data: &[u8]) -> io::Result<Copied> {
+    write_new_copy_with(folder, name, data, |file| {
+        file.write_all(data)?;
+        file.sync_all()
+    })
+}
+
+/// [`write_new_copy`], with `write` filling the new file, for tests that
+/// have it fail.
+fn write_new_copy_with(
+    folder: &Path,
+    name: &str,
+    data: &[u8],
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<Copied> {
+    // Anything but a plain name could lead out of the folder.
+    if Path::new(name).file_name() != Some(OsStr::new(name)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file name"));
+    }
+    let path = folder.join(name);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Ok(if holds(&path, data) { Copied::AlreadyThere } else { Copied::NameTaken });
+        }
+        Err(e) => return Err(e),
+    };
+    if let Err(e) = write(&mut file) {
+        // Closed first: some systems don't remove an open file.
+        drop(file);
+        if let Err(e) = fs::remove_file(&path) {
+            log::warn!("Could not remove an incomplete copy of a document: {e}");
+        }
+        return Err(e);
+    }
+    Ok(Copied::Written)
+}
+
+/// Whether the regular file `path` (no symbolic link) holds exactly `data`.
+fn holds(path: &Path, data: &[u8]) -> bool {
+    let Ok(file) = crate::files::open_regular_file(path) else { return false };
+    if !file.metadata().is_ok_and(|metadata| metadata.len() == data.len() as u64) {
+        return false;
+    }
+    let mut there = Vec::with_capacity(data.len());
+    file.take(data.len() as u64 + 1).read_to_end(&mut there).is_ok() && there == data
 }
 
 /// Writes `data` to a new private file in `dir` named after `name`,
@@ -376,6 +446,98 @@ mod portable_tests {
         assert_eq!(safe_file_name(""), "document");
         assert_eq!(safe_file_name("a/b\\c d"), "a_b_c_d");
         assert_eq!(safe_file_name(&"x".repeat(200)).len(), 80);
+    }
+
+    /// An empty folder of the user's, removed again.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            let mut random = [0u8; 8];
+            getrandom::fill(&mut random).unwrap();
+            let folder = std::env::temp_dir().join(format!("kontofux-copies-test-{:016x}", u64::from_le_bytes(random)));
+            fs::create_dir(&folder).unwrap();
+            Self(folder)
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> =
+                fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_copy_never_replaces_a_file() {
+        let folder = Folder::new();
+        assert_eq!(write_new_copy(&folder.0, "Überweisung.pdf", b"%PDF-1").unwrap(), Copied::Written);
+        assert_eq!(fs::read(folder.0.join("Überweisung.pdf")).unwrap(), b"%PDF-1");
+
+        assert_eq!(write_new_copy(&folder.0, "Überweisung.pdf", b"%PDF-1").unwrap(), Copied::AlreadyThere);
+        for other in [&b"%PDF-2"[..], b"%PDF-", b"%PDF-1\n", b""] {
+            assert_eq!(write_new_copy(&folder.0, "Überweisung.pdf", other).unwrap(), Copied::NameTaken);
+        }
+        fs::create_dir(folder.0.join("a.pdf")).unwrap();
+        assert_eq!(write_new_copy(&folder.0, "a.pdf", b"").unwrap(), Copied::NameTaken);
+
+        assert_eq!(fs::read(folder.0.join("Überweisung.pdf")).unwrap(), b"%PDF-1", "as it was");
+        assert_eq!(folder.names(), ["a.pdf", "Überweisung.pdf"]);
+    }
+
+    #[test]
+    fn a_name_that_leads_elsewhere_is_refused() {
+        let folder = Folder::new();
+        let inner = folder.0.join("inner");
+        fs::create_dir(&inner).unwrap();
+        let outside = folder.0.join("outside.pdf").to_string_lossy().into_owned();
+        for name in ["../outside.pdf", outside.as_str(), "a/b.pdf", "..", ".", "", "a.pdf/"] {
+            assert!(write_new_copy(&inner, name, b"%PDF-").is_err(), "{name:?}");
+        }
+        assert_eq!(folder.names(), ["inner"]);
+        assert_eq!(fs::read_dir(&inner).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_that_fails_halfway_leaves_nothing_and_a_missing_folder_is_not_made() {
+        let folder = Folder::new();
+        let failed = write_new_copy_with(&folder.0, "a.pdf", b"%PDF-1", |file| {
+            file.write_all(b"%PDF")?;
+            Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+        });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert_eq!(folder.names(), Vec::<String>::new());
+
+        let missing = folder.0.join("missing");
+        assert_eq!(write_new_copy(&missing, "a.pdf", b"").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!missing.exists());
+    }
+
+    /// A link with the copy's name is neither written through nor read, also
+    /// one that leads nowhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_never_follows_a_link_and_is_only_for_the_user() {
+        let folder = Folder::new();
+        let target = folder.0.join("target");
+        fs::write(&target, b"%PDF-1").unwrap();
+        std::os::unix::fs::symlink(&target, folder.0.join("link.pdf")).unwrap();
+        std::os::unix::fs::symlink(folder.0.join("nowhere"), folder.0.join("dangling.pdf")).unwrap();
+
+        assert_eq!(write_new_copy(&folder.0, "link.pdf", b"%PDF-1").unwrap(), Copied::NameTaken);
+        assert_eq!(write_new_copy(&folder.0, "link.pdf", b"other").unwrap(), Copied::NameTaken);
+        assert_eq!(write_new_copy(&folder.0, "dangling.pdf", b"other").unwrap(), Copied::NameTaken);
+
+        assert_eq!(fs::read(&target).unwrap(), b"%PDF-1");
+        assert_eq!(folder.names(), ["dangling.pdf", "link.pdf", "target"]);
+        write_new_copy(&folder.0, "mine.pdf", b"%PDF-1").unwrap();
+        assert_eq!(fs::metadata(folder.0.join("mine.pdf")).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     /// Fail closed where no private directory was chosen.

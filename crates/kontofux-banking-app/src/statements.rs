@@ -37,6 +37,7 @@ use kontofux_core::{
     StatementOutcome,
 };
 
+use crate::statement_names::{file_name, unique_file_name};
 use crate::sync::account_ref;
 use kontofux_banking::error::{BankError, BankErrorKind};
 use kontofux_banking::protocol::Request;
@@ -231,24 +232,6 @@ pub fn receive(database: &Database, paired: PairedStatements, received_on: Date)
     received
 }
 
-/// `name`, or with "-2", "-3", … before its extension, whichever is not
-/// `taken` first.
-fn unique_file_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    if !taken(name) {
-        return name.to_owned();
-    }
-    let (stem, extension) =
-        name.rsplit_once('.').map_or((name, String::new()), |(stem, ext)| (stem, format!(".{ext}")));
-    let mut n: u64 = 2;
-    loop {
-        let candidate = format!("{stem}-{n}{extension}");
-        if !taken(&candidate) {
-            return candidate;
-        }
-        n += 1;
-    }
-}
-
 fn new_statement(account_id: u64, statement: Statement, received_on: Date) -> ReceivedStatement {
     let info = StatementInfo {
         year: statement.year,
@@ -387,17 +370,6 @@ pub fn record(
         if let Some(outcome) = outcome {
             database.record_statement_attempt(account_id, StatementAttempt { day: today, outcome });
         }
-    }
-}
-
-/// A file name for a statement: by number and year if known, else by the
-/// end of its period, else by the day it arrived. ASCII only.
-pub fn file_name(info: &StatementInfo, received_on: Date) -> String {
-    let date = |d: Date| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
-    match (info.year, info.number, info.period_end) {
-        (Some(year), Some(number), _) => format!("statement-{year:04}-{number:03}.pdf"),
-        (_, _, Some(end)) => format!("statement-{}.pdf", date(end)),
-        _ => format!("statement-received-{}.pdf", date(received_on)),
     }
 }
 
@@ -648,14 +620,5 @@ mod tests {
         assert_eq!(by_hand(BankErrorKind::Rejected), Some(StatementOutcome::Failed));
         assert_eq!(by_hand(BankErrorKind::Network), None);
         assert_eq!(by_hand(BankErrorKind::Cancelled), None, "perhaps before the account's turn");
-    }
-
-    #[test]
-    fn file_names_use_what_is_known() {
-        let info = |year, number, end| StatementInfo { year, number, period_end: end, ..StatementInfo::default() };
-        let may = Some(Date::new(2026, 5, 31).unwrap());
-        assert_eq!(file_name(&info(Some(2026), Some(5), may), TODAY), "statement-2026-005.pdf");
-        assert_eq!(file_name(&info(Some(2026), None, may), TODAY), "statement-2026-05-31.pdf");
-        assert_eq!(file_name(&info(None, None, None), TODAY), "statement-received-2026-06-02.pdf");
     }
 }

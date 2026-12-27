@@ -83,9 +83,9 @@ fn transfer_message(day: Date) -> Vec<u8> {
 /// What machines read of `DAY`, made with the date format as it is now; the
 /// transfer from the day typed into its field as `typed`.
 fn for_machines(typed: &str) -> Vec<(&'static str, Vec<u8>)> {
+    use kontofux_banking_app::statement_names::{exported_name, file_name};
     let day = Entered::read(typed).day().expect("a date");
     let period = StatementInfo { period_end: Some(DAY), ..StatementInfo::default() };
-    let file_name = kontofux_banking_app::statements::file_name;
     let parse = |text, format| kontofux_import::values::parse_date(text, format, DAY);
     let read = [
         parse("03/04/2026", DateFormat::DayMonthYear(DateSeparator::Slash)),
@@ -102,6 +102,7 @@ fn for_machines(typed: &str) -> Vec<(&'static str, Vec<u8>)> {
         ("a copy's file name", save_copy::copy_file_name(DAY).into()),
         ("a statement's file name", file_name(&period, DAY).into()),
         ("another statement's file name", file_name(&StatementInfo::default(), DAY).into()),
+        ("an exported statement's file name", exported_name(&period).expect("a known period").into()),
         ("an exported import profile", profile.into()),
         ("a booking's fingerprint", format!("{fingerprint:?}").into()),
         ("a date in logs and stored notes", DAY.to_string().into()),

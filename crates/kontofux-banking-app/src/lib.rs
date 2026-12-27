@@ -17,7 +17,8 @@
 //!   ([`mod@reference`]),
 //! - payments and their orders ([`payments`]), reconciled with the
 //!   orders the backend keeps track of ([`orders`]),
-//! - electronic statements ([`statements`]),
+//! - electronic statements ([`statements`]) and their file names
+//!   ([`statement_names`]),
 //! - statement files the backend parses ([`import`]),
 //! - logins and their backend states ([`login_states`]), and what a
 //!   finished request changes ([`finished`]),
@@ -38,5 +39,6 @@ pub mod payments;
 pub mod reference;
 pub mod remembered_pin;
 pub mod services;
+pub mod statement_names;
 pub mod statements;
 pub mod sync;

@@ -36,7 +36,7 @@ use kontofux_banking::types::{
     SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::validate::{
-    MAX_DOCUMENT_LEN, MAX_SHORT_TEXT, MAX_STATEMENTS_PER_CHECKPOINT, MAX_STATEMENT_BYTES_PER_CHECKPOINT,
+    is_pdf, MAX_DOCUMENT_LEN, MAX_SHORT_TEXT, MAX_STATEMENTS_PER_CHECKPOINT, MAX_STATEMENT_BYTES_PER_CHECKPOINT,
 };
 use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::ElectronicStatement;
@@ -53,9 +53,6 @@ use crate::store::Checkpoints;
 
 /// The media type of every document the app takes.
 const PDF: &str = "application/pdf";
-
-/// Where the PDF header may start at the latest (PDF 1.7, annex H.3).
-const PDF_HEADER_WINDOW: usize = 1024;
 
 /// The most fetches of one account's documents in one operation: each
 /// follows an acknowledgement of the ones before (the bank delivers in
@@ -278,27 +275,4 @@ fn about(statement: &ElectronicStatement) -> BankExtras {
         .text(keys::TERMS, statement.terms())
         .text(keys::ADVERTISEMENT, statement.advertisement());
     extras.build()
-}
-
-/// Whether `data` is a PDF document: its header within the first KiB.
-fn is_pdf(data: &[u8]) -> bool {
-    let window = data.get(..PDF_HEADER_WINDOW).unwrap_or(data);
-    window.windows(5).any(|bytes| bytes == b"%PDF-")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pdf_documents_are_recognised_by_their_header() {
-        assert!(is_pdf(b"%PDF-1.7\n%%EOF"));
-        let mut late = vec![b' '; PDF_HEADER_WINDOW - 5];
-        late.extend_from_slice(b"%PDF-1.4");
-        assert!(is_pdf(&late), "a header within the first KiB");
-        late.insert(0, b' ');
-        assert!(!is_pdf(&late), "too late");
-        assert!(!is_pdf(b":20:STARTUMS"));
-        assert!(!is_pdf(b""));
-    }
 }

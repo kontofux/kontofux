@@ -34,6 +34,9 @@ pub const MAX_STATE_LEN: usize = 32 << 20;
 pub const MAX_IMAGE_LEN: usize = 8 << 20;
 /// Largest document (e.g. an e-statement PDF), in bytes.
 pub const MAX_DOCUMENT_LEN: usize = 16 << 20;
+/// Where the header of a PDF document may start at the latest (PDF 1.7,
+/// annex H.3).
+const PDF_HEADER_WINDOW: usize = 1024;
 /// Largest total size of the documents the app stores at one checkpoint,
 /// with what the bank says about each
 /// ([`crate::types::Statement::stored_len`]). They travel in frames of their
@@ -301,9 +304,28 @@ pub(crate) fn opt_state(field: &'static str, value: &Option<BackendState>) -> Re
     value.as_ref().map_or(Ok(()), |value| state(field, value))
 }
 
+/// Whether `data` is a PDF document: its header within the first KiB. The
+/// only thing Kontofux ever looks at in one.
+pub fn is_pdf(data: &[u8]) -> bool {
+    let window = data.get(..PDF_HEADER_WINDOW).unwrap_or(data);
+    window.windows(5).any(|bytes| bytes == b"%PDF-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_documents_are_recognised_by_their_header() {
+        assert!(is_pdf(b"%PDF-1.7\n%%EOF"));
+        let mut late = vec![b' '; PDF_HEADER_WINDOW - 5];
+        late.extend_from_slice(b"%PDF-1.4");
+        assert!(is_pdf(&late), "a header within the first KiB");
+        late.insert(0, b' ');
+        assert!(!is_pdf(&late), "too late");
+        assert!(!is_pdf(b":20:STARTUMS"));
+        assert!(!is_pdf(b""));
+    }
 
     #[test]
     fn text_limits() {
