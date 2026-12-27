@@ -1146,7 +1146,8 @@ in your PDF viewer (from a temporary decrypted copy that is removed two
 minutes later, or when Kontofux quits); **Save As…** stores a decrypted copy
 where you choose. The bin deletes the statement after asking, since your bank
 may not send it a second time; **Undo** in the message that follows brings it
-back, later only the backup made before does. If your bank still offers it,
+back, later only the backup made before does (one for all statements you delete
+within an hour). If your bank still offers it,
 **Fetch New** brings it again. A statement your bank sends with information on the
 closing of the account (with the time you have to object to it) or on its
 terms has a button that shows it.
@@ -1211,7 +1212,11 @@ yours as PDF files and add files to an account:
   read them. A file that is there already is never replaced: a statement the
   folder has already is counted as "already there", and another file with the
   same name makes Kontofux use a name with a number at its end. If something
-  can't be exported, the message names it and why. The names, for example
+  can't be exported, the message names it and why. If a file may have stayed in
+  the folder incomplete, for example because you unplugged the disk, the message
+  names it, too: delete it, or an import would take it for a statement. The
+  same goes for the last file if the computer went off during an export. The
+  names of the files, for example
   `statement-2026-005_from-2026-05-01_to-2026-05-31.pdf`, hold the number,
   year and period; among several accounts, the account's name comes first.
 - **Import…** on the tab, with one account selected, adds PDF files to that
@@ -1243,9 +1248,11 @@ print the day of the download on it), both are listed, and you can delete one.
 5. Select the new account, open its **Statements** tab, choose **Import…**, and
    select all files in the folder (Ctrl+A).
 6. Look through the list and choose **Import**. The statements have their
-   numbers, periods and dates again. What your bank sent with a statement as
-   text (the information on the closing of the account or on its terms) isn't
-   in the files, nor is the day it arrived.
+   numbers, periods and dates again, as far as your bank named them. What it
+   sent with a statement as text (the information on the closing of the account
+   or on its terms) isn't in the files, nor is the day a statement arrived: one
+   your bank sent with nothing but a file name has no date, and is listed by
+   that name under the year of the import. You can set its date in the list.
 7. The files stay in the folder, unencrypted. Delete them once you don't need
    them any more.
 
@@ -1528,7 +1535,8 @@ next to it (see [Where your data is](#where-your-data-is)):
 - **Before risky changes**: an import, removing an import, switching an
   account to another connection, deleting an account, a category or a
   statement, importing statements, a password change, and a restore. The five
-  newest of these are kept.
+  newest of these are kept. Deleting several statements one after the other
+  makes only one, before the first, so that it doesn't push out the others.
 - **Back Up Now** in Preferences → **Backups** makes one you keep until you
   delete it.
 

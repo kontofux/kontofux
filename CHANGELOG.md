@@ -53,7 +53,8 @@ A release's section is also its release notes on GitHub.
   has the steps.
 - **Delete Account?** says how many statements the account has and offers to
   export them first.
-- A single statement can be deleted, with a backup before it and **Undo**.
+- A single statement can be deleted, with **Undo** and a backup before it (one
+  for all you delete within an hour).
 
 - Where your bank names the sum of an account's pending transactions but
   Kontofux got none of them, **Edit Account** says so. If pending transactions

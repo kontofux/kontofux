@@ -269,6 +269,9 @@ impl App {
             if !app.replace_session_key(Arc::new(new_key)) {
                 return Err(ChangePasswordError::Locked);
             }
+            // Saving keeps a backup from before the change, and the earlier
+            // ones open with the earlier password.
+            app.forget_statement_backup();
             if !app.flush().await {
                 return Ok(PasswordChanged::NotSavedYet);
             }
