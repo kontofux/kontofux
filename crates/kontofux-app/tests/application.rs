@@ -30,12 +30,13 @@ use std::time::Duration;
 
 use kontofux_app::analysis::DEBOUNCE;
 use kontofux_app::application::{App, AppObserver, Notice, StartSettings, Unlocked};
+use kontofux_app::backups::RestoreError;
 use kontofux_app::change::{Change, Changed};
 use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::password_dialog::{ChangePasswordError, PasswordChanged};
 use kontofux_app::saver::SAVE_DELAY;
 use kontofux_app::undo::UndoOutcome;
-use kontofux_app::unlock_page::{Converted, CreateError, FirstPage, UnlockError, UnlockStage};
+use kontofux_app::unlock_page::{Converted, CreateError, FirstPage, StartOverError, UnlockError, UnlockStage};
 use kontofux_core::{
     AccountType, AutoLock, Currency, Database, DatabaseError, Leftovers, Money, PaymentDraft, PaymentOrder,
     PaymentOrderKind, PaymentOrderState, PaymentRules, Settings, Timestamp,
@@ -185,6 +186,69 @@ fn the_first_page_is_setup_only_when_nothing_was_left() {
         FirstPage::Recover(Leftovers { backup: true, attachments: 1, ..Leftovers::default() })
     );
     assert_eq!(fixture.host.wait(Fixture::new("first-page-login").app.first_page()), FirstPage::Login);
+}
+
+/// Every file below `dir` with its content, in order.
+fn files_below(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// See `data_guard`: a build whose database format isn't released.
+#[test]
+fn an_unfinished_version_touches_no_database() {
+    let fixture = Fixture::unlocked("unfinished");
+    let app = &fixture.app;
+    assert_eq!(fixture.host.wait(app.back_up_now()), Ok(()));
+    let path = app.dirs().database_path();
+    let backup = kontofux_core::list_backups(&path, None).unwrap().remove(0);
+    let check = |password: Option<&str>| {
+        fixture.host.wait(app.check_backup(
+            backup.id.clone(),
+            std::time::SystemTime::now(),
+            password.map(|password| password.to_owned().into()),
+        ))
+    };
+    let checked = check(Some(PASSWORD)).expect("a restorable backup");
+    app.request_lock(LockTrigger::User);
+    fixture.host.run_until(|| app.with_database(|_| ()).is_none());
+    let before = files_below(app.dirs().app_data_dir());
+
+    app.refuse_data_for_tests();
+
+    let unlocked = fixture.host.wait(app.unlock(PASSWORD.to_owned().into(), || true, |stage| panic!("{stage:?}")));
+    assert_eq!(unlocked, Err(UnlockError::UnfinishedVersion));
+    assert_eq!(check(Some(PASSWORD)).unwrap_err(), RestoreError::UnfinishedVersion);
+    assert_eq!(fixture.host.wait(app.restore_backup(checked, || true)), Err(RestoreError::UnfinishedVersion));
+    assert!(before == files_below(app.dirs().app_data_dir()), "nothing was written");
+}
+
+#[test]
+fn an_unfinished_version_makes_no_database_and_moves_none_aside() {
+    let empty = Fixture::without_database("unfinished-create", Settings::default());
+    empty.app.refuse_data_for_tests();
+    let created = empty.host.wait(empty.app.create(PASSWORD.to_owned().into(), || true));
+    assert_eq!(created, Err(CreateError::UnfinishedVersion));
+    assert!(!empty.app.dirs().app_data_dir().exists());
+
+    let left = Fixture::without_database("unfinished-start-over", Settings::default());
+    let blob = leave_an_earlier_database(&left);
+    left.app.refuse_data_for_tests();
+    let moved = left.host.wait(left.app.start_over(left.app.plan_start_over()));
+    assert_eq!(moved, Err(StartOverError::UnfinishedVersion));
+    assert!(blob.exists());
 }
 
 #[test]

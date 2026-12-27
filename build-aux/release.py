@@ -9,7 +9,8 @@ Usage:
       version, the newest release of the metainfo and a non-empty section of
       CHANGELOG.md; with --tag also that TAG is vX.Y.Z of that version;
       with --release also what only a release needs: the project's plugin
-      key built in (PROJECT_PUBLIC_KEY, not the placeholder None)
+      key built in (PROJECT_PUBLIC_KEY, not the placeholder None), and the
+      database format marked as released (CURRENT_VERSION_RELEASED)
   release.py notes VERSION
       prints CHANGELOG.md's section of VERSION without its heading (the
       release notes)
@@ -32,6 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 METAINFO = Path("apps/gnome/data/io.github.kontofux.Kontofux.metainfo.xml.in")
 SIGNATURE = Path("crates/kontofux-app/src/plugins/signature.rs")
+SCHEMA = Path("crates/kontofux-core/src/schema/mod.rs")
 
 # X.Y.Z without leading zeros or suffix, as the Flatpak repository's release
 # contract requires of the tag.
@@ -43,6 +45,10 @@ SECTION_END_RE = re.compile(r"^(#{1,2} |\[[^\]]+\]: )")
 # The project's plugin key as signature.rs declares it: the placeholder
 # `None`, or `Some("RW…")`, the second line of its minisign.pub file.
 PROJECT_KEY_RE = re.compile(r'^pub const PROJECT_PUBLIC_KEY: Option<&str> = (None|Some\("([^"]*)"\));$', re.MULTILINE)
+
+# Whether the database format of the build is released, as schema/mod.rs
+# declares it.
+SCHEMA_RELEASED_RE = re.compile(r"^pub\(crate\) const CURRENT_VERSION_RELEASED: bool = (true|false);$", re.MULTILINE)
 
 
 class ReleaseError(Exception):
@@ -133,6 +139,19 @@ def project_public_key(text):
     return key
 
 
+def schema_released(text):
+    """ReleaseError unless schema/mod.rs says that the database format is
+    released: the app of such a build opens only demo data."""
+    found = SCHEMA_RELEASED_RE.findall(text)
+    if len(found) != 1:
+        raise ReleaseError(f"{SCHEMA} doesn't declare CURRENT_VERSION_RELEASED once in the form the release checks")
+    if found[0] != "true":
+        raise ReleaseError(
+            "CURRENT_VERSION_RELEASED is false: the released app would refuse to open its users' databases "
+            '(docs/releasing.md, "Preparing a release", step 1)'
+        )
+
+
 def check(root, tag=None, release=False):
     """Checks the statements of the version in the tree at `root` (and the
     tag, if given; with `release` also what only a release needs) and
@@ -151,6 +170,7 @@ def check(root, tag=None, release=False):
         raise ReleaseError(f"the tag {tag} is not v{version}, the version of the tree")
     if release:
         project_public_key((root / SIGNATURE).read_text(encoding="utf-8"))
+        schema_released((root / SCHEMA).read_text(encoding="utf-8"))
     return version
 
 

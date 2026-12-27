@@ -49,6 +49,7 @@ apps/gnome/src/category_picker.rs
 crates/kontofux-app/src/category_picker.rs
 crates/kontofux-app/src/chart.rs
 crates/kontofux-app/src/consent.rs
+crates/kontofux-app/src/data_guard.rs
 crates/kontofux-app/src/date_row.rs
 crates/kontofux-app/src/dates.rs
 crates/kontofux-app/src/depot_bank_details.rs

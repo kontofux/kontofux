@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 use super::password::Opened;
 use super::{App, Notice};
 use crate::backups::{BackupList, BackupNowError, RestoreError, RestoreSummary, RestoredBackup};
+use crate::data_guard::UnfinishedVersion;
 use crate::host::KeepAlive;
 use crate::lifecycle::{lock_decision, LockDecision, LockTrigger};
 use crate::save_copy::SaveCopyError;
@@ -392,7 +393,9 @@ impl App {
     ) -> impl Future<Output = Result<CheckedBackup, RestoreError>> + 'static {
         let path = self.dirs().database_path();
         let key = self.session().as_ref().map(|session| Arc::clone(&session.key));
+        let allowed = self.may_open_data();
         async move {
+            allowed.map_err(|UnfinishedVersion| RestoreError::UnfinishedVersion)?;
             let with_password = password.is_some();
             if key.is_none() && !with_password {
                 return Err(RestoreError::NeedsPassword);
@@ -446,6 +449,7 @@ impl App {
         // restored file is in place.
         let keep_alive: KeepAlive = self.host().keep_alive();
         async move {
+            app.may_open_data().map_err(|UnfinishedVersion| RestoreError::UnfinishedVersion)?;
             let replaced = if app.session().is_some() {
                 app.end_session_for_restore().await?;
                 ReplacedFile::Saved

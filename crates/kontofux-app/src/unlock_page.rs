@@ -19,6 +19,7 @@ use std::time::SystemTime;
 use kontofux_core::{Corruption, DatabaseError, IoAction, Leftovers};
 use zeroize::Zeroizing;
 
+use crate::data_guard::UnfinishedVersion;
 use crate::i18n::gettext;
 use crate::message::{Question, UserMessage};
 
@@ -113,6 +114,8 @@ impl StartOver {
 pub enum StartOverError {
     /// Another Kontofux has the database open.
     AlreadyOpen,
+    /// This build doesn't open the user's data (see `data_guard`).
+    UnfinishedVersion,
     /// The database file is there again (another Kontofux created it, or
     /// it was put back): unlock it.
     DatabaseFound,
@@ -124,6 +127,7 @@ impl StartOverError {
     pub fn message(self) -> UserMessage {
         UserMessage::text(match self {
             StartOverError::AlreadyOpen => return UnlockError::AlreadyOpen.message(),
+            StartOverError::UnfinishedVersion => UnfinishedVersion::text(),
             StartOverError::DatabaseFound => {
                 gettext("The database file is there again. Enter your password to open it.")
             }
@@ -181,6 +185,9 @@ impl Converted {
 pub enum UnlockError {
     WrongPassword,
     EmptyPassword,
+    /// This build doesn't open the user's data, and didn't touch the file
+    /// (see `data_guard`).
+    UnfinishedVersion,
     /// A newer version of Kontofux saved it.
     NewerVersion,
     /// The file is damaged; `file` is where it is, to save or report it.
@@ -235,6 +242,7 @@ impl UnlockError {
         UserMessage::text(match self {
             UnlockError::WrongPassword => gettext("Incorrect password. Please try again."),
             UnlockError::EmptyPassword => gettext("Please enter a password."),
+            UnlockError::UnfinishedVersion => UnfinishedVersion::text(),
             UnlockError::NewerVersion => {
                 gettext("This database was saved by a newer version of Kontofux. Please update Kontofux to open it.")
             }
@@ -267,6 +275,9 @@ impl UnlockError {
 /// Why the database could not be created ([`crate::application::App::create`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateError {
+    /// This build doesn't make a database for the user's data (see
+    /// `data_guard`).
+    UnfinishedVersion,
     /// Another Kontofux has the file open (it was created meanwhile).
     AlreadyOpen,
     /// Backups or documents of an earlier database appeared next to the
@@ -279,6 +290,7 @@ impl CreateError {
     /// The setup page's message.
     pub fn message(self) -> UserMessage {
         match self {
+            CreateError::UnfinishedVersion => UnlockError::UnfinishedVersion.message(),
             CreateError::AlreadyOpen => UnlockError::AlreadyOpen.message(),
             CreateError::LeftoversFound => UserMessage::text(gettext(
                 "Kontofux found backups or documents of an earlier database, so it did not create a new one.",

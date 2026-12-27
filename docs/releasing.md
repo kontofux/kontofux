@@ -136,6 +136,13 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    (`every_statement_of_the_version_agrees` in
    `apps/gnome/src/config.rs`) and CI's "Release files" job
    (`build-aux/release.py check`) fail until all of them agree.
+
+   **Mark the database format as released**: set `CURRENT_VERSION_RELEASED`
+   in `crates/kontofux-core/src/schema/mod.rs` to `true`, if it is `false`
+   (the release has a new schema version). Until then the app opens only the
+   demo data of `--dev`, never a user's database. From this commit on, the
+   format and its fixture never change again
+   ([architecture](architecture.md#6-schema-versioning-and-migration-policy)).
 2. **Try the Flatpak by hand** (installed with `build-aux/flatpak/build.sh`,
    [building](building.md#flatpak)), with the FinTS product registration in
    `fints-product-id` for the parts that need a real bank: online banking
@@ -146,8 +153,9 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
 3. **Check what only a release needs**: `python3 -I build-aux/release.py
    check --release` (the version's statements as above, and the project's
    plugin key built in: it refuses `PROJECT_PUBLIC_KEY = None`, "Once"
-   step 4). The release workflow and `build.sh --release` run the same
-   check and refuse to start without the key; normal CI doesn't ask for it.
+   step 4; and the database format marked as released, step 1). The release
+   workflow and `build.sh --release` run the same check and refuse to start
+   without them; normal CI doesn't ask for it.
 4. Merge the change into `main` through a pull request, and wait for CI.
 
 The official plugins are released from their own repository, after the

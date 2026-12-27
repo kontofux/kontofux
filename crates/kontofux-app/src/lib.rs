@@ -45,6 +45,7 @@ pub mod change;
 pub mod chart;
 pub mod chart_pan;
 pub mod consent;
+pub mod data_guard;
 pub mod date_row;
 pub mod dates;
 pub mod depot_bank_details;

@@ -4862,6 +4862,15 @@ msgstr "Zugang _erneuern"
 msgid "Renew Access for {connection}"
 msgstr "Zugang für {connection} erneuern"
 
+#: crates/kontofux-app/src/data_guard.rs:41
+msgid ""
+"This is an unfinished development version of Kontofux. It doesn’t open your "
+"data. Start it with “--dev” to try it with demo data."
+msgstr ""
+"Dies ist eine unfertige Entwicklungsversion von Kontofux. Sie öffnet Ihre "
+"Daten nicht. Starten Sie sie mit „--dev“, um sie mit Demodaten "
+"auszuprobieren."
+
 #: crates/kontofux-app/src/date_row.rs:99
 msgid "The first day can’t be in the future."
 msgstr "Der erste Tag darf nicht in der Zukunft liegen."

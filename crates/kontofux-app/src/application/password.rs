@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 use super::App;
 use crate::backups::RestoredBackup;
 use crate::change::Change;
+use crate::data_guard::UnfinishedVersion;
 use crate::password_dialog::{ChangePasswordError, PasswordChanged};
 use crate::session::Session;
 use crate::unlock_page::{Converted, CreateError, FirstPage, StartOver, StartOverError, UnlockError, UnlockStage};
@@ -98,6 +99,7 @@ impl App {
     pub fn start_over(&self, plan: StartOver) -> impl Future<Output = Result<(), StartOverError>> + 'static {
         let app = self.clone();
         async move {
+            app.may_open_data().map_err(|UnfinishedVersion| StartOverError::UnfinishedVersion)?;
             let path = app.dirs().database_path();
             let moved =
                 worker::run("kontofux-start-over", move || kontofux_core::set_aside_database_leftovers(&path, plan.at))
@@ -142,6 +144,7 @@ impl App {
     ) -> impl Future<Output = Result<Option<Unlocked>, UnlockError>> + 'static {
         let app = self.clone();
         async move {
+            app.may_open_data().map_err(|UnfinishedVersion| UnlockError::UnfinishedVersion)?;
             let path = app.dirs().database_path();
             let header_path = path.clone();
             let schema = worker::run("kontofux-unlock", move || kontofux_core::peek_schema_version(&header_path)).await;
@@ -201,6 +204,7 @@ impl App {
     ) -> impl Future<Output = Result<Option<Unlocked>, CreateError>> + 'static {
         let app = self.clone();
         async move {
+            app.may_open_data().map_err(|UnfinishedVersion| CreateError::UnfinishedVersion)?;
             let path = app.dirs().database_path();
             // Demo data (dev mode only) ends today.
             let demo_data_until = crate::dev_mode::is_dev_mode().then(crate::dates::today);

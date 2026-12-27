@@ -47,6 +47,7 @@ pub use self::password::Unlocked;
 use crate::analysis::AnalysisService;
 use crate::auto_lock::IdleMonitor;
 use crate::change::{Change, Changed, Touched};
+use crate::data_guard::UnfinishedVersion;
 use crate::host::{Host, SessionEndInhibitor};
 use crate::i18n::gettext;
 use crate::lifecycle::{LockTrigger, SessionInhibition, SessionWait};
@@ -99,6 +100,8 @@ struct Inner {
     /// The time of a start over that failed part way, so that trying again
     /// moves the rest into the same folder (see [`App::plan_start_over`]).
     failed_start_over: Cell<Option<std::time::SystemTime>>,
+    /// Whether this build may open a database at all (see `data_guard`).
+    data_access: Cell<Result<(), UnfinishedVersion>>,
     /// Backups being written (see `backups`).
     backup_jobs: BackupJobs,
     observers: Observers,
@@ -315,9 +318,22 @@ impl App {
             lock: LockRequest::default(),
             session_inhibition: RefCell::default(),
             failed_start_over: Cell::new(None),
+            data_access: Cell::new(crate::data_guard::check()),
             backup_jobs: BackupJobs::default(),
             observers: Observers::default(),
         }))
+    }
+
+    /// Asked before anything touches a database file (see `data_guard`).
+    fn may_open_data(&self) -> Result<(), UnfinishedVersion> {
+        self.0.data_access.get()
+    }
+
+    /// Behaves from now on like a build that may not open the user's data:
+    /// tests always run in dev mode, where every build opens its data.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_data_for_tests(&self) {
+        self.0.data_access.set(Err(UnfinishedVersion));
     }
 
     /// Tells `observer` what happens from now on, until it is removed or

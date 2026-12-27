@@ -254,6 +254,10 @@ pub fn peek_schema_version(path: &Path) -> std::io::Result<Option<u32>> {
 /// one is converted when it is opened (see [`peek_schema_version`]).
 pub const CURRENT_SCHEMA_VERSION: u32 = schema::CURRENT_VERSION;
 
+/// Whether that schema version is released. If not, only demo data may be
+/// opened: the format may still change.
+pub const CURRENT_SCHEMA_RELEASED: bool = schema::CURRENT_VERSION_RELEASED;
+
 /// The time of the oldest content any backup of the database at `path`
 /// holds (`.bak`, `.v<N>.bak`, legacy `.damaged` files, `backups/`), for
 /// [`BlobStore::collect_garbage`]: attachment files retired after it may

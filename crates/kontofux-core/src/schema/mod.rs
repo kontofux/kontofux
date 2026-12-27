@@ -51,6 +51,15 @@ use crate::Database;
 /// older one, migrating them.
 pub(crate) const CURRENT_VERSION: u32 = 5;
 
+/// Whether a release wrote (or is about to write) [`CURRENT_VERSION`]. While
+/// it is `false` the format may still change, and the app opens only the demo
+/// data of `--dev` (`kontofux_app::data_guard`): users' files would become
+/// unreadable for the released versions, and for later builds of this one.
+/// Set to `false` before the version is raised, and to `true` only by the
+/// commit that prepares the release (docs/releasing.md);
+/// `build-aux/release.py check --release` refuses `false`.
+pub(crate) const CURRENT_VERSION_RELEASED: bool = false;
+
 /// Decodes a payload of `schema_version`, migrating an older version to the
 /// current one. Newer versions were already refused by the envelope;
 /// anything else was never written by any build.

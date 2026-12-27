@@ -18,6 +18,7 @@ use kontofux_core::{
     DecimalSeparator, PasswordEra, Timestamp,
 };
 
+use crate::data_guard::UnfinishedVersion;
 use crate::i18n::{gettext, ngettext};
 use crate::message::{Question, UserMessage};
 
@@ -438,6 +439,8 @@ pub enum RestoreError {
     Damaged,
     /// A newer Kontofux wrote it.
     NewerVersion,
+    /// This build doesn't open the user's data (see `data_guard`).
+    UnfinishedVersion,
     /// A bank operation holds the database.
     BankBusy,
     /// The latest changes could not be saved first.
@@ -460,6 +463,7 @@ impl RestoreError {
             RestoreError::NewerVersion => {
                 gettext("The backup was made by a newer version of Kontofux. Please update Kontofux to restore it.")
             }
+            RestoreError::UnfinishedVersion => UnfinishedVersion::text(),
             RestoreError::BankBusy => gettext("Restore the backup when the bank operation has finished."),
             RestoreError::NotSaved => {
                 gettext("Your latest changes could not be saved, so the backup was not restored.")
