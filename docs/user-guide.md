@@ -1579,7 +1579,7 @@ any more, so check their outcome with your bank.
 
 `database.kfxdb` (the encrypted database), `database.kfxdb.bak` (the
 version from before your last session, as protection against damage),
-`database.kfxdb.v1.bak` to `database.kfxdb.v4.bak` (see below), `backups/`
+`database.kfxdb.v1.bak` to `database.kfxdb.v5.bak` (see below), `backups/`
 (see [Backups](#backups)), `attachments/` (encrypted statements),
 `plugins/` (the plugins you installed, see [Plugins](#plugins)) and
 `settings.xml` (preferences, not secret). Back up

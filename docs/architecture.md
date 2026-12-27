@@ -357,26 +357,27 @@ the GNOME app makes once next to the `App` with its `BankShell`
 (`GtkBankShell`: the question, progress and notice dialogs; see §9
 "Components").
 
-## 2. Data model (schema 5)
+## 2. Data model (schema 6)
 
 The whole database is one in-memory value, `kontofux_core::Database`, loaded
 at unlock and saved as a whole. Types live in `crates/kontofux-core/src/model.rs`
 (plus `Database` in `database.rs`, categories, rules and report settings in
-`reports/model.rs`, securities accounts in `depot/model.rs` and the address
-book in `contacts.rs`).
+`reports/model.rs`, securities accounts in `depot/model.rs`, the address
+book in `contacts.rs` and the orders the banks hold in `held_orders.rs`).
 
 | Collection | Type | Notes |
 |------------|------|-------|
 | `account_groups` | `AccountGroup { id, name, accounts: Vec<Account>, show_total }` | User-defined grouping: every account is in exactly one group, and the order of both lists is the order the user sees (`Database::place_account`, `place_group`). A group stays when its last account leaves it, until the user deletes it (`remove_empty_group`). `show_total`: the account list shows the total of its accounts. |
-| — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset), `extras`: what the bank says with the balance (below). `same_as`: the account this one is a separate copy of (the same account at the bank, kept twice because the user chose so when a second source found it): set only through `Database::set_same_as`, read through `Database::original_of`, which ignores one that isn't valid; copies never chain (an original is no copy, a copy has no copies), opening a file clears links that chain or circle, and deleting either account clears it. |
+| — | `Account` | `account_type` (`Checking`, `Savings`, `CreditCard`, `Cash`, `Loan`, `Investment`: an account with only a balance, `Depot`: a securities account, see "Securities accounts" below), `balance: Money` (its currency *is* the account currency), `available_balance: Option<Money>` (same currency), IBAN/BIC/local account number and bank code, `balance_date`, `reference: ReferenceChoice` (`Unset`, `Cleared` by the user, or `Account(id)`: the account its money moves to and from by default: a depot's clearing account, a savings account's account to transfer to; any other account that isn't a depot, set only through `Database::set_reference_account`, `Unset` again when that account is deleted; only an `Unset` one is ever preset), `extras`: what the bank says with the balance (below). `same_as`: the account this one is a separate copy of (the same account at the bank, kept twice because the user chose so when a second source found it): set only through `Database::set_same_as`, read through `Database::original_of`, which ignores one that isn't valid; copies never chain (an original is no copy, a copy has no copies), opening a file clears links that chain or circle, and deleting either account clears it. `card_payment`: how a credit card's bill is paid (`CardPayment { statement_day, debit_day, repayment: InFull \| Fixed \| Share }`, none unless the user says so; days 1 to 31, a shorter month's last day): set only through `Database::set_card_payment`, read through `Account::card_payment`, and gone when the account is no credit card any more; a day no month has counts as not set (`CardPayment::days`). |
 | `transactions` | `Transaction` | `amount: Money` (signed), dates, `status: BookingStatus` (`Booked`, or provisional: `Pending`, `Future`), SEPA/bank fields, user fields (category, transfer mark `TransferMark::{Transfer \| NotTransfer}`, comment, checkmark), `extras` (below), `provenance`. In memory a `Transactions` (`transactions.rs`): each transaction behind its own `Arc`, so copies of the database share them (see §7); stored exactly like a `Vec<Transaction>`. |
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
 | `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
-| `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction }`), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
-| `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind` (`FinTsPinTan`, or `Plugin(PluginLogin { plugin, signer, settings })`: a login through the plugin `plugin` signed by `signer`, with at most 16 non-secret settings, no control characters or invisible formatting; never served by the bank helper: its requests go through the plugin gate and fail before anything starts unless every check passes (§9 "Plugins"; a build without a plugin host: `BankFailure::NoPluginHost`), "sync all" leaves it out, and an answer's login must be of the request's protocol, for a plugin exactly the request's login), `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). Never holds a TAN. |
-| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements); `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9); `statement_fetch`: when its statements are fetched automatically and the last attempt (`statement_schedule.rs`: `StatementFetch::is_due`, `next_due`, pure and by calendar day), kept when the connection's accounts are linked again. `source_start`: the day the connection took over the account from another source, if it did (`None` for an account's first link), kept when the accounts are linked again. |
-| `payment_orders` | `PaymentOrder` | Outgoing transfers and standing orders (new or changed) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments". |
+| `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction, earlier }`; `earlier`: up to 20 keys it had before its payee, mandate or amount changed, each with the day of its last payment), payments the user said don't continue one (`RejectedContinuation { key, transaction }`, at most 1,000, the oldest go; forgotten with the transaction), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
+| `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind` (`FinTsPinTan`, or `Plugin(PluginLogin { plugin, signer, settings })`: a login through the plugin `plugin` signed by `signer`, with at most 16 non-secret settings, no control characters or invisible formatting; never served by the bank helper: its requests go through the plugin gate and fail before anything starts unless every check passes (§9 "Plugins"; a build without a plugin host: `BankFailure::NoPluginHost`), "sync all" leaves it out, and an answer's login must be of the request's protocol, for a plugin exactly the request's login), `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). `services: Option<MoreServices>`: what the bank offers the login rather than an account (`None` until it said so: not offered). Never holds a TAN. |
+| `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements; `more: MoreServices` holds further services as bits numbered by `BankService`, for accounts and logins alike: a service the bank didn't report is not offered, and bits this version doesn't know are kept); `extras`: the limits of these services as the bank gives them; `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9); `statement_fetch`: when its statements are fetched automatically and the last attempt (`statement_schedule.rs`: `StatementFetch::is_due`, `next_due`, pure and by calendar day), kept when the connection's accounts are linked again. `source_start`: the day the connection took over the account from another source, if it did (`None` for an account's first link), kept when the accounts are linked again. |
+| `payment_orders` | `PaymentOrder` | Outgoing transfers, standing orders (new or changed) and other orders (below) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments" and "Kinds of orders" below. |
+| `held_orders` | `HeldOrders` | The standing orders and scheduled transfers an account's bank holds, as it last listed them, and the last attempt to read them: see "Orders the bank holds" below. |
 | `attachments` | `Attachment` | Metadata of encrypted documents (e-statements: `StatementInfo` with year/number/period, `acknowledged`, `viewed`); size + BLAKE2s-256 `content_hash`; content in a separate encrypted blob (`BlobId`, see §5 "Attachment blobs"). |
 | `backend_states` | `Vec<BackendState>` | Persistent data of the banking backend, one per login (`(backend, login)`, `Database::set_backend_state`), kept only inside the encrypted database. `Debug` never prints the content. |
 | `dismissed_bookings` | `DismissedBooking` | Bank or file bookings the user deleted (origin account, date, amount, status, `bank_ref`, fingerprint), so an overlapping sync or re-import doesn't bring them back; at most 1000 per account (newest booking dates), removed with the account. See §9 "Sync and duplicate detection". |
@@ -398,7 +399,8 @@ line, accrued interest. Such data are no fields but a `BankExtras`
 (`kontofux-model`'s `extras`): a sorted list of (key, value) pairs, empty for
 most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
 `StatementInfo`, `PaymentOrder`, `Security`, `DepotSnapshot`,
-`SnapshotPosition` and `SecurityEntry` have one.
+`SnapshotPosition`, `SecurityEntry`, `AccountLink`, the orders a bank holds
+and the parts of the newer kinds of payment orders have one.
 
 - The **keys** are constants (`extras::keys`) that carry the type of their
   value, so a wrong one doesn't compile. Each has a number, a shape and a
@@ -441,6 +443,48 @@ and `parse_iso` are `YYYY-MM-DD`, for machines only; how people see and type
 dates is "Dates" in §8.
 
 `payment_orders` stays empty until milestone 7.
+
+### Orders the bank holds
+
+`held_orders` (`held_orders.rs`) keeps at most one list per account and kind
+(standing orders, scheduled transfers), sorted by both, of at most 1,000
+orders; what is cut or was unreadable is counted. That the bank holds no
+orders and that Kontofux doesn't know are different things, so the fields are
+private and a list is read only as a `HeldList`: `NeverRead`, or `Read` with
+the orders, when, whether they are all, and whether an order sent since (or a
+restore) made the list outdated. `HeldList::is_known_empty` is true only for a
+complete, current list without orders. A failed attempt is recorded beside the
+last list and doesn't change it. A kept order has no backend reference: an
+order is found again in a fresh list before anything is done with it.
+
+A list belongs to the link between an account and its bank and goes with it,
+whichever way it ends (`Database::end_links`: the account or the connection is
+removed, the bank account is skipped or linked to another account, the account
+switches to another source); linking the same accounts again keeps it. A
+restore marks every list outdated (`settle_after_restore`). The payees are
+third parties: `Debug` of these types prints counts, dates and states only.
+
+### Kinds of orders
+
+`PaymentOrderKind` decides what is sent, whether an order pays someone
+(`pays`) and which bookings it matches. Whatever depends on it names every
+kind, without a catch-all arm: a new kind must not be taken for a transfer.
+Four kinds can be stored but are not entered or sent yet
+(`BeginError::Unsupported`); Payment Orders shows them with a title:
+
+- `InternalTransfer`: a transfer to an account the bank lists as the user's.
+- `CollectiveTransfer`: one order with several payments, each with its own
+  payee check and booking; the order's amount is the total and its payee is
+  empty.
+- `DirectDebitReturn`: gives a direct debit back. Its payee and end-to-end
+  reference are the debit's, so it pays nobody and its reference is never
+  taken for the order's own.
+- `Other`: an order that moves no money, by number (`OtherOrderKind`), so that
+  a later version adds one without a new format. **An order that pays never
+  becomes one of these**: a version that doesn't know its number would take it
+  for one that doesn't pay. Such an order is given to a login: it has a
+  connection, and account 0 (none) unless the bank asks for one. It stays, as
+  the record of what was ordered, when its account or connection is removed.
 
 ### Securities accounts
 
@@ -1587,7 +1631,7 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
 
 ## 6. Schema versioning and migration policy
 
-`schema/mod.rs` owns `CURRENT_VERSION` (5) and the encoding; `crypto.rs` owns
+`schema/mod.rs` owns `CURRENT_VERSION` (6) and the encoding; `crypto.rs` owns
 the envelope version (1).
 
 postcard is positional: **adding, removing, reordering or retyping any field of
@@ -1624,10 +1668,19 @@ beyond the fields"). The rules:
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
 (securities accounts) version 2, 0.0.4 (the address book, `BankExtras`)
 version 3, 0.0.7 (totals of groups, automatic statements) version 4 and
-0.0.8 (imports of more formats, plugins) version 5, the current one; 0.0.3
-was never released. The fixtures of released versions (`db-v1-sample.kfxdb`
-to `db-v4-sample.kfxdb`, and `db-v5-sample.kfxdb` once 0.0.8 is released)
-are never changed.
+0.0.8 (imports of more formats, plugins) version 5; 0.0.3 was never
+released. The fixtures of released versions (`db-v1-sample.kfxdb` to
+`db-v5-sample.kfxdb`) are never changed. Version 6 is the current one and not
+released yet.
+
+**While the current version is unreleased**, it may still change (with its
+fixture, never with a migration), so no user's database may be written in it.
+`CURRENT_VERSION_RELEASED` in `schema/mod.rs` says so: while it is `false`, a
+build that doesn't run with `--dev` refuses to unlock, create, check, restore
+or start over a database before it touches a file (`kontofux-app`'s
+`data_guard.rs`; no setting or environment variable changes that). The release
+commit sets it to `true`; `release.py check --release` refuses `false`. After
+such a change of the format, developers delete their `kontofux_dev`.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
@@ -1635,7 +1688,8 @@ are never changed.
 | 2 | 0.0.2 | `schema/v2.rs` | `v2::migrate` → 3: the counter `contact` (0), `contacts`, the address book (empty), `statement_records` (empty), the `extras` of ten types (none, but `READ_EARLIER_THROUGH` on accounts with bookings from a bank or a file, §9) and `AccountLink.backfill_due` (true) are new; nothing else changes. `v1::migrate` produces these types. |
 | 3 | 0.0.4 | `schema/v3.rs` | `v3::migrate` → 4: `AccountGroup.show_total` (false), `AccountLink.statement_fetch` (no schedule, no attempt) and `AccountServices.statements_tan_required` (false until the bank's next report) are new; nothing else changes. `v2::migrate` produces these types (versions 1 and 2 reach 4 through it). |
 | 4 | 0.0.7 | `schema/v4.rs` | `v4::migrate` → 5: `ConnectionKind::Plugin` and the `ImportFormat`s `Csv`, `Qif`, `Ofx` and `Spreadsheet` (appended, no stored value changes), `Account.same_as` (none), `AccountLink.source_start` (none), `TransactionProvenance.import_batch` (none), the counters `import_batch` and `import_profile` (0), `import_batches` and `import_profiles` (empty) and `plugins` (not allowed, nothing approved or trusted) are new; nothing else changes meaning, and no plugin runs after an update. `v3::migrate` produces these types (versions 1 to 3 reach 5 through it); the value checks (dates, currencies, decimals, ISINs, …) are `v4`'s. `BankExtras` and `BackendState`'s opaque data are decoded as they are, `BankExtras` with the current type: its shapes may only change with a new version, which then freezes today's. |
-| 5 | 0.0.8 | — (current) | — |
+| 5 | 0.0.8, 0.0.9 | `schema/v5.rs` | `v5::migrate` → 6: `Account.card_payment` (none), `AccountLink.extras` (none), `AccountServices.more` and `BankConnection.services` (nothing offered until the bank's next report), `ManualRecurring.earlier` and `ReportSettings.rejected_continuations` (empty), `held_orders` (empty: never read, not "none") and the kinds of `PaymentOrderKind` from `InternalTransfer` on (appended, no stored value changes) are new; nothing else changes meaning. `v4::migrate` produces these types (versions 1 to 4 reach 6 through it); the value checks are `v5`'s, and `BankExtras` is decoded with the current type, as in `v4`. |
+| 6 | not released | — (current) | — |
 
 Every format change follows this procedure:
 
@@ -2455,7 +2509,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (44). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (45). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
