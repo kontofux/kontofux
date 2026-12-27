@@ -1542,8 +1542,9 @@ fn a_full_list_of_held_orders_with_references_arrives_complete() {
     assert!(frames > 1);
 }
 
-/// A sync with everything it may carry at its maximum still brings all of
-/// it: the lists of held orders never cost the account data their frame.
+/// A sync with as many lists of held orders and as large a depot as it may
+/// carry still brings all of it: the lists never cost the account data their
+/// frame. (The statements have no texts of the bank here.)
 #[test]
 fn a_sync_with_everything_at_its_maximum_arrives_complete() {
     use crate::held::{AccountHeldOrders, HeldOrdersFetch};

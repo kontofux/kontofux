@@ -241,6 +241,22 @@ fn unreadable_orders_and_a_cut_list_are_told_apart() {
     assert!(statements_fetched(&data));
 }
 
+/// That there are no orders is for the bank to say. An answer without any
+/// and without the code for it doesn't make a list of none.
+#[test]
+fn an_answer_that_doesnt_say_there_are_none_is_no_empty_list() {
+    let silent = [Reshape::Remove(ReturnCode::NO_ENTRIES)];
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(SCHEDULED), silent)), &request());
+    let expected = [(all(3), Became::Read(0, true, 0)), (all(1), all(0))];
+    assert_eq!(lists(&data), expected, "listed orders need no code, and the second account's answer has it");
+
+    // The same for the standing orders, here with their segment missing.
+    let one = FetchRequest { held_orders: vec![both_lists(fixtures::SECOND_IBAN)], ..request() };
+    let standing = [Reshape::Omit(SegmentId::from_static("HICDB"))];
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(STANDING), standing)), &one);
+    assert_eq!(lists(&data), [(Became::Read(0, true, 0), all(0))]);
+}
+
 /// A TAN the bank's parameters announce: the bank isn't even asked.
 #[test]
 fn a_list_that_needs_a_tan_is_not_asked_for() {
@@ -256,7 +272,9 @@ fn a_list_that_needs_a_tan_is_not_asked_for() {
 }
 
 /// A TAN or approval that comes unannounced is given up without a word to
-/// the user, never answered and never waited for; the dialog goes on.
+/// the user, never answered and never waited for; the dialog goes on. It may
+/// have reached the user's phone, so the bank isn't asked for the other
+/// account's list.
 #[test]
 fn a_tan_nobody_announced_is_given_up_unseen_and_the_dialog_goes_on() {
     let methods = [
@@ -275,6 +293,9 @@ fn a_tan_nobody_announced_is_given_up_unseen_and_the_dialog_goes_on() {
         assert!(statements_fetched(&data), "after them, in the same dialog");
         let ledger = app.mock.ledger();
         assert_eq!((ledger.dialogs_opened() - dialogs, ledger.status_requests()), (1, 0));
+        let messages = ledger.messages().iter();
+        let challenged = messages.filter(|message| message.contains("HKCDB") && message.contains("HKTAN")).count();
+        assert_eq!(challenged, 1, "once for the login");
     }
 }
 

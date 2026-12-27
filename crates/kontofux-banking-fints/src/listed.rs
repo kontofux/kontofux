@@ -26,8 +26,10 @@
 //! ([`fetch_with_sync`]), in its dialog and after all account data, and
 //! whatever goes wrong with one is only its own result. Nobody is asked for
 //! a TAN for them: a list the bank announces one for isn't asked for, and a
-//! challenge that comes all the same is given up unseen. Nor do they log in
-//! again where something before them ended the dialog.
+//! challenge that comes all the same is given up unseen. As it may have
+//! reached the user's phone, the bank isn't asked for lists of that kind
+//! again in the sync. Nor do they log in again where something before them
+//! ended the dialog.
 //!
 //! Only counts and times are logged, never what an order says.
 
@@ -40,7 +42,7 @@ use kontofux_banking::{
     SyncHeldOrders,
 };
 use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
-use kontofux_fints_banking::{Account, Error, Gap, Listed, Payment, Reply};
+use kontofux_fints_banking::{Account, Error, Gap, Listed, Payment, Reply, ReturnCode};
 use kontofux_model::{
     Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer,
     StandingOrderSuspension,
@@ -130,14 +132,14 @@ pub fn fetch_with_sync<C: Connector>(
     accounts: &[Account],
     wanted: &[HeldOrdersFetch],
 ) -> Vec<AccountHeldOrders> {
-    let mut room = Room(MAX_HELD_ORDERS_TOTAL);
+    let mut along = Along { room: MAX_HELD_ORDERS_TOTAL, given_up: Vec::new() };
     login.without_asking(|login| {
         (0_u32..)
             .zip(wanted)
             .map(|(account, fetch)| AccountHeldOrders {
                 account: fetch.account.clone(),
                 standing_orders: fetch.standing_orders.then(|| {
-                    read_along(login, accounts, &fetch.account, HeldList::StandingOrders, &mut room, |login, known| {
+                    read_along(login, accounts, &fetch.account, HeldList::StandingOrders, &mut along, |login, known| {
                         login.op().emit(Event::Progress(Progress::StandingOrders { account }));
                         let mut read = read_standing_orders(login, known)?;
                         read.orders.iter_mut().for_each(|order| order.backend_ref = None);
@@ -150,7 +152,7 @@ pub fn fetch_with_sync<C: Connector>(
                         accounts,
                         &fetch.account,
                         HeldList::ScheduledTransfers,
-                        &mut room,
+                        &mut along,
                         |login, known| {
                             login.op().emit(Event::Progress(Progress::ScheduledTransfers { account }));
                             let mut read = read_scheduled_transfers(login, known)?;
@@ -165,14 +167,14 @@ pub fn fetch_with_sync<C: Connector>(
 }
 
 /// Reads one `list` of the account `wanted` with `read` along with a sync,
-/// where the bank offers it without a TAN; as many orders as there is `room`
-/// for.
+/// where the bank offers it without a TAN; as many orders as there is room
+/// for in the response, which `along` keeps count of.
 fn read_along<C: Connector, T>(
     login: &mut LoginOperation<'_, C>,
     accounts: &[Account],
     wanted: &AccountRef,
     list: HeldList,
-    room: &mut Room,
+    along: &mut Along,
     mut read: impl FnMut(&mut LoginOperation<'_, C>, &Account) -> Result<Read<T>, Failure>,
 ) -> SyncHeldOrders<T> {
     if login.needs_new_dialog() {
@@ -188,10 +190,14 @@ fn read_along<C: Connector, T>(
             match offer {
                 Availability::NotOffered => Ok(SyncHeldOrders::NotOffered),
                 _ if needs_tan => Ok(SyncHeldOrders::NeedsTan),
+                _ if along.given_up.contains(&list) => Ok(SyncHeldOrders::Skipped),
                 _ => match read(login, account) {
-                    Ok(read) => Ok(SyncHeldOrders::Read(room.take(read))),
+                    Ok(read) => Ok(SyncHeldOrders::Read(along.take(read))),
                     Err(Failure::Bank(Error::NotOffered(_))) => Ok(SyncHeldOrders::NotOffered),
-                    Err(Failure::Skipped) => Ok(SyncHeldOrders::Skipped),
+                    Err(Failure::Skipped) => {
+                        along.given_up.push(list);
+                        Ok(SyncHeldOrders::Skipped)
+                    }
                     Err(failure) => Err(failure),
                 },
             }
@@ -207,14 +213,24 @@ fn read_along<C: Connector, T>(
     result
 }
 
-/// How many orders the response may still carry, over all its lists.
-struct Room(usize);
+/// What the lists read along with one sync share.
+struct Along {
+    /// How many orders the response may still carry, over all its lists.
+    room: usize,
+    /// The lists the bank wanted a TAN for that it hadn't announced: it
+    /// would for the login's other accounts too.
+    given_up: Vec<HeldList>,
+}
 
-impl Room {
-    /// The list `read` as far as there is room for it.
+impl Along {
+    /// The list `read` as far as there is room for it. One that would have
+    /// had more orders if it were the only one is cut short like one the bank
+    /// cut: it doesn't show what the bank holds for the account.
     fn take<T>(&mut self, read: Read<T>) -> HeldListing<T> {
-        let listing = read.up_to(MAX_HELD_ORDERS.min(self.0));
-        self.0 -= listing.orders.len();
+        let lacks_room = self.room < MAX_HELD_ORDERS && read.beyond(self.room) > 0;
+        let mut listing = read.up_to(MAX_HELD_ORDERS.min(self.room));
+        listing.cut_short |= lacks_room;
+        self.room -= listing.orders.len();
         listing
     }
 }
@@ -230,7 +246,7 @@ fn outcome_text<T>(result: &SyncHeldOrders<T>) -> String {
         ),
         SyncHeldOrders::NotOffered => "not offered".into(),
         SyncHeldOrders::NeedsTan => "not asked for, needs a TAN".into(),
-        SyncHeldOrders::Skipped => "given up, the bank asked for a TAN".into(),
+        SyncHeldOrders::Skipped => "given up, the bank wants a TAN".into(),
         SyncHeldOrders::Failed(error) => format!("failed ({:?})", error.kind),
         SyncHeldOrders::NotTried => "not read, the operation ended".into(),
     }
@@ -277,13 +293,20 @@ fn read_scheduled_transfers<C: Connector>(
 }
 
 /// The orders the bank `listed` in the app's form (`order`), also those of an
-/// incomplete list.
+/// incomplete list. That there are none is for the bank to say (3010): an
+/// answer that neither lists an order nor says so may hide some, e.g. in a
+/// segment version the library doesn't know.
 fn read<V: 'static, T>(
     listed: Result<Reply<Vec<V>>, Failure>,
     order: impl Fn(&V) -> Option<T>,
 ) -> Result<Read<T>, Failure> {
     let (listed, missing) = match listed {
-        Ok(reply) => (reply.into_value(), Missing::default()),
+        Ok(reply) => {
+            let says_none = reply.feedback().contains(ReturnCode::NO_ENTRIES);
+            let listed = reply.into_value();
+            let missing = Missing { cut_short: listed.is_empty() && !says_none, unreadable: 0 };
+            (listed, missing)
+        }
         Err(Failure::Bank(Error::Incomplete(incomplete))) => {
             let missing = Missing::of(incomplete.gaps());
             match incomplete.into_partial::<Vec<V>>() {
@@ -299,7 +322,7 @@ fn read<V: 'static, T>(
 }
 
 /// What the library says is missing in a list.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Missing {
     cut_short: bool,
     unreadable: u32,
@@ -443,16 +466,22 @@ mod tests {
     #[test]
     fn a_response_takes_no_more_than_its_room_and_counts_the_rest() {
         let read = |count| Read { orders: vec![(); count], cut_short: false, unreadable: 0 };
-        let mut room = Room(MAX_HELD_ORDERS_TOTAL);
+        let mut along = Along { room: MAX_HELD_ORDERS_TOTAL, given_up: vec![] };
         let full = MAX_HELD_ORDERS_TOTAL / MAX_HELD_ORDERS;
         for _ in 1..full {
-            let listing = room.take(read(MAX_HELD_ORDERS + 1));
-            assert_eq!((listing.orders.len(), listing.left_out), (MAX_HELD_ORDERS, 1));
+            let listing = along.take(read(MAX_HELD_ORDERS + 1));
+            let limited = (MAX_HELD_ORDERS, 1, false);
+            assert_eq!((listing.orders.len(), listing.left_out, listing.cut_short), limited, "the list's own limit");
         }
-        assert_eq!(room.take(read(MAX_HELD_ORDERS - 1)).left_out, 0);
-        let last = room.take(read(5));
-        assert_eq!((last.orders.len(), last.left_out), (1, 4));
-        assert_eq!(room.take(read(5)).left_out, 5);
+        let mut take = |count| {
+            let listing = along.take(read(count));
+            (listing.orders.len(), listing.left_out, listing.cut_short)
+        };
+        assert_eq!(take(MAX_HELD_ORDERS - 2), (MAX_HELD_ORDERS - 2, 0, false));
+        assert_eq!(take(1), (1, 0, false));
+        assert_eq!(take(5), (1, 4, true), "no fault of the list");
+        assert_eq!(take(5), (0, 5, true), "not a list of none");
+        assert_eq!(take(0), (0, 0, false));
     }
 
     #[test]
