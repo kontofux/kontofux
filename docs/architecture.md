@@ -2237,9 +2237,12 @@ written, read or picked by hand.
 - **Fields** are `date_row::DateRow` in the GNOME app (an `AdwEntryRow` with a
   calendar and a note below), whose rules are `kontofux_app::date_row`. It keeps
   the day it read while the text was typed (`Entered`), so another style shows
-  the same day (`restyle_all`) and never reads the old text anew. `read()` gives
-  a date, none for an empty row, or the problem: an unreadable date is never
-  taken for none, which for a transfer would mean "at once".
+  the same day (`restyle_all`) and never reads a date anew; only a text that was
+  none is read again. `read()` gives a date, none for an empty row, or the
+  problem: an unreadable date is never taken for none, which for a transfer
+  would mean "at once". Where the row adjusts what is entered (`set_adjust`, a
+  standing order's execution days), `read()` first says so once: the form never
+  goes on with another day than the user typed without a word.
 
 The style is one value of the process, like the translator, set by `App::new`
 and `App::update_settings` before observers refresh their views: texts are made

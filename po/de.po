@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 22:08+0100\n"
+"POT-Creation-Date: 2026-12-27 22:27+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -1002,7 +1002,7 @@ msgid "Account Actions"
 msgstr "Kontoaktionen"
 
 #: crates/kontofux-app/src/accounts.rs:129
-#: crates/kontofux-app/src/statement_import.rs:177
+#: crates/kontofux-app/src/statement_import.rs:184
 msgid "{n} new statement"
 msgid_plural "{n} new statements"
 msgstr[0] "{n} neuer Kontoauszug"
@@ -4870,6 +4870,13 @@ msgstr "Der erste Tag darf nicht in der Zukunft liegen."
 msgid "First Day"
 msgstr "Erster Tag"
 
+#. Translators: both are dates, e.g. "31.12.2026 isn't an execution day of
+#. this schedule. Changed to 01.01.2027."
+#: crates/kontofux-app/src/date_row.rs:112
+msgid "{typed} isn't an execution day of this schedule. Changed to {date}."
+msgstr ""
+"{typed} ist kein Ausführungstag dieses Dauerauftrags. Geändert in {date}."
+
 #. Translators: the usual order and separator of a date in numbers, where
 #. the system has no date format. Keep the three placeholders. Known are
 #. {day}.{month}.{year} (German), {day}/{month}/{year},
@@ -5179,11 +5186,11 @@ msgstr "Kontrakt"
 msgid "Underlying Security"
 msgstr "Basiswert"
 
-#: apps/gnome/src/date_row.rs:102
+#: apps/gnome/src/date_row.rs:98
 msgid "Remove Date"
 msgstr "Datum entfernen"
 
-#: apps/gnome/src/date_row.rs:112
+#: apps/gnome/src/date_row.rs:108
 msgid "Choose Date…"
 msgstr "Datum auswählen …"
 
@@ -7238,7 +7245,7 @@ msgstr[1] "{n} Umsätze"
 
 #: crates/kontofux-app/src/import_dialog.rs:1190
 #: crates/kontofux-app/src/import_dialog.rs:1219
-#: crates/kontofux-app/src/statement_import.rs:222
+#: crates/kontofux-app/src/statement_import.rs:229
 msgid "{first} – {last}"
 msgstr "{first} – {last}"
 
@@ -7295,7 +7302,7 @@ msgstr[1] "{n} neu"
 #. Translators: statements that aren't imported, because Kontofux
 #. has exactly the same file.
 #: crates/kontofux-app/src/import_history.rs:91
-#: crates/kontofux-app/src/statement_import.rs:183
+#: crates/kontofux-app/src/statement_import.rs:190
 msgid "{n} already there"
 msgid_plural "{n} already there"
 msgstr[0] "{n} schon vorhanden"
@@ -12437,7 +12444,7 @@ msgid "{statement}: {reason}"
 msgstr "{statement}: {reason}"
 
 #. Translators: files that can't be imported.
-#: crates/kontofux-app/src/statement_import.rs:188
+#: crates/kontofux-app/src/statement_import.rs:195
 msgid "{n} not usable"
 msgid_plural "{n} not usable"
 msgstr[0] "{n} nicht verwendbar"
@@ -12445,51 +12452,51 @@ msgstr[1] "{n} nicht verwendbar"
 
 #. Translators: {account} is an account's name, {files} what an
 #. import into it would do, e.g. "34 new statements · 2 already there".
-#: crates/kontofux-app/src/statement_import.rs:193
+#: crates/kontofux-app/src/statement_import.rs:200
 msgid "Into “{account}”: {files}"
 msgstr "In „{account}“: {files}"
 
 #. Translators: a statement without number or period, by when the
 #. bank made it or it arrived.
-#: crates/kontofux-app/src/statement_import.rs:204
+#: crates/kontofux-app/src/statement_import.rs:211
 #: crates/kontofux-app/src/statements_view.rs:53
 msgid "Statement of {date}"
 msgstr "Kontoauszug vom {date}"
 
-#: crates/kontofux-app/src/statement_import.rs:206
+#: crates/kontofux-app/src/statement_import.rs:213
 #: apps/gnome/src/statement_import.rs:240
 msgid "No date known"
 msgstr "Kein Datum bekannt"
 
-#: crates/kontofux-app/src/statement_import.rs:207
+#: crates/kontofux-app/src/statement_import.rs:214
 msgid "Already there, not imported again"
 msgstr "Schon vorhanden, wird nicht noch einmal importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:208
+#: crates/kontofux-app/src/statement_import.rs:215
 msgid "The same as another file, imported once"
 msgstr "Gleicht einer anderen Datei, wird einmal importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:209
+#: crates/kontofux-app/src/statement_import.rs:216
 msgid "Not a PDF document, not imported"
 msgstr "Kein PDF-Dokument, wird nicht importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:210
+#: crates/kontofux-app/src/statement_import.rs:217
 msgid "Larger than 16 MB, not imported"
 msgstr "Größer als 16 MB, wird nicht importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:211
+#: crates/kontofux-app/src/statement_import.rs:218
 msgid "Too much at once, import it afterwards"
 msgstr "Zu viel auf einmal, importieren Sie sie danach"
 
-#: crates/kontofux-app/src/statement_import.rs:212
+#: crates/kontofux-app/src/statement_import.rs:219
 msgid "Could not be read, not imported"
 msgstr "Konnte nicht gelesen werden, wird nicht importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:233
+#: crates/kontofux-app/src/statement_import.rs:240
 msgid "Import Statements"
 msgstr "Kontoauszüge importieren"
 
-#: crates/kontofux-app/src/statement_import.rs:239
+#: crates/kontofux-app/src/statement_import.rs:246
 msgid ""
 "Kontofux doesn’t look into the PDF files. Number and period are known only "
 "from the names of files it exported itself; for others you can enter a date. "
@@ -12501,62 +12508,62 @@ msgstr ""
 "können Sie ein Datum eingeben. Die Dateien bleiben unverschlüsselt, wo sie "
 "sind: Löschen Sie sie, wenn Sie sie nicht mehr brauchen."
 
-#: crates/kontofux-app/src/statement_import.rs:247
+#: crates/kontofux-app/src/statement_import.rs:254
 msgid "At most {max} files can be imported at once. You chose {n}."
 msgstr ""
 "Höchstens {max} Dateien können auf einmal importiert werden. Sie haben {n} "
 "ausgewählt."
 
-#: crates/kontofux-app/src/statement_import.rs:255
+#: crates/kontofux-app/src/statement_import.rs:262
 msgid "A statement can’t be from the future."
 msgstr "Ein Kontoauszug kann nicht aus der Zukunft sein."
 
-#: crates/kontofux-app/src/statement_import.rs:260
+#: crates/kontofux-app/src/statement_import.rs:267
 msgid "Date of the Statement"
 msgstr "Datum des Kontoauszugs"
 
-#: crates/kontofux-app/src/statement_import.rs:286
+#: crates/kontofux-app/src/statement_import.rs:293
 msgid "No statement imported"
 msgstr "Kein Kontoauszug importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:288
+#: crates/kontofux-app/src/statement_import.rs:295
 msgid "{n} statement imported"
 msgid_plural "{n} statements imported"
 msgstr[0] "{n} Kontoauszug importiert"
 msgstr[1] "{n} Kontoauszüge importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:298
+#: crates/kontofux-app/src/statement_import.rs:305
 msgid "These could not be imported:"
 msgstr "Diese konnten nicht importiert werden:"
 
-#: crates/kontofux-app/src/statement_import.rs:301
+#: crates/kontofux-app/src/statement_import.rs:308
 msgid "the file could not be read"
 msgstr "die Datei konnte nicht gelesen werden"
 
-#: crates/kontofux-app/src/statement_import.rs:302
+#: crates/kontofux-app/src/statement_import.rs:309
 msgid "the file changed meanwhile"
 msgstr "die Datei hat sich inzwischen geändert"
 
 #. Translators: one line of a list: a file and why it could not be
 #. imported.
-#: crates/kontofux-app/src/statement_import.rs:306
+#: crates/kontofux-app/src/statement_import.rs:313
 msgid "{file}: {reason}"
 msgstr "{file}: {reason}"
 
-#: crates/kontofux-app/src/statement_import.rs:310
+#: crates/kontofux-app/src/statement_import.rs:317
 msgid "Not All Statements Were Imported"
 msgstr "Nicht alle Kontoauszüge wurden importiert"
 
-#: crates/kontofux-app/src/statement_import.rs:332
+#: crates/kontofux-app/src/statement_import.rs:339
 msgid "No statement was imported: the account was deleted meanwhile."
 msgstr ""
 "Es wurde kein Kontoauszug importiert: Das Konto wurde inzwischen gelöscht."
 
-#: crates/kontofux-app/src/statement_import.rs:333
+#: crates/kontofux-app/src/statement_import.rs:340
 msgid "No statement was imported: the disk is full."
 msgstr "Es wurde kein Kontoauszug importiert: Der Datenträger ist voll."
 
-#: crates/kontofux-app/src/statement_import.rs:334
+#: crates/kontofux-app/src/statement_import.rs:341
 msgid "No statement was imported: they could not be stored."
 msgstr ""
 "Es wurde kein Kontoauszug importiert: Sie konnten nicht gespeichert werden."
