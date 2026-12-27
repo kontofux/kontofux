@@ -6,12 +6,15 @@
  */
 
 // What the Preferences offer (the GNOME app's `settings_dialog` is the
-// dialog): the languages, number formats and auto-lock times in the order
-// of their dropdowns, with their labels, and the palette the colour-blind
+// dialog): the languages, number and date formats and auto-lock times in the
+// order of their dropdowns, with their labels, and the palette the colour-blind
 // switch stands for.
 
-use kontofux_core::{AutoLock, ColorPalette, Currency, DecimalSeparator, Language, Money, NumberFormat};
+use kontofux_core::{
+    AutoLock, ColorPalette, Currency, Date, DateStyle, DecimalSeparator, Language, Money, NumberFormat,
+};
 
+use crate::dates;
 use crate::i18n::{gettext, AVAILABLE_LANGUAGES};
 
 /// The number formats offered, in the order of the dropdown: a period or
@@ -44,6 +47,25 @@ pub fn index_of_number_format(format: NumberFormat) -> u32 {
 
 pub fn number_format_at_index(index: u32) -> NumberFormat {
     NUMBER_FORMATS.get(index as usize).copied().unwrap_or_default()
+}
+
+/// The date format row lists the system's first, then [`DateStyle::ALL`].
+pub fn index_of_date_style(style: Option<DateStyle>) -> u32 {
+    let place = style.and_then(|style| DateStyle::ALL.iter().position(|candidate| *candidate == style));
+    place.map_or(0, |index| index as u32 + 1)
+}
+
+pub fn date_style_at_index(index: u32) -> Option<DateStyle> {
+    index.checked_sub(1).and_then(|index| DateStyle::ALL.get(index as usize)).copied()
+}
+
+/// The dropdown entries of the date format row, in its order: the last day
+/// of `today`'s year in each format.
+pub fn date_style_labels(today: Date) -> Vec<String> {
+    // Translators: the entry of the date format list that follows the
+    // system's settings; {example} is a date in that format.
+    let system = gettext("System Default ({example})").replace("{example}", &dates::example(None, today));
+    std::iter::once(system).chain(DateStyle::ALL.into_iter().map(|style| dates::example(Some(style), today))).collect()
 }
 
 pub fn index_of_auto_lock(auto_lock: AutoLock) -> u32 {
@@ -119,6 +141,19 @@ mod tests {
     fn number_formats_are_shown_as_examples() {
         let labels: Vec<String> = NUMBER_FORMATS.into_iter().map(number_format_label).collect();
         assert_eq!(labels, ["1.234.567,89", "1,234,567.89", "1234567,89", "1234567.89"]);
+    }
+
+    #[test]
+    fn every_date_style_is_offered_once_as_an_example_after_the_system_s() {
+        for style in DateStyle::ALL.map(Some).into_iter().chain([None]) {
+            assert_eq!(date_style_at_index(index_of_date_style(style)), style);
+        }
+        assert_eq!(index_of_date_style(None), 0);
+        assert_eq!(date_style_at_index(99), None);
+        assert_eq!(
+            date_style_labels(Date::new(2027, 4, 3).unwrap()),
+            ["System Default (2027-12-31)", "31.12.2027", "31/12/2027", "31-12-2027", "12/31/2027", "2027-12-31"]
+        );
     }
 
     #[test]

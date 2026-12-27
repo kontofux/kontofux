@@ -24,6 +24,7 @@ use kontofux_core::{
 use crate::application::App;
 use crate::bank_setup::Choice;
 use crate::change::Change;
+use crate::date_row::DateRules;
 use crate::dates::format_date;
 use crate::i18n::{gettext, ngettext};
 use crate::undo::UndoToken;
@@ -60,10 +61,17 @@ pub fn refusals(
         .collect()
 }
 
-/// The accessible name of the calendar choosing a switched account's
-/// first day.
+/// The title of the field for a switched account's first day.
 pub fn first_day_label() -> String {
     gettext("First Day of Bookings")
+}
+
+/// What that field takes: no day after `first`, the one preselected (see
+/// [`SwitchQuestion::start`]).
+pub fn first_day_rules(first: Date) -> DateRules {
+    // Translators: {date} is the latest day that can be chosen.
+    let too_late = gettext("The first day can be {date} at the latest.").replace("{date}", &format_date(first));
+    DateRules::new(&first_day_label()).until(move |_| first, &too_late)
 }
 
 fn linked_elsewhere(proposal: &LinkProposal) -> &[kontofux_core::LinkedAt] {

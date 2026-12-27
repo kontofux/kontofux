@@ -147,12 +147,7 @@ fn average_comparison_text(amount: Money, average: Average, format: NumberFormat
 /// "28 Oct" or "28 Oct 2025".
 fn short_date(date: Date, with_year: bool) -> String {
     if with_year {
-        // Translators: a date with the abbreviated month, e.g. "28 Oct 2025"
-        // (German: "{day}. {month} {year}").
-        gettext("{day} {month} {year}")
-            .replace("{day}", &date.day().to_string())
-            .replace("{month}", &i18n::month_abbr(date.month()))
-            .replace("{year}", &date.year().to_string())
+        dates::format_short_date(date)
     } else {
         dates::format_short_day(date)
     }
@@ -513,13 +508,9 @@ pub fn line_amount_text(amount: Money, list: ReportList, settings: Settings) -> 
 pub fn chart_label(period: &Period) -> String {
     let month = period.label_month;
     if month.month == 1 {
-        // Translators: a month and a two-digit year on the chart's axis,
-        // e.g. "Jan '27".
-        gettext("{month} '{year}")
-            .replace("{month}", &i18n::month_abbr(month.month))
-            .replace("{year}", &format!("{:02}", month.year.rem_euclid(100)))
+        dates::format_axis_month_and_year(month.year, month.month)
     } else {
-        i18n::month_abbr(month.month)
+        dates::format_axis_month(month.month)
     }
 }
 
@@ -536,8 +527,8 @@ pub fn trend_summary(points: &[(TrendPoint, Period)], today: Date, settings: Set
             "Income and spending of {n} periods from {start} to {end}. Most spent: {highest}. Least spent: {lowest}.",
         )
         .replace("{n}", &points.len().to_string())
-        .replace("{start}", &dates::format_date(first.1.start))
-        .replace("{end}", &dates::format_date(last.1.end.min(today)))
+        .replace("{start}", &dates::format_long_date(first.1.start))
+        .replace("{end}", &dates::format_long_date(last.1.end.min(today)))
         .replace("{highest}", &amount_in_period(highest, today, settings))
         .replace("{lowest}", &amount_in_period(lowest, today, settings)),
     )
@@ -1116,8 +1107,8 @@ pub fn category_trend_summary(
     let mut text = gettext("{name} in {n} periods from {start} to {end}. Highest: {highest}. Lowest: {lowest}.")
         .replace("{name}", name)
         .replace("{n}", &points.len().to_string())
-        .replace("{start}", &dates::format_date(first.1.start))
-        .replace("{end}", &dates::format_date(last.1.end.min(today)))
+        .replace("{start}", &dates::format_long_date(first.1.start))
+        .replace("{end}", &dates::format_long_date(last.1.end.min(today)))
         .replace("{highest}", &in_period(highest))
         .replace("{lowest}", &in_period(lowest));
     if let Some(average) = average {

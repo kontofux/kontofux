@@ -974,7 +974,7 @@ fn sum_gains(positions: impl Iterator<Item = (Money, Gain)>) -> Option<Gain> {
 fn day_and_time(day: Date, minutes: Option<u16>) -> String {
     match minutes.filter(|minutes| *minutes < 24 * 60) {
         Some(minutes) => {
-            let time = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+            let time = dates::format_clock(u32::from(minutes) / 60, u32::from(minutes) % 60);
             // Translators: a day and a time of day, e.g. "9 December 2026, 17:30".
             gettext("{day}, {time}").replace("{day}", &dates::format_long_date(day)).replace("{time}", &time)
         }
@@ -1343,7 +1343,8 @@ pub fn entry_texts(row: &MovementRow, with_security: bool, depot: Option<&str>, 
     if linked {
         spoken.push(linked_text());
     }
-    EntryTexts { title, subtitle, amount, status, linked, accessible: spoken.join(", ") }
+    let accessible = dates::in_words(&spoken.join(", ")).into_owned();
+    EntryTexts { title, subtitle, amount, status, linked, accessible }
 }
 
 /// Says that an entry is linked to its cash payment.

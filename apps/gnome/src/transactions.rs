@@ -633,7 +633,7 @@ impl State {
     }
 
     /// Ends catching up with a change: sizes the columns, shows every row
-    /// anew in another number format (`reformat`), lets go of what is gone and
+    /// anew in other formats (`reformat`), lets go of what is gone and
     /// lets the search warm-up look at the new rows.
     fn caught_up(self: &Rc<Self>, reformat: bool) {
         let amount_chars = self.list.borrow().amounts().chars(self.settings.get());
@@ -955,11 +955,12 @@ impl TransactionsView {
     /// otherwise.
     pub(crate) fn catch_up(&self, catch_up: CatchUp, source: &Source<'_>, to_top: bool) {
         let names = RowNames::of(source.database);
-        // Rows show amounts in the number format; colours follow the CSS.
-        // Their menus offer recording as purchases once there is a
-        // securities account.
-        let mut reformat = self.state.settings.replace(source.settings).number_format()
-            != source.settings.number_format()
+        // Rows show amounts in the number format and their details dates in
+        // the date format; colours follow the CSS. Their menus offer
+        // recording as purchases once there is a securities account.
+        let shown = self.state.settings.replace(source.settings);
+        let mut reformat = shown.number_format() != source.settings.number_format()
+            || shown.date_style != source.settings.date_style
             || self.state.has_depots.replace(names.has_depots) != names.has_depots;
         let mut to_top = to_top;
         // Other accounts' rows replace all.

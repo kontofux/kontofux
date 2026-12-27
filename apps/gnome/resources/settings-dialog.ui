@@ -60,6 +60,13 @@
                 <property name="subtitle" translatable="yes">How amounts are shown and typed</property>
               </object>
             </child>
+            <child>
+              <object class="AdwComboRow" id="date_format_row">
+                <property name="use-markup">False</property>
+                <property name="title" translatable="yes">Date Format</property>
+                <property name="subtitle" translatable="yes">How dates are shown and typed</property>
+              </object>
+            </child>
           </object>
         </child>
       </object>

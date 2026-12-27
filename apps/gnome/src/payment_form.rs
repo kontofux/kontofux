@@ -26,7 +26,7 @@
 // execution day and interval even where the form's own choices don't
 // include them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -41,12 +41,13 @@ use kontofux_core::{
 
 use crate::amount_entry::connect_amount_formatting;
 use crate::application::KontofuxApplication;
+use crate::date_row::DateRow;
 use crate::iban_rows::{IbanHooks, IbanRows};
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::recipient_picker::RecipientPicker;
 use crate::widgets::{is_marked_invalid, mark_invalid};
 use kontofux_app::amount_entry::parse_amount_text;
-use kontofux_app::dates;
+use kontofux_app::date_row::DateRules;
 use kontofux_app::payment_form::{
     business_day_hint, check_reference, cycle_limit, day_options, FormProblems, PayeeInput,
 };
@@ -443,135 +444,31 @@ fn recipient_picker_of(fields: &Weak<PayeeFields>) -> RecipientPicker {
     )
 }
 
-/// Turns a picked day into the one a [`DateRow`] takes.
-type DateAdjustment = Box<dyn Fn(Date) -> Date>;
-
-/// Told a [`DateRow`]'s new date.
-type DateListener = Box<dyn Fn(Option<Date>)>;
-
-/// A row to pick a date in a calendar; optionally it can be left empty.
-pub(crate) struct DateRow {
-    pub(crate) row: adw::ActionRow,
-    button: gtk::MenuButton,
-    calendar: gtk::Calendar,
-    date: Cell<Option<Date>>,
-    empty_text: String,
-    /// Turns a picked day into the one the row takes (see
-    /// [`Self::set_adjust`]).
-    adjust: RefCell<Option<DateAdjustment>>,
-    /// Told the new date whenever it changes.
-    on_changed: RefCell<Option<DateListener>>,
+/// A row for a date of an order called `name` in messages, titled `title`;
+/// `empty` says what no date means, if the order can do without one. It says
+/// if the bank doesn't work on the date.
+pub(crate) fn execution_date_row(title: &str, name: &str, empty: &str) -> Rc<DateRow> {
+    let row = DateRow::new(title, DateRules::new(name), empty);
+    row.set_hint(|date| business_day_hint(Some(date)));
+    row
 }
 
-impl DateRow {
-    /// `empty_text` is shown while no date is set; with `clearable`, a
-    /// button removes the date again.
-    pub(crate) fn new(title: &str, date: Option<Date>, empty_text: &str, clearable: bool) -> Rc<Self> {
-        let calendar = gtk::Calendar::new();
-        let popover = gtk::Popover::new();
-        popover.set_child(Some(&calendar));
-        let button = gtk::MenuButton::new();
-        button.set_popover(Some(&popover));
-        button.set_valign(gtk::Align::Center);
-        button.add_css_class("flat");
-        button.update_property(&[gtk::accessible::Property::Label(title)]);
-        let row = plain_text::action_row(title, "");
-        row.add_suffix(&button);
-        row.set_activatable_widget(Some(&button));
-        let this = Rc::new(Self {
-            row,
-            button,
-            calendar,
-            date: Cell::new(None),
-            empty_text: empty_text.to_owned(),
-            adjust: RefCell::new(None),
-            on_changed: RefCell::new(None),
-        });
-        if clearable {
-            let clear = gtk::Button::from_icon_name("edit-clear-symbolic");
-            clear.set_valign(gtk::Align::Center);
-            clear.add_css_class("flat");
-            clear.set_tooltip_text(Some(&gettext("Remove Date")));
-            clear.update_property(&[gtk::accessible::Property::Label(&gettext("Remove Date"))]);
-            let weak = Rc::downgrade(&this);
-            clear.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.set_date(None);
-                }
-            });
-            this.row.add_suffix(&clear);
-        }
-        this.set_date(date);
-        let weak = Rc::downgrade(&this);
-        this.calendar.connect_day_selected(move |calendar| {
-            let Some(this) = weak.upgrade() else {
-                return;
-            };
-            let picked = crate::dates::from_glib(&calendar.date());
-            let adjusted = picked.map(|date| this.adjusted(date));
-            if adjusted == picked {
-                this.date.set(picked);
-                this.update_label();
-                this.notify_changed();
-            } else {
-                // Selects the adjusted day, which comes back here once.
-                this.set_date(adjusted);
-            }
-            mark_invalid(&this.row, false);
-        });
-        this
-    }
-
-    /// Makes every picked day go through `adjust` (e.g. to the next day a
-    /// standing order runs on), so the row only ever holds days it allows.
-    pub(crate) fn set_adjust(&self, adjust: impl Fn(Date) -> Date + 'static) {
-        self.adjust.replace(Some(Box::new(adjust)));
-    }
-
-    fn adjusted(&self, date: Date) -> Date {
-        self.adjust.borrow().as_ref().map_or(date, |adjust| adjust(date))
-    }
-
-    /// Applies the adjustment again to the date already set (its rule
-    /// changed).
-    pub(crate) fn readjust(&self) {
-        if let Some(date) = self.date.get() {
-            let adjusted = self.adjusted(date);
-            if adjusted != date {
-                self.set_date(Some(adjusted));
+/// The dates in `rows`, if the order can go on with them; otherwise what is
+/// wrong with the first one that can't be read is shown in `problems`. A date
+/// that can't be read is never taken for none: the order would be carried out
+/// at once.
+pub(crate) fn read_dates<const N: usize>(rows: [&DateRow; N], problems: &gtk::Label) -> Option<[Option<Date>; N]> {
+    let mut dates = [None; N];
+    for (date, row) in dates.iter_mut().zip(rows) {
+        match row.read() {
+            Ok(read) => *date = read,
+            Err(problem) => {
+                show_problems(problems, &[problem]);
+                return None;
             }
         }
     }
-
-    pub(crate) fn date(&self) -> Option<Date> {
-        self.date.get()
-    }
-
-    pub(crate) fn set_date(&self, date: Option<Date>) {
-        self.date.set(date);
-        if let Some(time) = date.and_then(crate::dates::to_glib) {
-            self.calendar.select_day(&time);
-        }
-        self.update_label();
-        self.notify_changed();
-    }
-
-    /// Calls `f` with the date whenever it changes (and right away).
-    pub(crate) fn connect_changed(&self, f: impl Fn(Option<Date>) + 'static) {
-        f(self.date.get());
-        self.on_changed.replace(Some(Box::new(f)));
-    }
-
-    fn notify_changed(&self) {
-        if let Some(f) = self.on_changed.borrow().as_ref() {
-            f(self.date.get());
-        }
-    }
-
-    fn update_label(&self) {
-        let text = self.date.get().map(dates::format_date).unwrap_or_else(|| self.empty_text.clone());
-        self.button.set_label(&text);
-    }
+    Some(dates)
 }
 
 /// The schedule rows of a standing order.
@@ -612,8 +509,12 @@ impl ScheduleFields {
         let upper = cycle_limit(initial.period, existing.map(|schedule| schedule.cycle));
         let cycle = plain_text::spin_row(&gettext("Interval"), 1.0, f64::from(upper), 1.0);
         let day = plain_text::combo_row(&gettext("Day of Execution"));
-        let first = DateRow::new(&gettext("First Execution"), None, &gettext("Choose a Date"), false);
-        let last = DateRow::new(&gettext("Last Execution (Optional)"), None, &gettext("Until Cancelled"), true);
+        let first = execution_date_row(&gettext("First Execution"), &gettext("First execution"), "");
+        let last = DateRow::new(
+            &gettext("Last Execution (Optional)"),
+            DateRules::new(&gettext("Last execution")),
+            &gettext("Until Cancelled"),
+        );
         let fields = Rc::new(Self {
             period,
             cycle,
@@ -631,12 +532,6 @@ impl ScheduleFields {
         fields.last.set_date(initial.last_execution);
         // A running order keeps its first execution date.
         fields.first.row.set_sensitive(existing.is_none());
-        let first_row = fields.first.row.downgrade();
-        fields.first.connect_changed(move |date| {
-            if let Some(row) = first_row.upgrade() {
-                row.set_subtitle(&business_day_hint(date).unwrap_or_default());
-            }
-        });
 
         let weak = Rc::downgrade(&fields);
         fields.period.connect_selected_notify(move |_| {
@@ -729,11 +624,18 @@ impl ScheduleFields {
         group.add(&self.period);
         group.add(&self.cycle);
         group.add(&self.day);
-        group.add(&self.first.row);
-        group.add(&self.last.row);
+        self.first.add_to(&group);
+        self.last.add_to(&group);
         group
     }
 
+    /// Whether the dates can be read, as [`read_dates`]; before
+    /// [`Self::schedule`] is used for an order.
+    pub(crate) fn dates_are_readable(&self, problems: &gtk::Label) -> bool {
+        read_dates([&self.first, &self.last], problems).is_some()
+    }
+
+    /// The schedule as entered so far.
     pub(crate) fn schedule(&self) -> StandingOrderSchedule {
         let period = period_at(self.period.selected());
         let execution_day = self.days.borrow().get(self.day.selected() as usize).map_or(0, |(day, _)| *day);

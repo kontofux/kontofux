@@ -299,6 +299,7 @@ impl App {
     /// where its files are.
     pub fn new(host: Rc<dyn Host>, dirs: AppDirs, settings: StartSettings) -> App {
         let now = host.now();
+        crate::dates::set_chosen_style(settings.settings.date_style);
         App(Rc::new(Inner {
             host,
             dirs,
@@ -352,6 +353,7 @@ impl App {
         }
         let backups_changed = self.settings().backups != settings.backups;
         self.0.settings.set(settings);
+        crate::dates::set_chosen_style(settings.date_style);
         self.persist_settings(settings);
         if backups_changed {
             self.apply_backup_policy();

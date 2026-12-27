@@ -58,7 +58,7 @@ mod tracked;
 pub use account::{AccountType, BankAccount};
 pub use booking::{BookingStatus, PendingListFailure, PendingReport};
 pub use connection::{BackendId, BackendIdError, BackendState, ConnectionKind, FinTsPinTan, FinTsTanMethod};
-pub use date::{Date, DateInputError, InvalidDate, Timestamp};
+pub use date::{Date, InvalidDate, Timestamp};
 pub use extras::BankExtras;
 pub use import_profile::ImportProfile;
 pub use money::{Currency, CurrencyError, Money, MoneyError, ParseMoneyError};

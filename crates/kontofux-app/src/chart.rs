@@ -18,7 +18,7 @@
 
 use kontofux_core::{Assumed, BalanceHistory, BalancePoint, Currency, Money, NumberFormat, Settings};
 
-use crate::i18n::{self, gettext, ngettext};
+use crate::i18n::{gettext, ngettext};
 use crate::transaction_rows::amount_text;
 
 /// Minimum horizontal space, in pixels, reserved per data point. Chosen to
@@ -45,12 +45,12 @@ pub fn summary(balances: &[BalancePoint], settings: Settings) -> Option<String> 
     };
     let lowest = shown.iter().min_by_key(|point| point.balance.minor())?;
     let highest = shown.iter().max_by_key(|point| point.balance.minor())?;
-    let start = crate::dates::format_date(first.period_start);
+    let start = crate::dates::format_long_date(first.period_start);
     let text = gettext(
         "Balance from {start} to {end}: {first} at the start, {last} at the end, lowest {lowest}, highest {highest}.",
     )
     .replace("{start}", &start)
-    .replace("{end}", &crate::dates::format_date(last.period_start))
+    .replace("{end}", &crate::dates::format_long_date(last.period_start))
     .replace("{first}", &amount(first.balance))
     .replace("{last}", &amount(last.balance))
     .replace("{lowest}", &amount(lowest.balance))
@@ -264,16 +264,8 @@ pub fn axis_label(period_start: kontofux_core::Date, period: kontofux_core::Bala
     use kontofux_core::BalancePeriod;
     match period {
         BalancePeriod::Day | BalancePeriod::Week => crate::dates::format_short_day(period_start),
-        BalancePeriod::Month => i18n::month_abbr(period_start.month()),
-        BalancePeriod::Quarter => {
-            let quarter = (period_start.month() - 1) / 3 + 1;
-            // Translators: a quarter on the balance chart's axis, e.g.
-            // "Q3 '26": {quarter} is 1 to 4, {year} the year's last two
-            // digits.
-            gettext("Q{quarter} '{year}")
-                .replace("{quarter}", &quarter.to_string())
-                .replace("{year}", &format!("{:02}", period_start.year().rem_euclid(100)))
-        }
+        BalancePeriod::Month => crate::dates::format_axis_month(period_start.month()),
+        BalancePeriod::Quarter => crate::dates::format_axis_quarter(period_start),
         BalancePeriod::Year => format!("{}", period_start.year()),
     }
 }
@@ -357,7 +349,7 @@ mod tests {
 
         let text = summary(&points, kontofux_core::Settings::default()).unwrap();
         assert!(text.contains("200,00") && text.contains("300,00") && !text.contains("150.000"), "{text}");
-        assert!(text.ends_with("Before 2026-04-01, some accounts are left out."), "{text}");
+        assert!(text.ends_with("Before 1 April 2026, some accounts are left out."), "{text}");
         let partial = summary(&points[..3], kontofux_core::Settings::default()).unwrap();
         assert!(partial.contains("-150.000,00") && partial.ends_with(" Some accounts are left out."), "{partial}");
     }

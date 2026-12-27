@@ -21,7 +21,7 @@ use kontofux_platform::time;
 
 use crate::accounts::AccountFilter;
 use crate::bank_details::plain_row;
-use crate::dates::{format_date, format_long_date, format_timestamp};
+use crate::dates::{format_date, format_long_date, format_timestamp, in_words};
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
 
@@ -216,6 +216,7 @@ impl StatementRow {
         if new {
             accessible = format!("{accessible}, {}", new_text());
         }
+        let accessible = in_words(&accessible).into_owned();
         StatementTexts { title, subtitle, new, accessible }
     }
 

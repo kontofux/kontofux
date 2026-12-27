@@ -42,6 +42,7 @@ mod chart_pan;
 mod chart_style;
 mod config;
 mod context_menu;
+mod date_row;
 mod dates;
 mod depot_dialogs;
 mod depot_overview;

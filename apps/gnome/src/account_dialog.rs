@@ -38,7 +38,8 @@
 // comes from its holdings once they are valued, so its balance can't be
 // typed then. These decisions are `kontofux_app::account_dialog`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -47,6 +48,7 @@ use gtk::glib;
 use kontofux_core::{sepa, Account, AccountType, NumberFormat};
 
 use crate::amount_entry::connect_amount_with_currency_row;
+use crate::date_row::DateRow;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::style;
 use kontofux_app::account_dialog::{
@@ -55,7 +57,7 @@ use kontofux_app::account_dialog::{
 };
 use kontofux_app::amount_entry::{amount_error_message, parse_amount_text, parse_currency};
 use kontofux_app::bank_facts::{self, BankFact};
-use kontofux_app::dates;
+use kontofux_app::date_row::DateRules;
 use kontofux_app::payment_form::iban_problem;
 
 /// Callback run once the user successfully submits the dialog.
@@ -108,6 +110,9 @@ mod imp {
         #[template_child]
         pub submit_button: TemplateChild<gtk::Button>,
 
+        /// `balance_date_row` as a row for a date.
+        pub(crate) balance_date: OnceCell<Rc<DateRow>>,
+
         /// Group names shown in `group_row`, in the same order as its
         /// model, so a selected index can be turned back into a name.
         pub(crate) existing_groups: RefCell<Vec<String>>,
@@ -153,6 +158,18 @@ mod imp {
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
             obj.init_template();
+        }
+    }
+
+    impl KontofuxAccountDialog {
+        pub(crate) fn balance_date(&self) -> &DateRow {
+            self.balance_date.get_or_init(|| {
+                // A balance can't be known for a day still to come; a future
+                // date would also make every later sync or import look older.
+                let too_late = gettext("The balance date can't be in the future.");
+                let rules = DateRules::new(&gettext("Balance date")).until(|today| today, &too_late);
+                DateRow::around(&self.balance_date_row, rules, "")
+            })
         }
     }
 
@@ -274,6 +291,7 @@ impl KontofuxAccountDialog {
         // identified by a legacy account number/bank code rather than an
         // IBAN/BIC (or in addition to one), so they're not import/sync-only
         // fields the way `available_balance`/`balance_date` are.
+        imp.balance_date();
         for row in [&imp.available_balance_row, &imp.balance_date_row] {
             row.set_visible(editing.is_some());
         }
@@ -288,9 +306,7 @@ impl KontofuxAccountDialog {
                 if let Some(available) = account.available_balance {
                     imp.available_balance_row.set_text(&format.format_amount(available));
                 }
-                if let Some(date) = account.balance_date {
-                    imp.balance_date_row.set_text(&dates::format_date(date));
-                }
+                imp.balance_date().set_date(account.balance_date);
                 imp.owner_row.set_text(account.owner.as_deref().unwrap_or_default());
                 imp.comment_row.set_text(account.comment.as_deref().unwrap_or_default());
                 imp.currency_row.set_text(account.currency().as_str());
@@ -507,21 +523,11 @@ impl KontofuxAccountDialog {
             }
         };
 
-        let balance_date_text = imp.balance_date_row.text();
-        let balance_date = if balance_date_text.trim().is_empty() {
-            None
-        } else {
-            // A balance can't be known for a day still to come; a future
-            // date would also make every later sync or import look older.
-            let today = dates::today();
-            match dates::parse_entry(&balance_date_text, today) {
-                Ok(date) => Some(date),
-                Err(error) => {
-                    let too_late = gettext("The balance date can't be in the future.");
-                    self.show_error(&dates::entry_error_message(error, &gettext("Balance date"), &too_late, today));
-                    imp.balance_date_row.grab_focus();
-                    return;
-                }
+        let balance_date = match imp.balance_date().read() {
+            Ok(date) => date,
+            Err(problem) => {
+                self.show_error(&problem);
+                return;
             }
         };
 

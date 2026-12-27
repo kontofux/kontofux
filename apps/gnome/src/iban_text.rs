@@ -35,6 +35,7 @@ use std::ops::Range;
 
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
+use kontofux_app::dates;
 use kontofux_app::iban_text::IbanText;
 use kontofux_app::iban_text::{block_ends, cleaned_insertion};
 
@@ -63,14 +64,15 @@ fn over(attribute: impl Into<pango::Attribute>, range: &Range<usize>) -> pango::
 }
 
 /// Gives `label` (showing `text.text`) the IBAN's blocks and, for screen
-/// readers, its printed form. Where the label has to break a word, it adds
+/// readers, its printed form and dates in words. Where the label has to break a word, it adds
 /// no hyphen: in an IBAN or a reference that reads like a part of it.
 fn show_blocks(label: &gtk::Label, text: &IbanText) {
     let attributes = text.iban.clone().and_then(|iban| attributes(&text.text, iban)).unwrap_or_default();
     attributes.insert(pango::AttrInt::new_insert_hyphens(false));
     label.set_attributes(Some(&attributes));
-    if text.iban.is_some() {
-        label.update_property(&[gtk::accessible::Property::Label(&text.spoken())]);
+    let spoken = text.spoken();
+    if spoken != text.text {
+        label.update_property(&[gtk::accessible::Property::Label(&spoken)]);
     } else {
         label.reset_property(gtk::AccessibleProperty::Label);
     }
@@ -105,6 +107,20 @@ pub(crate) fn set_title(row: &(impl IsA<adw::PreferencesRow> + IsA<gtk::Widget>)
 fn show_in_row(row: &gtk::Widget, class: &str, text: &IbanText) {
     if let Some(label) = find_label(row, class, &text.text) {
         show_blocks(&label, text);
+    }
+}
+
+/// Lets screen readers say the dates in `title` and `subtitle`, which `row`
+/// shows, with the names of their months rather than as digits with dots.
+pub(crate) fn say_dates(row: &impl IsA<gtk::Widget>, title: &str, subtitle: &str) {
+    for (class, text) in [("title", title), ("subtitle", subtitle)] {
+        let spoken = dates::in_words(text);
+        if spoken == text {
+            continue;
+        }
+        if let Some(label) = find_label(row.upcast_ref(), class, text) {
+            label.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+        }
     }
 }
 

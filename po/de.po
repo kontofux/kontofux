@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 20:45+0100\n"
+"POT-Creation-Date: 2026-12-27 21:38+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -43,7 +43,7 @@ msgstr "Allgemein"
 
 #: apps/gnome/resources/account-dialog.ui:48
 #: apps/gnome/src/categories_dialog.rs:338
-#: apps/gnome/src/categories_dialog.rs:381 apps/gnome/src/depot_dialogs.rs:1059
+#: apps/gnome/src/categories_dialog.rs:381 apps/gnome/src/depot_dialogs.rs:1062
 #: apps/gnome/src/import_dialog.rs:840
 #: crates/kontofux-app/src/plugins_page.rs:735
 #: apps/gnome/src/transfers_dialog.rs:458
@@ -51,7 +51,7 @@ msgid "Name"
 msgstr "Name"
 
 #: apps/gnome/resources/account-dialog.ui:54
-#: apps/gnome/src/depot_dialogs.rs:298 apps/gnome/src/import_dialog.rs:815
+#: apps/gnome/src/depot_dialogs.rs:300 apps/gnome/src/import_dialog.rs:815
 msgid "Type"
 msgstr "Typ"
 
@@ -74,7 +74,7 @@ msgid "Owner"
 msgstr "Kontoinhaber"
 
 #: apps/gnome/resources/account-dialog.ui:87
-#: apps/gnome/resources/transaction-dialog.ui:124
+#: apps/gnome/resources/transaction-dialog.ui:104
 #: crates/kontofux-app/src/transaction_details.rs:340
 msgid "Comment"
 msgstr "Kommentar"
@@ -94,7 +94,7 @@ msgid "Balance Date"
 msgstr "Datum des Kontostands"
 
 #: apps/gnome/resources/account-dialog.ui:120
-#: apps/gnome/src/depot_dialogs.rs:366 apps/gnome/src/holdings_view.rs:1600
+#: apps/gnome/src/depot_dialogs.rs:369 apps/gnome/src/holdings_view.rs:1600
 #: apps/gnome/src/holdings_view.rs:1602
 msgid "From the Bank"
 msgstr "Von der Bank"
@@ -104,7 +104,7 @@ msgid "Bank Details"
 msgstr "Bankverbindung"
 
 #: apps/gnome/resources/account-dialog.ui:131
-#: apps/gnome/src/depot_dialogs.rs:1062 apps/gnome/src/import_dialog.rs:813
+#: apps/gnome/src/depot_dialogs.rs:1065 apps/gnome/src/import_dialog.rs:813
 #: crates/kontofux-app/src/import_table.rs:1031
 msgid "Currency"
 msgstr "Währung"
@@ -117,7 +117,7 @@ msgid "IBAN"
 msgstr "IBAN"
 
 #: apps/gnome/resources/account-dialog.ui:144
-#: apps/gnome/src/bank_connections.rs:292 apps/gnome/src/bank_setup.rs:1354
+#: apps/gnome/src/bank_connections.rs:294 apps/gnome/src/bank_setup.rs:1351
 #: apps/gnome/src/order_review.rs:191
 msgid "BIC"
 msgstr "BIC"
@@ -128,8 +128,8 @@ msgid "Account Number"
 msgstr "Kontonummer"
 
 #: apps/gnome/resources/account-dialog.ui:156
-#: apps/gnome/src/bank_connections.rs:290 apps/gnome/src/bank_setup.rs:1189
-#: apps/gnome/src/bank_setup.rs:1352 apps/gnome/src/bank_setup.rs:1366
+#: apps/gnome/src/bank_connections.rs:292 apps/gnome/src/bank_setup.rs:1186
+#: apps/gnome/src/bank_setup.rs:1349 apps/gnome/src/bank_setup.rs:1363
 #: crates/kontofux-app/src/transaction_details.rs:296
 msgid "Bank Code"
 msgstr "Bankleitzahl"
@@ -139,8 +139,8 @@ msgid "Edit Group"
 msgstr "Gruppe bearbeiten"
 
 #: apps/gnome/resources/edit-group-dialog.ui:21
-#: apps/gnome/src/account_dialog.rs:284
-#: apps/gnome/src/transaction_dialog.rs:219
+#: apps/gnome/src/account_dialog.rs:302
+#: apps/gnome/src/transaction_dialog.rs:239
 msgid "Save"
 msgstr "Speichern"
 
@@ -200,13 +200,13 @@ msgstr "Zu beachten"
 
 #: apps/gnome/resources/reports-view.ui:271
 #: crates/kontofux-app/src/categories_dialog.rs:36
-#: crates/kontofux-app/src/overview.rs:337 apps/gnome/src/reports_view.rs:459
+#: crates/kontofux-app/src/overview.rs:328 apps/gnome/src/reports_view.rs:459
 msgid "Income"
 msgstr "Einnahmen"
 
 #: apps/gnome/resources/reports-view.ui:317
 #: crates/kontofux-app/src/categories_dialog.rs:35
-#: crates/kontofux-app/src/overview.rs:340 apps/gnome/src/reports_view.rs:460
+#: crates/kontofux-app/src/overview.rs:331 apps/gnome/src/reports_view.rs:460
 msgid "Spending"
 msgstr "Ausgaben"
 
@@ -270,8 +270,8 @@ msgstr ""
 
 #. Translators: the purchase or sale of securities a transaction paid for.
 #: apps/gnome/resources/reports-view.ui:720
-#: crates/kontofux-app/src/overview.rs:353
-#: crates/kontofux-app/src/overview.rs:759
+#: crates/kontofux-app/src/overview.rs:344
+#: crates/kontofux-app/src/overview.rs:750
 #: crates/kontofux-app/src/transaction_details.rs:388
 msgid "Securities"
 msgstr "Wertpapiere"
@@ -290,9 +290,9 @@ msgstr "Kategorie im Verlauf"
 
 #: apps/gnome/resources/reports-view.ui:893
 #: apps/gnome/resources/reports-view.ui:895
-#: apps/gnome/resources/transaction-dialog.ui:118
+#: apps/gnome/resources/transaction-dialog.ui:98
 #: apps/gnome/src/budget_dialog.rs:62 apps/gnome/src/rule_dialog.rs:261
-#: apps/gnome/src/transactions.rs:2172
+#: apps/gnome/src/transactions.rs:2173
 msgid "Category"
 msgstr "Kategorie"
 
@@ -382,6 +382,15 @@ msgstr "Zahlenformat"
 #: apps/gnome/resources/settings-dialog.ui:60
 msgid "How amounts are shown and typed"
 msgstr "Wie Beträge angezeigt und eingegeben werden"
+
+#: apps/gnome/resources/settings-dialog.ui:66
+#: apps/gnome/src/import_columns.rs:140
+msgid "Date Format"
+msgstr "Datumsformat"
+
+#: apps/gnome/resources/settings-dialog.ui:67
+msgid "How dates are shown and typed"
+msgstr "Wie Datumsangaben angezeigt und eingegeben werden"
 
 #: apps/gnome/resources/shortcuts-dialog.ui:8
 msgid "Shortcuts"
@@ -493,8 +502,8 @@ msgid "Account"
 msgstr "Konto"
 
 #: apps/gnome/resources/transaction-dialog.ui:56
-#: crates/kontofux-app/src/depot_payments.rs:134
-#: crates/kontofux-app/src/overview.rs:679
+#: crates/kontofux-app/src/depot_payments.rs:132
+#: crates/kontofux-app/src/overview.rs:670
 msgid "Transaction"
 msgstr "Transaktion"
 
@@ -507,7 +516,7 @@ msgstr "Gegenseite"
 #: crates/kontofux-app/src/import_table.rs:1037
 #: apps/gnome/src/order_review.rs:194
 #: crates/kontofux-app/src/order_review.rs:29
-#: apps/gnome/src/payment_form.rs:174 apps/gnome/src/payment_orders_view.rs:385
+#: apps/gnome/src/payment_form.rs:175 apps/gnome/src/payment_orders_view.rs:385
 #: crates/kontofux-app/src/transaction_details.rs:340
 msgid "Purpose"
 msgstr "Verwendungszweck"
@@ -525,35 +534,30 @@ msgstr "Betrag"
 msgid "Booking Date"
 msgstr "Buchungsdatum"
 
-#: apps/gnome/resources/transaction-dialog.ui:91
-#: apps/gnome/resources/transaction-dialog.ui:107
-msgid "Choose Date…"
-msgstr "Datum auswählen …"
-
-#: apps/gnome/resources/transaction-dialog.ui:102
+#: apps/gnome/resources/transaction-dialog.ui:92
 #: crates/kontofux-app/src/import_table.rs:1026
 #: crates/kontofux-app/src/transaction_details.rs:352
 msgid "Value Date"
 msgstr "Wertstellung"
 
-#: apps/gnome/resources/transaction-dialog.ui:132
-#: apps/gnome/src/bank_connections.rs:307
+#: apps/gnome/resources/transaction-dialog.ui:112
+#: apps/gnome/src/bank_connections.rs:309
 #: crates/kontofux-app/src/import_table.rs:1044
 #: crates/kontofux-app/src/transaction_details.rs:354
 msgid "Status"
 msgstr "Status"
 
-#: apps/gnome/resources/transaction-dialog.ui:136
+#: apps/gnome/resources/transaction-dialog.ui:116
 #: crates/kontofux-app/src/import_table.rs:540
 #: crates/kontofux-app/src/transaction_details.rs:348
 msgid "Booked"
 msgstr "Gebucht"
 
-#: apps/gnome/resources/transaction-dialog.ui:137
+#: apps/gnome/resources/transaction-dialog.ui:117
 msgid "Off for a planned or pending transaction"
 msgstr "Aus bei einer geplanten oder vorgemerkten Transaktion"
 
-#: apps/gnome/resources/transaction-dialog.ui:144
+#: apps/gnome/resources/transaction-dialog.ui:124
 #: crates/kontofux-app/src/transaction_details.rs:355
 msgid "Reviewed"
 msgstr "Geprüft"
@@ -639,9 +643,9 @@ msgstr ""
 msgid "Create Database"
 msgstr "Datenbank erstellen"
 
-#: apps/gnome/resources/window.ui:398 apps/gnome/src/bank_connections.rs:728
-#: apps/gnome/src/bank_setup.rs:414 apps/gnome/src/bank_setup.rs:1178
-#: apps/gnome/src/bank_setup.rs:1207 crates/kontofux-app/src/overview.rs:759
+#: apps/gnome/resources/window.ui:398 apps/gnome/src/bank_connections.rs:727
+#: apps/gnome/src/bank_setup.rs:415 apps/gnome/src/bank_setup.rs:1175
+#: apps/gnome/src/bank_setup.rs:1204 crates/kontofux-app/src/overview.rs:750
 msgid "Accounts"
 msgstr "Konten"
 
@@ -759,7 +763,7 @@ msgstr "Import-_Verlauf"
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:859 apps/gnome/src/payment_dialog.rs:670
+#: apps/gnome/resources/window.ui:859 apps/gnome/src/payment_dialog.rs:671
 #: apps/gnome/src/payment_orders_view.rs:128
 #: apps/gnome/src/payment_orders_view.rs:161 apps/gnome/src/unlock_page.rs:573
 msgid "_Payment Orders"
@@ -801,53 +805,55 @@ msgstr "_Tastenkürzel"
 msgid "_About Kontofux"
 msgstr "_Info zu Kontofux"
 
-#: apps/gnome/src/account_dialog.rs:268 apps/gnome/src/accounts.rs:666
+#. A balance can't be known for a day still to come; a future
+#. date would also make every later sync or import look older.
+#: apps/gnome/src/account_dialog.rs:169
+msgid "The balance date can't be in the future."
+msgstr "Das Datum des Kontostands darf nicht in der Zukunft liegen."
+
+#: apps/gnome/src/account_dialog.rs:170
+msgid "Balance date"
+msgstr "Datum des Kontostands"
+
+#: apps/gnome/src/account_dialog.rs:285 apps/gnome/src/accounts.rs:666
 #: apps/gnome/src/import_dialog.rs:824
 msgid "New Group…"
 msgstr "Neue Gruppe …"
 
-#: apps/gnome/src/account_dialog.rs:283 apps/gnome/src/transfers_dialog.rs:272
+#: apps/gnome/src/account_dialog.rs:301 apps/gnome/src/transfers_dialog.rs:272
 #: apps/gnome/src/transfers_dialog.rs:492
 msgid "Edit Account"
 msgstr "Konto bearbeiten"
 
-#: apps/gnome/src/account_dialog.rs:432
+#: apps/gnome/src/account_dialog.rs:448
 #: crates/kontofux-app/src/bank_setup.rs:258
 msgid "Investments"
 msgstr "Geldanlagen"
 
-#: apps/gnome/src/account_dialog.rs:471
-#: crates/kontofux-app/src/depot_edit.rs:782
-#: crates/kontofux-app/src/depot_edit.rs:1084
-#: crates/kontofux-app/src/import_dialog.rs:1007
+#: apps/gnome/src/account_dialog.rs:487
+#: crates/kontofux-app/src/depot_edit.rs:781
+#: crates/kontofux-app/src/depot_edit.rs:1083
+#: crates/kontofux-app/src/import_dialog.rs:1009
 #: crates/kontofux-app/src/reports.rs:103
 msgid "Please enter a name."
 msgstr "Bitte geben Sie einen Namen ein."
 
-#: apps/gnome/src/account_dialog.rs:479
-#: crates/kontofux-app/src/depot_edit.rs:1102
+#: apps/gnome/src/account_dialog.rs:495
+#: crates/kontofux-app/src/depot_edit.rs:1101
 msgid "Currency must be a 3-letter code, e.g. EUR."
 msgstr "Die Währung muss ein Code aus drei Buchstaben sein, z. B. EUR."
 
-#: apps/gnome/src/account_dialog.rs:488
+#: apps/gnome/src/account_dialog.rs:504
 msgid "Balance must be a number, for example {example}."
 msgstr "Der Kontostand muss eine Zahl sein, zum Beispiel {example}."
 
-#: apps/gnome/src/account_dialog.rs:502
+#: apps/gnome/src/account_dialog.rs:518
 msgid "Available balance must be a number, for example {example}."
 msgstr "Der verfügbare Betrag muss eine Zahl sein, zum Beispiel {example}."
 
-#: apps/gnome/src/account_dialog.rs:520
-msgid "The balance date can't be in the future."
-msgstr "Das Datum des Kontostands darf nicht in der Zukunft liegen."
-
-#: apps/gnome/src/account_dialog.rs:521
-msgid "Balance date"
-msgstr "Datum des Kontostands"
-
-#: apps/gnome/src/account_dialog.rs:556
+#: apps/gnome/src/account_dialog.rs:562
 #: crates/kontofux-app/src/account_groups.rs:79
-#: crates/kontofux-app/src/import_dialog.rs:1008
+#: crates/kontofux-app/src/import_dialog.rs:1010
 msgid "Please enter a group name."
 msgstr "Bitte geben Sie einen Gruppennamen ein."
 
@@ -877,7 +883,7 @@ msgid "Investment"
 msgstr "Investition"
 
 #: crates/kontofux-app/src/account_dialog.rs:31
-#: apps/gnome/src/bank_setup.rs:433 apps/gnome/src/depot_dialogs.rs:1409
+#: apps/gnome/src/bank_setup.rs:434 apps/gnome/src/depot_dialogs.rs:1401
 msgid "Securities Account"
 msgstr "Depot"
 
@@ -904,7 +910,7 @@ msgid "Where its money moves to and from"
 msgstr "Wohin und woher sein Geld fließt"
 
 #: crates/kontofux-app/src/account_dialog.rs:144
-#: crates/kontofux-app/src/depot_payments.rs:71
+#: crates/kontofux-app/src/depot_payments.rs:72
 msgid "None"
 msgstr "Keine"
 
@@ -987,7 +993,7 @@ msgid "_Allow Deleted Transactions Again…"
 msgstr "Gelöschte Transaktionen wieder _zulassen …"
 
 #: apps/gnome/src/accounts.rs:737 apps/gnome/src/categories_dialog.rs:126
-#: apps/gnome/src/transactions.rs:153 apps/gnome/src/transactions.rs:1345
+#: apps/gnome/src/transactions.rs:153 apps/gnome/src/transactions.rs:1346
 msgid "_Delete…"
 msgstr "_Löschen …"
 
@@ -1006,7 +1012,7 @@ msgid "Add Transaction"
 msgstr "Transaktion hinzufügen"
 
 #: crates/kontofux-app/src/add_button.rs:58
-#: apps/gnome/src/payment_dialog.rs:205 apps/gnome/src/payment_dialog.rs:385
+#: apps/gnome/src/payment_dialog.rs:207 apps/gnome/src/payment_dialog.rs:385
 msgid "New Transfer"
 msgstr "Neue Überweisung"
 
@@ -1088,26 +1094,26 @@ msgstr ""
 #: crates/kontofux-app/src/backups.rs:278
 #: crates/kontofux-app/src/backups.rs:292
 #: crates/kontofux-app/src/backups.rs:370
-#: apps/gnome/src/bank_connections.rs:526
-#: apps/gnome/src/bank_connections.rs:742
+#: apps/gnome/src/bank_connections.rs:524
+#: apps/gnome/src/bank_connections.rs:741
 #: crates/kontofux-app/src/bank_connections.rs:184
 #: apps/gnome/src/bank_progress.rs:104 apps/gnome/src/bank_prompts.rs:165
 #: apps/gnome/src/bank_prompts.rs:227 apps/gnome/src/bank_prompts.rs:534
-#: apps/gnome/src/bank_setup.rs:532 apps/gnome/src/bank_setup.rs:1330
+#: apps/gnome/src/bank_setup.rs:524 apps/gnome/src/bank_setup.rs:1327
 #: apps/gnome/src/budget_dialog.rs:84 apps/gnome/src/categories_dialog.rs:351
 #: apps/gnome/src/categories_dialog.rs:388
-#: apps/gnome/src/categories_dialog.rs:449 apps/gnome/src/depot_dialogs.rs:113
-#: apps/gnome/src/depot_dialogs.rs:865 apps/gnome/src/depot_dialogs.rs:953
-#: apps/gnome/src/depot_dialogs.rs:1250 apps/gnome/src/depot_dialogs.rs:1392
+#: apps/gnome/src/categories_dialog.rs:449 apps/gnome/src/depot_dialogs.rs:115
+#: apps/gnome/src/depot_dialogs.rs:868 apps/gnome/src/depot_dialogs.rs:956
+#: apps/gnome/src/depot_dialogs.rs:1253 apps/gnome/src/depot_dialogs.rs:1383
 #: apps/gnome/src/import_dialog.rs:340 apps/gnome/src/import_history.rs:103
-#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:521
+#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:522
 #: apps/gnome/src/payment_orders_view.rs:493
 #: crates/kontofux-app/src/plugins_page.rs:553
 #: crates/kontofux-app/src/plugins_page.rs:572
 #: crates/kontofux-app/src/plugins_page.rs:596
 #: crates/kontofux-app/src/plugins_page.rs:611
 #: crates/kontofux-app/src/plugins_page.rs:704
-#: apps/gnome/src/recurring_dialog.rs:147 apps/gnome/src/reports.rs:435
+#: apps/gnome/src/recurring_dialog.rs:139 apps/gnome/src/reports.rs:435
 #: apps/gnome/src/rule_dialog.rs:304 apps/gnome/src/salary_dialog.rs:80
 #: crates/kontofux-app/src/save_copy.rs:29 crates/kontofux-app/src/saver.rs:405
 #: crates/kontofux-app/src/sign_in_window.rs:281
@@ -1118,16 +1124,16 @@ msgstr ""
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
-#: apps/gnome/src/address_book.rs:362 apps/gnome/src/bank_connections.rs:558
-#: apps/gnome/src/bank_connections.rs:612 apps/gnome/src/budget_dialog.rs:85
-#: apps/gnome/src/depot_dialogs.rs:410 apps/gnome/src/depot_dialogs.rs:1111
-#: apps/gnome/src/depot_dialogs.rs:1322 apps/gnome/src/recurring_dialog.rs:148
+#: apps/gnome/src/address_book.rs:362 apps/gnome/src/bank_connections.rs:557
+#: apps/gnome/src/bank_connections.rs:611 apps/gnome/src/budget_dialog.rs:85
+#: apps/gnome/src/depot_dialogs.rs:413 apps/gnome/src/depot_dialogs.rs:1114
+#: apps/gnome/src/depot_dialogs.rs:1326 apps/gnome/src/recurring_dialog.rs:140
 #: apps/gnome/src/rule_dialog.rs:305 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Save"
 msgstr "_Speichern"
 
 #: apps/gnome/src/address_book.rs:362 apps/gnome/src/categories_dialog.rs:352
-#: apps/gnome/src/depot_dialogs.rs:1112 apps/gnome/src/transfers_dialog.rs:482
+#: apps/gnome/src/depot_dialogs.rs:1115 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Add"
 msgstr "_Hinzufügen"
 
@@ -1215,15 +1221,15 @@ msgid "This amount is too large."
 msgstr "Dieser Betrag ist zu groß."
 
 #. Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
-#: apps/gnome/src/application.rs:469
+#: apps/gnome/src/application.rs:470
 msgid "translator-credits"
 msgstr "Niklas Hoffmann <11975471+NHoff95@users.noreply.github.com>"
 
-#: apps/gnome/src/application.rs:486
+#: apps/gnome/src/application.rs:487
 msgid "Bank Directory"
 msgstr "Bankverzeichnis"
 
-#: apps/gnome/src/application.rs:489
+#: apps/gnome/src/application.rs:490
 msgid ""
 "Bank names and FinTS addresses are derived from the FinTS institute list of "
 "Die Deutsche Kreditwirtschaft. This data is not covered by Kontofux’s "
@@ -1233,7 +1239,7 @@ msgstr ""
 "Deutschen Kreditwirtschaft. Diese Daten fallen nicht unter die Lizenz von "
 "Kontofux."
 
-#: apps/gnome/src/application.rs:495
+#: apps/gnome/src/application.rs:496
 msgid ""
 "The font IBANs are shown in is derived from Adwaita Mono and covered by the "
 "<a href=\"https://openfontlicense.org\">SIL Open Font License, version 1.1</"
@@ -1347,7 +1353,7 @@ msgstr "Jede Woche"
 #: crates/kontofux-app/src/backups.rs:112
 #: apps/gnome/src/categories_dialog.rs:438
 #: crates/kontofux-app/src/category_picker.rs:46
-#: apps/gnome/src/transaction_dialog.rs:138
+#: apps/gnome/src/transaction_dialog.rs:156
 msgid "Automatic"
 msgstr "Automatisch"
 
@@ -1445,7 +1451,7 @@ msgstr "Sie kann danach nicht wiederhergestellt werden."
 
 #: crates/kontofux-app/src/backups.rs:250
 #: crates/kontofux-app/src/backups.rs:279
-#: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
+#: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:869
 #: apps/gnome/src/window.rs:1479 apps/gnome/src/window.rs:1674
 msgid "_Delete"
 msgstr "_Löschen"
@@ -1687,20 +1693,20 @@ msgid_plural "{n} backups deleted"
 msgstr[0] "{n} Sicherung gelöscht"
 msgstr[1] "{n} Sicherungen gelöscht"
 
-#: apps/gnome/src/bank_connections.rs:71 apps/gnome/src/bank_connections.rs:262
+#: apps/gnome/src/bank_connections.rs:73 apps/gnome/src/bank_connections.rs:264
 msgid "Bank Connections"
 msgstr "Bankverbindungen"
 
-#: apps/gnome/src/bank_connections.rs:203 apps/gnome/src/bank_setup.rs:612
-#: apps/gnome/src/bank_setup.rs:797 apps/gnome/src/bank_setup/plugin.rs:152
+#: apps/gnome/src/bank_connections.rs:205 apps/gnome/src/bank_setup.rs:609
+#: apps/gnome/src/bank_setup.rs:794 apps/gnome/src/bank_setup/plugin.rs:152
 msgid "Add Bank Connection"
 msgstr "Bankverbindung hinzufügen"
 
-#: apps/gnome/src/bank_connections.rs:214
+#: apps/gnome/src/bank_connections.rs:216
 msgid "No Bank Connections"
 msgstr "Keine Bankverbindungen"
 
-#: apps/gnome/src/bank_connections.rs:216
+#: apps/gnome/src/bank_connections.rs:218
 msgid ""
 "Connect a bank account via FinTS to fetch balances and transactions directly "
 "from your bank."
@@ -1708,95 +1714,95 @@ msgstr ""
 "Verbinden Sie ein Bankkonto über FinTS, um Kontostände und Umsätze direkt "
 "von Ihrer Bank abzurufen."
 
-#: apps/gnome/src/bank_connections.rs:218
+#: apps/gnome/src/bank_connections.rs:220
 msgid "_Add Bank Connection"
 msgstr "Bankverbindung _hinzufügen"
 
-#: apps/gnome/src/bank_connections.rs:288 apps/gnome/src/bank_setup.rs:884
+#: apps/gnome/src/bank_connections.rs:290 apps/gnome/src/bank_setup.rs:881
 msgid "Login"
 msgstr "Zugang"
 
-#: apps/gnome/src/bank_connections.rs:294 apps/gnome/src/bank_setup.rs:1190
-#: apps/gnome/src/bank_setup.rs:1404
+#: apps/gnome/src/bank_connections.rs:296 apps/gnome/src/bank_setup.rs:1187
+#: apps/gnome/src/bank_setup.rs:1401
 msgid "FinTS Server Address"
 msgstr "FinTS-Serveradresse"
 
-#: apps/gnome/src/bank_connections.rs:295 apps/gnome/src/bank_setup.rs:1191
-#: apps/gnome/src/bank_setup.rs:1395
+#: apps/gnome/src/bank_connections.rs:297 apps/gnome/src/bank_setup.rs:1188
+#: apps/gnome/src/bank_setup.rs:1392
 msgid "Login Name"
 msgstr "Anmeldename"
 
-#: apps/gnome/src/bank_connections.rs:297
+#: apps/gnome/src/bank_connections.rs:299
 msgid "Customer ID"
 msgstr "Kunden-ID"
 
-#: apps/gnome/src/bank_connections.rs:301
+#: apps/gnome/src/bank_connections.rs:303
 #: crates/kontofux-app/src/plugin_setup.rs:221
 msgid "Plugin"
 msgstr "Plugin"
 
-#: apps/gnome/src/bank_connections.rs:310
+#: apps/gnome/src/bank_connections.rs:312
 msgid "Access"
 msgstr "Zugang"
 
-#: apps/gnome/src/bank_connections.rs:322
-#: crates/kontofux-app/src/settings_dialog.rs:64
+#: apps/gnome/src/bank_connections.rs:324
+#: crates/kontofux-app/src/settings_dialog.rs:86
 msgid "Never"
 msgstr "Nie"
 
-#: apps/gnome/src/bank_connections.rs:323
+#: apps/gnome/src/bank_connections.rs:325
 msgid "Last Synchronized"
 msgstr "Zuletzt synchronisiert"
 
-#: apps/gnome/src/bank_connections.rs:326
+#: apps/gnome/src/bank_connections.rs:328
 msgid "Not chosen"
 msgstr "Nicht gewählt"
 
-#: apps/gnome/src/bank_connections.rs:329
-#: apps/gnome/src/bank_connections.rs:565 apps/gnome/src/bank_setup.rs:260
-#: apps/gnome/src/bank_setup.rs:1063 apps/gnome/src/bank_setup.rs:1194
+#: apps/gnome/src/bank_connections.rs:331
+#: apps/gnome/src/bank_connections.rs:564 apps/gnome/src/bank_setup.rs:261
+#: apps/gnome/src/bank_setup.rs:1060 apps/gnome/src/bank_setup.rs:1191
 msgid "TAN Method"
 msgstr "TAN-Verfahren"
 
-#: apps/gnome/src/bank_connections.rs:331
-#: apps/gnome/src/bank_connections.rs:616 apps/gnome/src/bank_setup.rs:319
-#: apps/gnome/src/bank_setup.rs:1090 apps/gnome/src/bank_setup.rs:1197
+#: apps/gnome/src/bank_connections.rs:333
+#: apps/gnome/src/bank_connections.rs:615 apps/gnome/src/bank_setup.rs:320
+#: apps/gnome/src/bank_setup.rs:1087 apps/gnome/src/bank_setup.rs:1194
 msgid "TAN Medium"
 msgstr "TAN-Medium"
 
-#: apps/gnome/src/bank_connections.rs:351
+#: apps/gnome/src/bank_connections.rs:353
 msgid "Linked Accounts"
 msgstr "Verknüpfte Konten"
 
-#: apps/gnome/src/bank_connections.rs:372
+#: apps/gnome/src/bank_connections.rs:374
 msgid "No accounts are linked to this connection."
 msgstr "Mit dieser Verbindung sind keine Konten verknüpft."
 
-#: apps/gnome/src/bank_connections.rs:379
+#: apps/gnome/src/bank_connections.rs:381
 msgid "_Synchronize Now"
 msgstr "Jetzt _synchronisieren"
 
-#: apps/gnome/src/bank_connections.rs:381
+#: apps/gnome/src/bank_connections.rs:383
 msgid "Fetch _Older Transactions…"
 msgstr "Ältere _Transaktionen abrufen …"
 
-#: apps/gnome/src/bank_connections.rs:401
+#: apps/gnome/src/bank_connections.rs:403
 msgid "Change _TAN Method"
 msgstr "_TAN-Verfahren ändern"
 
-#: apps/gnome/src/bank_connections.rs:403
+#: apps/gnome/src/bank_connections.rs:405
 msgid "_Refresh Accounts"
 msgstr "Konten _aktualisieren"
 
-#: apps/gnome/src/bank_connections.rs:405
+#: apps/gnome/src/bank_connections.rs:407
 msgid "Re_move Connection"
 msgstr "Verbindung _entfernen"
 
-#: apps/gnome/src/bank_connections.rs:520
+#: apps/gnome/src/bank_connections.rs:519
 msgid "Fetch Older Transactions"
 msgstr "Ältere Transaktionen abrufen"
 
-#: apps/gnome/src/bank_connections.rs:522
+#: apps/gnome/src/bank_connections.rs:521
 msgid ""
 "Choose the first day to fetch transactions for. Banks usually ask for a TAN "
 "to send transactions older than 90 days, and many keep them for a limited "
@@ -1806,42 +1812,42 @@ msgstr ""
 "Transaktionen, die älter als 90 Tage sind, verlangen Banken meist eine TAN, "
 "und viele bewahren sie nur begrenzte Zeit auf."
 
-#: apps/gnome/src/bank_connections.rs:527 apps/gnome/src/held_orders.rs:183
+#: apps/gnome/src/bank_connections.rs:525 apps/gnome/src/held_orders.rs:183
 msgid "_Fetch"
 msgstr "_Abrufen"
 
-#: apps/gnome/src/bank_connections.rs:552
+#: apps/gnome/src/bank_connections.rs:551
 msgid "Could Not Read the Login"
 msgstr "Zugang konnte nicht gelesen werden"
 
-#: apps/gnome/src/bank_connections.rs:585
-#: apps/gnome/src/bank_connections.rs:634
+#: apps/gnome/src/bank_connections.rs:584
+#: apps/gnome/src/bank_connections.rs:633
 msgid "Could Not Change the TAN Method"
 msgstr "TAN-Verfahren konnte nicht geändert werden"
 
-#: apps/gnome/src/bank_connections.rs:602
+#: apps/gnome/src/bank_connections.rs:601
 #: crates/kontofux-app/src/bank_setup.rs:346
 msgid "Could Not List the TAN Media"
 msgstr "TAN-Medien konnten nicht abgerufen werden"
 
-#: apps/gnome/src/bank_connections.rs:670
+#: apps/gnome/src/bank_connections.rs:669
 #: crates/kontofux-app/src/bank_setup.rs:347
 msgid "Could Not Fetch the Accounts"
 msgstr "Konten konnten nicht abgerufen werden"
 
-#: apps/gnome/src/bank_connections.rs:682 apps/gnome/src/reports.rs:436
+#: apps/gnome/src/bank_connections.rs:681 apps/gnome/src/reports.rs:436
 msgid "_Apply"
 msgstr "_Übernehmen"
 
-#: apps/gnome/src/bank_connections.rs:720
+#: apps/gnome/src/bank_connections.rs:719
 msgid "Could Not Link the Accounts"
 msgstr "Konten konnten nicht verknüpft werden"
 
-#: apps/gnome/src/bank_connections.rs:741
+#: apps/gnome/src/bank_connections.rs:740
 msgid "Remove Bank Connection?"
 msgstr "Bankverbindung entfernen?"
 
-#: apps/gnome/src/bank_connections.rs:743 apps/gnome/src/depot_dialogs.rs:1251
+#: apps/gnome/src/bank_connections.rs:742 apps/gnome/src/depot_dialogs.rs:1254
 #: apps/gnome/src/import_history.rs:103
 #: apps/gnome/src/payment_orders_view.rs:494
 #: crates/kontofux-app/src/plugins_page.rs:612
@@ -1876,7 +1882,7 @@ msgstr "Passwort _merken"
 
 #: crates/kontofux-app/src/bank_connections.rs:93
 #: crates/kontofux-app/src/bank_prompts.rs:283
-#: apps/gnome/src/bank_setup.rs:1202
+#: apps/gnome/src/bank_setup.rs:1199
 msgid "PIN"
 msgstr "PIN"
 
@@ -2026,7 +2032,7 @@ msgid "Not all of it is in the amount booked"
 msgstr "Nicht alles davon ist im gebuchten Betrag enthalten"
 
 #: crates/kontofux-app/src/bank_details.rs:186
-#: apps/gnome/src/depot_dialogs.rs:312
+#: apps/gnome/src/depot_dialogs.rs:315
 msgid "Fees"
 msgstr "Gebühren"
 
@@ -2149,7 +2155,7 @@ msgid "Batch Booking"
 msgstr "Sammelbuchung"
 
 #: crates/kontofux-app/src/bank_details.rs:409
-#: crates/kontofux-app/src/report_text.rs:996
+#: crates/kontofux-app/src/report_text.rs:987
 #: apps/gnome/src/reports_view.rs:1212
 msgid "{n} payment"
 msgid_plural "{n} payments"
@@ -2665,7 +2671,7 @@ msgid "from {date}"
 msgstr "ab {date}"
 
 #: crates/kontofux-app/src/bank_prompts.rs:145
-#: apps/gnome/src/order_review.rs:200 apps/gnome/src/payment_form.rs:728
+#: apps/gnome/src/order_review.rs:200 apps/gnome/src/payment_form.rs:623
 #: apps/gnome/src/payment_orders_view.rs:398
 msgid "Schedule"
 msgstr "Ausführung"
@@ -2677,7 +2683,7 @@ msgstr "Auftrag"
 #: crates/kontofux-app/src/bank_prompts.rs:150
 #: apps/gnome/src/order_review.rs:186
 #: crates/kontofux-app/src/order_review.rs:28
-#: apps/gnome/src/payment_form.rs:171 apps/gnome/src/payment_form.rs:182
+#: apps/gnome/src/payment_form.rs:172 apps/gnome/src/payment_form.rs:183
 #: crates/kontofux-app/src/transaction_details.rs:285
 msgid "Recipient"
 msgstr "Empfänger"
@@ -3052,7 +3058,7 @@ msgstr ""
 
 #: apps/gnome/src/bank_service.rs:184 apps/gnome/src/bank_service.rs:199
 #: apps/gnome/src/bank_service.rs:212 apps/gnome/src/bank_sync.rs:169
-#: apps/gnome/src/payment_dialog.rs:198
+#: apps/gnome/src/payment_dialog.rs:200
 #: apps/gnome/src/payment_orders_view.rs:127
 #: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:572
 #: apps/gnome/src/widgets.rs:42
@@ -3088,7 +3094,7 @@ msgid "Another bank operation is still running."
 msgstr "Ein anderer Bankvorgang läuft noch."
 
 #: crates/kontofux-app/src/bank_service.rs:183
-#: apps/gnome/src/payment_dialog.rs:562
+#: apps/gnome/src/payment_dialog.rs:563
 msgid "Unlock your database first."
 msgstr "Entsperren Sie zuerst Ihre Datenbank."
 
@@ -3130,7 +3136,7 @@ msgid "The operation was cancelled."
 msgstr "Der Vorgang wurde abgebrochen."
 
 #: crates/kontofux-app/src/bank_service.rs:197
-#: apps/gnome/src/payment_dialog.rs:560
+#: apps/gnome/src/payment_dialog.rs:561
 msgid "The order could not be stored, so it was not sent."
 msgstr ""
 "Der Auftrag konnte nicht gespeichert werden und wurde daher nicht gesendet."
@@ -3336,7 +3342,7 @@ msgstr "Die Regeln Ihrer Bank für dieses Konto lassen diesen Auftrag nicht zu."
 
 #: crates/kontofux-app/src/bank_service.rs:276
 #: crates/kontofux-app/src/import_dialog.rs:312
-#: crates/kontofux-app/src/import_dialog.rs:1430
+#: crates/kontofux-app/src/import_dialog.rs:1432
 #: crates/kontofux-app/src/import_profiles.rs:98
 msgid "The bank helper did not respond correctly."
 msgstr "Das Bank-Hilfsprogramm hat nicht korrekt geantwortet."
@@ -3539,17 +3545,17 @@ msgid "the last execution"
 msgstr "die letzte Ausführung"
 
 #. Translators: shown above a message the bank sent, e.g. "9942 PIN falsch".
-#: apps/gnome/src/bank_setup.rs:224
+#: apps/gnome/src/bank_setup.rs:225
 #: crates/kontofux-app/src/payment_dialog.rs:336
 #: apps/gnome/src/payment_orders_view.rs:419
 msgid "Message from the bank:"
 msgstr "Meldung der Bank:"
 
-#: apps/gnome/src/bank_setup.rs:250
+#: apps/gnome/src/bank_setup.rs:251
 msgid "No TAN Methods"
 msgstr "Keine TAN-Verfahren"
 
-#: apps/gnome/src/bank_setup.rs:252
+#: apps/gnome/src/bank_setup.rs:253
 msgid ""
 "Your bank reported no TAN method for this login, so Kontofux can’t confirm "
 "anything with it. Check in your bank’s online banking that a TAN method is "
@@ -3559,11 +3565,11 @@ msgstr ""
 "Kontofux damit nichts bestätigen. Prüfen Sie im Onlinebanking Ihrer Bank, ob "
 "ein TAN-Verfahren eingerichtet ist, und versuchen Sie es dann erneut."
 
-#: apps/gnome/src/bank_setup.rs:261
+#: apps/gnome/src/bank_setup.rs:262
 msgid "How you confirm orders and logins with your bank."
 msgstr "Wie Sie Aufträge und Anmeldungen bei Ihrer Bank bestätigen."
 
-#: apps/gnome/src/bank_setup.rs:322
+#: apps/gnome/src/bank_setup.rs:323
 msgid ""
 "Your TAN method needs the device your bank sends TANs to. Your bank did not "
 "list your devices: enter the name it is registered under."
@@ -3572,19 +3578,19 @@ msgstr ""
 "Bank hat Ihre Geräte nicht aufgelistet: Geben Sie den Namen ein, unter dem "
 "es registriert ist."
 
-#: apps/gnome/src/bank_setup.rs:325
+#: apps/gnome/src/bank_setup.rs:326
 msgid "Your TAN method needs the device your bank sends TANs to."
 msgstr "Ihr TAN-Verfahren benötigt das Gerät, an das Ihre Bank TANs sendet."
 
-#: apps/gnome/src/bank_setup.rs:334
+#: apps/gnome/src/bank_setup.rs:335
 msgid "Not active"
 msgstr "Nicht aktiv"
 
-#: apps/gnome/src/bank_setup.rs:343
+#: apps/gnome/src/bank_setup.rs:344
 msgid "Other Device Name"
 msgstr "Anderer Gerätename"
 
-#: apps/gnome/src/bank_setup.rs:416
+#: apps/gnome/src/bank_setup.rs:417
 msgid ""
 "Add each account to Kontofux, link it to an account you already have, or "
 "leave it out."
@@ -3592,24 +3598,24 @@ msgstr ""
 "Fügen Sie jedes Konto zu Kontofux hinzu, verknüpfen Sie es mit einem "
 "vorhandenen Konto oder lassen Sie es weg."
 
-#: apps/gnome/src/bank_setup.rs:467
+#: apps/gnome/src/bank_setup.rs:468
 msgid "No Accounts"
 msgstr "Keine Konten"
 
-#: apps/gnome/src/bank_setup.rs:468
+#: apps/gnome/src/bank_setup.rs:469
 msgid "The bank reported no accounts for this login."
 msgstr "Die Bank hat für diesen Zugang keine Konten gemeldet."
 
-#: apps/gnome/src/bank_setup.rs:749 apps/gnome/src/bank_setup.rs:1058
-#: apps/gnome/src/bank_setup.rs:1085 apps/gnome/src/bank_setup.rs:1162
+#: apps/gnome/src/bank_setup.rs:746 apps/gnome/src/bank_setup.rs:1055
+#: apps/gnome/src/bank_setup.rs:1082 apps/gnome/src/bank_setup.rs:1159
 msgid "_Next"
 msgstr "_Weiter"
 
-#: apps/gnome/src/bank_setup.rs:752
+#: apps/gnome/src/bank_setup.rs:749
 msgid "Your Bank"
 msgstr "Ihre Bank"
 
-#: apps/gnome/src/bank_setup.rs:754
+#: apps/gnome/src/bank_setup.rs:751
 msgid ""
 "Enter your bank’s 8-digit bank code (Bankleitzahl), or the IBAN of one of "
 "your accounts there. You find both in your online banking or on your bank "
@@ -3619,51 +3625,51 @@ msgstr ""
 "Konten dort ein. Sie finden beides in Ihrem Onlinebanking oder auf Ihren "
 "Kontoauszügen."
 
-#: apps/gnome/src/bank_setup.rs:756
+#: apps/gnome/src/bank_setup.rs:753
 msgid "Bank Code or IBAN"
 msgstr "Bankleitzahl oder IBAN"
 
-#: apps/gnome/src/bank_setup.rs:826
+#: apps/gnome/src/bank_setup.rs:823
 msgid "Bank Connections Are Not Available"
 msgstr "Bankverbindungen sind nicht verfügbar"
 
-#: apps/gnome/src/bank_setup.rs:861 crates/kontofux-app/src/plugin_setup.rs:226
+#: apps/gnome/src/bank_setup.rs:858 crates/kontofux-app/src/plugin_setup.rs:226
 msgid "_Connect"
 msgstr "_Verbinden"
 
-#: apps/gnome/src/bank_setup.rs:966 crates/kontofux-app/src/saver.rs:389
+#: apps/gnome/src/bank_setup.rs:963 crates/kontofux-app/src/saver.rs:389
 msgid "_Try Again"
 msgstr "_Erneut versuchen"
 
-#: apps/gnome/src/bank_setup.rs:1224
+#: apps/gnome/src/bank_setup.rs:1221
 msgid "_Add Connection"
 msgstr "Verbindung _hinzufügen"
 
-#: apps/gnome/src/bank_setup.rs:1242
+#: apps/gnome/src/bank_setup.rs:1239
 msgid "Summary"
 msgstr "Zusammenfassung"
 
-#: apps/gnome/src/bank_setup.rs:1282 apps/gnome/src/bank_setup.rs:1297
+#: apps/gnome/src/bank_setup.rs:1279 apps/gnome/src/bank_setup.rs:1294
 msgid "Could Not Add the Connection"
 msgstr "Verbindung konnte nicht hinzugefügt werden"
 
-#: apps/gnome/src/bank_setup.rs:1317
+#: apps/gnome/src/bank_setup.rs:1314
 msgid "Connecting to Your Bank…"
 msgstr "Verbindung mit Ihrer Bank …"
 
-#: apps/gnome/src/bank_setup.rs:1317
+#: apps/gnome/src/bank_setup.rs:1314
 msgid "Your bank may ask for your PIN and a TAN."
 msgstr "Ihre Bank fragt eventuell nach Ihrer PIN und einer TAN."
 
-#: apps/gnome/src/bank_setup.rs:1337
+#: apps/gnome/src/bank_setup.rs:1334
 msgid "Connecting"
 msgstr "Verbinden"
 
-#: apps/gnome/src/bank_setup.rs:1347 apps/gnome/src/iban_rows.rs:82
+#: apps/gnome/src/bank_setup.rs:1344 apps/gnome/src/iban_rows.rs:82
 msgid "Bank"
 msgstr "Bank"
 
-#: apps/gnome/src/bank_setup.rs:1358
+#: apps/gnome/src/bank_setup.rs:1355
 msgid ""
 "The bank directory names no FinTS server for this bank. If your bank offers "
 "FinTS, enter its server address from its website below."
@@ -3671,7 +3677,7 @@ msgstr ""
 "Das Bankenverzeichnis nennt für diese Bank keinen FinTS-Server. Wenn Ihre "
 "Bank FinTS anbietet, geben Sie unten die Serveradresse von ihrer Website ein."
 
-#: apps/gnome/src/bank_setup.rs:1364
+#: apps/gnome/src/bank_setup.rs:1361
 msgid ""
 "This bank code is not in the bank directory. Check it, or enter the bank’s "
 "FinTS server address from its website below."
@@ -3679,11 +3685,11 @@ msgstr ""
 "Diese Bankleitzahl ist nicht im Bankenverzeichnis. Überprüfen Sie sie oder "
 "geben Sie unten die FinTS-Serveradresse von der Website der Bank ein."
 
-#: apps/gnome/src/bank_setup.rs:1383
+#: apps/gnome/src/bank_setup.rs:1380
 msgid "Online Banking Login"
 msgstr "Onlinebanking-Zugang"
 
-#: apps/gnome/src/bank_setup.rs:1385
+#: apps/gnome/src/bank_setup.rs:1382
 msgid ""
 "Use the login name (Anmeldename or Benutzerkennung) of your online banking. "
 "Your PIN is asked for when Kontofux connects and is only stored if you "
@@ -3694,20 +3700,20 @@ msgstr ""
 "wenn Sie „PIN merken“ wählen."
 
 #. Translators: default connection name; {} is a bank code.
-#: apps/gnome/src/bank_setup.rs:1389
+#: apps/gnome/src/bank_setup.rs:1386
 msgid "Bank {}"
 msgstr "Bank {}"
 
-#: apps/gnome/src/bank_setup.rs:1392
+#: apps/gnome/src/bank_setup.rs:1389
 #: crates/kontofux-app/src/plugin_setup.rs:209
 msgid "Connection Name"
 msgstr "Name der Verbindung"
 
-#: apps/gnome/src/bank_setup.rs:1393
+#: apps/gnome/src/bank_setup.rs:1390
 msgid "Enter a name for the connection."
 msgstr "Geben Sie einen Namen für die Verbindung ein."
 
-#: apps/gnome/src/bank_setup.rs:1397
+#: apps/gnome/src/bank_setup.rs:1394
 msgid "Customer ID (Optional)"
 msgstr "Kunden-ID (optional)"
 
@@ -4052,7 +4058,7 @@ msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 
 #: apps/gnome/src/budget_dialog.rs:43 apps/gnome/src/categorise_dialog.rs:233
-#: apps/gnome/src/recurring_dialog.rs:50 apps/gnome/src/salary_dialog.rs:43
+#: apps/gnome/src/recurring_dialog.rs:52 apps/gnome/src/salary_dialog.rs:43
 msgid "Kontofux is still analysing your transactions"
 msgstr "Kontofux wertet Ihre Transaktionen noch aus"
 
@@ -4087,7 +4093,7 @@ msgid ""
 msgstr ""
 "Der Betrag gilt ab dem aktuellen Zeitraum; frühere Zeiträume behalten ihren."
 
-#: apps/gnome/src/budget_dialog.rs:143 apps/gnome/src/recurring_dialog.rs:180
+#: apps/gnome/src/budget_dialog.rs:143 apps/gnome/src/recurring_dialog.rs:172
 #: crates/kontofux-app/src/reports.rs:123
 msgid "Please enter an amount above zero."
 msgstr "Bitte geben Sie einen Betrag über null ein."
@@ -4096,7 +4102,7 @@ msgstr "Bitte geben Sie einen Betrag über null ein."
 #. Translators: {example} e.g. "12,99".
 #: apps/gnome/src/budget_dialog.rs:149
 #: crates/kontofux-app/src/payment_form.rs:209
-#: apps/gnome/src/recurring_dialog.rs:183
+#: apps/gnome/src/recurring_dialog.rs:175
 msgid "Enter the amount as a number, for example {example}."
 msgstr "Geben Sie den Betrag als Zahl ein, zum Beispiel {example}."
 
@@ -4673,9 +4679,9 @@ msgid "Categorise Transactions"
 msgstr "Transaktionen kategorisieren"
 
 #: crates/kontofux-app/src/categorise_dialog.rs:23
-#: crates/kontofux-app/src/report_text.rs:468
-#: crates/kontofux-app/src/report_text.rs:1247
-#: apps/gnome/src/transactions.rs:1058 crates/kontofux-app/src/window.rs:26
+#: crates/kontofux-app/src/report_text.rs:463
+#: crates/kontofux-app/src/report_text.rs:1238
+#: apps/gnome/src/transactions.rs:1059 crates/kontofux-app/src/window.rs:26
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
 msgstr[0] "{n} Transaktion"
@@ -4683,7 +4689,7 @@ msgstr[1] "{n} Transaktionen"
 
 #. Translators: {date} the newest transaction's date.
 #: crates/kontofux-app/src/categorise_dialog.rs:26
-#: crates/kontofux-app/src/report_text.rs:1250
+#: crates/kontofux-app/src/report_text.rs:1241
 msgid "latest {date}"
 msgstr "zuletzt am {date}"
 
@@ -4738,8 +4744,8 @@ msgid "Current choice"
 msgstr "Aktuelle Wahl"
 
 #: crates/kontofux-app/src/category_picker.rs:51
-#: crates/kontofux-app/src/report_text.rs:1198
-#: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2161
+#: crates/kontofux-app/src/report_text.rs:1189
+#: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2162
 msgid "Without category"
 msgstr "Ohne Kategorie"
 
@@ -4812,13 +4818,6 @@ msgstr[1] "{n} weitere Konten"
 msgid "Also before their first entries count: {accounts}."
 msgstr "Auch vor ihren ersten Einträgen zählen: {accounts}."
 
-#. Translators: a quarter on the balance chart's axis, e.g.
-#. "Q3 '26": {quarter} is 1 to 4, {year} the year's last two
-#. digits.
-#: crates/kontofux-app/src/chart.rs:273
-msgid "Q{quarter} '{year}"
-msgstr "Q{quarter} '{year}"
-
 #: crates/kontofux-app/src/consent.rs:52
 msgid ""
 "Your access to the accounts through this service ended on {date}. Renew it "
@@ -4854,11 +4853,19 @@ msgstr "Zugang _erneuern"
 msgid "Renew Access for {connection}"
 msgstr "Zugang für {connection} erneuern"
 
-#. Translators: a date in numbers. Keep the three placeholders; {day} and
-#. {month} have two digits, {year} four. Use "-" with the year first or
-#. "." with the day first (German: "{day}.{month}.{year}"): only these
-#. two forms can be typed back into date fields.
-#: crates/kontofux-app/src/dates.rs:51
+#: crates/kontofux-app/src/date_row.rs:99
+msgid "The first day can’t be in the future."
+msgstr "Der erste Tag darf nicht in der Zukunft liegen."
+
+#: crates/kontofux-app/src/date_row.rs:104
+msgid "First Day"
+msgstr "Erster Tag"
+
+#. Translators: the usual order and separator of a date in numbers, where
+#. the system has no date format. Keep the three placeholders. Known are
+#. {day}.{month}.{year} (German), {day}/{month}/{year},
+#. {day}-{month}-{year}, {month}/{day}/{year} and {year}-{month}-{day}.
+#: crates/kontofux-app/src/dates.rs:112
 msgid "{year}-{month}-{day}"
 msgstr "{day}.{month}.{year}"
 
@@ -4866,40 +4873,52 @@ msgstr "{day}.{month}.{year}"
 #. (German: "{day}. {month} {year}").
 #. Translators: a date with the abbreviated month, e.g. "28 Oct 2025"
 #. (German: "{day}. {month} {year}").
-#: crates/kontofux-app/src/dates.rs:59
-#: crates/kontofux-app/src/report_text.rs:152
+#: crates/kontofux-app/src/dates.rs:151 crates/kontofux-app/src/dates.rs:185
 msgid "{day} {month} {year}"
 msgstr "{day}. {month} {year}"
 
 #. Translators: a month heading, e.g. "April 2026".
-#: crates/kontofux-app/src/dates.rs:68
+#: crates/kontofux-app/src/dates.rs:160
 msgid "{month} {year}"
 msgstr "{month} {year}"
 
-#. Translators: a day on the balance chart's axis, e.g. "15 Apr"
-#. (German: "{day}. {month}"); {month} is the abbreviated month name.
 #. Translators: a day with its month's name, e.g. "28 November" (German:
 #. "{day}. {month}").
-#: crates/kontofux-app/src/dates.rs:75 crates/kontofux-app/src/overview.rs:214
+#. Translators: a day on the balance chart's axis, e.g. "15 Apr"
+#. (German: "{day}. {month}"); {month} is the abbreviated month name.
+#: crates/kontofux-app/src/dates.rs:167 crates/kontofux-app/src/dates.rs:176
 msgid "{day} {month}"
 msgstr "{day}. {month}"
 
+#. Translators: a month and a two-digit year on the chart's axis,
+#. e.g. "Jan '27".
+#: crates/kontofux-app/src/dates.rs:200
+msgid "{month} '{year}"
+msgstr "{month} ’{year}"
+
+#. Translators: a quarter on the balance chart's axis, e.g.
+#. "Q3 '26": {quarter} is 1 to 4, {year} the year's last two
+#. digits.
+#: crates/kontofux-app/src/dates.rs:209
+msgid "Q{quarter} '{year}"
+msgstr "Q{quarter} '{year}"
+
 #. Translators: a date (formatted as above) and a time of day.
-#: crates/kontofux-app/src/dates.rs:90
+#: crates/kontofux-app/src/dates.rs:232
 msgid "{date} {time}"
 msgstr "{date}, {time}"
 
-#. Translators: {field} is e.g. "Booking date", {example} today's
-#. date as dates are shown.
-#: crates/kontofux-app/src/dates.rs:144
+#. Translators: {field} is e.g. "Booking date", {example} a date
+#. as dates are shown.
+#: crates/kontofux-app/src/dates.rs:268
 msgid "{field}: enter a date like {example}."
 msgstr "{field}: Bitte ein Datum wie {example} eingeben."
 
-#: crates/kontofux-app/src/dates.rs:149
+#: crates/kontofux-app/src/dates.rs:272
 msgid "{field}: this day doesn't exist."
 msgstr "{field}: Diesen Tag gibt es nicht."
 
-#: crates/kontofux-app/src/dates.rs:152
+#: crates/kontofux-app/src/dates.rs:274
 msgid "{field}: the year must lie between 1900 and 9999."
 msgstr "{field}: Das Jahr muss zwischen 1900 und 9999 liegen."
 
@@ -5151,71 +5170,79 @@ msgstr "Kontrakt"
 msgid "Underlying Security"
 msgstr "Basiswert"
 
+#: apps/gnome/src/date_row.rs:102
+msgid "Remove Date"
+msgstr "Datum entfernen"
+
+#: apps/gnome/src/date_row.rs:112
+msgid "Choose Date…"
+msgstr "Datum auswählen …"
+
 #
-#: apps/gnome/src/depot_dialogs.rs:84
+#: apps/gnome/src/depot_dialogs.rs:86
 msgid "The quantities of this position have changed meanwhile."
 msgstr "Die Stückzahlen dieser Position haben sich inzwischen geändert."
 
-#: apps/gnome/src/depot_dialogs.rs:288
+#: apps/gnome/src/depot_dialogs.rs:290
 msgid "Security"
 msgstr "Wertpapier"
 
-#: apps/gnome/src/depot_dialogs.rs:295 apps/gnome/src/depot_dialogs.rs:296
-#: apps/gnome/src/depot_dialogs.rs:1111 apps/gnome/src/holdings_view.rs:1665
+#: apps/gnome/src/depot_dialogs.rs:297 apps/gnome/src/depot_dialogs.rs:298
+#: apps/gnome/src/depot_dialogs.rs:1114 apps/gnome/src/holdings_view.rs:1665
 #: apps/gnome/src/holdings_view.rs:1666
 msgid "Edit Security"
 msgstr "Wertpapier bearbeiten"
 
-#: apps/gnome/src/depot_dialogs.rs:304
+#: apps/gnome/src/depot_dialogs.rs:307
 msgid "Trade Date"
 msgstr "Handelstag"
 
-#: apps/gnome/src/depot_dialogs.rs:305
+#: apps/gnome/src/depot_dialogs.rs:308
 msgid "Settlement Date (Optional)"
 msgstr "Valutatag (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:306
-#: crates/kontofux-app/src/depot_edit.rs:610
+#: apps/gnome/src/depot_dialogs.rs:309
+#: crates/kontofux-app/src/depot_edit.rs:611
 msgid "Quantity"
 msgstr "Stückzahl"
 
-#: apps/gnome/src/depot_dialogs.rs:313
+#: apps/gnome/src/depot_dialogs.rs:316
 msgid "Taxes Withheld"
 msgstr "Einbehaltene Steuern"
 
-#: apps/gnome/src/depot_dialogs.rs:317
+#: apps/gnome/src/depot_dialogs.rs:320
 msgid "Original Cost (Optional)"
 msgstr "Ursprünglicher Einstand (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:318
+#: apps/gnome/src/depot_dialogs.rs:321
 msgid "Units Before the Split"
 msgstr "Stücke vor dem Split"
 
-#: apps/gnome/src/depot_dialogs.rs:319
+#: apps/gnome/src/depot_dialogs.rs:322
 msgid "Units After the Split"
 msgstr "Stücke nach dem Split"
 
-#: apps/gnome/src/depot_dialogs.rs:320
+#: apps/gnome/src/depot_dialogs.rs:323
 msgid "Note"
 msgstr "Notiz"
 
-#: apps/gnome/src/depot_dialogs.rs:349 apps/gnome/src/payment_form.rs:335
+#: apps/gnome/src/depot_dialogs.rs:352 apps/gnome/src/payment_form.rs:336
 msgid "Payment"
 msgstr "Zahlung"
 
-#: apps/gnome/src/depot_dialogs.rs:352 apps/gnome/src/reports_view.rs:1841
+#: apps/gnome/src/depot_dialogs.rs:355 apps/gnome/src/reports_view.rs:1841
 msgid "_Change…"
 msgstr "_Ändern …"
 
-#: apps/gnome/src/depot_dialogs.rs:353
+#: apps/gnome/src/depot_dialogs.rs:356
 msgid "Change Payment"
 msgstr "Zahlung ändern"
 
-#: apps/gnome/src/depot_dialogs.rs:378
+#: apps/gnome/src/depot_dialogs.rs:381
 msgid "Count This Entry"
 msgstr "Diese Buchung zählen"
 
-#: apps/gnome/src/depot_dialogs.rs:380
+#: apps/gnome/src/depot_dialogs.rs:383
 msgid ""
 "An entry that doesn’t count is left out of the position’s quantity, cost and "
 "gains."
@@ -5223,65 +5250,65 @@ msgstr ""
 "Eine Buchung, die nicht zählt, bleibt bei Bestand, Einstand und Gewinnen der "
 "Position außen vor."
 
-#: apps/gnome/src/depot_dialogs.rs:388
+#: apps/gnome/src/depot_dialogs.rs:391
 msgid "Delete Entry"
 msgstr "Buchung löschen"
 
-#: apps/gnome/src/depot_dialogs.rs:393
+#: apps/gnome/src/depot_dialogs.rs:396
 msgid "Your bank reversed this entry, so it doesn’t count."
 msgstr "Ihre Bank hat diese Buchung storniert, daher zählt sie nicht."
 
-#: apps/gnome/src/depot_dialogs.rs:657
+#: apps/gnome/src/depot_dialogs.rs:660
 msgid "“{name}” wasn’t added: a security needs an entry, such as its purchase."
 msgstr ""
 "„{name}“ wurde nicht hinzugefügt: Ein Wertpapier braucht eine Buchung, etwa "
 "seinen Kauf."
 
-#: apps/gnome/src/depot_dialogs.rs:696
+#: apps/gnome/src/depot_dialogs.rs:699
 msgid "Choose Payment"
 msgstr "Zahlung auswählen"
 
-#: apps/gnome/src/depot_dialogs.rs:708
+#: apps/gnome/src/depot_dialogs.rs:711
 msgid "Linked"
 msgstr "Verknüpft"
 
-#: apps/gnome/src/depot_dialogs.rs:723
+#: apps/gnome/src/depot_dialogs.rs:726
 msgid "Remove Link"
 msgstr "Verknüpfung entfernen"
 
-#: apps/gnome/src/depot_dialogs.rs:848
+#: apps/gnome/src/depot_dialogs.rs:851
 msgid "The entry counts again"
 msgstr "Die Buchung zählt wieder"
 
-#: apps/gnome/src/depot_dialogs.rs:849
+#: apps/gnome/src/depot_dialogs.rs:852
 msgid "The entry no longer counts"
 msgstr "Die Buchung zählt nicht mehr"
 
-#: apps/gnome/src/depot_dialogs.rs:862
+#: apps/gnome/src/depot_dialogs.rs:865
 msgid "Delete Entry?"
 msgstr "Buchung löschen?"
 
-#: apps/gnome/src/depot_dialogs.rs:863
+#: apps/gnome/src/depot_dialogs.rs:866
 msgid "The position’s quantity, cost and gains are computed without it."
 msgstr ""
 "Stückzahl, Einstand und Gewinne der Position werden ohne sie berechnet."
 
-#: apps/gnome/src/depot_dialogs.rs:885
+#: apps/gnome/src/depot_dialogs.rs:888
 msgid "Entry deleted"
 msgstr "Buchung gelöscht"
 
-#: apps/gnome/src/depot_dialogs.rs:950
+#: apps/gnome/src/depot_dialogs.rs:953
 msgid "Record in Which Securities Account?"
 msgstr "In welchem Depot erfassen?"
 
-#: apps/gnome/src/depot_dialogs.rs:951
+#: apps/gnome/src/depot_dialogs.rs:954
 msgid ""
 "The entry is added to the securities account you choose, linked to this "
 "payment."
 msgstr ""
 "Die Buchung wird im gewählten Depot erfasst und mit dieser Zahlung verknüpft."
 
-#: apps/gnome/src/depot_dialogs.rs:996
+#: apps/gnome/src/depot_dialogs.rs:999
 msgid ""
 "Add the security first: on the securities account’s Holdings tab, choose Add "
 "Security."
@@ -5289,66 +5316,70 @@ msgstr ""
 "Füge zuerst das Wertpapier hinzu: im Reiter „Bestand“ des Depots mit "
 "„Wertpapier hinzufügen“."
 
-#: apps/gnome/src/depot_dialogs.rs:1060
+#: apps/gnome/src/depot_dialogs.rs:1063
 msgid "ISIN (Optional)"
 msgstr "ISIN (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:1061
+#: apps/gnome/src/depot_dialogs.rs:1064
 msgid "WKN (Optional)"
 msgstr "WKN (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:1063
+#: apps/gnome/src/depot_dialogs.rs:1066
 msgid "Held as Nominal Amount"
 msgstr "Als Nennbetrag gehalten"
 
-#: apps/gnome/src/depot_dialogs.rs:1064
+#: apps/gnome/src/depot_dialogs.rs:1067
 msgid ""
 "For bonds: the quantity is an amount of money and the price is in percent."
 msgstr "Für Anleihen: Die Menge ist ein Geldbetrag und der Kurs in Prozent."
 
-#: apps/gnome/src/depot_dialogs.rs:1065 apps/gnome/src/holdings_view.rs:365
+#: apps/gnome/src/depot_dialogs.rs:1068 apps/gnome/src/holdings_view.rs:365
 #: apps/gnome/src/holdings_view.rs:366 apps/gnome/src/holdings_view.rs:1508
 msgid "Security Type"
 msgstr "Wertpapierart"
 
-#: apps/gnome/src/depot_dialogs.rs:1097
+#: apps/gnome/src/depot_dialogs.rs:1100
 msgid "Remove Security"
 msgstr "Wertpapier entfernen"
 
-#: apps/gnome/src/depot_dialogs.rs:1100
+#: apps/gnome/src/depot_dialogs.rs:1103
 msgid "No entry or price uses this security."
 msgstr "Keine Buchung und kein Kurs verwendet dieses Wertpapier."
 
-#: apps/gnome/src/depot_dialogs.rs:1112
+#: apps/gnome/src/depot_dialogs.rs:1115
 msgid "Add Security"
 msgstr "Wertpapier hinzufügen"
 
-#: apps/gnome/src/depot_dialogs.rs:1246
+#: apps/gnome/src/depot_dialogs.rs:1249
 msgid "Remove Security?"
 msgstr "Wertpapier entfernen?"
 
 #. Translators: {name} is a security's name.
-#: apps/gnome/src/depot_dialogs.rs:1248
+#: apps/gnome/src/depot_dialogs.rs:1251
 msgid "“{name}” is no longer offered for entries in any securities account."
 msgstr "„{name}“ wird in keinem Depot mehr für Buchungen angeboten."
 
-#: apps/gnome/src/depot_dialogs.rs:1264
+#: apps/gnome/src/depot_dialogs.rs:1267
 msgid "Security removed"
 msgstr "Wertpapier entfernt"
 
-#: apps/gnome/src/depot_dialogs.rs:1286
+#: apps/gnome/src/depot_dialogs.rs:1289
 msgid "This securities account holds nothing to price."
 msgstr "Dieses Depot enthält nichts, für das ein Kurs eingegeben werden kann."
 
-#: apps/gnome/src/depot_dialogs.rs:1290 apps/gnome/src/depot_dialogs.rs:1344
+#: apps/gnome/src/depot_dialogs.rs:1293
+msgid "Prices can’t be entered for a day still to come."
+msgstr "Kurse können nicht für einen künftigen Tag eingegeben werden."
+
+#: apps/gnome/src/depot_dialogs.rs:1294
 msgid "Date"
 msgstr "Datum"
 
-#: apps/gnome/src/depot_dialogs.rs:1295
+#: apps/gnome/src/depot_dialogs.rs:1299
 msgid "Prices"
 msgstr "Kurse"
 
-#: apps/gnome/src/depot_dialogs.rs:1297
+#: apps/gnome/src/depot_dialogs.rs:1301
 msgid ""
 "The value of each position is its quantity on that day times its price. A "
 "position left empty keeps its last price."
@@ -5356,19 +5387,15 @@ msgstr ""
 "Der Wert jeder Position ist ihre Stückzahl an diesem Tag mal ihr Kurs. Eine "
 "leer gelassene Position behält ihren letzten Kurs."
 
-#: apps/gnome/src/depot_dialogs.rs:1322
+#: apps/gnome/src/depot_dialogs.rs:1326
 msgid "Update Prices"
 msgstr "Kurse aktualisieren"
 
-#: apps/gnome/src/depot_dialogs.rs:1341
-msgid "Prices can’t be entered for a day still to come."
-msgstr "Kurse können nicht für einen künftigen Tag eingegeben werden."
-
-#: apps/gnome/src/depot_dialogs.rs:1386
+#: apps/gnome/src/depot_dialogs.rs:1378
 msgid "Get Older Movements From Bank"
 msgstr "Ältere Bewegungen von der Bank abrufen"
 
-#: apps/gnome/src/depot_dialogs.rs:1388
+#: apps/gnome/src/depot_dialogs.rs:1380
 msgid ""
 "Choose the first day to get purchases, sales and transfers for. Banks "
 "usually ask for a TAN to send movements older than 90 days, and many keep "
@@ -5379,104 +5406,104 @@ msgstr ""
 "Tage sind, verlangen Banken meist eine TAN, und viele bewahren sie nur "
 "begrenzte Zeit auf."
 
-#: apps/gnome/src/depot_dialogs.rs:1393
+#: apps/gnome/src/depot_dialogs.rs:1384
 msgid "_Get Movements"
 msgstr "Bewegungen _abrufen"
 
-#: crates/kontofux-app/src/depot_edit.rs:104
+#: crates/kontofux-app/src/depot_edit.rs:105
 msgid "Purchase"
 msgstr "Kauf"
 
-#: crates/kontofux-app/src/depot_edit.rs:105
+#: crates/kontofux-app/src/depot_edit.rs:106
 msgid "Sale"
 msgstr "Verkauf"
 
-#: crates/kontofux-app/src/depot_edit.rs:106
+#: crates/kontofux-app/src/depot_edit.rs:107
 msgid "Transfer In"
 msgstr "Einlieferung"
 
-#: crates/kontofux-app/src/depot_edit.rs:107
+#: crates/kontofux-app/src/depot_edit.rs:108
 msgid "Transfer Out"
 msgstr "Auslieferung"
 
-#: crates/kontofux-app/src/depot_edit.rs:108
+#: crates/kontofux-app/src/depot_edit.rs:109
 msgid "Split"
 msgstr "Split"
 
-#: crates/kontofux-app/src/depot_edit.rs:115
+#: crates/kontofux-app/src/depot_edit.rs:116
 #: apps/gnome/src/holdings_view.rs:1020
 msgid "Add _Purchase…"
 msgstr "_Kauf hinzufügen …"
 
-#: crates/kontofux-app/src/depot_edit.rs:116
+#: crates/kontofux-app/src/depot_edit.rs:117
 msgid "Add _Sale…"
 msgstr "_Verkauf hinzufügen …"
 
-#: crates/kontofux-app/src/depot_edit.rs:117
+#: crates/kontofux-app/src/depot_edit.rs:118
 msgid "Add Transfer _In…"
 msgstr "_Einlieferung hinzufügen …"
 
-#: crates/kontofux-app/src/depot_edit.rs:118
+#: crates/kontofux-app/src/depot_edit.rs:119
 msgid "Add Transfer _Out…"
 msgstr "_Auslieferung hinzufügen …"
 
-#: crates/kontofux-app/src/depot_edit.rs:119
+#: crates/kontofux-app/src/depot_edit.rs:120
 msgid "Add Sp_lit…"
 msgstr "Sp_lit hinzufügen …"
 
-#: crates/kontofux-app/src/depot_edit.rs:127
-#: crates/kontofux-app/src/depot_edit.rs:894
+#: crates/kontofux-app/src/depot_edit.rs:128
+#: crates/kontofux-app/src/depot_edit.rs:893
 msgid "Add Purchase"
 msgstr "Kauf hinzufügen"
 
-#: crates/kontofux-app/src/depot_edit.rs:128
-#: crates/kontofux-app/src/depot_edit.rs:895
+#: crates/kontofux-app/src/depot_edit.rs:129
+#: crates/kontofux-app/src/depot_edit.rs:894
 msgid "Add Sale"
 msgstr "Verkauf hinzufügen"
 
-#: crates/kontofux-app/src/depot_edit.rs:129
+#: crates/kontofux-app/src/depot_edit.rs:130
 msgid "Add Transfer In"
 msgstr "Einlieferung hinzufügen"
 
-#: crates/kontofux-app/src/depot_edit.rs:130
+#: crates/kontofux-app/src/depot_edit.rs:131
 msgid "Add Transfer Out"
 msgstr "Auslieferung hinzufügen"
 
-#: crates/kontofux-app/src/depot_edit.rs:131
-#: crates/kontofux-app/src/depot_edit.rs:896
+#: crates/kontofux-app/src/depot_edit.rs:132
+#: crates/kontofux-app/src/depot_edit.rs:895
 msgid "Add Split"
 msgstr "Split hinzufügen"
 
-#: crates/kontofux-app/src/depot_edit.rs:132
+#: crates/kontofux-app/src/depot_edit.rs:133
 msgid "Edit Purchase"
 msgstr "Kauf bearbeiten"
 
-#: crates/kontofux-app/src/depot_edit.rs:133
+#: crates/kontofux-app/src/depot_edit.rs:134
 msgid "Edit Sale"
 msgstr "Verkauf bearbeiten"
 
-#: crates/kontofux-app/src/depot_edit.rs:134
+#: crates/kontofux-app/src/depot_edit.rs:135
 msgid "Edit Transfer In"
 msgstr "Einlieferung bearbeiten"
 
-#: crates/kontofux-app/src/depot_edit.rs:135
+#: crates/kontofux-app/src/depot_edit.rs:136
 msgid "Edit Transfer Out"
 msgstr "Auslieferung bearbeiten"
 
-#: crates/kontofux-app/src/depot_edit.rs:136
+#: crates/kontofux-app/src/depot_edit.rs:137
 msgid "Edit Split"
 msgstr "Split bearbeiten"
 
 #
-#: crates/kontofux-app/src/depot_edit.rs:179
+#: crates/kontofux-app/src/depot_edit.rs:180
 msgid "Amount Received"
 msgstr "Erhaltener Betrag"
 
-#: crates/kontofux-app/src/depot_edit.rs:180
+#: crates/kontofux-app/src/depot_edit.rs:181
 msgid "Amount Paid"
 msgstr "Gezahlter Betrag"
 
-#: crates/kontofux-app/src/depot_edit.rs:217
+#: crates/kontofux-app/src/depot_edit.rs:218
 msgid ""
 "From your bank: its security, type, dates, quantity and amount can’t be "
 "changed."
@@ -5484,34 +5511,34 @@ msgstr ""
 "Von Ihrer Bank: Wertpapier, Art, Datum, Stückzahl und Betrag lassen sich "
 "nicht ändern."
 
-#: crates/kontofux-app/src/depot_edit.rs:219
+#: crates/kontofux-app/src/depot_edit.rs:220
 msgid ""
 "From your bank: its security, type, dates and quantity can’t be changed."
 msgstr ""
 "Von Ihrer Bank: Wertpapier, Art, Datum und Stückzahl lassen sich nicht "
 "ändern."
 
-#: crates/kontofux-app/src/depot_edit.rs:350
+#: crates/kontofux-app/src/depot_edit.rs:351
 msgid "Price per Unit"
 msgstr "Kurs je Stück"
 
-#: crates/kontofux-app/src/depot_edit.rs:351
+#: crates/kontofux-app/src/depot_edit.rs:352
 msgid "Price in Percent"
 msgstr "Kurs in Prozent"
 
 #. Translators: {field} is e.g. "Quantity", {example} a number
 #. like "1,5".
-#: crates/kontofux-app/src/depot_edit.rs:481
+#: crates/kontofux-app/src/depot_edit.rs:482
 msgid "{field}: enter a number like {example}."
 msgstr "{field}: Bitte eine Zahl wie {example} eingeben."
 
-#: crates/kontofux-app/src/depot_edit.rs:484
+#: crates/kontofux-app/src/depot_edit.rs:485
 msgid "{field}: the separators don’t fit together. Write it like {example}."
 msgstr ""
 "{field}: Die Trennzeichen passen nicht zusammen. Schreiben Sie die Zahl wie "
 "{example}."
 
-#: crates/kontofux-app/src/depot_edit.rs:487
+#: crates/kontofux-app/src/depot_edit.rs:488
 msgid ""
 "{field}: this could be read as a thousands separator. Write the number like "
 "{example}, without zeros at its end."
@@ -5519,38 +5546,38 @@ msgstr ""
 "{field}: Das ließe sich auch als Tausendertrennzeichen lesen. Schreiben Sie "
 "die Zahl wie {example}, ohne Nullen am Ende."
 
-#: crates/kontofux-app/src/depot_edit.rs:489
+#: crates/kontofux-app/src/depot_edit.rs:490
 msgid "{field}: use at most 18 decimal places."
 msgstr "{field}: Höchstens 18 Nachkommastellen verwenden."
 
-#: crates/kontofux-app/src/depot_edit.rs:490
+#: crates/kontofux-app/src/depot_edit.rs:491
 msgid "{field}: this number is too large."
 msgstr "{field}: Diese Zahl ist zu groß."
 
 #. Translators: the amount computed from quantity, price, fees and
 #. taxes, e.g. "Computed: 151,50 €".
-#: crates/kontofux-app/src/depot_edit.rs:522
+#: crates/kontofux-app/src/depot_edit.rs:523
 msgid "Computed: {amount}"
 msgstr "Berechnet: {amount}"
 
-#: crates/kontofux-app/src/depot_edit.rs:589
+#: crates/kontofux-app/src/depot_edit.rs:590
 msgid "Choose a security."
 msgstr "Bitte wählen Sie ein Wertpapier."
 
-#: crates/kontofux-app/src/depot_edit.rs:614
-#: crates/kontofux-app/src/depot_edit.rs:791
+#: crates/kontofux-app/src/depot_edit.rs:615
+#: crates/kontofux-app/src/depot_edit.rs:790
 msgid "The quantity must be above zero."
 msgstr "Die Stückzahl muss über null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:625
+#: crates/kontofux-app/src/depot_edit.rs:626
 msgid "Price"
 msgstr "Kurs"
 
-#: crates/kontofux-app/src/depot_edit.rs:628
+#: crates/kontofux-app/src/depot_edit.rs:629
 msgid "The price can’t be below zero."
 msgstr "Der Kurs darf nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:651
+#: crates/kontofux-app/src/depot_edit.rs:652
 msgid ""
 "The fees and taxes are more than the sale brought in. Enter the amount "
 "received."
@@ -5558,11 +5585,11 @@ msgstr ""
 "Gebühren und Steuern sind höher als der Verkaufserlös. Geben Sie den "
 "erhaltenen Betrag ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:676
+#: crates/kontofux-app/src/depot_edit.rs:677
 msgid "Only securities held in units can be split."
 msgstr "Nur Wertpapiere in Stücken können gesplittet werden."
 
-#: crates/kontofux-app/src/depot_edit.rs:681
+#: crates/kontofux-app/src/depot_edit.rs:682
 msgid ""
 "Enter the units before and after the split as whole numbers above zero, for "
 "example 1 and 4."
@@ -5570,106 +5597,106 @@ msgstr ""
 "Geben Sie die Stücke vor und nach dem Split als ganze Zahlen über null ein, "
 "zum Beispiel 1 und 4."
 
-#: crates/kontofux-app/src/depot_edit.rs:685
+#: crates/kontofux-app/src/depot_edit.rs:686
 msgid "A split changes the number of units."
 msgstr "Ein Split ändert die Zahl der Stücke."
 
-#: crates/kontofux-app/src/depot_edit.rs:727
+#: crates/kontofux-app/src/depot_edit.rs:728
 msgid "Enter the fees like {example}."
 msgstr "Geben Sie die Gebühren wie {example} ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:728
+#: crates/kontofux-app/src/depot_edit.rs:729
 msgid "Enter the taxes withheld like {example}."
 msgstr "Geben Sie die einbehaltenen Steuern wie {example} ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:729
+#: crates/kontofux-app/src/depot_edit.rs:730
 msgid "Enter the amount paid like {example}."
 msgstr "Geben Sie den gezahlten Betrag wie {example} ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:730
+#: crates/kontofux-app/src/depot_edit.rs:731
 msgid "Enter the amount received like {example}."
 msgstr "Geben Sie den erhaltenen Betrag wie {example} ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:731
+#: crates/kontofux-app/src/depot_edit.rs:732
 msgid "Enter the original cost like {example}."
 msgstr "Geben Sie den ursprünglichen Einstand wie {example} ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:739
+#: crates/kontofux-app/src/depot_edit.rs:740
 msgid "The fees can’t be below zero."
 msgstr "Die Gebühren dürfen nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:741
+#: crates/kontofux-app/src/depot_edit.rs:742
 msgid "The amount paid can’t be below zero."
 msgstr "Der gezahlte Betrag darf nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:742
+#: crates/kontofux-app/src/depot_edit.rs:743
 msgid "The amount received can’t be below zero."
 msgstr "Der erhaltene Betrag darf nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:743
+#: crates/kontofux-app/src/depot_edit.rs:744
 msgid "The original cost can’t be below zero."
 msgstr "Der ursprüngliche Einstand darf nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:750
+#: crates/kontofux-app/src/depot_edit.rs:751
 msgid "The trade date can’t be in the future."
 msgstr "Der Handelstag darf nicht in der Zukunft liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:751
-msgid "Trade date"
-msgstr "Handelstag"
-
-#: crates/kontofux-app/src/depot_edit.rs:758
+#: crates/kontofux-app/src/depot_edit.rs:752
 msgid "The settlement date is too far in the future."
 msgstr "Der Valutatag liegt zu weit in der Zukunft."
 
-#: crates/kontofux-app/src/depot_edit.rs:761
+#: crates/kontofux-app/src/depot_edit.rs:754
+msgid "Trade date"
+msgstr "Handelstag"
+
+#: crates/kontofux-app/src/depot_edit.rs:755
 msgid "Settlement date"
 msgstr "Valutatag"
 
-#: crates/kontofux-app/src/depot_edit.rs:767
-#: crates/kontofux-app/src/depot_edit.rs:796
+#: crates/kontofux-app/src/depot_edit.rs:768
+#: crates/kontofux-app/src/depot_edit.rs:795
 msgid "The settlement date can’t be before the trade date."
 msgstr "Der Valutatag darf nicht vor dem Handelstag liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:778
+#: crates/kontofux-app/src/depot_edit.rs:777
 msgid "This securities account no longer exists."
 msgstr "Dieses Depot gibt es nicht mehr."
 
-#: crates/kontofux-app/src/depot_edit.rs:779
+#: crates/kontofux-app/src/depot_edit.rs:778
 msgid "This security no longer exists."
 msgstr "Dieses Wertpapier gibt es nicht mehr."
 
-#: crates/kontofux-app/src/depot_edit.rs:780
+#: crates/kontofux-app/src/depot_edit.rs:779
 msgid "This entry no longer exists."
 msgstr "Diese Buchung gibt es nicht mehr."
 
-#: crates/kontofux-app/src/depot_edit.rs:781
+#: crates/kontofux-app/src/depot_edit.rs:780
 msgid "Its payment no longer exists."
 msgstr "Ihre Zahlung gibt es nicht mehr."
 
-#: crates/kontofux-app/src/depot_edit.rs:783
+#: crates/kontofux-app/src/depot_edit.rs:782
 msgid "The name is too long."
 msgstr "Der Name ist zu lang."
 
-#: crates/kontofux-app/src/depot_edit.rs:784
+#: crates/kontofux-app/src/depot_edit.rs:783
 msgid "The name can’t contain control characters."
 msgstr "Der Name darf keine Steuerzeichen enthalten."
 
-#: crates/kontofux-app/src/depot_edit.rs:785
+#: crates/kontofux-app/src/depot_edit.rs:784
 msgid "A security with this ISIN, WKN or name already exists."
 msgstr "Es gibt bereits ein Wertpapier mit dieser ISIN, WKN oder diesem Namen."
 
-#: crates/kontofux-app/src/depot_edit.rs:786
+#: crates/kontofux-app/src/depot_edit.rs:785
 msgid "No more securities can be added."
 msgstr "Es können keine weiteren Wertpapiere hinzugefügt werden."
 
-#: crates/kontofux-app/src/depot_edit.rs:787
+#: crates/kontofux-app/src/depot_edit.rs:786
 msgid "Entries or prices use this security, so this can’t change."
 msgstr ""
 "Buchungen oder Kurse verwenden dieses Wertpapier, daher lässt sich das nicht "
 "ändern."
 
-#: crates/kontofux-app/src/depot_edit.rs:789
+#: crates/kontofux-app/src/depot_edit.rs:788
 msgid ""
 "The quantity doesn’t fit the security: it is held in units or as a nominal "
 "amount."
@@ -5677,39 +5704,39 @@ msgstr ""
 "Die Menge passt nicht zum Wertpapier: Es wird in Stücken oder als Nennbetrag "
 "gehalten."
 
-#: crates/kontofux-app/src/depot_edit.rs:792
+#: crates/kontofux-app/src/depot_edit.rs:791
 msgid "The price doesn’t fit the security."
 msgstr "Der Kurs passt nicht zum Wertpapier."
 
-#: crates/kontofux-app/src/depot_edit.rs:793
+#: crates/kontofux-app/src/depot_edit.rs:792
 msgid "Amounts must be in the currency of the securities account."
 msgstr "Beträge müssen in der Währung des Depots sein."
 
-#: crates/kontofux-app/src/depot_edit.rs:794
+#: crates/kontofux-app/src/depot_edit.rs:793
 msgid "Amounts can’t be below zero."
 msgstr "Beträge dürfen nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:795
+#: crates/kontofux-app/src/depot_edit.rs:794
 msgid "This isn’t a valid split."
 msgstr "Das ist kein gültiger Split."
 
-#: crates/kontofux-app/src/depot_edit.rs:797
+#: crates/kontofux-app/src/depot_edit.rs:796
 msgid "The note is too long."
 msgstr "Die Notiz ist zu lang."
 
-#: crates/kontofux-app/src/depot_edit.rs:798
+#: crates/kontofux-app/src/depot_edit.rs:797
 msgid "The note can’t contain control characters."
 msgstr "Die Notiz darf keine Steuerzeichen enthalten."
 
-#: crates/kontofux-app/src/depot_edit.rs:799
+#: crates/kontofux-app/src/depot_edit.rs:798
 msgid "No more entries can be added."
 msgstr "Es können keine weiteren Buchungen hinzugefügt werden."
 
-#: crates/kontofux-app/src/depot_edit.rs:800
+#: crates/kontofux-app/src/depot_edit.rs:799
 msgid "The holdings would become too large to compute."
 msgstr "Der Bestand würde zu groß, um ihn zu berechnen."
 
-#: crates/kontofux-app/src/depot_edit.rs:802
+#: crates/kontofux-app/src/depot_edit.rs:801
 msgid ""
 "This split doesn’t divide the units held exactly. Check the ratio, the date "
 "and the purchases before it."
@@ -5717,46 +5744,46 @@ msgstr ""
 "Dieser Split teilt die gehaltenen Stücke nicht exakt. Prüfen Sie das "
 "Verhältnis, das Datum und die Käufe davor."
 
-#: crates/kontofux-app/src/depot_edit.rs:804
+#: crates/kontofux-app/src/depot_edit.rs:803
 msgid "This part of an entry from your bank can’t be changed."
 msgstr "Dieser Teil einer Buchung Ihrer Bank lässt sich nicht ändern."
 
-#: crates/kontofux-app/src/depot_edit.rs:806
+#: crates/kontofux-app/src/depot_edit.rs:805
 msgid ""
 "An entry from your bank can’t be deleted, but you can choose not to count it."
 msgstr ""
 "Eine Buchung Ihrer Bank lässt sich nicht löschen, aber Sie können sie nicht "
 "zählen lassen."
 
-#: crates/kontofux-app/src/depot_edit.rs:808
+#: crates/kontofux-app/src/depot_edit.rs:807
 msgid "Your bank reversed this entry."
 msgstr "Ihre Bank hat diese Buchung storniert."
 
-#: crates/kontofux-app/src/depot_edit.rs:809
+#: crates/kontofux-app/src/depot_edit.rs:808
 msgid "Too many securities for one record of prices."
 msgstr "Zu viele Wertpapiere für eine Kurserfassung."
 
-#: crates/kontofux-app/src/depot_edit.rs:810
+#: crates/kontofux-app/src/depot_edit.rs:809
 msgid "A security is listed twice."
 msgstr "Ein Wertpapier ist doppelt aufgeführt."
 
-#: crates/kontofux-app/src/depot_edit.rs:811
+#: crates/kontofux-app/src/depot_edit.rs:810
 msgid "This payment is already attributed to a security."
 msgstr "Diese Zahlung ist bereits einem Wertpapier zugeordnet."
 
-#: crates/kontofux-app/src/depot_edit.rs:812
+#: crates/kontofux-app/src/depot_edit.rs:811
 msgid "No more dividends can be attributed."
 msgstr "Es können keine weiteren Dividenden zugeordnet werden."
 
-#: crates/kontofux-app/src/depot_edit.rs:813
+#: crates/kontofux-app/src/depot_edit.rs:812
 msgid "This payment belongs to another entry already."
 msgstr "Diese Zahlung gehört schon zu einer anderen Buchung."
 
-#: crates/kontofux-app/src/depot_edit.rs:814
+#: crates/kontofux-app/src/depot_edit.rs:813
 msgid "No more payments can be turned down."
 msgstr "Es können keine weiteren Zahlungen abgelehnt werden."
 
-#: crates/kontofux-app/src/depot_edit.rs:816
+#: crates/kontofux-app/src/depot_edit.rs:815
 msgid ""
 "Prices of this day wouldn’t be kept: for days this far back, only the newest "
 "prices of each week or month are kept."
@@ -5764,7 +5791,7 @@ msgstr ""
 "Kurse dieses Tages würden nicht aufbewahrt: Für so weit zurückliegende Tage "
 "bleiben nur die neuesten Kurse jeder Woche oder jedes Monats erhalten."
 
-#: crates/kontofux-app/src/depot_edit.rs:819
+#: crates/kontofux-app/src/depot_edit.rs:818
 msgid ""
 "This payment goes the other way: a purchase is paid out, a sale’s proceeds "
 "come in."
@@ -5772,7 +5799,7 @@ msgstr ""
 "Diese Zahlung geht in die andere Richtung: Ein Kauf wird bezahlt, der Erlös "
 "eines Verkaufs geht ein."
 
-#: crates/kontofux-app/src/depot_edit.rs:822
+#: crates/kontofux-app/src/depot_edit.rs:821
 msgid ""
 "Your bank finds this security by its ISIN, WKN or name, so these can’t be "
 "changed."
@@ -5780,7 +5807,7 @@ msgstr ""
 "Ihre Bank erkennt dieses Wertpapier an ISIN, WKN oder Name, daher lassen "
 "sich diese nicht ändern."
 
-#: crates/kontofux-app/src/depot_edit.rs:842
+#: crates/kontofux-app/src/depot_edit.rs:841
 msgid ""
 "Estimated from your bank’s average purchase price; replace it with the "
 "actual purchases if you know them."
@@ -5788,11 +5815,11 @@ msgstr ""
 "Geschätzt aus dem durchschnittlichen Kaufkurs Ihrer Bank; ersetzen Sie dies "
 "durch die tatsächlichen Käufe, wenn Sie sie kennen."
 
-#: crates/kontofux-app/src/depot_edit.rs:897
+#: crates/kontofux-app/src/depot_edit.rs:896
 msgid "Use Bank’s Average Price"
 msgstr "Durchschnittskurs der Bank verwenden"
 
-#: crates/kontofux-app/src/depot_edit.rs:1001
+#: crates/kontofux-app/src/depot_edit.rs:1000
 msgid ""
 "An entry of yours may describe the same movement as one from your bank on "
 "{day}. If so, delete yours: the bank’s stays."
@@ -5800,58 +5827,58 @@ msgstr ""
 "Eine Ihrer Buchungen beschreibt vielleicht dieselbe Bewegung wie eine Ihrer "
 "Bank vom {day}. Falls ja, löschen Sie Ihre: Die der Bank bleibt."
 
-#: crates/kontofux-app/src/depot_edit.rs:1014
+#: crates/kontofux-app/src/depot_edit.rs:1013
 msgid "Stock"
 msgstr "Aktie"
 
-#: crates/kontofux-app/src/depot_edit.rs:1015
+#: crates/kontofux-app/src/depot_edit.rs:1014
 msgid "ETF"
 msgstr "ETF"
 
-#: crates/kontofux-app/src/depot_edit.rs:1016
+#: crates/kontofux-app/src/depot_edit.rs:1015
 msgid "Fund"
 msgstr "Fonds"
 
-#: crates/kontofux-app/src/depot_edit.rs:1017
+#: crates/kontofux-app/src/depot_edit.rs:1016
 msgid "Bond"
 msgstr "Anleihe"
 
-#: crates/kontofux-app/src/depot_edit.rs:1018
+#: crates/kontofux-app/src/depot_edit.rs:1017
 msgid "Certificate"
 msgstr "Zertifikat"
 
-#: crates/kontofux-app/src/depot_edit.rs:1019
+#: crates/kontofux-app/src/depot_edit.rs:1018
 msgid "Warrant"
 msgstr "Optionsschein"
 
-#: crates/kontofux-app/src/depot_edit.rs:1020
+#: crates/kontofux-app/src/depot_edit.rs:1019
 msgid "ETC or ETN"
 msgstr "ETC oder ETN"
 
-#: crates/kontofux-app/src/depot_edit.rs:1021
+#: crates/kontofux-app/src/depot_edit.rs:1020
 msgid "Other"
 msgstr "Sonstiges"
 
-#: crates/kontofux-app/src/depot_edit.rs:1022
+#: crates/kontofux-app/src/depot_edit.rs:1021
 #: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1159
 msgid "Unknown"
 msgstr "Unbekannt"
 
 #. Translators: the security type guessed from its name, e.g.
 #. "Automatic (ETF)".
-#: crates/kontofux-app/src/depot_edit.rs:1031
+#: crates/kontofux-app/src/depot_edit.rs:1030
 msgid "Automatic ({kind})"
 msgstr "Automatisch ({kind})"
 
-#: crates/kontofux-app/src/depot_edit.rs:1089
+#: crates/kontofux-app/src/depot_edit.rs:1088
 msgid "This ISIN isn’t valid: check its 12 letters and digits."
 msgstr "Diese ISIN ist ungültig: Prüfen Sie ihre 12 Buchstaben und Ziffern."
 
-#: crates/kontofux-app/src/depot_edit.rs:1096
+#: crates/kontofux-app/src/depot_edit.rs:1095
 msgid "A WKN has 6 letters and digits."
 msgstr "Eine WKN besteht aus 6 Buchstaben und Ziffern."
 
-#: crates/kontofux-app/src/depot_edit.rs:1168
+#: crates/kontofux-app/src/depot_edit.rs:1167
 msgid ""
 "Securities are shared by all your securities accounts. The ISIN is checked; "
 "without ISIN or WKN, the name identifies the security."
@@ -5859,7 +5886,7 @@ msgstr ""
 "Wertpapiere gelten für alle Ihre Depots. Die ISIN wird geprüft; ohne ISIN "
 "oder WKN erkennt Kontofux das Wertpapier an seinem Namen."
 
-#: crates/kontofux-app/src/depot_edit.rs:1172
+#: crates/kontofux-app/src/depot_edit.rs:1171
 msgid ""
 "Entries or prices use this security, so its currency and whether it is held "
 "as a nominal amount stay as they are."
@@ -5867,7 +5894,7 @@ msgstr ""
 "Buchungen oder Kurse verwenden dieses Wertpapier, daher bleiben seine "
 "Währung und ob es als Nennbetrag gehalten wird, wie sie sind."
 
-#: crates/kontofux-app/src/depot_edit.rs:1177
+#: crates/kontofux-app/src/depot_edit.rs:1176
 msgid ""
 "Your bank reports this security without ISIN or WKN and finds it by its "
 "name, so these stay as they are."
@@ -5875,56 +5902,56 @@ msgstr ""
 "Ihre Bank meldet dieses Wertpapier ohne ISIN und WKN und erkennt es an "
 "seinem Namen, daher bleiben diese, wie sie sind."
 
-#: crates/kontofux-app/src/depot_edit.rs:1180
+#: crates/kontofux-app/src/depot_edit.rs:1179
 msgid ""
 "Your bank finds this security by its ISIN and WKN, so they stay as they are."
 msgstr ""
 "Ihre Bank erkennt dieses Wertpapier an ISIN und WKN, daher bleiben beide, "
 "wie sie sind."
 
-#: crates/kontofux-app/src/depot_edit.rs:1183
+#: crates/kontofux-app/src/depot_edit.rs:1182
 msgid "Your bank finds this security by its ISIN, so it stays as it is."
 msgstr ""
 "Ihre Bank erkennt dieses Wertpapier an seiner ISIN, daher bleibt sie, wie "
 "sie ist."
 
-#: crates/kontofux-app/src/depot_edit.rs:1184
+#: crates/kontofux-app/src/depot_edit.rs:1183
 msgid "A WKN you add can’t be changed later."
 msgstr "Eine WKN, die Sie ergänzen, lässt sich danach nicht mehr ändern."
 
-#: crates/kontofux-app/src/depot_edit.rs:1187
+#: crates/kontofux-app/src/depot_edit.rs:1186
 msgid "Your bank finds this security by its WKN, so it stays as it is."
 msgstr ""
 "Ihre Bank erkennt dieses Wertpapier an seiner WKN, daher bleibt sie, wie sie "
 "ist."
 
-#: crates/kontofux-app/src/depot_edit.rs:1188
+#: crates/kontofux-app/src/depot_edit.rs:1187
 msgid "An ISIN you add can’t be changed later."
 msgstr "Eine ISIN, die Sie ergänzen, lässt sich danach nicht mehr ändern."
 
 #. Translators: {name} is another security's name.
-#: crates/kontofux-app/src/depot_edit.rs:1232
+#: crates/kontofux-app/src/depot_edit.rs:1231
 msgid "“{name}” has this ISIN already."
 msgstr "„{name}“ hat diese ISIN bereits."
 
 #. Translators: {name} is another security's name.
-#: crates/kontofux-app/src/depot_edit.rs:1234
+#: crates/kontofux-app/src/depot_edit.rs:1233
 msgid "“{name}” has this WKN already."
 msgstr "„{name}“ hat diese WKN bereits."
 
 #. Translators: {name} is another security's name.
-#: crates/kontofux-app/src/depot_edit.rs:1238
+#: crates/kontofux-app/src/depot_edit.rs:1237
 msgid ""
 "“{name}” exists already without ISIN or WKN: add one to tell them apart."
 msgstr ""
 "„{name}“ gibt es bereits ohne ISIN und WKN: Ergänzen Sie eine, um beide zu "
 "unterscheiden."
 
-#: crates/kontofux-app/src/depot_edit.rs:1326
+#: crates/kontofux-app/src/depot_edit.rs:1325
 msgid "{field}: the price can’t be below zero."
 msgstr "{field}: Der Kurs darf nicht unter null liegen."
 
-#: crates/kontofux-app/src/depot_edit.rs:1336
+#: crates/kontofux-app/src/depot_edit.rs:1335
 msgid "Enter at least one price."
 msgstr "Geben Sie mindestens einen Kurs ein."
 
@@ -5956,44 +5983,44 @@ msgstr[1] "Ohne {n} Positionen, deren Wert nicht bekannt ist."
 
 #. Translators: an entry's payment Kontofux found itself,
 #. {payment} e.g. "Main Account · 04.12.2026 · −151,50 €".
-#: crates/kontofux-app/src/depot_payments.rs:67
+#: crates/kontofux-app/src/depot_payments.rs:68
 msgid "{payment} · found by Kontofux"
 msgstr "{payment} · von Kontofux gefunden"
 
-#: crates/kontofux-app/src/depot_payments.rs:70
+#: crates/kontofux-app/src/depot_payments.rs:71
 msgid "None yet: Kontofux links it once the payment arrives"
 msgstr "Noch keine: Kontofux verknüpft sie, sobald die Zahlung eingeht"
 
 #. Translators: {days} is a number of days, {date} a date.
-#: crates/kontofux-app/src/depot_payments.rs:155
+#: crates/kontofux-app/src/depot_payments.rs:153
 msgid "No transaction without a link within {days} days of {date}."
 msgstr ""
 "Keine unverknüpfte Transaktion innerhalb von {days} Tagen um den {date}."
 
-#: crates/kontofux-app/src/depot_payments.rs:185
+#: crates/kontofux-app/src/depot_payments.rs:183
 msgid "Record as Securities _Purchase…"
 msgstr "Als _Wertpapierkauf erfassen …"
 
-#: crates/kontofux-app/src/depot_payments.rs:186
+#: crates/kontofux-app/src/depot_payments.rs:184
 msgid "Record as Securities _Sale…"
 msgstr "Als _Wertpapierverkauf erfassen …"
 
 #. Translators: a possible payment, {security} a security's name,
 #. {account} a securities account's.
-#: crates/kontofux-app/src/depot_payments.rs:252
+#: crates/kontofux-app/src/depot_payments.rs:250
 msgid "Paid for “{security}” in “{account}”?"
 msgstr "Bezahlt für „{security}“ in „{account}“?"
 
-#: crates/kontofux-app/src/depot_payments.rs:255
+#: crates/kontofux-app/src/depot_payments.rs:253
 msgid "Received for “{security}” from “{account}”?"
 msgstr "Erhalten für „{security}“ aus „{account}“?"
 
-#: crates/kontofux-app/src/depot_payments.rs:259
+#: crates/kontofux-app/src/depot_payments.rs:257
 msgid "A securities purchase in “{account}”?"
 msgstr "Ein Wertpapierkauf in „{account}“?"
 
 #
-#: crates/kontofux-app/src/depot_payments.rs:261
+#: crates/kontofux-app/src/depot_payments.rs:259
 msgid "A securities sale from “{account}”?"
 msgstr "Ein Wertpapierverkauf aus „{account}“?"
 
@@ -6001,15 +6028,15 @@ msgstr "Ein Wertpapierverkauf aus „{account}“?"
 #. Translators: the accessible names of the buttons answering
 #. whether a transaction paid for a securities trade, {name} the
 #. transaction's counterparty.
-#: crates/kontofux-app/src/depot_payments.rs:270
+#: crates/kontofux-app/src/depot_payments.rs:268
 msgid "“{name}” Is a Securities Payment"
 msgstr "„{name}“ ist eine Wertpapierzahlung"
 
-#: crates/kontofux-app/src/depot_payments.rs:271
+#: crates/kontofux-app/src/depot_payments.rs:269
 msgid "“{name}” Isn’t a Securities Payment"
 msgstr "„{name}“ ist keine Wertpapierzahlung"
 
-#: crates/kontofux-app/src/depot_payments.rs:284
+#: crates/kontofux-app/src/depot_payments.rs:282
 msgid "{n} transaction may be the payment of a securities purchase or sale."
 msgid_plural ""
 "{n} transactions may be payments of securities purchases or sales."
@@ -6019,7 +6046,7 @@ msgstr[1] ""
 "{n} Transaktionen könnten Zahlungen von Wertpapierkäufen oder -verkäufen "
 "sein."
 
-#: crates/kontofux-app/src/depot_payments.rs:305
+#: crates/kontofux-app/src/depot_payments.rs:303
 msgid ""
 "{n} transaction ({amount}) may have moved money between your own accounts. "
 "Until you say so, it counts as income or spending."
@@ -6047,8 +6074,8 @@ msgid "gain {amount} ({percent})"
 msgstr "Gewinn {amount} ({percent})"
 
 #: crates/kontofux-app/src/depot_rows.rs:327
-#: crates/kontofux-app/src/overview.rs:393
-#: crates/kontofux-app/src/overview.rs:629
+#: crates/kontofux-app/src/overview.rs:384
+#: crates/kontofux-app/src/overview.rs:620
 msgid "gain {amount}"
 msgstr "Gewinn {amount}"
 
@@ -6059,8 +6086,8 @@ msgid "loss {amount} ({percent})"
 msgstr "Verlust {amount} ({percent})"
 
 #: crates/kontofux-app/src/depot_rows.rs:331
-#: crates/kontofux-app/src/overview.rs:396
-#: crates/kontofux-app/src/overview.rs:625
+#: crates/kontofux-app/src/overview.rs:387
+#: crates/kontofux-app/src/overview.rs:616
 msgid "loss {amount}"
 msgstr "Verlust {amount}"
 
@@ -6118,7 +6145,7 @@ msgstr "Einstand unbekannt"
 
 #
 #: crates/kontofux-app/src/depot_rows.rs:636
-#: crates/kontofux-app/src/depot_rows.rs:1439
+#: crates/kontofux-app/src/depot_rows.rs:1440
 msgid "The figures of this position can’t be computed."
 msgstr "Die Zahlen dieser Position lassen sich nicht berechnen."
 
@@ -6129,7 +6156,7 @@ msgstr "Ihre Buchungen passen nicht zum Bestand, den Ihre Bank meldet."
 #. Translators: read out by a screen reader, e.g. "value 18.204,11 €".
 #: crates/kontofux-app/src/depot_rows.rs:647
 #: crates/kontofux-app/src/depot_rows.rs:831
-#: crates/kontofux-app/src/overview.rs:817
+#: crates/kontofux-app/src/overview.rs:808
 msgid "value {amount}"
 msgstr "Wert {amount}"
 
@@ -6186,7 +6213,7 @@ msgstr[0] "Die Kurse sind {n} Tag alt."
 msgstr[1] "Die Kurse sind {n} Tage alt."
 
 #: crates/kontofux-app/src/depot_rows.rs:1036
-#: crates/kontofux-app/src/overview.rs:391
+#: crates/kontofux-app/src/overview.rs:382
 msgid "unknown"
 msgstr "unbekannt"
 
@@ -6301,47 +6328,47 @@ msgstr "Nicht gezählt"
 msgid "Reversed by the bank"
 msgstr "Von der Bank storniert"
 
-#: crates/kontofux-app/src/depot_rows.rs:1351
+#: crates/kontofux-app/src/depot_rows.rs:1352
 msgid "Linked to its payment"
 msgstr "Mit seiner Zahlung verknüpft"
 
 #. Translators: {day} is a date, e.g. "9 December 2026".
-#: crates/kontofux-app/src/depot_rows.rs:1424
+#: crates/kontofux-app/src/depot_rows.rs:1425
 msgid "Price as of {day}"
 msgstr "Kurs vom {day}"
 
 #. Translators: a position's cost basis and its average price,
 #. e.g. "Cost 16.301,71 € · average 107,0094 €".
-#: crates/kontofux-app/src/depot_rows.rs:1458
+#: crates/kontofux-app/src/depot_rows.rs:1459
 msgid "Cost {cost} · average {average}"
 msgstr "Einstand {cost} · Durchschnitt {average}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1461
+#: crates/kontofux-app/src/depot_rows.rs:1462
 msgid "Cost {cost}"
 msgstr "Einstand {cost}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1464
+#: crates/kontofux-app/src/depot_rows.rs:1465
 msgid "Cost unknown"
 msgstr "Einstand unbekannt"
 
-#: crates/kontofux-app/src/depot_rows.rs:1467
+#: crates/kontofux-app/src/depot_rows.rs:1468
 msgid "Cost basis from your entries"
 msgstr "Einstand aus Ihren Buchungen"
 
-#: crates/kontofux-app/src/depot_rows.rs:1468
+#: crates/kontofux-app/src/depot_rows.rs:1469
 msgid "Cost basis from your bank’s average purchase price"
 msgstr "Einstand aus dem durchschnittlichen Kaufkurs Ihrer Bank"
 
 #. Translators: {quantity} is e.g. "10" or "2.000 €".
-#: crates/kontofux-app/src/depot_rows.rs:1475
+#: crates/kontofux-app/src/depot_rows.rs:1476
 msgid "Unknown: the cost of {quantity} isn’t known."
 msgstr "Unbekannt: Der Einstand von {quantity} ist nicht bekannt."
 
-#: crates/kontofux-app/src/depot_rows.rs:1478
+#: crates/kontofux-app/src/depot_rows.rs:1479
 msgid "Unknown: neither your entries nor your bank give the cost."
 msgstr "Unbekannt: Weder Ihre Buchungen noch Ihre Bank nennen den Einstand."
 
-#: crates/kontofux-app/src/depot_rows.rs:1492
+#: crates/kontofux-app/src/depot_rows.rs:1493
 msgid ""
 "Your bank’s average purchase price: {price} (not used: your entries explain "
 "the whole position)"
@@ -6350,19 +6377,19 @@ msgstr ""
 "Buchungen erklären die ganze Position)"
 
 #. Translators: e.g. "Realised +305,50 € (2026: +305,50 €)".
-#: crates/kontofux-app/src/depot_rows.rs:1505
+#: crates/kontofux-app/src/depot_rows.rs:1506
 msgid "Realised {total} ({year}: {this_year})"
 msgstr "Realisiert {total} ({year}: {this_year})"
 
-#: crates/kontofux-app/src/depot_rows.rs:1508
+#: crates/kontofux-app/src/depot_rows.rs:1509
 msgid "Realised {total}"
 msgstr "Realisiert {total}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1515
+#: crates/kontofux-app/src/depot_rows.rs:1516
 msgid "Taxes withheld {amount}"
 msgstr "Einbehaltene Steuern {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1526
+#: crates/kontofux-app/src/depot_rows.rs:1527
 msgid ""
 "The gain of a sale isn’t known: its amount, or an earlier purchase with its "
 "day and cost, is missing."
@@ -6370,17 +6397,17 @@ msgstr ""
 "Der Gewinn eines Verkaufs ist nicht bekannt: Sein Betrag oder ein früherer "
 "Kauf mit Tag und Einstand fehlt."
 
-#: crates/kontofux-app/src/depot_rows.rs:1531
+#: crates/kontofux-app/src/depot_rows.rs:1532
 msgid "Sales without known taxes count with what was paid out after taxes."
 msgstr ""
 "Verkäufe ohne bekannte Steuern zählen mit dem Betrag, der nach Steuern "
 "ausgezahlt wurde."
 
-#: crates/kontofux-app/src/depot_rows.rs:1537
+#: crates/kontofux-app/src/depot_rows.rs:1538
 msgid "Dividends received {amount}"
 msgstr "Erhaltene Dividenden {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1572
+#: crates/kontofux-app/src/depot_rows.rs:1573
 msgid ""
 "Your bank didn’t send all purchases of this position. They are only needed "
 "for realised gains."
@@ -6388,7 +6415,7 @@ msgstr ""
 "Ihre Bank hat nicht alle Käufe dieser Position gesendet. Sie werden nur für "
 "realisierte Gewinne gebraucht."
 
-#: crates/kontofux-app/src/depot_rows.rs:1574
+#: crates/kontofux-app/src/depot_rows.rs:1575
 msgid ""
 "Your bank didn’t send all purchases of this position. With them, Kontofux "
 "can work out its gain."
@@ -6396,15 +6423,15 @@ msgstr ""
 "Ihre Bank hat nicht alle Käufe dieser Position gesendet. Mit ihnen kann "
 "Kontofux ihren Gewinn berechnen."
 
-#: crates/kontofux-app/src/depot_rows.rs:1586
+#: crates/kontofux-app/src/depot_rows.rs:1587
 msgid ""
 "Your entries sell {lacking} more than they hold: older purchases or a "
 "transfer in may be missing."
 msgstr ""
-"Ihre Buchungen verkaufen {lacking} mehr, als sie enthalten: Vielleicht fehlen "
-"ältere Käufe oder eine Einlieferung."
+"Ihre Buchungen verkaufen {lacking} mehr, als sie enthalten: Vielleicht "
+"fehlen ältere Käufe oder eine Einlieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1594
+#: crates/kontofux-app/src/depot_rows.rs:1595
 msgid ""
 "Your entries explain {entries} of the {bank} your bank reports. Older "
 "purchases, a transfer or a split may be missing."
@@ -6413,11 +6440,11 @@ msgstr ""
 "Vielleicht fehlen ältere Käufe, eine Einlieferung oder ein Split."
 
 #. Translators: e.g. "A 1:4 split would explain the difference."
-#: crates/kontofux-app/src/depot_rows.rs:1600
+#: crates/kontofux-app/src/depot_rows.rs:1601
 msgid "A {old}:{new} split would explain the difference."
 msgstr "Ein Split {old}:{new} würde den Unterschied erklären."
 
-#: crates/kontofux-app/src/depot_rows.rs:1610
+#: crates/kontofux-app/src/depot_rows.rs:1611
 msgid ""
 "Your entries hold {surplus} more than your bank reports: a sale or transfer "
 "out may be missing."
@@ -6425,7 +6452,7 @@ msgstr ""
 "Ihre Buchungen enthalten {surplus} mehr, als Ihre Bank meldet: Vielleicht "
 "fehlt ein Verkauf oder eine Auslieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1616
+#: crates/kontofux-app/src/depot_rows.rs:1617
 msgid ""
 "Your bank no longer lists this position, but your entries still hold "
 "{entries}: a sale or transfer out may be missing."
@@ -6433,11 +6460,11 @@ msgstr ""
 "Ihre Bank führt diese Position nicht mehr, Ihre Buchungen enthalten aber "
 "noch {entries}: Vielleicht fehlt ein Verkauf oder eine Auslieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1625
+#: crates/kontofux-app/src/depot_rows.rs:1626
 msgid "Gains before taxes; not a tax statement."
 msgstr "Gewinne vor Steuern; keine Steuerbescheinigung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1633
+#: crates/kontofux-app/src/depot_rows.rs:1634
 msgid "Show All {n} Purchase and Sale"
 msgid_plural "Show All {n} Purchases and Sales"
 msgstr[0] "Alle {n} Käufe und Verkäufe zeigen"
@@ -6508,7 +6535,7 @@ msgstr ""
 "Wahrscheinlich zwischen {low} und {high}"
 
 #: crates/kontofux-app/src/forecast_chart.rs:128
-#: crates/kontofux-app/src/overview.rs:692
+#: crates/kontofux-app/src/overview.rs:683
 msgid "Today"
 msgstr "Heute"
 
@@ -6808,10 +6835,6 @@ msgstr "Als Kontoauszugsdatei lesen …"
 msgid "Values"
 msgstr "Werte"
 
-#: apps/gnome/src/import_columns.rs:140
-msgid "Date Format"
-msgstr "Datumsformat"
-
 #: apps/gnome/src/import_columns.rs:143
 msgid "Money Out and In"
 msgstr "Geldausgang und -eingang"
@@ -6959,7 +6982,7 @@ msgstr "Importieren in"
 msgid "Possible Duplicates"
 msgstr "Mögliche Duplikate"
 
-#: apps/gnome/src/import_dialog.rs:803 apps/gnome/src/statements_view.rs:128
+#: apps/gnome/src/import_dialog.rs:803 apps/gnome/src/statements_view.rs:130
 msgid "Statements"
 msgstr "Kontoauszüge"
 
@@ -7005,23 +7028,23 @@ msgstr "Importierte Konten"
 
 #: crates/kontofux-app/src/import_dialog.rs:305
 #: crates/kontofux-app/src/import_dialog.rs:309
-#: crates/kontofux-app/src/import_dialog.rs:1377
-#: crates/kontofux-app/src/import_dialog.rs:1392
+#: crates/kontofux-app/src/import_dialog.rs:1379
+#: crates/kontofux-app/src/import_dialog.rs:1394
 msgid "The file contains no statements."
 msgstr "Die Datei enthält keine Kontoauszüge."
 
 #: crates/kontofux-app/src/import_dialog.rs:320
-#: crates/kontofux-app/src/import_dialog.rs:1409
+#: crates/kontofux-app/src/import_dialog.rs:1411
 msgid "The file is not a valid {format} statement."
 msgstr "Die Datei ist kein gültiger {format}-Kontoauszug."
 
 #: crates/kontofux-app/src/import_dialog.rs:322
-#: crates/kontofux-app/src/import_dialog.rs:1411
+#: crates/kontofux-app/src/import_dialog.rs:1413
 msgid "The file is not a valid bank statement."
 msgstr "Die Datei ist kein gültiger Kontoauszug."
 
 #: crates/kontofux-app/src/import_dialog.rs:327
-#: crates/kontofux-app/src/import_dialog.rs:1415
+#: crates/kontofux-app/src/import_dialog.rs:1417
 msgid "Kontofux can't import this kind of statement file."
 msgstr "Diese Art von Kontoauszugsdatei kann Kontofux nicht importieren."
 
@@ -7089,9 +7112,7 @@ msgstr ""
 "Ihre Wahl importiert wird, wird als mögliches Duplikat markiert, damit Sie "
 "ihn später prüfen können."
 
-#. Translators: describes an entry of an imported file and the stored
-#. booking it may be, for screen readers.
-#: crates/kontofux-app/src/import_dialog.rs:951
+#: crates/kontofux-app/src/import_dialog.rs:952
 msgid ""
 "{entry}, {entry_amount}, {entry_day}. Looks like: {existing}, "
 "{existing_amount}, {existing_day}."
@@ -7099,20 +7120,20 @@ msgstr ""
 "{entry}, {entry_amount}, {entry_day}. Ähnelt: {existing}, {existing_amount}, "
 "{existing_day}."
 
-#: crates/kontofux-app/src/import_dialog.rs:984
+#: crates/kontofux-app/src/import_dialog.rs:986
 msgid "Several accounts match this statement. Choose one."
 msgstr "Mehrere Konten passen zu diesem Kontoauszug. Wählen Sie eines aus."
 
-#: crates/kontofux-app/src/import_dialog.rs:985
+#: crates/kontofux-app/src/import_dialog.rs:987
 msgid "The file doesn't name the account. Choose one."
 msgstr "Die Datei nennt das Konto nicht. Wählen Sie eines aus."
 
 #. Translators: {accounts} are one or more account names.
-#: crates/kontofux-app/src/import_dialog.rs:993
+#: crates/kontofux-app/src/import_dialog.rs:995
 msgid "This account is in Kontofux already: {accounts}."
 msgstr "Dieses Konto ist schon in Kontofux: {accounts}."
 
-#: crates/kontofux-app/src/import_dialog.rs:997
+#: crates/kontofux-app/src/import_dialog.rs:999
 msgid ""
 "The file's amounts are in {file}, but this account's are in {account}. "
 "Choose another account."
@@ -7120,50 +7141,50 @@ msgstr ""
 "Die Beträge der Datei sind in {file}, die dieses Kontos aber in {account}. "
 "Wählen Sie ein anderes Konto."
 
-#: crates/kontofux-app/src/import_dialog.rs:1046
+#: crates/kontofux-app/src/import_dialog.rs:1048
 msgid "{n} new entry"
 msgid_plural "{n} new entries"
 msgstr[0] "{n} neuer Umsatz"
 msgstr[1] "{n} neue Umsätze"
 
-#: crates/kontofux-app/src/import_dialog.rs:1052
+#: crates/kontofux-app/src/import_dialog.rs:1054
 msgid "{n} possible duplicate"
 msgid_plural "{n} possible duplicates"
 msgstr[0] "{n} mögliches Duplikat"
 msgstr[1] "{n} mögliche Duplikate"
 
-#: crates/kontofux-app/src/import_dialog.rs:1058
+#: crates/kontofux-app/src/import_dialog.rs:1060
 #: crates/kontofux-app/src/import_history.rs:92
 msgid "{n} duplicate left out"
 msgid_plural "{n} duplicates left out"
 msgstr[0] "{n} Duplikat ausgelassen"
 msgstr[1] "{n} Duplikate ausgelassen"
 
-#: crates/kontofux-app/src/import_dialog.rs:1064
+#: crates/kontofux-app/src/import_dialog.rs:1066
 msgid "{n} already imported"
 msgid_plural "{n} already imported"
 msgstr[0] "{n} bereits importiert"
 msgstr[1] "{n} bereits importiert"
 
-#: crates/kontofux-app/src/import_dialog.rs:1073
+#: crates/kontofux-app/src/import_dialog.rs:1075
 msgid "{n} pending entry replaced"
 msgid_plural "{n} pending entries replaced"
 msgstr[0] "{n} vorgemerkter Umsatz ersetzt"
 msgstr[1] "{n} vorgemerkte Umsätze ersetzt"
 
-#: crates/kontofux-app/src/import_dialog.rs:1082
+#: crates/kontofux-app/src/import_dialog.rs:1084
 msgid "{n} sent payment recognised"
 msgid_plural "{n} sent payments recognised"
 msgstr[0] "{n} gesendete Zahlung erkannt"
 msgstr[1] "{n} gesendete Zahlungen erkannt"
 
-#: crates/kontofux-app/src/import_dialog.rs:1094
+#: crates/kontofux-app/src/import_dialog.rs:1096
 msgid "{n} completed with more details"
 msgid_plural "{n} completed with more details"
 msgstr[0] "{n} um weitere Angaben ergänzt"
 msgstr[1] "{n} um weitere Angaben ergänzt"
 
-#: crates/kontofux-app/src/import_dialog.rs:1104
+#: crates/kontofux-app/src/import_dialog.rs:1106
 msgid "{n} entry left out (unreadable, or in another currency)"
 msgid_plural "{n} entries left out (unreadable, or in another currency)"
 msgstr[0] "{n} Umsatz ausgelassen (nicht lesbar oder in einer anderen Währung)"
@@ -7171,53 +7192,53 @@ msgstr[1] ""
 "{n} Umsätze ausgelassen (nicht lesbar oder in einer anderen Währung)"
 
 #. Translators: {name} is the name of an account the import created.
-#: crates/kontofux-app/src/import_dialog.rs:1122
+#: crates/kontofux-app/src/import_dialog.rs:1124
 msgid "Created “{name}”"
 msgstr "„{name}“ angelegt"
 
-#: crates/kontofux-app/src/import_dialog.rs:1125
+#: crates/kontofux-app/src/import_dialog.rs:1127
 msgid "Created {n} account"
 msgid_plural "Created {n} accounts"
 msgstr[0] "{n} Konto angelegt"
 msgstr[1] "{n} Konten angelegt"
 
 #. Translators: e.g. "Created “Sparkasse” · 124 new entries".
-#: crates/kontofux-app/src/import_dialog.rs:1129
+#: crates/kontofux-app/src/import_dialog.rs:1131
 msgid "{created} · {summary}"
 msgstr "{created} · {summary}"
 
-#: crates/kontofux-app/src/import_dialog.rs:1134
+#: crates/kontofux-app/src/import_dialog.rs:1136
 msgid "Nothing new to import"
 msgstr "Nichts Neues zu importieren"
 
 #. Translators: e.g. "Imported: 12 new entries · 3 already imported".
-#: crates/kontofux-app/src/import_dialog.rs:1141
+#: crates/kontofux-app/src/import_dialog.rs:1143
 msgid "Imported: {summary}"
 msgstr "Importiert: {summary}"
 
-#: crates/kontofux-app/src/import_dialog.rs:1167
+#: crates/kontofux-app/src/import_dialog.rs:1169
 msgid "Statement {n}"
 msgstr "Kontoauszug {n}"
 
-#: crates/kontofux-app/src/import_dialog.rs:1180
-#: crates/kontofux-app/src/import_dialog.rs:1213
+#: crates/kontofux-app/src/import_dialog.rs:1182
+#: crates/kontofux-app/src/import_dialog.rs:1215
 msgid "{n} entry"
 msgid_plural "{n} entries"
 msgstr[0] "{n} Umsatz"
 msgstr[1] "{n} Umsätze"
 
-#: crates/kontofux-app/src/import_dialog.rs:1188
-#: crates/kontofux-app/src/import_dialog.rs:1217
+#: crates/kontofux-app/src/import_dialog.rs:1190
+#: crates/kontofux-app/src/import_dialog.rs:1219
 msgid "{first} – {last}"
 msgstr "{first} – {last}"
 
-#: crates/kontofux-app/src/import_dialog.rs:1209
+#: crates/kontofux-app/src/import_dialog.rs:1211
 msgid "{n} statement"
 msgid_plural "{n} statements"
 msgstr[0] "{n} Kontoauszug"
 msgstr[1] "{n} Kontoauszüge"
 
-#: crates/kontofux-app/src/import_dialog.rs:1238
+#: crates/kontofux-app/src/import_dialog.rs:1240
 msgid "The file is too large."
 msgstr "Die Datei ist zu groß."
 
@@ -7395,8 +7416,8 @@ msgid "Export…"
 msgstr "Exportieren …"
 
 #: apps/gnome/src/import_profiles.rs:108
-#: apps/gnome/src/scheduled_transfers_view.rs:131
-#: apps/gnome/src/standing_orders_view.rs:180
+#: apps/gnome/src/scheduled_transfers_view.rs:132
+#: apps/gnome/src/standing_orders_view.rs:183
 msgid "Delete"
 msgstr "Löschen"
 
@@ -7623,7 +7644,7 @@ msgstr "„{text}“"
 
 #. Translators: the first entry of a list nothing is chosen in yet.
 #: crates/kontofux-app/src/import_table.rs:1008
-#: crates/kontofux-app/src/source_switch.rs:142
+#: crates/kontofux-app/src/source_switch.rs:150
 msgid "Choose…"
 msgstr "Auswählen …"
 
@@ -7953,16 +7974,16 @@ msgstr "„{original}“ wird als „{sent}“ gesendet"
 msgid "Review"
 msgstr "Überprüfen"
 
-#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:238
+#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:240
 #: apps/gnome/src/payment_orders_view.rs:383
 msgid "From Account"
 msgstr "Von Konto"
 
-#: apps/gnome/src/order_review.rs:202 apps/gnome/src/payment_form.rs:615
+#: apps/gnome/src/order_review.rs:202 apps/gnome/src/payment_form.rs:512
 msgid "First Execution"
 msgstr "Erste Ausführung"
 
-#: apps/gnome/src/order_review.rs:204 apps/gnome/src/payment_form.rs:616
+#: apps/gnome/src/order_review.rs:204 apps/gnome/src/payment_form.rs:516
 msgid "Until Cancelled"
 msgstr "Bis auf Widerruf"
 
@@ -7975,7 +7996,7 @@ msgid "Skipped"
 msgstr "Ausgesetzt"
 
 #: apps/gnome/src/order_review.rs:211
-#: apps/gnome/src/standing_orders_view.rs:227
+#: apps/gnome/src/standing_orders_view.rs:231
 msgid "Next Execution"
 msgstr "Nächste Ausführung"
 
@@ -7984,7 +8005,7 @@ msgid "Changed From"
 msgstr "Geändert ab"
 
 #: apps/gnome/src/order_review.rs:215
-#: apps/gnome/src/standing_orders_view.rs:352
+#: apps/gnome/src/standing_orders_view.rs:370
 msgid "At Once"
 msgstr "Sofort"
 
@@ -8089,7 +8110,7 @@ msgstr "Größte Positionen"
 msgid "No positions with a value yet."
 msgstr "Noch keine Positionen mit einem Wert."
 
-#: apps/gnome/src/overview.rs:490 crates/kontofux-app/src/overview.rs:842
+#: apps/gnome/src/overview.rs:490 crates/kontofux-app/src/overview.rs:833
 msgid "Coming Up"
 msgstr "Demnächst"
 
@@ -8113,202 +8134,202 @@ msgstr "Seit {day}"
 
 #. Translators: how the balance changed, e.g. "+1.359,90 €
 #. since 28 Nov".
-#: crates/kontofux-app/src/overview.rs:244
+#: crates/kontofux-app/src/overview.rs:235
+#: crates/kontofux-app/src/overview.rs:238
 #: crates/kontofux-app/src/overview.rs:247
-#: crates/kontofux-app/src/overview.rs:256
 msgid "{amount} since {day}"
 msgstr "{amount} seit {day}"
 
-#: crates/kontofux-app/src/overview.rs:327
+#: crates/kontofux-app/src/overview.rs:318
 msgid "Moved In"
 msgstr "Umbuchungen (Eingang)"
 
 #. Money out is red like spending; its name says it.
-#: crates/kontofux-app/src/overview.rs:331
+#: crates/kontofux-app/src/overview.rs:322
 msgid "Moved Out"
 msgstr "Umbuchungen (Ausgang)"
 
-#: crates/kontofux-app/src/overview.rs:334
+#: crates/kontofux-app/src/overview.rs:325
 msgid "Moved"
 msgstr "Umbuchungen"
 
 #. Translators: what the securities gained since a statement's day,
 #. e.g. "Securities since 20 November".
-#: crates/kontofux-app/src/overview.rs:352
+#: crates/kontofux-app/src/overview.rs:343
 msgid "Securities since {day}"
 msgstr "Wertpapiere seit {day}"
 
-#: crates/kontofux-app/src/overview.rs:369
+#: crates/kontofux-app/src/overview.rs:360
 msgid "Trades Not Linked"
 msgstr "Nicht verknüpfte Käufe und Verkäufe"
 
-#: crates/kontofux-app/src/overview.rs:378
+#: crates/kontofux-app/src/overview.rs:369
 msgid "Still Being Booked"
 msgstr "Wird noch gebucht"
 
 #. Translators: a securities account's value on a day, e.g. "Value
 #. on 27 November".
-#: crates/kontofux-app/src/overview.rs:454
+#: crates/kontofux-app/src/overview.rs:445
 msgid "Value on {day}"
 msgstr "Wert am {day}"
 
-#: crates/kontofux-app/src/overview.rs:460
-#: crates/kontofux-app/src/overview.rs:480
+#: crates/kontofux-app/src/overview.rs:451
+#: crates/kontofux-app/src/overview.rs:471
 msgid "Value at the Start"
 msgstr "Wert zu Beginn"
 
-#: crates/kontofux-app/src/overview.rs:461
-#: crates/kontofux-app/src/overview.rs:482
+#: crates/kontofux-app/src/overview.rs:452
+#: crates/kontofux-app/src/overview.rs:473
 msgid "Value at the End"
 msgstr "Wert am Ende"
 
-#: crates/kontofux-app/src/overview.rs:501
+#: crates/kontofux-app/src/overview.rs:492
 msgid "Bought"
 msgstr "Gekauft"
 
-#: crates/kontofux-app/src/overview.rs:502
+#: crates/kontofux-app/src/overview.rs:493
 msgid "Sold"
 msgstr "Verkauft"
 
-#: crates/kontofux-app/src/overview.rs:503
+#: crates/kontofux-app/src/overview.rs:494
 msgid "Gain or Loss"
 msgstr "Gewinn oder Verlust"
 
 #. Translators: {amount} e.g. "500,00 €", {n} a number from 3 on.
-#: crates/kontofux-app/src/overview.rs:525
+#: crates/kontofux-app/src/overview.rs:516
 msgid "Usually moved in: {amount} per period (last {n} periods)"
 msgstr ""
 "Üblicherweise als Umbuchung eingegangen: {amount} pro Zeitraum (letzte {n} "
 "Zeiträume)"
 
-#: crates/kontofux-app/src/overview.rs:528
-#: crates/kontofux-app/src/report_text.rs:561
+#: crates/kontofux-app/src/overview.rs:519
+#: crates/kontofux-app/src/report_text.rs:552
 msgid "What is usual shows after {least} complete periods."
 msgstr "Das Übliche erscheint nach {least} vollständigen Zeiträumen."
 
 #. Translators: the day of the securities' prices the Overview uses, e.g.
 #. "Prices of 16 December".
-#: crates/kontofux-app/src/overview.rs:539
+#: crates/kontofux-app/src/overview.rs:530
 msgid "Prices of {day}"
 msgstr "Kurse vom {day}"
 
-#: crates/kontofux-app/src/overview.rs:550
+#: crates/kontofux-app/src/overview.rs:541
 msgid ""
 "Transactions in {currencies} are left out: the parts show {currency} only."
 msgstr ""
 "Transaktionen in {currencies} sind nicht enthalten: Die Aufteilung zeigt nur "
 "{currency}."
 
-#: crates/kontofux-app/src/overview.rs:562
+#: crates/kontofux-app/src/overview.rs:553
 msgid "no value from before this period."
 msgstr "kein Wert von vor diesem Zeitraum."
 
 #. Translators: {day} e.g. "20 November".
-#: crates/kontofux-app/src/overview.rs:565
+#: crates/kontofux-app/src/overview.rs:556
 msgid "no new prices since {day}."
 msgstr "keine neuen Kurse seit {day}."
 
-#: crates/kontofux-app/src/overview.rs:567
+#: crates/kontofux-app/src/overview.rs:558
 msgid "no prices yet."
 msgstr "noch keine Kurse."
 
-#: crates/kontofux-app/src/overview.rs:568
+#: crates/kontofux-app/src/overview.rs:559
 msgid "a statement of holdings arrived incomplete."
 msgstr "eine Depotaufstellung kam unvollständig an."
 
-#: crates/kontofux-app/src/overview.rs:570
+#: crates/kontofux-app/src/overview.rs:561
 msgid "the purchases and sales don’t explain how the holdings changed."
 msgstr "die Käufe und Verkäufe erklären die Änderung des Bestands nicht."
 
-#: crates/kontofux-app/src/overview.rs:572
+#: crates/kontofux-app/src/overview.rs:563
 msgid "securities were transferred in or out."
 msgstr "Wertpapiere wurden ein- oder ausgeliefert."
 
-#: crates/kontofux-app/src/overview.rs:574
+#: crates/kontofux-app/src/overview.rs:565
 msgid "a purchase or sale has no amount and no linked payment."
 msgstr "ein Kauf oder Verkauf hat keinen Betrag und keine verknüpfte Zahlung."
 
-#: crates/kontofux-app/src/overview.rs:577
+#: crates/kontofux-app/src/overview.rs:568
 msgid "the amounts are in several currencies."
 msgstr "die Beträge sind in mehreren Währungen."
 
-#: crates/kontofux-app/src/overview.rs:579
+#: crates/kontofux-app/src/overview.rs:570
 msgid "the amounts are too large."
 msgstr "die Beträge sind zu groß."
 
-#: crates/kontofux-app/src/overview.rs:580
+#: crates/kontofux-app/src/overview.rs:571
 msgid "a purchase or sale isn’t linked to its payment."
 msgstr "ein Kauf oder Verkauf ist nicht mit seiner Zahlung verknüpft."
 
-#: crates/kontofux-app/src/overview.rs:581
+#: crates/kontofux-app/src/overview.rs:572
 msgid "a payment of securities isn’t linked to its purchase or sale."
 msgstr ""
 "eine Wertpapierzahlung ist nicht mit ihrem Kauf oder Verkauf verknüpft."
 
-#: crates/kontofux-app/src/overview.rs:587
+#: crates/kontofux-app/src/overview.rs:578
 msgid "{account}: {reason}"
 msgstr "{account}: {reason}"
 
-#: crates/kontofux-app/src/overview.rs:596
+#: crates/kontofux-app/src/overview.rs:587
 msgid "enter its balance and the balance date in Edit Account."
 msgstr "Geben Sie unter „Konto bearbeiten“ den Kontostand und sein Datum ein."
 
-#: crates/kontofux-app/src/overview.rs:597
+#: crates/kontofux-app/src/overview.rs:588
 msgid "no earlier transactions."
 msgstr "keine früheren Transaktionen."
 
-#: crates/kontofux-app/src/overview.rs:598
+#: crates/kontofux-app/src/overview.rs:589
 msgid "no earlier statement of its holdings."
 msgstr "keine frühere Depotaufstellung."
 
-#: crates/kontofux-app/src/overview.rs:599
+#: crates/kontofux-app/src/overview.rs:590
 msgid "transactions may be there twice."
 msgstr "Transaktionen sind womöglich doppelt vorhanden."
 
-#: crates/kontofux-app/src/overview.rs:600
+#: crates/kontofux-app/src/overview.rs:591
 msgid "transactions don’t add up to your bank’s balance."
 msgstr "die Transaktionen passen nicht zum Kontostand Ihrer Bank."
 
-#: crates/kontofux-app/src/overview.rs:601
+#: crates/kontofux-app/src/overview.rs:592
 msgid "a transaction is in another currency."
 msgstr "eine Transaktion ist in einer anderen Währung."
 
-#: crates/kontofux-app/src/overview.rs:602
+#: crates/kontofux-app/src/overview.rs:593
 msgid "the next synchronization or import will tell."
 msgstr "klärt sich mit der nächsten Synchronisierung oder dem nächsten Import."
 
-#: crates/kontofux-app/src/overview.rs:684
+#: crates/kontofux-app/src/overview.rs:675
 msgid "pending"
 msgstr "vorgemerkt"
 
-#: crates/kontofux-app/src/overview.rs:694
+#: crates/kontofux-app/src/overview.rs:685
 msgid "Yesterday"
 msgstr "Gestern"
 
 #. Translators: a payment expected earlier, e.g. "late, 3 Dec".
-#: crates/kontofux-app/src/overview.rs:719
+#: crates/kontofux-app/src/overview.rs:710
 msgid "late, {day}"
 msgstr "überfällig, {day}"
 
-#: crates/kontofux-app/src/overview.rs:729
-#: crates/kontofux-app/src/report_text.rs:993
+#: crates/kontofux-app/src/overview.rs:720
+#: crates/kontofux-app/src/report_text.rs:984
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
 #. Translators: {amount} e.g. "1.020,00 €" still to pay.
-#: crates/kontofux-app/src/overview.rs:732
+#: crates/kontofux-app/src/overview.rs:723
 msgid "Still due before your salary: {amount}"
 msgstr "Noch fällig vor Ihrem Gehalt: {amount}"
 
-#: crates/kontofux-app/src/overview.rs:734
+#: crates/kontofux-app/src/overview.rs:725
 msgid "Still due in this period: {amount}"
 msgstr "Noch fällig in diesem Zeitraum: {amount}"
 
-#: crates/kontofux-app/src/overview.rs:831
+#: crates/kontofux-app/src/overview.rs:822
 msgid "No transactions yet."
 msgstr "Noch keine Transaktionen."
 
-#: crates/kontofux-app/src/overview.rs:839
+#: crates/kontofux-app/src/overview.rs:830
 msgid "Coming Up ({n})"
 msgid_plural "Coming Up ({n})"
 msgstr[0] "Demnächst ({n})"
@@ -8395,19 +8416,19 @@ msgstr ""
 "weiterhin mit Ihrem alten Passwort öffnen. Kontofux speichert sie mit dem "
 "neuen Passwort, sobald das Speichern wieder funktioniert."
 
-#: apps/gnome/src/payment_dialog.rs:112
+#: apps/gnome/src/payment_dialog.rs:114
 msgid "Checking Online Banking…"
 msgstr "Onlinebanking wird geprüft …"
 
-#: apps/gnome/src/payment_dialog.rs:167 apps/gnome/src/payment_dialog.rs:168
+#: apps/gnome/src/payment_dialog.rs:169 apps/gnome/src/payment_dialog.rs:170
 msgid "Payments Not Available"
 msgstr "Zahlungen nicht verfügbar"
 
-#: apps/gnome/src/payment_dialog.rs:193
+#: apps/gnome/src/payment_dialog.rs:195
 msgid "No Account for Transfers"
 msgstr "Kein Konto für Überweisungen"
 
-#: apps/gnome/src/payment_dialog.rs:195
+#: apps/gnome/src/payment_dialog.rs:197
 msgid ""
 "Transfers are sent from accounts in euro that are linked to a bank "
 "connection, if the bank offers transfers for them. You have no such account "
@@ -8418,36 +8439,41 @@ msgstr ""
 "anbietet. Ein solches Konto haben Sie noch nicht."
 
 #. Translators: in place of the account a transfer is sent from.
-#: apps/gnome/src/payment_dialog.rs:236
+#: apps/gnome/src/payment_dialog.rs:238
 msgid "Choose an Account"
 msgstr "Konto auswählen"
 
-#: apps/gnome/src/payment_dialog.rs:293
+#: apps/gnome/src/payment_dialog.rs:295
 msgid "Instant Transfer"
 msgstr "Echtzeitüberweisung"
 
-#: apps/gnome/src/payment_dialog.rs:294
+#: apps/gnome/src/payment_dialog.rs:296
 msgid "Arrives within seconds; your bank may charge a fee"
 msgstr ""
 "Kommt innerhalb von Sekunden an; Ihre Bank kann dafür eine Gebühr verlangen"
 
-#: apps/gnome/src/payment_dialog.rs:295
+#: apps/gnome/src/payment_dialog.rs:298
 msgid "Execute On (Optional)"
 msgstr "Ausführen am (optional)"
 
-#: apps/gnome/src/payment_dialog.rs:295
+#: apps/gnome/src/payment_dialog.rs:299
+#: apps/gnome/src/scheduled_transfers_view.rs:156
+msgid "Execution date"
+msgstr "Ausführungsdatum"
+
+#: apps/gnome/src/payment_dialog.rs:300
 msgid "As Soon as Possible"
 msgstr "So bald wie möglich"
 
-#: apps/gnome/src/payment_dialog.rs:439
+#: apps/gnome/src/payment_dialog.rs:440
 msgid "Transfer Not Possible"
 msgstr "Überweisung nicht möglich"
 
-#: apps/gnome/src/payment_dialog.rs:509
+#: apps/gnome/src/payment_dialog.rs:510
 msgid "Send a Similar Payment Again?"
 msgstr "Ähnliche Zahlung erneut senden?"
 
-#: apps/gnome/src/payment_dialog.rs:511
+#: apps/gnome/src/payment_dialog.rs:512
 msgid ""
 "You already sent a payment of the same amount to this IBAN from this "
 "account. If its outcome is unknown, check your account first: sending it "
@@ -8457,31 +8483,31 @@ msgstr ""
 "diese IBAN gesendet. Ist ihr Ergebnis unbekannt, prüfen Sie zuerst Ihr "
 "Konto: Erneutes Senden kann doppelt zahlen."
 
-#: apps/gnome/src/payment_dialog.rs:522
+#: apps/gnome/src/payment_dialog.rs:523
 msgid "_Review Anyway"
 msgstr "Trotzdem _prüfen"
 
-#: apps/gnome/src/payment_dialog.rs:556
+#: apps/gnome/src/payment_dialog.rs:557
 msgid "The order doesn't match what you reviewed, so it was not sent."
 msgstr ""
 "Der Auftrag entspricht nicht dem, was Sie geprüft haben, und wurde daher "
 "nicht gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:570
+#: apps/gnome/src/payment_dialog.rs:571
 msgid "Your database could not be saved, so nothing was sent to the bank."
 msgstr ""
 "Ihre Datenbank konnte nicht gespeichert werden, daher wurde nichts an die "
 "Bank gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:694
+#: apps/gnome/src/payment_dialog.rs:695
 msgid "_Done"
 msgstr "_Fertig"
 
-#: apps/gnome/src/payment_dialog.rs:721
+#: apps/gnome/src/payment_dialog.rs:722
 msgid "Correct and _Try Again"
 msgstr "Korrigieren und _erneut versuchen"
 
-#: apps/gnome/src/payment_dialog.rs:742
+#: apps/gnome/src/payment_dialog.rs:743
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"
 
@@ -8598,7 +8624,7 @@ msgid "Change Not Sent"
 msgstr "Änderung nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:218
-#: apps/gnome/src/standing_orders_view.rs:259
+#: apps/gnome/src/standing_orders_view.rs:273
 msgid "Standing Order Not Changed"
 msgstr "Dauerauftrag nicht geändert"
 
@@ -8628,7 +8654,7 @@ msgid "Suspension Not Sent"
 msgstr "Aussetzung nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:227
-#: apps/gnome/src/standing_orders_view.rs:336
+#: apps/gnome/src/standing_orders_view.rs:353
 msgid "Standing Order Not Suspended"
 msgstr "Dauerauftrag nicht ausgesetzt"
 
@@ -8658,7 +8684,7 @@ msgid "Deletion Not Sent"
 msgstr "Löschung nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:236
-#: apps/gnome/src/standing_orders_view.rs:381
+#: apps/gnome/src/standing_orders_view.rs:400
 msgid "Standing Order Not Deleted"
 msgstr "Dauerauftrag nicht gelöscht"
 
@@ -8683,7 +8709,7 @@ msgstr ""
 "angenommen."
 
 #: crates/kontofux-app/src/payment_dialog.rs:245
-#: apps/gnome/src/scheduled_transfers_view.rs:214
+#: apps/gnome/src/scheduled_transfers_view.rs:210
 msgid "Transfer Not Changed"
 msgstr "Überweisung nicht geändert"
 
@@ -8709,7 +8735,7 @@ msgstr ""
 "angenommen. Sie wird nicht ausgeführt."
 
 #: crates/kontofux-app/src/payment_dialog.rs:254
-#: apps/gnome/src/scheduled_transfers_view.rs:223
+#: apps/gnome/src/scheduled_transfers_view.rs:219
 msgid "Transfer Not Deleted"
 msgstr "Überweisung nicht gelöscht"
 
@@ -8774,57 +8800,55 @@ msgstr "Der Empfängername stimmte nicht mit dem Konto überein."
 msgid "You chose to send it anyway."
 msgstr "Sie haben sich entschieden, trotzdem zu senden."
 
-#: apps/gnome/src/payment_form.rs:173
+#: apps/gnome/src/payment_form.rs:174
 msgid "Amount in Euro"
 msgstr "Betrag in Euro"
 
-#: apps/gnome/src/payment_form.rs:176
+#: apps/gnome/src/payment_form.rs:177
 msgid "End-to-End Reference (Optional)"
 msgstr "Ende-zu-Ende-Referenz (optional)"
 
-#: apps/gnome/src/payment_form.rs:494 apps/gnome/src/payment_form.rs:495
-msgid "Remove Date"
-msgstr "Datum entfernen"
-
-#: apps/gnome/src/payment_form.rs:603
+#: apps/gnome/src/payment_form.rs:500
 msgid "Frequency"
 msgstr "Rhythmus"
 
-#: apps/gnome/src/payment_form.rs:604
-#: crates/kontofux-app/src/report_text.rs:789
+#: apps/gnome/src/payment_form.rs:501
+#: crates/kontofux-app/src/report_text.rs:780
 #: crates/kontofux-app/src/statement_schedule.rs:48
 msgid "Monthly"
 msgstr "Monatlich"
 
-#: apps/gnome/src/payment_form.rs:604
-#: crates/kontofux-app/src/report_text.rs:787
+#: apps/gnome/src/payment_form.rs:501
+#: crates/kontofux-app/src/report_text.rs:778
 #: crates/kontofux-app/src/statement_schedule.rs:47
 msgid "Weekly"
 msgstr "Wöchentlich"
 
-#: apps/gnome/src/payment_form.rs:613
+#: apps/gnome/src/payment_form.rs:510
 msgid "Interval"
 msgstr "Turnus"
 
-#: apps/gnome/src/payment_form.rs:614
+#: apps/gnome/src/payment_form.rs:511
 msgid "Day of Execution"
 msgstr "Ausführungstag"
 
-#: apps/gnome/src/payment_form.rs:615
-#: apps/gnome/src/scheduled_transfers_view.rs:156
-#: apps/gnome/src/standing_orders_view.rs:296
-msgid "Choose a Date"
-msgstr "Datum wählen"
+#: apps/gnome/src/payment_form.rs:512
+msgid "First execution"
+msgstr "Erste Ausführung"
 
-#: apps/gnome/src/payment_form.rs:616
+#: apps/gnome/src/payment_form.rs:514
 msgid "Last Execution (Optional)"
 msgstr "Letzte Ausführung (optional)"
 
-#: apps/gnome/src/payment_form.rs:710
+#: apps/gnome/src/payment_form.rs:515
+msgid "Last execution"
+msgstr "Letzte Ausführung"
+
+#: apps/gnome/src/payment_form.rs:605
 msgid "Number of months between executions"
 msgstr "Anzahl der Monate zwischen den Ausführungen"
 
-#: apps/gnome/src/payment_form.rs:711
+#: apps/gnome/src/payment_form.rs:606
 msgid "Number of weeks between executions"
 msgstr "Anzahl der Wochen zwischen den Ausführungen"
 
@@ -9171,7 +9195,8 @@ msgstr "_Erledigt"
 msgid "Check Your Account"
 msgstr "Prüfen Sie Ihr Konto"
 
-#: apps/gnome/src/payment_orders_view.rs:344
+#. Translators: "<amount> · <state> · <date>" of a payment order.
+#: apps/gnome/src/payment_orders_view.rs:343
 msgid "{amount} · {state} · {date}"
 msgstr "{amount} · {state} · {date}"
 
@@ -10117,24 +10142,33 @@ msgstr "In Ihrem Adressbuch: {name}"
 msgid "This is the account the money leaves from."
 msgstr "Das ist das Konto, von dem das Geld abgeht."
 
-#: apps/gnome/src/recurring_dialog.rs:72
+#: apps/gnome/src/recurring_dialog.rs:74
 msgid "This recurring payment no longer exists."
 msgstr "Diese regelmäßige Zahlung gibt es nicht mehr."
 
-#: apps/gnome/src/recurring_dialog.rs:85
+#: apps/gnome/src/recurring_dialog.rs:87
 msgid "Repeats"
 msgstr "Wiederholung"
 
 #. Translators: {currency} e.g. "€".
-#: apps/gnome/src/recurring_dialog.rs:90
+#: apps/gnome/src/recurring_dialog.rs:92
 msgid "Expected Amount ({currency})"
 msgstr "Erwarteter Betrag ({currency})"
 
-#: apps/gnome/src/recurring_dialog.rs:97
+#: apps/gnome/src/recurring_dialog.rs:99
+#: crates/kontofux-app/src/recurring_dialog.rs:46
+msgid "The next payment must lie within the next four years."
+msgstr "Die nächste Zahlung muss in den nächsten vier Jahren liegen."
+
+#: apps/gnome/src/recurring_dialog.rs:100
+msgid "Next payment"
+msgstr "Nächste Zahlung"
+
+#: apps/gnome/src/recurring_dialog.rs:101
 msgid "Next Payment"
 msgstr "Nächste Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:103
+#: apps/gnome/src/recurring_dialog.rs:107
 msgid ""
 "Payments to “{payee}” of about this amount count as this recurring payment. "
 "The forecast and the fixed costs expect the next one at once."
@@ -10142,7 +10176,7 @@ msgstr ""
 "Zahlungen an „{payee}“ in etwa dieser Höhe zählen zu dieser regelmäßigen "
 "Zahlung. Prognose und Fixkosten rechnen sofort mit der nächsten."
 
-#: apps/gnome/src/recurring_dialog.rs:106
+#: apps/gnome/src/recurring_dialog.rs:110
 msgid ""
 "Payments from “{payee}” of about this amount count as this recurring "
 "payment. The forecast expects the next one at once."
@@ -10150,37 +10184,28 @@ msgstr ""
 "Zahlungen von „{payee}“ in etwa dieser Höhe zählen zu dieser regelmäßigen "
 "Zahlung. Die Prognose rechnet sofort mit der nächsten."
 
-#: apps/gnome/src/recurring_dialog.rs:148
+#: apps/gnome/src/recurring_dialog.rs:140
 msgid "_Mark"
 msgstr "_Markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:158 apps/gnome/src/transactions.rs:2211
+#: apps/gnome/src/recurring_dialog.rs:150 apps/gnome/src/transactions.rs:2212
 msgid "Recurring Payment"
 msgstr "Regelmäßige Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:158
+#: apps/gnome/src/recurring_dialog.rs:150
 msgid "Mark as Recurring"
 msgstr "Als regelmäßig markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:190
-msgid "Next payment"
-msgstr "Nächste Zahlung"
-
-#: apps/gnome/src/recurring_dialog.rs:191
-#: crates/kontofux-app/src/recurring_dialog.rs:46
-msgid "The next payment must lie within the next four years."
-msgstr "Die nächste Zahlung muss in den nächsten vier Jahren liegen."
-
-#: apps/gnome/src/recurring_dialog.rs:209
+#: apps/gnome/src/recurring_dialog.rs:197
 msgid "“{payee}” saved"
 msgstr "„{payee}“ gespeichert"
 
-#: apps/gnome/src/recurring_dialog.rs:209
+#: apps/gnome/src/recurring_dialog.rs:197
 msgid "“{payee}” marked as recurring"
 msgstr "„{payee}“ als regelmäßig markiert"
 
 #. Translators: {payee} e.g. "Spotify AB".
-#: apps/gnome/src/recurring_dialog.rs:237
+#: apps/gnome/src/recurring_dialog.rs:225
 msgid "“{payee}” is no longer marked as recurring"
 msgstr "„{payee}“ ist nicht mehr als regelmäßig markiert"
 
@@ -10234,41 +10259,41 @@ msgid "{percent} below the average of {n} periods"
 msgstr "{percent} unter dem Durchschnitt von {n} Zeiträumen"
 
 #. Translators: a range of days, e.g. "28 Oct – 27 Nov".
-#: crates/kontofux-app/src/report_text.rs:176
+#: crates/kontofux-app/src/report_text.rs:171
 msgid "{start} – {end}"
 msgstr "{start} – {end}"
 
-#: crates/kontofux-app/src/report_text.rs:195
+#: crates/kontofux-app/src/report_text.rs:190
 msgid "Salary period"
 msgstr "Gehaltsperiode"
 
-#: crates/kontofux-app/src/report_text.rs:196
+#: crates/kontofux-app/src/report_text.rs:191
 msgid "Salary period, estimated start"
 msgstr "Gehaltsperiode, geschätzter Beginn"
 
-#: crates/kontofux-app/src/report_text.rs:197
+#: crates/kontofux-app/src/report_text.rs:192
 msgid "Calendar month"
 msgstr "Kalendermonat"
 
-#: crates/kontofux-app/src/report_text.rs:198
+#: crates/kontofux-app/src/report_text.rs:193
 msgid "Monthly period"
 msgstr "Monatszeitraum"
 
-#: crates/kontofux-app/src/report_text.rs:208
+#: crates/kontofux-app/src/report_text.rs:203
 msgid "{n} day"
 msgid_plural "{n} days"
 msgstr[0] "{n} Tag"
 msgstr[1] "{n} Tage"
 
-#: crates/kontofux-app/src/report_text.rs:210
+#: crates/kontofux-app/src/report_text.rs:205
 msgid "until your next salary"
 msgstr "bis zum nächsten Gehalt"
 
-#: crates/kontofux-app/src/report_text.rs:214
+#: crates/kontofux-app/src/report_text.rs:209
 msgid "last day"
 msgstr "letzter Tag"
 
-#: crates/kontofux-app/src/report_text.rs:216
+#: crates/kontofux-app/src/report_text.rs:211
 msgid "{n} day left"
 msgid_plural "{n} days left"
 msgstr[0] "noch {n} Tag"
@@ -10276,81 +10301,81 @@ msgstr[1] "noch {n} Tage"
 
 #. Translators: a period's kind and length, e.g. "Salary period · 11
 #. days left".
-#: crates/kontofux-app/src/report_text.rs:221
+#: crates/kontofux-app/src/report_text.rs:216
 msgid "{kind} · {detail}"
 msgstr "{kind} · {detail}"
 
-#: crates/kontofux-app/src/report_text.rs:229
-#: crates/kontofux-app/src/report_text.rs:247
+#: crates/kontofux-app/src/report_text.rs:224
+#: crates/kontofux-app/src/report_text.rs:242
 msgid "on the last banking day of the month"
 msgstr "am letzten Bankarbeitstag des Monats"
 
 #. Translators: {day} is a day of the month, e.g. "15".
-#: crates/kontofux-app/src/report_text.rs:233
+#: crates/kontofux-app/src/report_text.rs:228
 msgid "on day {day} of the month or the banking day before"
 msgstr "am {day}. des Monats oder dem Bankarbeitstag davor"
 
 #. Translators: {day} is a day of the month, e.g. "15".
-#: crates/kontofux-app/src/report_text.rs:237
+#: crates/kontofux-app/src/report_text.rs:232
 msgid "on day {day} of the month or the next banking day"
 msgstr "am {day}. des Monats oder dem nächsten Bankarbeitstag"
 
-#: crates/kontofux-app/src/report_text.rs:240
+#: crates/kontofux-app/src/report_text.rs:235
 msgid "on the first banking day of the month"
 msgstr "am ersten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:241
+#: crates/kontofux-app/src/report_text.rs:236
 msgid "on the second banking day of the month"
 msgstr "am zweiten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:242
+#: crates/kontofux-app/src/report_text.rs:237
 msgid "on the third banking day of the month"
 msgstr "am dritten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:243
+#: crates/kontofux-app/src/report_text.rs:238
 msgid "on the fourth banking day of the month"
 msgstr "am vierten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:244
+#: crates/kontofux-app/src/report_text.rs:239
 msgid "on the fifth banking day of the month"
 msgstr "am fünften Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:248
+#: crates/kontofux-app/src/report_text.rs:243
 msgid "on the second-to-last banking day of the month"
 msgstr "am vorletzten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:249
+#: crates/kontofux-app/src/report_text.rs:244
 msgid "on the third-to-last banking day of the month"
 msgstr "am drittletzten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:250
+#: crates/kontofux-app/src/report_text.rs:245
 msgid "on the fourth-to-last banking day of the month"
 msgstr "am viertletzten Bankarbeitstag des Monats"
 
-#: crates/kontofux-app/src/report_text.rs:251
+#: crates/kontofux-app/src/report_text.rs:246
 msgid "on the fifth-to-last banking day of the month"
 msgstr "am fünftletzten Bankarbeitstag des Monats"
 
 #. Translators: {day} is a day of the month, e.g. "27".
-#: crates/kontofux-app/src/report_text.rs:255
+#: crates/kontofux-app/src/report_text.rs:250
 msgid "around day {day} of the month"
 msgstr "um den {day}. des Monats"
 
 #. Translators: {payer} e.g. "ACME GmbH", {pay_day} e.g. "on
 #. the last banking day of the month".
-#: crates/kontofux-app/src/report_text.rs:303
+#: crates/kontofux-app/src/report_text.rs:298
 msgid ""
 "Periods start when your salary from “{payer}” arrives, usually {pay_day}."
 msgstr ""
 "Zeiträume beginnen, wenn Ihr Gehalt von „{payer}“ eingeht, meist {pay_day}."
 
-#: crates/kontofux-app/src/report_text.rs:307
+#: crates/kontofux-app/src/report_text.rs:302
 msgid "No regular salary found, so periods follow calendar months."
 msgstr ""
 "Kein regelmäßiges Gehalt gefunden, deshalb folgen die Zeiträume den "
 "Kalendermonaten."
 
-#: crates/kontofux-app/src/report_text.rs:309
+#: crates/kontofux-app/src/report_text.rs:304
 msgid ""
 "The salary you chose hasn’t arrived in the last 18 months, so periods follow "
 "calendar months."
@@ -10358,14 +10383,14 @@ msgstr ""
 "Das gewählte Gehalt ist in den letzten 18 Monaten nicht eingegangen, deshalb "
 "folgen die Zeiträume den Kalendermonaten."
 
-#: crates/kontofux-app/src/report_text.rs:312
+#: crates/kontofux-app/src/report_text.rs:307
 msgid "Your salary is usually booked by {date} and hasn’t arrived yet."
 msgstr ""
 "Ihr Gehalt wird meist bis zum {date} gebucht und ist noch nicht eingegangen."
 
 #. Translators: {date} e.g. "28 October 2026", {spent} and {over}
 #. amounts.
-#: crates/kontofux-app/src/report_text.rs:333
+#: crates/kontofux-app/src/report_text.rs:328
 msgid ""
 "Since your salary on {date} you spent {spent}, {over} more than you received."
 msgstr ""
@@ -10373,14 +10398,14 @@ msgstr ""
 "eingegangen ist."
 
 #. What is left depends on the account that pays the bill.
-#: crates/kontofux-app/src/report_text.rs:339
+#: crates/kontofux-app/src/report_text.rs:334
 msgid "Since your salary on {date} you spent {spent}."
 msgstr "Seit Ihrem Gehalt am {date} haben Sie {spent} ausgegeben."
 
 #
 #. Translators: {date} e.g. "28 October 2026", {spent} and {moved}
 #. amounts.
-#: crates/kontofux-app/src/report_text.rs:345
+#: crates/kontofux-app/src/report_text.rs:340
 msgid ""
 "Since your salary on {date} you spent {spent} and moved {moved} to savings "
 "or your other accounts."
@@ -10390,7 +10415,7 @@ msgstr ""
 
 #. Translators: {date} e.g. "28 October 2026", {spent}, {left}
 #. and {sold} amounts; what is left includes {sold}.
-#: crates/kontofux-app/src/report_text.rs:353
+#: crates/kontofux-app/src/report_text.rs:348
 msgid ""
 "Since your salary on {date} you spent {spent}; {left} are left, with {sold} "
 "from securities sold."
@@ -10400,7 +10425,7 @@ msgstr ""
 
 #. Translators: {date} e.g. "28 October 2026", {spent} and {left}
 #. amounts.
-#: crates/kontofux-app/src/report_text.rs:358
+#: crates/kontofux-app/src/report_text.rs:353
 msgid "Since your salary on {date} you spent {spent}; {left} are left."
 msgstr ""
 "Seit Ihrem Gehalt am {date} haben Sie {spent} ausgegeben; {left} sind übrig."
@@ -10408,7 +10433,7 @@ msgstr ""
 #. Translators: {date} e.g. "28 October 2026", {spent}, {left}
 #. and {invested} amounts; {invested} is part of {left}, now in
 #. securities.
-#: crates/kontofux-app/src/report_text.rs:363
+#: crates/kontofux-app/src/report_text.rs:358
 msgid ""
 "Since your salary on {date} you spent {spent}; {left} are left, {invested} "
 "of it invested."
@@ -10418,17 +10443,17 @@ msgstr ""
 
 #. Translators: {amount} e.g. "2.900,00 €", {n} a number from 3 on;
 #. it changed for good before these periods (a pay rise).
-#: crates/kontofux-app/src/report_text.rs:376
+#: crates/kontofux-app/src/report_text.rs:371
 msgid "Usually {amount} ({n} periods since it changed)"
 msgstr "Üblich {amount} ({n} Zeiträume seit der Änderung)"
 
 #. Translators: {amount} e.g. "2.900,00 €", {n} a number from 3 on.
-#: crates/kontofux-app/src/report_text.rs:379
+#: crates/kontofux-app/src/report_text.rs:374
 msgid "Usually {amount} (last {n} periods)"
 msgstr "Üblich {amount} (letzte {n} Zeiträume)"
 
 #. Translators: {n} is 12.
-#: crates/kontofux-app/src/report_text.rs:388
+#: crates/kontofux-app/src/report_text.rs:383
 msgid ""
 "“Usually” is the middle of up to {n} complete periods, or of those since a "
 "lasting change, so a one-off doesn’t change it. Payments that come every two "
@@ -10439,7 +10464,7 @@ msgstr ""
 "nicht ändert. Zahlungen, die alle zwei Monate oder seltener kommen, zählen "
 "mit ihrem Anteil pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:393
+#: crates/kontofux-app/src/report_text.rs:388
 msgid ""
 "What is usual shows after {least} complete periods; there is {n} before this "
 "one."
@@ -10455,47 +10480,41 @@ msgstr[1] ""
 
 #. Translators: what is left over of a selection with securities
 #. accounts: what was put into them counts too.
-#: crates/kontofux-app/src/report_text.rs:419
+#: crates/kontofux-app/src/report_text.rs:414
 msgid "Change of the balance, with what was invested"
 msgstr "Änderung des Kontostands, einschließlich des Angelegten"
 
-#: crates/kontofux-app/src/report_text.rs:421
+#: crates/kontofux-app/src/report_text.rs:416
 msgid "Change of the balance"
 msgstr "Änderung des Kontostands"
 
 #. Translators: {rate} e.g. "14 %".
-#: crates/kontofux-app/src/report_text.rs:425
+#: crates/kontofux-app/src/report_text.rs:420
 msgid "Savings rate {rate}"
 msgstr "Sparquote {rate}"
 
 #. Translators: {reason} e.g. "Broker: a purchase or sale isn’t linked to
 #. its payment."
-#: crates/kontofux-app/src/report_text.rs:437
+#: crates/kontofux-app/src/report_text.rs:432
 msgid "Money moved for securities may be missing. {reason}"
 msgstr "Umbuchungen für Wertpapiere fehlen vielleicht. {reason}"
 
 #. Translators: {least} a number, e.g. 3.
-#: crates/kontofux-app/src/report_text.rs:445
+#: crates/kontofux-app/src/report_text.rs:440
 msgid "Trends appear after {least} complete periods."
 msgstr "Verläufe erscheinen nach {least} vollständigen Zeiträumen."
 
 #. Translators: {spent} and {usual} are amounts.
-#: crates/kontofux-app/src/report_text.rs:451
+#: crates/kontofux-app/src/report_text.rs:446
 msgid "{spent} spent so far. Usually {usual} by this day."
 msgstr "Bisher {spent} ausgegeben. Üblich sind {usual} bis zu diesem Tag."
 
 #. Translators: money that came back, e.g. "+70,00 €".
-#: crates/kontofux-app/src/report_text.rs:500
+#: crates/kontofux-app/src/report_text.rs:495
 msgid "+{amount}"
 msgstr "+{amount}"
 
-#. Translators: a month and a two-digit year on the chart's axis,
-#. e.g. "Jan '27".
-#: crates/kontofux-app/src/report_text.rs:518
-msgid "{month} '{year}"
-msgstr "{month} ’{year}"
-
-#: crates/kontofux-app/src/report_text.rs:536
+#: crates/kontofux-app/src/report_text.rs:527
 msgid ""
 "Income and spending of {n} periods from {start} to {end}. Most spent: "
 "{highest}. Least spent: {lowest}."
@@ -10505,14 +10524,14 @@ msgstr ""
 
 #. Translators: an amount and a period, e.g. "1.200,00 € (28 Oct – 27
 #. Nov)".
-#: crates/kontofux-app/src/report_text.rs:549
-#: crates/kontofux-app/src/report_text.rs:1109
+#: crates/kontofux-app/src/report_text.rs:540
+#: crates/kontofux-app/src/report_text.rs:1100
 msgid "{amount} ({period})"
 msgstr "{amount} ({period})"
 
 #. Translators: {amount} e.g. "410,00 €", {rate} e.g. "14 %", {n} a
 #. number from 3 on.
-#: crates/kontofux-app/src/report_text.rs:568
+#: crates/kontofux-app/src/report_text.rs:559
 msgid ""
 "Usually left over: {amount} per period (last {n} periods), savings rate "
 "{rate}"
@@ -10520,154 +10539,154 @@ msgstr ""
 "Üblicherweise übrig: {amount} pro Zeitraum (letzte {n} Zeiträume), Sparquote "
 "{rate}"
 
-#: crates/kontofux-app/src/report_text.rs:570
+#: crates/kontofux-app/src/report_text.rs:561
 msgid "Usually left over: {amount} per period (last {n} periods)"
 msgstr "Üblicherweise übrig: {amount} pro Zeitraum (letzte {n} Zeiträume)"
 
 #. Translators: {text} is the line under the chart; what is left
 #. over includes what was invested in securities.
-#: crates/kontofux-app/src/report_text.rs:576
+#: crates/kontofux-app/src/report_text.rs:567
 msgid "{text}, with what was invested"
 msgstr "{text}, einschließlich des Angelegten"
 
 #. Translators: {spent} and {available} are amounts, e.g. "312,00 € of
 #. 400,00 €".
-#: crates/kontofux-app/src/report_text.rs:588
+#: crates/kontofux-app/src/report_text.rs:579
 msgid "{spent} of {available}"
 msgstr "{spent} von {available}"
 
 #
 #. Translators: {amount} came back (refunds) beyond this period's
 #. spending and adds to the budget.
-#: crates/kontofux-app/src/report_text.rs:594
+#: crates/kontofux-app/src/report_text.rs:585
 msgid "{amount} refunded"
 msgstr "{amount} erstattet"
 
 #. Translators: {amount} was overspent in earlier periods and is
 #. taken from this one.
-#: crates/kontofux-app/src/report_text.rs:601
+#: crates/kontofux-app/src/report_text.rs:592
 msgid "{amount} less after overspending"
 msgstr "{amount} weniger nach Mehrausgaben"
 
-#: crates/kontofux-app/src/report_text.rs:603
+#: crates/kontofux-app/src/report_text.rs:594
 msgid "{amount} carried over"
 msgstr "{amount} übertragen"
 
 #. Translators: {amount} more than the budget was spent.
-#: crates/kontofux-app/src/report_text.rs:609
-#: crates/kontofux-app/src/report_text.rs:766
+#: crates/kontofux-app/src/report_text.rs:600
+#: crates/kontofux-app/src/report_text.rs:757
 msgid "{amount} over"
 msgstr "{amount} darüber"
 
-#: crates/kontofux-app/src/report_text.rs:611
-#: crates/kontofux-app/src/report_text.rs:768
+#: crates/kontofux-app/src/report_text.rs:602
+#: crates/kontofux-app/src/report_text.rs:759
 msgid "{amount} left"
 msgstr "{amount} übrig"
 
-#: crates/kontofux-app/src/report_text.rs:614
+#: crates/kontofux-app/src/report_text.rs:605
 msgid "On track"
 msgstr "Im Plan"
 
 #. Translators: a badge, {amount} e.g. "120,00 €".
-#: crates/kontofux-app/src/report_text.rs:644
+#: crates/kontofux-app/src/report_text.rs:635
 msgid "{amount} over budget"
 msgstr "{amount} über Budget"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:646
+#: crates/kontofux-app/src/report_text.rs:637
 msgid "Over budget by {amount}"
 msgstr "Budget um {amount} überschritten"
 
 #. Translators: a badge, {percent} e.g. "92%".
-#: crates/kontofux-app/src/report_text.rs:653
+#: crates/kontofux-app/src/report_text.rs:644
 msgid "{percent} used"
 msgstr "{percent} verbraucht"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:655
+#: crates/kontofux-app/src/report_text.rs:646
 msgid "Nearly used up: {percent} of the budget"
 msgstr "Fast aufgebraucht: {percent} des Budgets"
 
 #. Translators: a badge.
-#: crates/kontofux-app/src/report_text.rs:660
+#: crates/kontofux-app/src/report_text.rs:651
 msgid "Faster than planned"
 msgstr "Schneller als geplant"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:662
+#: crates/kontofux-app/src/report_text.rs:653
 msgid "Spending faster than planned for this point of the period"
 msgstr "Schneller ausgegeben als für diesen Zeitpunkt der Periode geplant"
 
 #. Translators: a badge, {amount} e.g. "120,00 €".
-#: crates/kontofux-app/src/report_text.rs:674
+#: crates/kontofux-app/src/report_text.rs:665
 msgid "{amount} more spent than received"
 msgstr "{amount} mehr ausgegeben als eingenommen"
 
 #. Translators: what screen readers say for the badge.
-#: crates/kontofux-app/src/report_text.rs:676
+#: crates/kontofux-app/src/report_text.rs:667
 msgid "Over: {amount} more spent than received"
 msgstr "Überschritten: {amount} mehr ausgegeben als eingenommen"
 
 #. Translators: a badge, {amount} e.g. "8,00 €".
-#: crates/kontofux-app/src/report_text.rs:688
+#: crates/kontofux-app/src/report_text.rs:679
 msgid "Short by {amount} until your salary"
 msgstr "Bis zum Gehalt fehlen {amount}"
 
 #. Translators: what screen readers say for the badge; {date}
 #. e.g. "24 Nov".
-#: crates/kontofux-app/src/report_text.rs:691
+#: crates/kontofux-app/src/report_text.rs:682
 msgid "Expected to be short by {amount} until your salary, from {date}"
 msgstr "Bis zum Gehalt fehlen voraussichtlich {amount}, ab {date}"
 
-#: crates/kontofux-app/src/report_text.rs:695
+#: crates/kontofux-app/src/report_text.rs:686
 msgid "Short by {amount} before the period ends"
 msgstr "Bis zum Periodenende fehlen {amount}"
 
-#: crates/kontofux-app/src/report_text.rs:696
+#: crates/kontofux-app/src/report_text.rs:687
 msgid "Expected to be short by {amount} before the period ends, from {date}"
 msgstr "Bis zum Periodenende fehlen voraussichtlich {amount}, ab {date}"
 
-#: crates/kontofux-app/src/report_text.rs:724
+#: crates/kontofux-app/src/report_text.rs:715
 msgid "{category}: {what}"
 msgstr "{category}: {what}"
 
 #. Translators: {date} e.g. "24 Nov".
-#: crates/kontofux-app/src/report_text.rs:729
+#: crates/kontofux-app/src/report_text.rs:720
 msgid "Expected from {date}. The forecast lists the payments still due."
 msgstr ""
 "Voraussichtlich ab {date}. Die Prognose zeigt die noch fälligen Zahlungen."
 
-#: crates/kontofux-app/src/report_text.rs:734
+#: crates/kontofux-app/src/report_text.rs:725
 msgid "Spending by Category shows where it went."
 msgstr "„Ausgaben nach Kategorie“ zeigt, wofür das Geld ausgegeben wurde."
 
 #. Translators: {percent} e.g. "92%".
-#: crates/kontofux-app/src/report_text.rs:740
+#: crates/kontofux-app/src/report_text.rs:731
 msgid "{percent} of the budget used"
 msgstr "{percent} des Budgets verbraucht"
 
-#: crates/kontofux-app/src/report_text.rs:743
+#: crates/kontofux-app/src/report_text.rs:734
 msgid "spending faster than planned"
 msgstr "schneller ausgegeben als geplant"
 
-#: crates/kontofux-app/src/report_text.rs:749
+#: crates/kontofux-app/src/report_text.rs:740
 msgid "Its transactions show what added up; the budget can be changed too."
 msgstr ""
 "Die Umsätze zeigen, was sich summiert hat; das Budget lässt sich auch "
 "anpassen."
 
 #. Translators: {amount} e.g. "32,00 €", {date} e.g. "27 Nov".
-#: crates/kontofux-app/src/report_text.rs:752
+#: crates/kontofux-app/src/report_text.rs:743
 msgid "{amount} left until {date}"
 msgstr "{amount} übrig bis {date}"
 
 #. Translators: a budget's level bar for screen readers; {spent} and
 #. {available} are amounts, {left} e.g. "88,00 € left" or "38,00 € over".
-#: crates/kontofux-app/src/report_text.rs:772
+#: crates/kontofux-app/src/report_text.rs:763
 msgid "{spent} of {available} spent, {left}"
 msgstr "{spent} von {available} ausgegeben, {left}"
 
-#: crates/kontofux-app/src/report_text.rs:780
+#: crates/kontofux-app/src/report_text.rs:771
 msgid ""
 "Paused: this category no longer counts as spending. Remove the budget, or "
 "make the category count as spending again."
@@ -10675,131 +10694,131 @@ msgstr ""
 "Pausiert: Diese Kategorie zählt nicht mehr als Ausgaben. Entfernen Sie das "
 "Budget, oder lassen Sie die Kategorie wieder als Ausgaben zählen."
 
-#: crates/kontofux-app/src/report_text.rs:788
+#: crates/kontofux-app/src/report_text.rs:779
 msgid "Every 2 weeks"
 msgstr "Alle 2 Wochen"
 
-#: crates/kontofux-app/src/report_text.rs:790
+#: crates/kontofux-app/src/report_text.rs:781
 msgid "Every 2 months"
 msgstr "Alle 2 Monate"
 
-#: crates/kontofux-app/src/report_text.rs:791
+#: crates/kontofux-app/src/report_text.rs:782
 msgid "Every 3 months"
 msgstr "Alle 3 Monate"
 
-#: crates/kontofux-app/src/report_text.rs:792
+#: crates/kontofux-app/src/report_text.rs:783
 msgid "Every 6 months"
 msgstr "Alle 6 Monate"
 
-#: crates/kontofux-app/src/report_text.rs:793
+#: crates/kontofux-app/src/report_text.rs:784
 msgid "Yearly"
 msgstr "Jährlich"
 
-#: crates/kontofux-app/src/report_text.rs:804
+#: crates/kontofux-app/src/report_text.rs:795
 msgid "amount varies"
 msgstr "Betrag schwankt"
 
-#: crates/kontofux-app/src/report_text.rs:807
-#: crates/kontofux-app/src/report_text.rs:842
+#: crates/kontofux-app/src/report_text.rs:798
+#: crates/kontofux-app/src/report_text.rs:833
 msgid "marked by you"
 msgstr "von Ihnen markiert"
 
 #. Translators: {date} e.g. "3 Dec".
-#: crates/kontofux-app/src/report_text.rs:812
+#: crates/kontofux-app/src/report_text.rs:803
 msgid "next {date}"
 msgstr "nächste am {date}"
 
 #. Translators: {date} e.g. "3 Nov".
-#: crates/kontofux-app/src/report_text.rs:816
+#: crates/kontofux-app/src/report_text.rs:807
 msgid "expected {date}, not booked"
 msgstr "erwartet am {date}, nicht gebucht"
 
 #. Translators: {date} e.g. "3 Aug".
-#: crates/kontofux-app/src/report_text.rs:819
+#: crates/kontofux-app/src/report_text.rs:810
 msgid "last {date}"
 msgstr "zuletzt am {date}"
 
-#: crates/kontofux-app/src/report_text.rs:842
+#: crates/kontofux-app/src/report_text.rs:833
 msgid "found automatically"
 msgstr "automatisch erkannt"
 
 #. Translators: the amount before a price change, e.g. "was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:854
+#: crates/kontofux-app/src/report_text.rs:845
 msgid "was {amount}"
 msgstr "vorher {amount}"
 
 #. Translators: a price change read out by a screen reader, e.g.
 #. "2,00 € less, was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:864
+#: crates/kontofux-app/src/report_text.rs:855
 msgid "{amount} less, {was}"
 msgstr "{amount} weniger, {was}"
 
 #. Translators: e.g. "2,00 € more, was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:867
+#: crates/kontofux-app/src/report_text.rs:858
 msgid "{amount} more, {was}"
 msgstr "{amount} mehr, {was}"
 
-#: crates/kontofux-app/src/report_text.rs:893
+#: crates/kontofux-app/src/report_text.rs:884
 msgid "About {amount} per month in fixed costs and subscriptions."
 msgstr "Etwa {amount} pro Monat an Fixkosten und Abos."
 
-#: crates/kontofux-app/src/report_text.rs:900
+#: crates/kontofux-app/src/report_text.rs:891
 msgid "Regular savings: about {amount} per month."
 msgstr "Regelmäßiges Sparen: etwa {amount} pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:907
+#: crates/kontofux-app/src/report_text.rs:898
 msgid "Regular income: about {amount} per month."
 msgstr "Regelmäßige Einnahmen: etwa {amount} pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:940
+#: crates/kontofux-app/src/report_text.rs:931
 msgid "Your salary is late, so the end of this period can’t be forecast yet."
 msgstr ""
 "Ihr Gehalt ist spät dran, daher lässt sich das Ende dieses Zeitraums noch "
 "nicht vorhersagen."
 
-#: crates/kontofux-app/src/report_text.rs:942
+#: crates/kontofux-app/src/report_text.rs:933
 msgid "The forecast continues once it arrives."
 msgstr "Die Prognose geht weiter, sobald es eingeht."
 
 #. Translators: {least} a number, e.g. 3.
-#: crates/kontofux-app/src/report_text.rs:948
+#: crates/kontofux-app/src/report_text.rs:939
 msgid "A forecast needs at least {least} complete periods of history."
 msgstr ""
 "Eine Prognose braucht mindestens {least} vollständige Zeiträume Verlauf."
 
-#: crates/kontofux-app/src/report_text.rs:951
+#: crates/kontofux-app/src/report_text.rs:942
 msgid "Until then, only payments that are still due are shown."
 msgstr "Bis dahin werden nur noch fällige Zahlungen angezeigt."
 
 #. Translators: {amount} e.g. "412,00 €".
-#: crates/kontofux-app/src/report_text.rs:957
+#: crates/kontofux-app/src/report_text.rs:948
 msgid "Expected before your next salary: {amount}"
 msgstr "Erwartet vor Ihrem nächsten Gehalt: {amount}"
 
-#: crates/kontofux-app/src/report_text.rs:959
+#: crates/kontofux-app/src/report_text.rs:950
 msgid "Expected at the end of the period: {amount}"
 msgstr "Erwartet am Ende des Zeitraums: {amount}"
 
 #. Translators: {low} and {high} are amounts.
-#: crates/kontofux-app/src/report_text.rs:963
+#: crates/kontofux-app/src/report_text.rs:954
 msgid "Likely between {low} and {high}"
 msgstr "Wahrscheinlich zwischen {low} und {high}"
 
-#: crates/kontofux-app/src/report_text.rs:969
+#: crates/kontofux-app/src/report_text.rs:960
 msgid "Nothing is left to spend per day after the payments still due."
 msgstr ""
 "Nach den noch fälligen Zahlungen bleibt pro Tag nichts zum Ausgeben übrig."
 
 #. Translators: {amount} e.g. "23 €".
-#: crates/kontofux-app/src/report_text.rs:972
+#: crates/kontofux-app/src/report_text.rs:963
 msgid "About {amount} per day until your salary"
 msgstr "Etwa {amount} pro Tag bis zu Ihrem Gehalt"
 
-#: crates/kontofux-app/src/report_text.rs:975
+#: crates/kontofux-app/src/report_text.rs:966
 msgid "About {amount} per day until the end of the period"
 msgstr "Etwa {amount} pro Tag bis zum Ende des Zeitraums"
 
-#: crates/kontofux-app/src/report_text.rs:980
+#: crates/kontofux-app/src/report_text.rs:971
 msgid ""
 "From your regular payments and everyday spending in the last {n} period."
 msgid_plural ""
@@ -10811,48 +10830,48 @@ msgstr[1] ""
 "Aus Ihren regelmäßigen Zahlungen und den Alltagsausgaben in den letzten {n} "
 "Zeiträumen."
 
-#: crates/kontofux-app/src/report_text.rs:1003
+#: crates/kontofux-app/src/report_text.rs:994
 msgid "{amount} in {n} payment"
 msgid_plural "{amount} in {n} payments"
 msgstr[0] "{amount} in {n} Zahlung"
 msgstr[1] "{amount} in {n} Zahlungen"
 
 #. Translators: {amount} e.g. "250,00 €" of regular income.
-#: crates/kontofux-app/src/report_text.rs:1010
+#: crates/kontofux-app/src/report_text.rs:1001
 msgid "{amount} coming in"
 msgstr "{amount} gehen ein"
 
-#: crates/kontofux-app/src/report_text.rs:1016
+#: crates/kontofux-app/src/report_text.rs:1007
 msgid "{n} dated after this period"
 msgid_plural "{n} dated after this period"
 msgstr[0] "{n} mit Datum nach diesem Zeitraum"
 msgstr[1] "{n} mit Datum nach diesem Zeitraum"
 
 #. Translators: an entry the bank booked with a date after this period.
-#: crates/kontofux-app/src/report_text.rs:1028
+#: crates/kontofux-app/src/report_text.rs:1019
 msgid "after this period, already in the balance"
 msgstr "nach diesem Zeitraum, schon im Kontostand"
 
-#: crates/kontofux-app/src/report_text.rs:1030
+#: crates/kontofux-app/src/report_text.rs:1021
 msgid "after this period, not counted yet"
 msgstr "nach diesem Zeitraum, noch nicht gezählt"
 
 #. Translators: {date} e.g. "3 Nov".
-#: crates/kontofux-app/src/report_text.rs:1040
+#: crates/kontofux-app/src/report_text.rs:1031
 msgid "expected {date}, late"
 msgstr "erwartet am {date}, verspätet"
 
 #. Translators: {amount} the balance today.
-#: crates/kontofux-app/src/report_text.rs:1051
+#: crates/kontofux-app/src/report_text.rs:1042
 msgid "Balance today {amount}."
 msgstr "Kontostand heute {amount}."
 
-#: crates/kontofux-app/src/report_text.rs:1057
+#: crates/kontofux-app/src/report_text.rs:1048
 msgid "Expected {expected} on {date}, likely between {low} and {high}."
 msgstr ""
 "Erwartet {expected} am {date}, wahrscheinlich zwischen {low} und {high}."
 
-#: crates/kontofux-app/src/report_text.rs:1067
+#: crates/kontofux-app/src/report_text.rs:1058
 msgid "{n} payment still due."
 msgid_plural "{n} payments still due."
 msgstr[0] "{n} Zahlung noch fällig."
@@ -10861,7 +10880,7 @@ msgstr[1] "{n} Zahlungen noch fällig."
 #. Translators: the category trend chart for screen readers. {name} is
 #. a category, {n} a number of periods, {start} and {end} days,
 #. {highest} and {lowest} amounts with their period.
-#: crates/kontofux-app/src/report_text.rs:1116
+#: crates/kontofux-app/src/report_text.rs:1107
 msgid ""
 "{name} in {n} periods from {start} to {end}. Highest: {highest}. Lowest: "
 "{lowest}."
@@ -10870,16 +10889,16 @@ msgstr ""
 "niedrigsten: {lowest}."
 
 #. Translators: {amount} e.g. "312,00 €", {n} a number from 3 on.
-#: crates/kontofux-app/src/report_text.rs:1136
+#: crates/kontofux-app/src/report_text.rs:1127
 msgid "Average {amount} per period (last {n} periods)"
 msgstr "Durchschnittlich {amount} pro Zeitraum (letzte {n} Zeiträume)"
 
-#: crates/kontofux-app/src/report_text.rs:1139
+#: crates/kontofux-app/src/report_text.rs:1130
 msgid "An average shows after {least} complete periods."
 msgstr "Ein Durchschnitt erscheint nach {least} vollständigen Zeiträumen."
 
 #. Translators: {amount} e.g. "400,00 €".
-#: crates/kontofux-app/src/report_text.rs:1144
+#: crates/kontofux-app/src/report_text.rs:1135
 #: apps/gnome/src/reports_view.rs:1551
 msgid "Budget {amount}"
 msgstr "Budget {amount}"
@@ -10887,31 +10906,31 @@ msgstr "Budget {amount}"
 #
 #. Translators: a transfer between the user's accounts, {account}
 #. its other account's name.
-#: crates/kontofux-app/src/report_text.rs:1168
+#: crates/kontofux-app/src/report_text.rs:1159
 msgid "To “{account}”"
 msgstr "An „{account}“"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1169
+#: crates/kontofux-app/src/report_text.rs:1160
 msgid "From “{account}”"
 msgstr "Von „{account}“"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1170
+#: crates/kontofux-app/src/report_text.rs:1161
 msgid "To your other account"
 msgstr "An Ihr anderes Konto"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1171
+#: crates/kontofux-app/src/report_text.rs:1162
 msgid "From your other account"
 msgstr "Von Ihrem anderen Konto"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1179
+#: crates/kontofux-app/src/report_text.rs:1170
 msgid "A transfer between your accounts, found by its IBAN"
 msgstr "Eine Umbuchung zwischen Ihren Konten, an der IBAN erkannt"
 
-#: crates/kontofux-app/src/report_text.rs:1180
+#: crates/kontofux-app/src/report_text.rs:1171
 msgid ""
 "A transfer between your accounts, matched with its booking on the other one"
 msgstr ""
@@ -10919,11 +10938,11 @@ msgstr ""
 "Konto abgeglichen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1181
+#: crates/kontofux-app/src/report_text.rs:1172
 msgid "A transfer between your accounts, marked by you"
 msgstr "Eine Umbuchung zwischen Ihren Konten, von Ihnen markiert"
 
-#: crates/kontofux-app/src/report_text.rs:1183
+#: crates/kontofux-app/src/report_text.rs:1174
 msgid ""
 "Money moved to or from a securities account, linked to a purchase or sale"
 msgstr ""
@@ -10931,37 +10950,37 @@ msgstr ""
 
 #
 #. Translators: money back (refunds, returns) in spending categories.
-#: crates/kontofux-app/src/report_text.rs:1200
+#: crates/kontofux-app/src/report_text.rs:1191
 msgid "Refunded Spending"
 msgstr "Erstattete Ausgaben"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1201
+#: crates/kontofux-app/src/report_text.rs:1192
 msgid "From Savings and Investments"
 msgstr "Aus Sparen & Anlegen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1202
+#: crates/kontofux-app/src/report_text.rs:1193
 msgid "To Savings and Investments"
 msgstr "In Sparen & Anlegen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1203
+#: crates/kontofux-app/src/report_text.rs:1194
 msgid "From Your Other Accounts"
 msgstr "Von Ihren anderen Konten"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1204
+#: crates/kontofux-app/src/report_text.rs:1195
 msgid "To Your Other Accounts"
 msgstr "An Ihre anderen Konten"
 
 #. Translators: the other account of a transfer the user marked
 #. when Kontofux doesn't know which account it is.
-#: crates/kontofux-app/src/report_text.rs:1208
+#: crates/kontofux-app/src/report_text.rs:1199
 msgid "Unknown Account"
 msgstr "Unbekanntes Konto"
 
-#: crates/kontofux-app/src/report_text.rs:1221
+#: crates/kontofux-app/src/report_text.rs:1212
 msgid ""
 "Moved: {in} in, {out} out (savings, your other accounts and categories that "
 "count as neither income nor spending)."
@@ -10969,7 +10988,7 @@ msgstr ""
 "Umbuchungen: {in} Eingang, {out} Ausgang (Sparen & Anlegen, Ihre anderen "
 "Konten und Kategorien, die weder als Einnahmen noch als Ausgaben zählen)."
 
-#: crates/kontofux-app/src/report_text.rs:1229
+#: crates/kontofux-app/src/report_text.rs:1220
 msgid ""
 "{refunds} refunded is taken off the spending of its categories; what is more "
 "than was spent there is income."
@@ -10978,12 +10997,12 @@ msgstr ""
 "was dort mehr ist als ausgegeben wurde, zählt als Einnahme."
 
 #
-#: crates/kontofux-app/src/report_text.rs:1241
+#: crates/kontofux-app/src/report_text.rs:1232
 msgid "Named like an account holder"
 msgstr "Heißt wie ein Kontoinhaber"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1242
+#: crates/kontofux-app/src/report_text.rs:1233
 msgid "Its text says it is a transfer"
 msgstr "Laut Text eine Umbuchung"
 
@@ -11310,7 +11329,7 @@ msgstr "Möglicherweise beendet"
 msgid "Ended"
 msgstr "Beendet"
 
-#: apps/gnome/src/reports_view.rs:1238 apps/gnome/src/transactions.rs:2170
+#: apps/gnome/src/reports_view.rs:1238 apps/gnome/src/transactions.rs:2171
 msgid "C_hange…"
 msgstr "Ä_ndern …"
 
@@ -11746,16 +11765,16 @@ msgstr ""
 "Die andere Version der Datenbankdatei konnte nicht als Sicherung aufbewahrt "
 "werden, daher hat Kontofux nicht darüber gespeichert."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:45
+#: apps/gnome/src/scheduled_transfers_view.rs:46
 msgid "Your bank doesn't offer scheduled transfers for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Terminüberweisungen an."
 
 #. Translators: dialog title, e.g. "Scheduled Transfers – Girokonto".
-#: apps/gnome/src/scheduled_transfers_view.rs:67
+#: apps/gnome/src/scheduled_transfers_view.rs:68
 msgid "Scheduled Transfers – {account}"
 msgstr "Terminüberweisungen – {account}"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:69
+#: apps/gnome/src/scheduled_transfers_view.rs:70
 msgid ""
 "Kontofux shows the transfers on a later date your bank holds for this "
 "account and hasn't executed yet. Fetching them may ask for your PIN and a "
@@ -11765,29 +11784,29 @@ msgstr ""
 "dieses Konto führt und noch nicht ausgeführt hat. Beim Abrufen werden Sie "
 "eventuell nach PIN und TAN gefragt."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:71
+#: apps/gnome/src/scheduled_transfers_view.rs:72
 msgid "_Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen _abrufen"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:72
+#: apps/gnome/src/scheduled_transfers_view.rs:73
 msgid "No Scheduled Transfers"
 msgstr "Keine Terminüberweisungen"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:73
+#: apps/gnome/src/scheduled_transfers_view.rs:74
 msgid "Your bank holds no transfers on a later date for this account."
 msgstr ""
 "Ihre Bank führt für dieses Konto keine Überweisungen auf ein späteres Datum."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:74
+#: apps/gnome/src/scheduled_transfers_view.rs:75
 msgid "Your bank doesn't list scheduled transfers for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Terminüberweisungen bereit."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:75
+#: apps/gnome/src/scheduled_transfers_view.rs:76
 msgid "Could Not Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen konnten nicht abgerufen werden"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:122
-#: apps/gnome/src/standing_orders_view.rs:162
+#: apps/gnome/src/scheduled_transfers_view.rs:123
+#: apps/gnome/src/standing_orders_view.rs:165
 msgid "Change"
 msgstr "Ändern"
 
@@ -11795,27 +11814,33 @@ msgstr "Ändern"
 msgid "Execute On"
 msgstr "Ausführen am"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:173
+#: apps/gnome/src/scheduled_transfers_view.rs:168
 msgid "Change Scheduled Transfer"
 msgstr "Terminüberweisung ändern"
 
-#: apps/gnome/src/settings_dialog.rs:108
+#: apps/gnome/src/settings_dialog.rs:116
 msgid "System Default"
 msgstr "Systemvorgabe"
 
-#: crates/kontofux-app/src/settings_dialog.rs:60
+#. Translators: the entry of the date format list that follows the
+#. system's settings; {example} is a date in that format.
+#: crates/kontofux-app/src/settings_dialog.rs:67
+msgid "System Default ({example})"
+msgstr "Systemvorgabe ({example})"
+
+#: crates/kontofux-app/src/settings_dialog.rs:82
 msgid "5 Minutes"
 msgstr "5 Minuten"
 
-#: crates/kontofux-app/src/settings_dialog.rs:61
+#: crates/kontofux-app/src/settings_dialog.rs:83
 msgid "15 Minutes"
 msgstr "15 Minuten"
 
-#: crates/kontofux-app/src/settings_dialog.rs:62
+#: crates/kontofux-app/src/settings_dialog.rs:84
 msgid "30 Minutes"
 msgstr "30 Minuten"
 
-#: crates/kontofux-app/src/settings_dialog.rs:63
+#: crates/kontofux-app/src/settings_dialog.rs:85
 msgid "1 Hour"
 msgstr "1 Stunde"
 
@@ -11878,25 +11903,30 @@ msgstr ""
 msgid "First Day of Bookings"
 msgstr "Erster Tag der Buchungen"
 
+#. Translators: {date} is the latest day that can be chosen.
+#: crates/kontofux-app/src/source_switch.rs:73
+msgid "The first day can be {date} at the latest."
+msgstr "Der erste Tag darf spätestens der {date} sein."
+
 #. Translators: {account} is an account's name, {connection} a bank
 #. connection's.
-#: crates/kontofux-app/src/source_switch.rs:105
+#: crates/kontofux-app/src/source_switch.rs:113
 msgid "“{account}” is already kept up to date by {connection}"
 msgstr "„{account}“ wird bereits von {connection} aktuell gehalten"
 
-#: crates/kontofux-app/src/source_switch.rs:108
+#: crates/kontofux-app/src/source_switch.rs:116
 msgid "Several accounts with this IBAN are already kept up to date"
 msgstr "Mehrere Konten mit dieser IBAN werden bereits aktuell gehalten"
 
 #. Translators: {account} is an account's name, {connection} a bank
 #. connection's.
-#: crates/kontofux-app/src/source_switch.rs:111
+#: crates/kontofux-app/src/source_switch.rs:119
 msgid "This card may be “{account}”, which {connection} keeps up to date"
 msgstr "Diese Karte ist vielleicht „{account}“, das {connection} aktuell hält"
 
 #. Translators: {source} is the name of the bank connection being
 #. set up or refreshed.
-#: crates/kontofux-app/src/source_switch.rs:118
+#: crates/kontofux-app/src/source_switch.rs:126
 msgid ""
 "Which should keep it up to date, {source} or the connection that does now? "
 "Kept as a separate account, its bookings appear twice in totals and reports."
@@ -11906,11 +11936,11 @@ msgstr ""
 "doppelt."
 
 #. Translators: {account} is an account's name.
-#: crates/kontofux-app/src/source_switch.rs:129
+#: crates/kontofux-app/src/source_switch.rs:137
 msgid "“{account}” is a securities account: it keeps its connection."
 msgstr "„{account}“ ist ein Depot: Es behält seine Verbindung."
 
-#: crates/kontofux-app/src/source_switch.rs:131
+#: crates/kontofux-app/src/source_switch.rs:139
 msgid ""
 "“{account}” can’t switch yet: check the outcome of the payment first; it "
 "would lose its link to the bank."
@@ -11918,72 +11948,72 @@ msgstr ""
 "„{account}“ kann noch nicht wechseln: Prüfen Sie zuerst das Ergebnis der "
 "Zahlung; sonst verlöre es seine Verbindung zur Bank."
 
-#: crates/kontofux-app/src/source_switch.rs:133
+#: crates/kontofux-app/src/source_switch.rs:141
 msgid "“{account}” isn’t kept up to date by another connection."
 msgstr "„{account}“ wird von keiner anderen Verbindung aktuell gehalten."
 
-#: crates/kontofux-app/src/source_switch.rs:143
+#: crates/kontofux-app/src/source_switch.rs:151
 msgid "Add as New Account"
 msgstr "Als neues Konto hinzufügen"
 
-#: crates/kontofux-app/src/source_switch.rs:144
+#: crates/kontofux-app/src/source_switch.rs:152
 msgid "Don’t Add"
 msgstr "Nicht hinzufügen"
 
 #. Translators: {} is the name of an existing account.
-#: crates/kontofux-app/src/source_switch.rs:146
+#: crates/kontofux-app/src/source_switch.rs:154
 msgid "Link to “{}”"
 msgstr "Mit „{}“ verknüpfen"
 
-#: crates/kontofux-app/src/source_switch.rs:149
+#: crates/kontofux-app/src/source_switch.rs:157
 msgid "Keep {connection}"
 msgstr "{connection} behalten"
 
 #. Translators: {account} is an account's name, {source} the
 #. connection being set up or refreshed.
-#: crates/kontofux-app/src/source_switch.rs:153
+#: crates/kontofux-app/src/source_switch.rs:161
 msgid "Switch “{account}” to {source}"
 msgstr "„{account}“ zu {source} wechseln"
 
-#: crates/kontofux-app/src/source_switch.rs:156
+#: crates/kontofux-app/src/source_switch.rs:164
 msgid "Keep as a Separate Account"
 msgstr "Als separates Konto behalten"
 
-#: crates/kontofux-app/src/source_switch.rs:157
+#: crates/kontofux-app/src/source_switch.rs:165
 msgid "This Is Another Card"
 msgstr "Das ist eine andere Karte"
 
-#: crates/kontofux-app/src/source_switch.rs:164
+#: crates/kontofux-app/src/source_switch.rs:172
 msgid "Added as a new account"
 msgstr "Als neues Konto hinzugefügt"
 
-#: crates/kontofux-app/src/source_switch.rs:165
+#: crates/kontofux-app/src/source_switch.rs:173
 msgid "Not added"
 msgstr "Nicht hinzugefügt"
 
 #. Translators: {} is the name of an existing account.
-#: crates/kontofux-app/src/source_switch.rs:167
+#: crates/kontofux-app/src/source_switch.rs:175
 msgid "Linked to “{}”"
 msgstr "Mit „{}“ verknüpft"
 
 #. Translators: {} is the name of an existing account.
-#: crates/kontofux-app/src/source_switch.rs:169
+#: crates/kontofux-app/src/source_switch.rs:177
 msgid "Added as a separate account; “{}” stays as it is"
 msgstr "Als separates Konto hinzugefügt; „{}“ bleibt, wie es ist"
 
 #. Translators: {account} is an account's name, {connection}
 #. the bank connection that kept it up to date until now.
-#: crates/kontofux-app/src/source_switch.rs:175
+#: crates/kontofux-app/src/source_switch.rs:183
 msgid "“{account}” switches from {connection}"
 msgstr "„{account}“ wechselt von {connection}"
 
-#: crates/kontofux-app/src/source_switch.rs:210
+#: crates/kontofux-app/src/source_switch.rs:218
 msgid "Switch “{account}” to {source}?"
 msgstr "„{account}“ zu {source} wechseln?"
 
 #. Translators: {old} and {source} are bank connections'
 #. names, {date} a date.
-#: crates/kontofux-app/src/source_switch.rs:215
+#: crates/kontofux-app/src/source_switch.rs:223
 msgid ""
 "Its bookings until {date} stay as {old} fetched them; {source} adds those "
 "from then on and marks any it may have twice."
@@ -11994,7 +12024,7 @@ msgstr ""
 
 #. Translators: {old} and {source} are bank connections'
 #. names, {date} and {first} dates.
-#: crates/kontofux-app/src/source_switch.rs:224
+#: crates/kontofux-app/src/source_switch.rs:232
 msgid ""
 "{old} never fetched a whole range of its transactions. Its bookings so far "
 "go until {date}. Choose the first day {source} adds bookings for, {first} at "
@@ -12006,7 +12036,7 @@ msgstr ""
 
 #. Translators: {old} and {source} are bank connections'
 #. names, {first} a date.
-#: crates/kontofux-app/src/source_switch.rs:228
+#: crates/kontofux-app/src/source_switch.rs:236
 msgid ""
 "{old} never fetched its transactions. Choose the first day {source} adds "
 "bookings for, {first} at the latest."
@@ -12014,43 +12044,43 @@ msgstr ""
 "{old} hat seine Transaktionen nie abgerufen. Wählen Sie den ersten Tag, für "
 "den {source} Buchungen hinzufügt, spätestens den {first}."
 
-#: crates/kontofux-app/src/source_switch.rs:239
+#: crates/kontofux-app/src/source_switch.rs:247
 msgid "It loses:"
 msgstr "Es verliert:"
 
-#: crates/kontofux-app/src/source_switch.rs:241
+#: crates/kontofux-app/src/source_switch.rs:249
 msgid "A backup is made first, and the account can switch back at any time."
 msgstr ""
 "Zuerst wird eine Sicherung angelegt, und das Konto kann jederzeit "
 "zurückwechseln."
 
-#: crates/kontofux-app/src/source_switch.rs:246
+#: crates/kontofux-app/src/source_switch.rs:254
 msgid "_Switch"
 msgstr "_Wechseln"
 
-#: crates/kontofux-app/src/source_switch.rs:271
+#: crates/kontofux-app/src/source_switch.rs:279
 msgid "transfers and instant transfers from it"
 msgstr "Überweisungen und Echtzeitüberweisungen von ihm"
 
-#: crates/kontofux-app/src/source_switch.rs:272
+#: crates/kontofux-app/src/source_switch.rs:280
 msgid "standing orders and scheduled transfers"
 msgstr "Daueraufträge und terminierte Überweisungen"
 
-#: crates/kontofux-app/src/source_switch.rs:273
+#: crates/kontofux-app/src/source_switch.rs:281
 msgid "fetching its electronic statements"
 msgstr "das Abrufen seiner elektronischen Kontoauszüge"
 
-#: crates/kontofux-app/src/source_switch.rs:274
+#: crates/kontofux-app/src/source_switch.rs:282
 msgid "its bank’s other services, such as payee verification"
 msgstr "die anderen Dienste seiner Bank, etwa die Empfängerüberprüfung"
 
-#: crates/kontofux-app/src/source_switch.rs:277
+#: crates/kontofux-app/src/source_switch.rs:285
 msgid "fetching its electronic statements automatically (set it up again)"
 msgstr ""
 "das automatische Abrufen seiner elektronischen Kontoauszüge (richten Sie es "
 "neu ein)"
 
-#: crates/kontofux-app/src/source_switch.rs:295
+#: crates/kontofux-app/src/source_switch.rs:303
 msgid ""
 "{n} older booking was left out: the account has it from its earlier "
 "connection."
@@ -12064,7 +12094,7 @@ msgstr[1] ""
 "{n} ältere Buchungen wurden ausgelassen: Das Konto hat sie von seiner "
 "früheren Verbindung."
 
-#: crates/kontofux-app/src/source_switch.rs:306
+#: crates/kontofux-app/src/source_switch.rs:314
 msgid ""
 "{n} booking before {date} was left out: the account takes this connection’s "
 "bookings from then on."
@@ -12079,7 +12109,7 @@ msgstr[1] ""
 "Buchungen dieser Verbindung erst ab dann."
 
 #. Translators: {list} names each by day, amount and counterparty.
-#: crates/kontofux-app/src/source_switch.rs:320
+#: crates/kontofux-app/src/source_switch.rs:328
 msgid ""
 "{n} booking was left out as one the account has from another source: {list}"
 msgid_plural ""
@@ -12094,7 +12124,7 @@ msgstr[1] ""
 
 #. Translators: {list} names the latest three by day, amount
 #. and counterparty.
-#: crates/kontofux-app/src/source_switch.rs:327
+#: crates/kontofux-app/src/source_switch.rs:335
 msgid ""
 "{n} booking was left out as one the account has from another source, the "
 "latest: {list}"
@@ -12108,7 +12138,7 @@ msgstr[1] ""
 "{n} Buchungen wurden ausgelassen, weil das Konto sie wohl schon aus einer "
 "anderen Quelle hat, die neuesten: {list}"
 
-#: crates/kontofux-app/src/source_switch.rs:337
+#: crates/kontofux-app/src/source_switch.rs:345
 msgid ""
 "{n} booking may already be in the account from another source: it is marked "
 "as a possible duplicate."
@@ -12122,27 +12152,27 @@ msgstr[1] ""
 "{n} Buchungen sind möglicherweise schon aus einer anderen Quelle im Konto: "
 "Sie sind als mögliche Duplikate markiert."
 
-#: crates/kontofux-app/src/source_switch.rs:444
+#: crates/kontofux-app/src/source_switch.rs:452
 msgid "Account switched"
 msgid_plural "{n} accounts switched"
 msgstr[0] "Konto gewechselt"
 msgstr[1] "{n} Konten gewechselt"
 
-#: apps/gnome/src/standing_orders_view.rs:50
+#: apps/gnome/src/standing_orders_view.rs:52
 msgid "Your bank doesn't offer standing orders for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Daueraufträge an."
 
-#: apps/gnome/src/standing_orders_view.rs:60
-#: apps/gnome/src/standing_orders_view.rs:232
+#: apps/gnome/src/standing_orders_view.rs:62
+#: apps/gnome/src/standing_orders_view.rs:236
 msgid "New Standing Order"
 msgstr "Neuer Dauerauftrag"
 
 #. Translators: dialog title, e.g. "Standing Orders – Girokonto".
-#: apps/gnome/src/standing_orders_view.rs:77
+#: apps/gnome/src/standing_orders_view.rs:79
 msgid "Standing Orders – {account}"
 msgstr "Daueraufträge – {account}"
 
-#: apps/gnome/src/standing_orders_view.rs:79
+#: apps/gnome/src/standing_orders_view.rs:81
 msgid ""
 "Kontofux shows the standing orders your bank has for this account. Fetching "
 "them may ask for your PIN and a TAN."
@@ -12150,39 +12180,39 @@ msgstr ""
 "Kontofux zeigt die Daueraufträge, die Ihre Bank für dieses Konto führt. Beim "
 "Abrufen werden Sie eventuell nach PIN und TAN gefragt."
 
-#: apps/gnome/src/standing_orders_view.rs:81
+#: apps/gnome/src/standing_orders_view.rs:83
 msgid "_Fetch Standing Orders"
 msgstr "Daueraufträge _abrufen"
 
-#: apps/gnome/src/standing_orders_view.rs:82
+#: apps/gnome/src/standing_orders_view.rs:84
 msgid "No Standing Orders"
 msgstr "Keine Daueraufträge"
 
-#: apps/gnome/src/standing_orders_view.rs:83
+#: apps/gnome/src/standing_orders_view.rs:85
 msgid "Your bank has no standing orders for this account."
 msgstr "Ihre Bank hat für dieses Konto keine Daueraufträge."
 
-#: apps/gnome/src/standing_orders_view.rs:84
+#: apps/gnome/src/standing_orders_view.rs:86
 msgid "Your bank doesn't list standing orders for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Daueraufträge bereit."
 
-#: apps/gnome/src/standing_orders_view.rs:85
+#: apps/gnome/src/standing_orders_view.rs:87
 msgid "Could Not Fetch Standing Orders"
 msgstr "Daueraufträge konnten nicht abgerufen werden"
 
-#: apps/gnome/src/standing_orders_view.rs:151
+#: apps/gnome/src/standing_orders_view.rs:154
 msgid "Suspended"
 msgstr "Ausgesetzt"
 
-#: apps/gnome/src/standing_orders_view.rs:171
+#: apps/gnome/src/standing_orders_view.rs:174
 msgid "Suspend"
 msgstr "Aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:224
+#: apps/gnome/src/standing_orders_view.rs:227
 msgid "Applies From"
 msgstr "Gilt ab"
 
-#: apps/gnome/src/standing_orders_view.rs:225
+#: apps/gnome/src/standing_orders_view.rs:228
 msgid ""
 "Your bank can apply the change from a later execution. Leave the date empty "
 "to change the standing order from its next execution."
@@ -12191,43 +12221,51 @@ msgstr ""
 "Sie das Datum leer, um den Dauerauftrag ab seiner nächsten Ausführung zu "
 "ändern."
 
-#: apps/gnome/src/standing_orders_view.rs:226
+#: apps/gnome/src/standing_orders_view.rs:229
 msgid "From Execution On"
 msgstr "Ab Ausführung am"
 
-#: apps/gnome/src/standing_orders_view.rs:232
+#: apps/gnome/src/standing_orders_view.rs:230
+msgid "From execution on"
+msgstr "Ab Ausführung am"
+
+#: apps/gnome/src/standing_orders_view.rs:236
 msgid "Change Standing Order"
 msgstr "Dauerauftrag ändern"
 
-#: apps/gnome/src/standing_orders_view.rs:261
+#: apps/gnome/src/standing_orders_view.rs:275
 msgid "Standing Order Not Possible"
 msgstr "Dauerauftrag nicht möglich"
 
-#: apps/gnome/src/standing_orders_view.rs:292
+#: apps/gnome/src/standing_orders_view.rs:306
 msgid "Skip"
 msgstr "Aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:293
+#: apps/gnome/src/standing_orders_view.rs:307
 msgid "Next Executions"
 msgstr "Nächste Ausführungen"
 
-#: apps/gnome/src/standing_orders_view.rs:293
+#: apps/gnome/src/standing_orders_view.rs:307
 msgid "Until a Date"
 msgstr "Bis zu einem Datum"
 
-#: apps/gnome/src/standing_orders_view.rs:294
+#: apps/gnome/src/standing_orders_view.rs:308
 msgid "Executions"
 msgstr "Ausführungen"
 
-#: apps/gnome/src/standing_orders_view.rs:296
+#: apps/gnome/src/standing_orders_view.rs:311
 msgid "Last Skipped Execution"
 msgstr "Letzte ausgesetzte Ausführung"
 
-#: apps/gnome/src/standing_orders_view.rs:307
+#: apps/gnome/src/standing_orders_view.rs:311
+msgid "Last skipped execution"
+msgstr "Letzte ausgesetzte Ausführung"
+
+#: apps/gnome/src/standing_orders_view.rs:322
 msgid "Suspension"
 msgstr "Aussetzung"
 
-#: apps/gnome/src/standing_orders_view.rs:308
+#: apps/gnome/src/standing_orders_view.rs:323
 msgid ""
 "Your bank skips these executions of the standing order and executes it again "
 "afterwards."
@@ -12235,19 +12273,19 @@ msgstr ""
 "Ihre Bank lässt diese Ausführungen des Dauerauftrags aus und führt ihn "
 "danach wieder aus."
 
-#: apps/gnome/src/standing_orders_view.rs:318
+#: apps/gnome/src/standing_orders_view.rs:333
 msgid "Suspend Standing Order"
 msgstr "Dauerauftrag aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:327
+#: apps/gnome/src/standing_orders_view.rs:344
 msgid "Choose the last execution to skip."
 msgstr "Wählen Sie die letzte Ausführung, die ausgesetzt werden soll."
 
-#: apps/gnome/src/standing_orders_view.rs:349
+#: apps/gnome/src/standing_orders_view.rs:366
 msgid "Deletion"
 msgstr "Löschung"
 
-#: apps/gnome/src/standing_orders_view.rs:350
+#: apps/gnome/src/standing_orders_view.rs:367
 msgid ""
 "Your bank can delete the standing order from a later execution on: it is "
 "executed for the last time before that date. Leave the date empty to delete "
@@ -12257,11 +12295,15 @@ msgstr ""
 "wird vor diesem Datum zum letzten Mal ausgeführt. Lassen Sie das Datum leer, "
 "um ihn sofort zu löschen."
 
-#: apps/gnome/src/standing_orders_view.rs:351
+#: apps/gnome/src/standing_orders_view.rs:368
 msgid "No Executions From"
 msgstr "Keine Ausführungen ab"
 
-#: apps/gnome/src/standing_orders_view.rs:359
+#: apps/gnome/src/standing_orders_view.rs:369
+msgid "No executions from"
+msgstr "Keine Ausführungen ab"
+
+#: apps/gnome/src/standing_orders_view.rs:377
 msgid "Delete Standing Order"
 msgstr "Dauerauftrag löschen"
 
@@ -12296,7 +12338,7 @@ msgid "Your bank asks for a TAN each time."
 msgstr "Ihre Bank verlangt jedes Mal eine TAN."
 
 #: crates/kontofux-app/src/statement_schedule.rs:151
-#: crates/kontofux-app/src/statements_view.rs:288
+#: crates/kontofux-app/src/statements_view.rs:289
 msgid "Your bank offers no electronic statements for this account."
 msgstr ""
 "Ihre Bank bietet für dieses Konto keine elektronischen Kontoauszüge an."
@@ -12401,64 +12443,64 @@ msgstr "Anzahl der Tage"
 msgid "Weekday"
 msgstr "Wochentag"
 
-#: apps/gnome/src/statements_view.rs:90
+#: apps/gnome/src/statements_view.rs:92
 msgid "_Fetch New"
 msgstr "Neue _abrufen"
 
-#: apps/gnome/src/statements_view.rs:91
+#: apps/gnome/src/statements_view.rs:93
 msgid "Fetch new statements from the bank"
 msgstr "Neue Kontoauszüge von der Bank abrufen"
 
-#: apps/gnome/src/statements_view.rs:94
+#: apps/gnome/src/statements_view.rs:96
 msgid "_Automatic Fetching…"
 msgstr "A_utomatischer Abruf …"
 
-#: apps/gnome/src/statements_view.rs:123
+#: apps/gnome/src/statements_view.rs:125
 msgid "No Statements"
 msgstr "Keine Kontoauszüge"
 
-#: apps/gnome/src/statements_view.rs:231
+#: apps/gnome/src/statements_view.rs:236
 msgid "Information from Your Bank"
 msgstr "Informationen Ihrer Bank"
 
-#: apps/gnome/src/statements_view.rs:232
+#: apps/gnome/src/statements_view.rs:237
 msgid "Open"
 msgstr "Öffnen"
 
-#: apps/gnome/src/statements_view.rs:233
+#: apps/gnome/src/statements_view.rs:238
 msgid "Save As…"
 msgstr "Speichern unter …"
 
-#: apps/gnome/src/statements_view.rs:376 apps/gnome/src/statements_view.rs:395
+#: apps/gnome/src/statements_view.rs:381 apps/gnome/src/statements_view.rs:400
 msgid "The statement could not be opened."
 msgstr "Der Kontoauszug konnte nicht geöffnet werden."
 
-#: apps/gnome/src/statements_view.rs:410
+#: apps/gnome/src/statements_view.rs:415
 msgid "No app to show the statement was found."
 msgstr "Es wurde keine App zum Anzeigen des Kontoauszugs gefunden."
 
-#: apps/gnome/src/statements_view.rs:418
+#: apps/gnome/src/statements_view.rs:423
 msgid "Save Statement"
 msgstr "Kontoauszug speichern"
 
-#: apps/gnome/src/statements_view.rs:444
+#: apps/gnome/src/statements_view.rs:449
 msgid "Statement saved"
 msgstr "Kontoauszug gespeichert"
 
-#: apps/gnome/src/statements_view.rs:448
+#: apps/gnome/src/statements_view.rs:453
 msgid "The statement could not be saved."
 msgstr "Der Kontoauszug konnte nicht gespeichert werden."
 
-#: apps/gnome/src/statements_view.rs:464
+#: apps/gnome/src/statements_view.rs:469
 msgid "Could Not Fetch Statements"
 msgstr "Kontoauszüge konnten nicht abgerufen werden"
 
-#: apps/gnome/src/statements_view.rs:469
+#: apps/gnome/src/statements_view.rs:474
 msgid "Could Not Fetch All Statements"
 msgstr "Nicht alle Kontoauszüge konnten abgerufen werden"
 
 #. The bank keeps offering them.
-#: apps/gnome/src/statements_view.rs:473
+#: apps/gnome/src/statements_view.rs:478
 msgid "Some Statements Stay at Your Bank"
 msgstr "Einige Kontoauszüge bleiben bei Ihrer Bank"
 
@@ -12527,11 +12569,11 @@ msgstr "{account} ({group})"
 msgid "Received {date} · {size}"
 msgstr "Empfangen {date} · {size}"
 
-#: crates/kontofux-app/src/statements_view.rs:234
+#: crates/kontofux-app/src/statements_view.rs:235
 msgid "New"
 msgstr "Neu"
 
-#: crates/kontofux-app/src/statements_view.rs:290
+#: crates/kontofux-app/src/statements_view.rs:291
 msgid "No bank offers electronic statements for these accounts."
 msgstr "Keine Bank bietet für diese Konten elektronische Kontoauszüge an."
 
@@ -12639,7 +12681,7 @@ msgid "Yes"
 msgstr "Ja"
 
 #: crates/kontofux-app/src/transaction_details.rs:349
-#: apps/gnome/src/transactions.rs:2180 apps/gnome/src/transactions.rs:2203
+#: apps/gnome/src/transactions.rs:2181 apps/gnome/src/transactions.rs:2204
 msgid "No"
 msgstr "Nein"
 
@@ -12690,37 +12732,37 @@ msgstr "Textschlüsselergänzung"
 msgid "Primanota Number"
 msgstr "Primanota-Nummer"
 
-#. Translators: {category} is the category the rules give, e.g.
-#. "Groceries".
-#: apps/gnome/src/transaction_dialog.rs:137
-msgid "Automatic ({category})"
-msgstr "Automatisch ({category})"
-
-#: apps/gnome/src/transaction_dialog.rs:218
-msgid "Edit Transaction"
-msgstr "Transaktion bearbeiten"
-
-#: apps/gnome/src/transaction_dialog.rs:331
-msgid "Create an account before adding transactions."
-msgstr "Legen Sie ein Konto an, bevor Sie Transaktionen hinzufügen."
-
-#: apps/gnome/src/transaction_dialog.rs:335
-msgid "Please select an account."
-msgstr "Bitte wählen Sie ein Konto aus."
-
-#: apps/gnome/src/transaction_dialog.rs:344
-msgid "The date may be at most 10 years ahead."
-msgstr "Das Datum darf höchstens 10 Jahre in der Zukunft liegen."
-
-#: apps/gnome/src/transaction_dialog.rs:348
+#: apps/gnome/src/transaction_dialog.rs:131
 msgid "Booking date"
 msgstr "Buchungsdatum"
 
-#: apps/gnome/src/transaction_dialog.rs:361
+#: apps/gnome/src/transaction_dialog.rs:135
 msgid "Value date"
 msgstr "Wertstellung"
 
-#: apps/gnome/src/transaction_dialog.rs:372
+#: apps/gnome/src/transaction_dialog.rs:140
+msgid "The date may be at most 10 years ahead."
+msgstr "Das Datum darf höchstens 10 Jahre in der Zukunft liegen."
+
+#. Translators: {category} is the category the rules give, e.g.
+#. "Groceries".
+#: apps/gnome/src/transaction_dialog.rs:155
+msgid "Automatic ({category})"
+msgstr "Automatisch ({category})"
+
+#: apps/gnome/src/transaction_dialog.rs:238
+msgid "Edit Transaction"
+msgstr "Transaktion bearbeiten"
+
+#: apps/gnome/src/transaction_dialog.rs:346
+msgid "Create an account before adding transactions."
+msgstr "Legen Sie ein Konto an, bevor Sie Transaktionen hinzufügen."
+
+#: apps/gnome/src/transaction_dialog.rs:350
+msgid "Please select an account."
+msgstr "Bitte wählen Sie ein Konto aus."
+
+#: apps/gnome/src/transaction_dialog.rs:376
 msgid "Amount must be a number, for example {example}."
 msgstr "Der Betrag muss eine Zahl sein, zum Beispiel {example}."
 
@@ -12743,7 +12785,7 @@ msgid "A transfer between your accounts"
 msgstr "Eine Umbuchung zwischen Ihren Konten"
 
 #: crates/kontofux-app/src/transaction_rows.rs:395
-#: apps/gnome/src/transactions.rs:1609 apps/gnome/src/transactions.rs:1611
+#: apps/gnome/src/transactions.rs:1610 apps/gnome/src/transactions.rs:1612
 msgid "Unreviewed"
 msgstr "Ungeprüft"
 
@@ -12783,16 +12825,16 @@ msgstr "Als k_eine Umbuchung markieren"
 msgid "Mark as _Reviewed"
 msgstr "Als _geprüft markieren"
 
-#: apps/gnome/src/transactions.rs:146 apps/gnome/src/transactions.rs:1338
+#: apps/gnome/src/transactions.rs:146 apps/gnome/src/transactions.rs:1339
 msgid "Mark as _Unreviewed"
 msgstr "Als _ungeprüft markieren"
 
-#: apps/gnome/src/transactions.rs:147 apps/gnome/src/transactions.rs:1652
+#: apps/gnome/src/transactions.rs:147 apps/gnome/src/transactions.rs:1653
 msgid "Change _Category…"
 msgstr "_Kategorie ändern …"
 
-#: apps/gnome/src/transactions.rs:148 apps/gnome/src/transactions.rs:1339
-#: apps/gnome/src/transactions.rs:1653
+#: apps/gnome/src/transactions.rs:148 apps/gnome/src/transactions.rs:1340
+#: apps/gnome/src/transactions.rs:1654
 msgid "_Mark as Recurring…"
 msgstr "Als _regelmäßig markieren …"
 
@@ -12810,15 +12852,15 @@ msgstr[1] "{n} ausgewählte Transaktionen"
 msgid "Search counterparty, purpose, IBAN, amount…"
 msgstr "Gegenpartei, Verwendungszweck, IBAN, Betrag suchen …"
 
-#: apps/gnome/src/transactions.rs:1063
+#: apps/gnome/src/transactions.rs:1064
 msgid "{selection} · {count}"
 msgstr "{selection} · {count}"
 
-#: apps/gnome/src/transactions.rs:1114
+#: apps/gnome/src/transactions.rs:1115
 msgid "No Transactions"
 msgstr "Keine Transaktionen"
 
-#: apps/gnome/src/transactions.rs:1116
+#: apps/gnome/src/transactions.rs:1117
 msgid ""
 "Add one with the + button, import a statement file or synchronize with your "
 "bank."
@@ -12826,154 +12868,154 @@ msgstr ""
 "Fügen Sie eine mit der Schaltfläche + hinzu, importieren Sie eine "
 "Kontoauszugsdatei oder synchronisieren Sie mit Ihrer Bank."
 
-#: apps/gnome/src/transactions.rs:1119
+#: apps/gnome/src/transactions.rs:1120
 msgid "No Matching Transactions"
 msgstr "Keine passenden Transaktionen"
 
-#: apps/gnome/src/transactions.rs:1120
+#: apps/gnome/src/transactions.rs:1121
 msgid "Try a different search or filter."
 msgstr "Versuchen Sie eine andere Suche oder einen anderen Filter."
 
-#: apps/gnome/src/transactions.rs:1190 apps/gnome/src/transactions.rs:1193
+#: apps/gnome/src/transactions.rs:1191 apps/gnome/src/transactions.rs:1194
 msgid "Search Transactions"
 msgstr "Transaktionen suchen"
 
-#: apps/gnome/src/transactions.rs:1198
+#: apps/gnome/src/transactions.rs:1199
 msgid "Only _Unreviewed"
 msgstr "Nur _ungeprüfte"
 
-#: apps/gnome/src/transactions.rs:1199
+#: apps/gnome/src/transactions.rs:1200
 msgid "Only _Pending"
 msgstr "Nur _vorgemerkte"
 
-#: apps/gnome/src/transactions.rs:1201
+#: apps/gnome/src/transactions.rs:1202
 msgid "_Newest First"
 msgstr "_Neueste zuerst"
 
-#: apps/gnome/src/transactions.rs:1202
+#: apps/gnome/src/transactions.rs:1203
 msgid "_Oldest First"
 msgstr "Ä_lteste zuerst"
 
-#: apps/gnome/src/transactions.rs:1208 apps/gnome/src/transactions.rs:1212
+#: apps/gnome/src/transactions.rs:1209 apps/gnome/src/transactions.rs:1213
 msgid "Filter and Order"
 msgstr "Filtern und sortieren"
 
-#: apps/gnome/src/transactions.rs:1214
+#: apps/gnome/src/transactions.rs:1215
 msgid "_Collapse All"
 msgstr "Alle _einklappen"
 
-#: apps/gnome/src/transactions.rs:1224
+#: apps/gnome/src/transactions.rs:1225
 msgid "_Expand All"
 msgstr "Alle _ausklappen"
 
-#: apps/gnome/src/transactions.rs:1236 apps/gnome/src/transactions.rs:1240
+#: apps/gnome/src/transactions.rs:1237 apps/gnome/src/transactions.rs:1241
 msgid "Select Transactions"
 msgstr "Transaktionen auswählen"
 
-#: apps/gnome/src/transactions.rs:1326
+#: apps/gnome/src/transactions.rs:1327
 msgid "Mark _Reviewed"
 msgstr "Als _geprüft markieren"
 
-#: apps/gnome/src/transactions.rs:1332
+#: apps/gnome/src/transactions.rs:1333
 msgid "C_ategory…"
 msgstr "_Kategorie …"
 
-#: apps/gnome/src/transactions.rs:1343
+#: apps/gnome/src/transactions.rs:1344
 msgid "Select _All"
 msgstr "_Alle auswählen"
 
-#: apps/gnome/src/transactions.rs:1349 apps/gnome/src/transactions.rs:1352
+#: apps/gnome/src/transactions.rs:1350 apps/gnome/src/transactions.rs:1353
 msgid "More Actions"
 msgstr "Weitere Aktionen"
 
-#: apps/gnome/src/transactions.rs:1383
+#: apps/gnome/src/transactions.rs:1384
 msgid "Nothing selected"
 msgstr "Nichts ausgewählt"
 
-#: apps/gnome/src/transactions.rs:1385
+#: apps/gnome/src/transactions.rs:1386
 msgid "{n} selected"
 msgid_plural "{n} selected"
 msgstr[0] "{n} ausgewählt"
 msgstr[1] "{n} ausgewählt"
 
-#: apps/gnome/src/transactions.rs:1584
+#: apps/gnome/src/transactions.rs:1585
 msgid "Balance at the end of this day"
 msgstr "Kontostand am Ende dieses Tages"
 
-#: apps/gnome/src/transactions.rs:1648
+#: apps/gnome/src/transactions.rs:1649
 msgid "_Reviewed"
 msgstr "_Geprüft"
 
-#: apps/gnome/src/transactions.rs:1651
+#: apps/gnome/src/transactions.rs:1652
 msgid "_Edit Transaction…"
 msgstr "Transaktion _bearbeiten …"
 
 #
-#: apps/gnome/src/transactions.rs:1654
+#: apps/gnome/src/transactions.rs:1655
 msgid "_Transfer Between My Accounts"
 msgstr "_Umbuchung zwischen meinen Konten"
 
-#: apps/gnome/src/transactions.rs:1655
+#: apps/gnome/src/transactions.rs:1656
 msgid "_Delete Transaction"
 msgstr "Transaktion _löschen"
 
-#: apps/gnome/src/transactions.rs:1661
+#: apps/gnome/src/transactions.rs:1662
 msgid "Transaction Actions"
 msgstr "Transaktionsaktionen"
 
-#: apps/gnome/src/transactions.rs:1924
+#: apps/gnome/src/transactions.rs:1925
 msgid "Add Payee to _Address Book…"
 msgstr "Zahlungspartner ins _Adressbuch aufnehmen …"
 
 #. Translators: a category chosen by Kontofux, e.g. "Groceries
 #. (automatic)".
-#: apps/gnome/src/transactions.rs:2166
+#: apps/gnome/src/transactions.rs:2167
 msgid "{category} (automatic)"
 msgstr "{category} (automatisch)"
 
 #
-#: apps/gnome/src/transactions.rs:2189
+#: apps/gnome/src/transactions.rs:2190
 msgid "_Not a Transfer"
 msgstr "_Keine Umbuchung"
 
 #
-#: apps/gnome/src/transactions.rs:2189
+#: apps/gnome/src/transactions.rs:2190
 msgid "Not a Transfer Between My Accounts"
 msgstr "Keine Umbuchung zwischen meinen Konten"
 
 #
-#: apps/gnome/src/transactions.rs:2191
+#: apps/gnome/src/transactions.rs:2192
 msgid "Mark as _Transfer"
 msgstr "Als _Umbuchung markieren"
 
 #
-#: apps/gnome/src/transactions.rs:2191
+#: apps/gnome/src/transactions.rs:2192
 msgid "Mark as Transfer Between My Accounts"
 msgstr "Als Umbuchung zwischen meinen Konten markieren"
 
 #
-#: apps/gnome/src/transactions.rs:2196
+#: apps/gnome/src/transactions.rs:2197
 msgid "Transfer Between Your Accounts"
 msgstr "Umbuchung zwischen Ihren Konten"
 
-#: apps/gnome/src/transactions.rs:2205
+#: apps/gnome/src/transactions.rs:2206
 msgid "Ed_it…"
 msgstr "Be_arbeiten …"
 
-#: apps/gnome/src/transactions.rs:2205
+#: apps/gnome/src/transactions.rs:2206
 msgid "Edit Recurring Payment…"
 msgstr "Regelmäßige Zahlung bearbeiten …"
 
-#: apps/gnome/src/transactions.rs:2207
+#: apps/gnome/src/transactions.rs:2208
 msgid "_Mark…"
 msgstr "_Markieren …"
 
-#: apps/gnome/src/transactions.rs:2207
+#: apps/gnome/src/transactions.rs:2208
 msgid "Mark as Recurring…"
 msgstr "Als regelmäßig markieren …"
 
 #. Translators: shows the next {n} rows of a list.
-#: apps/gnome/src/transactions.rs:2277
+#: apps/gnome/src/transactions.rs:2278
 msgid "Show {n} More"
 msgid_plural "Show {n} More"
 msgstr[0] "{n} weiteren anzeigen"

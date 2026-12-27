@@ -33,6 +33,7 @@ use crate::application::KontofuxApplication;
 use crate::bank_setup::{
     self, action_button, page, plain_row, show_failure, show_failure_for, AccountLinkForm, TanMediumForm, TanMethodForm,
 };
+use crate::date_row::DateRow;
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::alert;
@@ -44,6 +45,7 @@ use kontofux_app::bank_connections::{
 use kontofux_app::bank_service::{BankFailure, Counterpart};
 use kontofux_app::bank_setup::{accounts_not_linked_text, connection_of};
 use kontofux_app::change::Change;
+use kontofux_app::date_row::{first_day_label, first_day_rules};
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::plugins::{self, VerifiedPlugin};
 use kontofux_app::plugins_page::{connection_status, connection_status_text};
@@ -511,27 +513,24 @@ impl Connections {
     /// Asks from which day on to fetch transactions, then synchronizes.
     async fn fetch_older(self: &Rc<Self>, id: u64) {
         let today = kontofux_app::dates::today();
-        let calendar = gtk::Calendar::new();
-        let initial = today.add_days(-HISTORY_PRESELECTION_DAYS);
-        if let Some(date) = crate::dates::to_glib(initial) {
-            calendar.select_day(&date);
-        }
+        let first_day = DateRow::new(&first_day_label(), first_day_rules(), "");
+        first_day.set_date(Some(today.add_days(-HISTORY_PRESELECTION_DAYS)));
         let dialog = adw::AlertDialog::new(
             Some(&gettext("Fetch Older Transactions")),
             Some(&gettext(
                 "Choose the first day to fetch transactions for. Banks usually ask for a TAN to send transactions older than 90 days, and many keep them for a limited time only.",
             )),
         );
-        dialog.set_extra_child(Some(&calendar));
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("fetch", &gettext("_Fetch"));
         dialog.set_response_appearance("fetch", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("fetch"));
         dialog.set_close_response("cancel");
+        first_day.ask_in(&dialog, "fetch");
         if dialog.choose_future(&self.dialog).await != "fetch" {
             return;
         }
-        let from = crate::dates::from_glib(&calendar.date()).unwrap_or(today);
+        let Some(from) = first_day.date() else { return };
         self.synchronize(id, Some(from.min(today))).await;
     }
 

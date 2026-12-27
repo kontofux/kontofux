@@ -95,8 +95,8 @@ fn the_picker_looks_for_money_out_for_a_purchase_and_in_for_a_sale() {
 fn the_picker_looks_around_the_settlement_date_else_the_trade_date() {
     let today = day(6, 15);
     let form = |date: &str, settled: &str| EntryForm {
-        date: date.into(),
-        settlement_date: settled.into(),
+        date: Entered::read(date),
+        settlement_date: Entered::read(settled),
         ..EntryForm::default()
     };
     let cases = [

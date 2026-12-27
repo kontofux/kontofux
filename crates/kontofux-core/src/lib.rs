@@ -77,9 +77,9 @@ use std::path::Path;
 // the app sees one crate.
 pub use kontofux_model::{
     exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras,
-    BookingStatus, Currency, CurrencyError, DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier,
-    Isin, Money, MoneyError, ParseMoneyError, PendingListFailure, PendingReport, PriceUnit, Quantity, QuantityKind,
-    SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    BookingStatus, Currency, CurrencyError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money,
+    MoneyError, ParseMoneyError, PendingListFailure, PendingReport, PriceUnit, Quantity, QuantityKind, SecurityPrice,
+    Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{

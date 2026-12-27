@@ -41,6 +41,12 @@ pub(crate) fn add_page(dialog: &KontofuxSettingsDialog, app: &KontofuxApplicatio
     page.set_title(&texts.title);
     let view = PluginsView::new(app, dialog, &page, texts);
     view.build();
+    let weak = Rc::downgrade(&view);
+    dialog.connect_date_format(move || {
+        if let Some(view) = weak.upgrade() {
+            view.refresh();
+        }
+    });
     dialog.add(&page);
     crate::widgets::keep_until_closed(dialog, view);
 }

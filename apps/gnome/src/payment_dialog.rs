@@ -53,11 +53,13 @@ use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderSt
 use crate::address_book;
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
+use crate::date_row::DateRow;
 use crate::detail_row::detail_row;
 use crate::iban_text;
 use crate::order_review::{self, review_page};
 use crate::payment_form::{
-    problems_label, show_form_problems, show_problems, with_free_reference, DateRow, PayeeFields, PayeeValues,
+    execution_date_row, problems_label, read_dates, show_form_problems, show_problems, with_free_reference,
+    PayeeFields, PayeeValues,
 };
 use crate::plain_text;
 use crate::widgets::alert;
@@ -72,7 +74,7 @@ use kontofux_app::payment_dialog::{
     result_status, result_texts, sender_accounts, similar_order_line, unavailable_reason, OrderSummary, PayeeResult,
     PaymentFeature, SendResult,
 };
-use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
+use kontofux_app::payment_form::{format_amount, validate_input};
 
 // ---------------------------------------------------------------------------
 // Availability
@@ -292,13 +294,11 @@ impl TransferDialog {
         let sender = senders.get(account.selected() as usize).copied().flatten();
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
         instant.set_subtitle(&gettext("Arrives within seconds; your bank may charge a fee"));
-        let execute_on = DateRow::new(&gettext("Execute On (Optional)"), None, &gettext("As Soon as Possible"), true);
-        let execute_row = execute_on.row.downgrade();
-        execute_on.connect_changed(move |date| {
-            if let Some(row) = execute_row.upgrade() {
-                row.set_subtitle(&business_day_hint(date).unwrap_or_default());
-            }
-        });
+        let execute_on = execution_date_row(
+            &gettext("Execute On (Optional)"),
+            &gettext("Execution date"),
+            &gettext("As Soon as Possible"),
+        );
 
         let this = Rc::new(Self {
             app: app.downgrade(),
@@ -371,7 +371,7 @@ impl TransferDialog {
         let from = adw::PreferencesGroup::new();
         from.add(&self.account);
         from.add(&self.instant);
-        from.add(&self.execute_on.row);
+        self.execute_on.add_to(&from);
         content.append(&from);
         for group in self.fields.groups() {
             content.append(&group);
@@ -403,6 +403,7 @@ impl TransferDialog {
             self.account.grab_focus();
             return;
         };
+        let Some([execute_on]) = read_dates([&self.execute_on], &self.problems) else { return };
         let kind =
             if self.instant.is_active() { PaymentOrderKind::InstantTransfer } else { PaymentOrderKind::Transfer };
         let rules = PaymentRules {
@@ -414,7 +415,7 @@ impl TransferDialog {
             self.fields.input(),
             kind,
             account_id,
-            self.execute_on.date(),
+            execute_on,
             rules,
             self.fields.number_format(),
             Timestamp::now(),

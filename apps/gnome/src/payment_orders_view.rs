@@ -340,12 +340,12 @@ impl View {
     fn row(self: &Rc<Self>, app: &KontofuxApplication, order: PaymentOrder, account: String) -> adw::ExpanderRow {
         let row = plain_text::expander_row(order.payee_name(), "");
         // Translators: "<amount> · <state> · <date>" of a payment order.
-        row.set_subtitle(
-            &gettext("{amount} · {state} · {date}")
-                .replace("{amount}", &format_amount(app.settings(), order.amount()))
-                .replace("{state}", &state_label(order.state()))
-                .replace("{date}", &format_timestamp(order.created_at())),
-        );
+        let subtitle = gettext("{amount} · {state} · {date}")
+            .replace("{amount}", &format_amount(app.settings(), order.amount()))
+            .replace("{state}", &state_label(order.state()))
+            .replace("{date}", &format_timestamp(order.created_at()));
+        row.set_subtitle(&subtitle);
+        crate::iban_text::say_dates(&row, order.payee_name(), &subtitle);
         let icon = gtk::Image::from_icon_name(state_icon(&order));
         icon.update_property(&[gtk::accessible::Property::Label(&state_label(order.state()))]);
         if *order.state() == PaymentOrderState::Unknown || order.executed_despite().is_some() {

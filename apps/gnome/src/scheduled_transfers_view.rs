@@ -25,13 +25,14 @@ use crate::application::KontofuxApplication;
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
 use crate::payment_dialog::confirm_no_double_payment;
 use crate::payment_form::{
-    problems_label, show_form_problems, show_problems, with_free_reference, DateRow, PayeeFields, PayeeValues,
+    execution_date_row, problems_label, read_dates, show_form_problems, show_problems, with_free_reference,
+    PayeeFields, PayeeValues,
 };
 use crate::plain_text;
 use crate::KontofuxWindow;
 use kontofux_app::dates::format_date;
 use kontofux_app::payment_dialog::PaymentFeature;
-use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
+use kontofux_app::payment_form::{format_amount, validate_input};
 
 /// Opens the scheduled transfers of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
@@ -152,16 +153,10 @@ impl View {
             },
             Some(self.base.account_id),
         );
-        let date =
-            DateRow::new(&gettext("Execute On"), Some(transfer.execution_date), &gettext("Choose a Date"), false);
-        let date_row = date.row.downgrade();
-        date.connect_changed(move |date| {
-            if let Some(row) = date_row.upgrade() {
-                row.set_subtitle(&business_day_hint(date).unwrap_or_default());
-            }
-        });
+        let date = execution_date_row(&gettext("Execute On"), &gettext("Execution date"), "");
+        date.set_date(Some(transfer.execution_date));
         let when = adw::PreferencesGroup::new();
-        when.add(&date.row);
+        date.add_to(&when);
         let problems = problems_label();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.append(&problems);
@@ -174,8 +169,9 @@ impl View {
             let (weak, fields, date, problems, held) =
                 (weak.clone(), Rc::clone(&fields), Rc::clone(&date), problems.clone(), held.clone());
             async move {
+                let Some([date]) = read_dates([&date], &problems) else { return };
                 if let Some(view) = weak.upgrade() {
-                    view.review_change(&fields, date.date(), &problems, held).await;
+                    view.review_change(&fields, date, &problems, held).await;
                 }
             }
         });

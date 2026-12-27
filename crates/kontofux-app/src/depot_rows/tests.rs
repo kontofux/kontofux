@@ -419,7 +419,7 @@ fn an_entrys_row_says_what_happened_what_it_cost_and_where_it_came_from() {
     assert_eq!(buy.title, "World ETF");
     assert_eq!(buy.subtitle, "2026-02-04 · Buy 5 × 120,00 € · entered by you");
     assert_eq!(buy.amount, Some(eur(-60_000)));
-    assert_eq!(buy.accessible, "World ETF, 2026-02-04 · Buy 5 × 120,00 € · entered by you, -600,00 €");
+    assert_eq!(buy.accessible, "World ETF, 4 February 2026 · Buy 5 × 120,00 € · entered by you, -600,00 €");
 
     let transfer = entry_texts(find(bond, 1), false, None, settings());
     assert_eq!(transfer.title, "Transfer In 3 · cost unknown");

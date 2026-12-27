@@ -27,7 +27,7 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
 use kontofux_banking_app::statements::StatementScope;
-use kontofux_core::{Attachment, Database};
+use kontofux_core::{Attachment, Database, DateStyle};
 
 use crate::detail_row::detail_row;
 use crate::item_list::{factory, fill, leave_to_list_item, list_view};
@@ -36,7 +36,7 @@ use crate::row_stack::RowStack;
 use crate::widgets::{self, with_item};
 use crate::KontofuxWindow;
 use kontofux_app::accounts::AccountFilter;
-use kontofux_app::dates::today;
+use kontofux_app::dates::{style, today};
 use kontofux_app::depot_rows::STATEMENTS_PAGE;
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::statement_fetch::left_at_bank_text;
@@ -73,6 +73,8 @@ pub(crate) struct StatementsView {
     scrolled: gtk::ScrolledWindow,
     /// The selection the list shows: another one is shown from its top.
     shown: Cell<Option<AccountFilter>>,
+    /// The date format the statements' periods are shown in.
+    date_style: Cell<Option<DateStyle>>,
 }
 
 impl std::fmt::Debug for StatementsView {
@@ -150,6 +152,7 @@ impl StatementsView {
             store,
             scrolled,
             shown: Cell::new(None),
+            date_style: Cell::new(None),
         }
     }
 
@@ -171,7 +174,9 @@ impl StatementsView {
         if items.is_empty() {
             self.empty.set_plain_description(&scope.empty_description());
         }
-        fill(&self.store, items, false);
+        let style = Some(style());
+        let other_dates = self.date_style.replace(style) != style;
+        fill(&self.store, items, other_dates);
         if to_top {
             self.scrolled.vadjustment().set_value(0.0);
         }
