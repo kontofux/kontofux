@@ -59,7 +59,7 @@ use super::recurring::{missed, MIN_FORECAST_CONFIDENCE};
 use super::scope::ReportScope;
 use super::stats::{div_round, quantile};
 use super::usual::typical;
-use crate::known_balance::BalanceTrace;
+use crate::known_balance::{BalanceTrace, KnownSince};
 use crate::{AccountType, Currency, Date, Money, MoneyError};
 
 /// The chart covers at most this many days of a period.
@@ -454,22 +454,24 @@ impl Analysis {
 
     /// The accounts' balance at the end of each day from `start` (at most
     /// 400 days back), or from the first day all of them are known on
-    /// (`crate::known_balance`; in a scope of several accounts as in the
-    /// balance history), to today's, which is `now`. A pending entry counts
+    /// (`crate::known_balance`, those kept by hand as in the balance
+    /// history), to today's, which is `now`. A pending entry counts
     /// from its day on.
     fn actual_balances(&self, accounts: &Accounts, start: Date, now: i128) -> Result<Vec<ForecastDay>, MoneyError> {
         let today = self.today;
-        let in_scope = self.account_info.iter().zip(&accounts.filter.mask);
-        let several = in_scope.filter(|(info, included)| info.is_some() && **included).count() > 1;
-        let traces: Vec<BalanceTrace> = self
-            .traces
-            .iter()
-            .enumerate()
-            .filter_map(|(index, trace)| trace.as_ref().filter(|_| accounts.spendable[index]))
-            .filter(|trace| trace.currency == accounts.currency)
-            .map(|trace| if several { trace.clone().in_sum() } else { trace.clone() })
-            .collect();
-        let start = start.max(today.add_days(-(MAX_CHART_DAYS - 1))).min(today);
+        let shown = self.traces.iter().enumerate().filter_map(|(index, trace)| {
+            trace.as_ref().filter(|trace| accounts.spendable[index] && trace.currency == accounts.currency)
+        });
+        // One kept by hand counts before its first entry, too, but as in the
+        // chart it starts no line then.
+        let first_known = shown.clone().map(|trace| match trace.since {
+            KnownSince::Always => Date::MIN,
+            KnownSince::Day(day) => day,
+            KnownSince::Never => today,
+        });
+        let first_known = first_known.min().unwrap_or(today);
+        let traces: Vec<BalanceTrace> = shown.map(|trace| trace.clone().in_sum()).collect();
+        let start = start.max(today.add_days(-(MAX_CHART_DAYS - 1))).max(first_known).min(today);
         let pending = |row: &&Row| row.pending && self.counts_now(row, accounts);
         let earlier = self.rows_between(Date::MIN, start.add_days(-1));
         let mut provisional: i128 = earlier.iter().filter(pending).map(|row| i128::from(row.amount)).sum();

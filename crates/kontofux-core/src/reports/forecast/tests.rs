@@ -207,6 +207,21 @@ fn the_balance_so_far_counts_cash_with_only_a_balance() {
     let today = date(2026, 11, 17);
     let all = forecast(&database, today, ReportScope::All);
     assert_eq!((all.actual.len(), all.actual[0].balance), (17, eur(205_000)));
+    // In a group with nothing but accounts kept by hand, the line starts with
+    // the first entry of any, whatever else is in it: as in the chart.
+    let wallet = database.add_account("Home", "Wallet".to_string(), AccountType::Cash, eur(1_000));
+    push(&mut database, Transaction { account_id: wallet, ..tx("Kiosk", -300, date(2026, 11, 9)) });
+    let usd = Money::from_minor(100, Currency::new("USD").unwrap());
+    database.add_account("Home", "Dollars".to_string(), AccountType::Cash, usd);
+    database.add_account("Home", "Depot".to_string(), AccountType::Depot, eur(0));
+    let home = database.group_of(cash).unwrap().id;
+    let group = forecast(&database, today, ReportScope::Group(home));
+    assert_eq!(group.actual[0], ForecastDay { date: date(2026, 11, 9), balance: eur(6_000) });
+    let ids: Vec<u64> = database.group(home).unwrap().accounts.iter().map(|account| account.id).collect();
+    let chart = database.balance_history(Some(&ids), crate::BalancePeriod::Day, today).unwrap();
+    let chart: Vec<(Date, Money)> = chart.points.iter().map(|point| (point.period_start, point.balance)).collect();
+    let chart: Vec<_> = chart.into_iter().filter(|(_, balance)| balance.currency() == Currency::EUR).collect();
+    assert_eq!(group.actual.iter().map(|day| (day.date, day.balance)).collect::<Vec<_>>(), chart);
     let alone = forecast(&database, today, ReportScope::Account(cash));
     assert_eq!(alone.actual, [ForecastDay { date: today, balance: eur(5_000) }]);
 }
