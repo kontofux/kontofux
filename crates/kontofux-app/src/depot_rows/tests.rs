@@ -442,6 +442,13 @@ fn the_mismatch_banner_says_how_entries_and_bank_differ() {
     let text = mismatch_text(fewer, QuantityKind::Units, s).unwrap();
     assert!(text.starts_with("Your entries explain 10 of the 40 your bank reports."), "{text}");
     assert!(text.ends_with("A 1:4 split would explain the difference."), "{text}");
+    for bank in ["0", "10"] {
+        let short = QuantityMatch::Fewer { entries: dec("-330"), bank: dec(bank), split: None };
+        let text = "Your entries sell 330 more than they hold: older purchases or a transfer in may be missing.";
+        assert_eq!(mismatch_text(short, QuantityKind::Units, s).as_deref(), Some(text), "{bank} at the bank");
+    }
+    let nothing = QuantityMatch::Fewer { entries: dec("0"), bank: dec("10"), split: None };
+    assert!(mismatch_text(nothing, QuantityKind::Units, s).unwrap().starts_with("Your entries explain 0 of the 10"));
     let more = QuantityMatch::More { entries: dec("12.5"), bank: dec("10") };
     assert!(mismatch_text(more, QuantityKind::Units, s).unwrap().starts_with("Your entries hold 2,5 more"));
     let nominal = QuantityKind::FaceAmount(Currency::EUR);

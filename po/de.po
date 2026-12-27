@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 20:13+0100\n"
+"POT-Creation-Date: 2026-12-27 20:45+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -6396,7 +6396,15 @@ msgstr ""
 "Ihre Bank hat nicht alle Käufe dieser Position gesendet. Mit ihnen kann "
 "Kontofux ihren Gewinn berechnen."
 
-#: crates/kontofux-app/src/depot_rows.rs:1587
+#: crates/kontofux-app/src/depot_rows.rs:1586
+msgid ""
+"Your entries sell {lacking} more than they hold: older purchases or a "
+"transfer in may be missing."
+msgstr ""
+"Ihre Buchungen verkaufen {lacking} mehr, als sie enthalten: Vielleicht fehlen "
+"ältere Käufe oder eine Einlieferung."
+
+#: crates/kontofux-app/src/depot_rows.rs:1594
 msgid ""
 "Your entries explain {entries} of the {bank} your bank reports. Older "
 "purchases, a transfer or a split may be missing."
@@ -6405,11 +6413,11 @@ msgstr ""
 "Vielleicht fehlen ältere Käufe, eine Einlieferung oder ein Split."
 
 #. Translators: e.g. "A 1:4 split would explain the difference."
-#: crates/kontofux-app/src/depot_rows.rs:1593
+#: crates/kontofux-app/src/depot_rows.rs:1600
 msgid "A {old}:{new} split would explain the difference."
 msgstr "Ein Split {old}:{new} würde den Unterschied erklären."
 
-#: crates/kontofux-app/src/depot_rows.rs:1603
+#: crates/kontofux-app/src/depot_rows.rs:1610
 msgid ""
 "Your entries hold {surplus} more than your bank reports: a sale or transfer "
 "out may be missing."
@@ -6417,7 +6425,7 @@ msgstr ""
 "Ihre Buchungen enthalten {surplus} mehr, als Ihre Bank meldet: Vielleicht "
 "fehlt ein Verkauf oder eine Auslieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1609
+#: crates/kontofux-app/src/depot_rows.rs:1616
 msgid ""
 "Your bank no longer lists this position, but your entries still hold "
 "{entries}: a sale or transfer out may be missing."
@@ -6425,11 +6433,11 @@ msgstr ""
 "Ihre Bank führt diese Position nicht mehr, Ihre Buchungen enthalten aber "
 "noch {entries}: Vielleicht fehlt ein Verkauf oder eine Auslieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1618
+#: crates/kontofux-app/src/depot_rows.rs:1625
 msgid "Gains before taxes; not a tax statement."
 msgstr "Gewinne vor Steuern; keine Steuerbescheinigung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1626
+#: crates/kontofux-app/src/depot_rows.rs:1633
 msgid "Show All {n} Purchase and Sale"
 msgid_plural "Show All {n} Purchases and Sales"
 msgstr[0] "Alle {n} Käufe und Verkäufe zeigen"

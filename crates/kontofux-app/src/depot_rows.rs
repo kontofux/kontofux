@@ -1580,6 +1580,13 @@ pub(crate) fn mismatch_text(matched: QuantityMatch, kind: QuantityKind, settings
     let quantity = |value: Decimal| quantity_text(&Quantity { kind, value }, settings);
     match matched {
         QuantityMatch::Equal => None,
+        QuantityMatch::Fewer { entries, .. } if entries.is_negative() => {
+            let lacking = Decimal::ZERO.checked_sub(entries).ok()?;
+            Some(
+                gettext("Your entries sell {lacking} more than they hold: older purchases or a transfer in may be missing.")
+                    .replace("{lacking}", &quantity(lacking)),
+            )
+        }
         QuantityMatch::Fewer { entries, bank, split } => {
             // Translators: {entries} and {bank} are quantities, e.g. "140"
             // and "152,3417", or nominal amounts like "2.000 €".
