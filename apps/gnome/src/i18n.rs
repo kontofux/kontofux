@@ -51,6 +51,14 @@ fn is_c_locale(name: Option<&[u8]>) -> bool {
     }
 }
 
+/// Whether the texts need another base locale than the environment gives
+/// them: `messages` is what the C library made of it, `chosen` the
+/// environment's `LC_MESSAGES`. If that names a locale, `LANG` can't change
+/// the texts, only what else it decides (dates, numbers, sorting).
+fn needs_base_locale(messages: Option<&[u8]>, chosen: Option<&str>) -> bool {
+    is_c_locale(messages) && chosen.is_none_or(str::is_empty)
+}
+
 /// Every category the app or its libraries use, for a locale that can't be
 /// set as a whole.
 const CATEGORIES: [LocaleCategory; 6] = [
@@ -120,8 +128,8 @@ unsafe fn system_date_style() -> Option<DateStyle> {
 /// minimal or sandboxed systems often lack. As GNU gettext ignores
 /// `LANGUAGE` in the "C" locale, a system without any locale configured
 /// gets `en_US.UTF-8` as base locale (only an anchor off "C", not a
-/// language choice; if even that isn't installed, the app shows the
-/// English source strings).
+/// language choice; if even that isn't installed, or `LC_MESSAGES` itself
+/// asks for "C", the app shows the English source strings).
 ///
 /// # Safety
 ///
@@ -135,7 +143,7 @@ pub(crate) unsafe fn init(language: Language) {
     let messages = unsafe { set_locale() };
     // Before the anchor below, which says nothing about the user's dates.
     dates::set_system_style(unsafe { system_date_style() });
-    if is_c_locale(messages.as_deref()) {
+    if needs_base_locale(messages.as_deref(), std::env::var("LC_MESSAGES").ok().as_deref()) {
         unsafe {
             std::env::set_var("LANG", "en_US.UTF-8");
             set_locale();
@@ -201,6 +209,34 @@ mod tests {
         for name in [&b"de_DE.UTF-8"[..], b"en_US.UTF-8", b"Ca_ES"] {
             assert!(!is_c_locale(Some(name)), "{}", String::from_utf8_lossy(name));
         }
+    }
+
+    #[test]
+    fn a_base_locale_is_only_for_texts_nobody_chose_one_for() {
+        assert!(needs_base_locale(Some(b"C"), None) && needs_base_locale(None, Some("")));
+        assert!(!needs_base_locale(Some(b"de_DE.UTF-8"), None));
+        assert!(!needs_base_locale(Some(b"C"), Some("C")) && !needs_base_locale(None, Some("xx_XX.UTF-8")));
+    }
+
+    /// `LC_MESSAGES=C` means untranslated texts, not American numbers.
+    #[test]
+    fn texts_in_the_c_locale_leave_the_other_categories_alone() {
+        if is_child() {
+            // SAFETY: only this test runs in this process, on one thread.
+            let (before, after) = unsafe {
+                let number = || setlocale(LocaleCategory::LcNumeric, "");
+                let before = number();
+                init(Language::System);
+                (before, number())
+            };
+            assert_eq!(std::env::var("LANG").as_deref(), Ok("de_DE.UTF-8"));
+            assert_eq!(before, after);
+            return;
+        }
+        run_child(
+            "texts_in_the_c_locale_leave_the_other_categories_alone",
+            &[("LANG", "de_DE.UTF-8"), ("LC_MESSAGES", "C")],
+        );
     }
 
     #[test]
