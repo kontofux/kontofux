@@ -278,10 +278,12 @@ pub fn losses(database: &Database, account_id: u64, kind: &ConnectionKind) -> Ve
     losses
 }
 
-/// What a sync's summary notes about an account whose new source's first
-/// sync left out days (`left_out`, said once per switch) and that marked
-/// bookings of the days around the switch (`marked`), one sentence each.
-pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, marked: usize) -> Vec<String> {
+/// What a sync's summary notes about the bookings of an account that has
+/// some from another source, one sentence each: what a new source's first
+/// sync left out of the days before it (`left_out`, said once per switch),
+/// how many bookings the sync took for ones from another source and left out
+/// (`matched`), and how many it marked because they may be (`marked`).
+pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, matched: usize, marked: usize) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(left_out) = left_out {
         if left_out.known > 0 {
@@ -307,11 +309,21 @@ pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, marked: usize)
             );
         }
     }
+    if matched > 0 {
+        notes.push(
+            ngettext(
+                "{n} booking was left out because the account already has it from another source.",
+                "{n} bookings were left out because the account already has them from another source.",
+                crate::bank_sync::count(matched),
+            )
+            .replace("{n}", &matched.to_string()),
+        );
+    }
     if marked > 0 {
         notes.push(
             ngettext(
-                "{n} booking from the days around the switch may already be in the account from its earlier connection: it is marked as a possible duplicate.",
-                "{n} bookings from the days around the switch may already be in the account from its earlier connection: they are marked as possible duplicates.",
+                "{n} booking may already be in the account from another source: it is marked as a possible duplicate.",
+                "{n} bookings may already be in the account from another source: they are marked as possible duplicates.",
                 crate::bank_sync::count(marked),
             )
             .replace("{n}", &marked.to_string()),

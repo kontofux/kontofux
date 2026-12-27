@@ -358,7 +358,7 @@ const GENERIC_WORDS: &[&str] = &[
 /// file names none) look like the same, apart from [`GENERIC_WORDS`]: a
 /// word of four or more letters in both, or one's letters and digits within
 /// the other's.
-fn similar_parties(a: &Transaction, b: &Transaction) -> bool {
+pub(crate) fn similar_parties(a: &Transaction, b: &Transaction) -> bool {
     let words = |tx: &Transaction| -> Vec<String> {
         let text = if tx.counterparty.trim().is_empty() { &tx.purpose } else { &tx.counterparty };
         text.to_lowercase()

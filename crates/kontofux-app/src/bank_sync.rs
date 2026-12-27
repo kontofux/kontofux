@@ -324,8 +324,9 @@ impl SyncReport {
                 .replace("{}", &left_out.to_string());
                 self.failures.push(Failure { subject: name.clone(), message, bank_message: None });
             }
-            // What one source per account left out or marked.
-            for message in crate::source_switch::sync_notes(summary.switch_left_out, summary.possible_duplicates) {
+            // What was left out or marked as another source's.
+            let (matched, marked) = (summary.matched_elsewhere, summary.possible_duplicates);
+            for message in crate::source_switch::sync_notes(summary.switch_left_out, matched, marked) {
                 self.notices.push(Failure { subject: name.clone(), message, bank_message: None });
             }
         }
@@ -797,6 +798,7 @@ mod tests {
             new_transactions: 3,
             left_out_before_source: 2,
             switch_left_out: Some(left_out),
+            matched_elsewhere: 2,
             possible_duplicates: 1,
             ..SyncSummary::default()
         };
@@ -807,9 +809,10 @@ mod tests {
         );
 
         assert!(report.failures.is_empty());
-        assert_eq!(report.notices.len(), 2);
+        assert_eq!(report.notices.len(), 3);
         assert!(report.notices[0].message.starts_with("2 older bookings were left out"));
-        assert!(report.notices[1].message.starts_with("1 booking from the days around the switch"));
+        assert!(report.notices[1].message.starts_with("2 bookings were left out because the account"));
+        assert!(report.notices[2].message.starts_with("1 booking may already be in the account"));
         assert_eq!(report.notices[1].subject, "Giro");
         // Later syncs leave out silently what the first one said.
         let quiet = SyncSummary { new_transactions: 3, left_out_before_source: 4, ..SyncSummary::default() };

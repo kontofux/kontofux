@@ -1148,8 +1148,16 @@ same booking; on, it is imported. Those Kontofux is sure about start off.
 An entry imported without your choice is marked **Possible duplicate**: the
 mark is shown in the transaction list and its details, and goes once you
 mark the transaction reviewed or edit it. If it is the same booking, delete
-one of the two. A left-out entry is asked about again if you import the file
-once more.
+one of the two. The same happens the other way round, when you import a file
+first and synchronize the account with your bank later: transactions Kontofux
+is sure about (the same amount, the same day or a similar name, and no other
+one it could be) are left out, the others are added and marked, and the
+synchronization's summary says how many. In the first and last three days
+your bank sends, Kontofux is less sure, as it can't see what comes before and
+after them.
+
+An entry you left out of an import is asked about again if you import the
+file once more.
 
 ### Import History
 

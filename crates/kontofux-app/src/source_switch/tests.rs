@@ -204,9 +204,9 @@ fn the_summary_says_what_becomes_of_each_bank_account() {
 
 #[test]
 fn a_sync_notes_what_it_left_out_and_marked() {
-    assert!(sync_notes(None, 0).is_empty());
+    assert!(sync_notes(None, 0, 0).is_empty());
     let first_day = Date::new(2026, 5, 11).unwrap();
-    let notes = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 2 }), 3);
+    let notes = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 2 }), 4, 3);
     assert_eq!(notes[0], "1 older booking was left out: the account has it from its earlier connection.");
     assert_eq!(
         notes[1],
@@ -215,7 +215,8 @@ fn a_sync_notes_what_it_left_out_and_marked() {
             format_date(first_day)
         )
     );
-    assert!(notes[2].starts_with("3 bookings from the days around the switch"));
-    let only_known = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 0 }), 0);
+    assert_eq!(notes[2], "4 bookings were left out because the account already has them from another source.");
+    assert!(notes[3].starts_with("3 bookings may already be in the account from another source"));
+    let only_known = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 0 }), 0, 0);
     assert_eq!(only_known.len(), 1);
 }

@@ -5,54 +5,75 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! The source overlap: the days around the one a new source took an
-//! account over (`AccountLink::source_start`, see `crate::bank_link::switch`),
-//! from [`crate::SOURCE_OVERLAP_DAYS`] before it to
-//! [`POSSIBLE_DUPLICATE_DAYS`] after. Its booked entries the usual rules
-//! (and the cross-source keys among them) don't recognise may still be
-//! bookings the account has from its earlier source, whose texts differ.
+//! Bookings an account has from two sources whose texts differ: what an
+//! entry of a sync the usual rules (and the cross-source keys among them)
+//! don't recognise may be of the account's bookings from elsewhere. Compared
+//! are
+//!
+//! - after a new source took an account over (`AccountLink::source_start`,
+//!   see `crate::bank_link::switch`) the days around that one, from
+//!   [`crate::SOURCE_OVERLAP_DAYS`] before it to [`POSSIBLE_DUPLICATE_DAYS`]
+//!   after, with the bookings of every other source;
+//! - otherwise, in every sync of an account with bookings from files, all
+//!   its entries, with those bookings: a file first, the bank second. The
+//!   other way round the import asks the user (`crate::import::duplicates`).
 //!
 //! When in doubt, an entry is kept and marked as a possible duplicate
 //! (`keys::POSSIBLE_DUPLICATE`): a visible duplicate is better than a lost
 //! booking (card payments are often booked days later, with an earlier
 //! date). Only an entry that is sure to be such a booking is matched (and
 //! left out, see `crate::sync`): of the same amount as exactly one such
-//! booking at most [`POSSIBLE_DUPLICATE_DAYS`] days away, which no other
-//! booked entry of the whole batch (also those left out before the
-//! overlap, and those after it) is that close to, whose days around it the
-//! batch covers completely; pending entries of the batch claim too (the
-//! booking they will be). A matched entry that succeeds a pending entry of
-//! an earlier source is that one's booking and kept; one that succeeds the
-//! new source's own pending entry goes with it, and the booking gets that
-//! entry's user data (`crate::sync`). A new pending entry with such a
-//! booking near it is marked: until it is booked, it may be that one twice.
+//! booking at most [`POSSIBLE_DUPLICATE_DAYS`] days away, with the same
+//! booking date or a similar counterparty (what an import calls a strong
+//! pair), which no other booked entry of the whole batch (also those left
+//! out before the overlap, and those after it) is that close to, whose days
+//! around it the batch covers completely; pending entries of the batch claim
+//! too (the booking they will be). A new pending entry with such a booking
+//! near it is marked: until it is booked, it may be that one twice.
+//!
+//! A matched entry that succeeds the bank's own pending entry goes with it,
+//! and the booking gets that entry's user data (`crate::sync`). One that
+//! succeeds a pending entry of another source is that one's booking and
+//! kept: after a switch unmarked, as the earlier source hadn't booked it;
+//! where files are compared marked, as another file may hold both.
 //!
 //! That a match needs those days is why the syncs read more of them before
 //! the overlap than they keep (`Database::reads_bookings_from`), and why the
-//! copy of a booking of the last days before a sync is stored and marked. A
-//! match is noted on the booking, and the entry recognised by that from then
-//! on (`super::also_reported`): judged again, it could turn out otherwise
-//! once more is read.
+//! copy of a booking of the last days before a sync is stored and marked,
+//! as is one of the first days a first sync reads. A match is noted on the
+//! booking, and the entry recognised by that from then on
+//! (`super::also_reported`): judged again, it could turn out otherwise once
+//! more is read.
 //!
-//! Where no booking of another source in or near the overlap is left over,
-//! none can be a duplicate: entries are stored unmarked (an earlier source
-//! that never fetched anything, or one whose every booking an entry is).
-//! So is an entry from the new source's first day on with no such booking
-//! near it (the earlier source ended the day before), and one that
-//! succeeds a pending entry of the earlier source: that source hadn't
-//! booked it.
+//! An entry with no such booking near it can't be a duplicate and isn't
+//! marked, but for one from before a new source's first day where some
+//! booking of another source in or near the overlap is left over: the
+//! earlier source kept those days, so it may be one of its bookings with
+//! another amount or day. Nor is one that succeeds a pending entry of the
+//! earlier source: that one hadn't booked it.
 
 use std::collections::{HashMap, HashSet};
 
 use super::recognise::{Bookings, Entry};
+use crate::import::duplicates::similar_parties;
 use crate::{Date, Money, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
 
-/// The days of a merge that overlap with an account's earlier source.
+/// Whose bookings entries are compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Others {
+    /// Every other source's: the new one just took the account over.
+    EarlierSource,
+    /// Those of statement files.
+    Files,
+}
+
+/// The days of a merge that overlap with other sources of an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Overlap {
     /// The first day of the overlap.
     pub(crate) from: Date,
-    /// The day the new source took over.
+    /// The day the new source took over; from it on, an entry with no
+    /// booking of its amount near it is new (all of them for files).
     pub(crate) start: Date,
     /// The overlap ends before this day.
     pub(crate) until: Date,
@@ -64,6 +85,19 @@ pub(crate) struct Overlap {
     /// The booked entries of the batch left out before the overlap: they
     /// may be the bookings near its start too.
     pub(crate) left_out: Vec<(Date, Money)>,
+    pub(crate) others: Others,
+}
+
+impl Overlap {
+    /// Whether `tx` is a booking an entry may be.
+    fn compares(&self, tx: &Transaction) -> bool {
+        let other = match (self.others, tx.provenance.source) {
+            (_, TransactionSource::Manual) => false,
+            (Others::EarlierSource, source) => source != self.source,
+            (Others::Files, source) => matches!(source, TransactionSource::FileImport(_)),
+        };
+        other && tx.status.is_booked()
+    }
 }
 
 /// What becomes of an entry in the overlap.
@@ -80,9 +114,8 @@ pub(super) enum Verdict {
 /// For each entry of `incoming`, what becomes of it in the `overlap`:
 /// `None` for one outside it, or not new (`entries`); a pending one is
 /// marked if such a booking is near it (until it is booked, it may be that
-/// one twice), else `None`. Only
-/// booked transactions among `bookings` from another source than the new
-/// one (not entered by hand) that no entry is (`recognised`) count.
+/// one twice), else `None`. Only booked transactions among `bookings` from
+/// the sources compared that no entry is (`recognised`) count.
 pub(super) fn judge(
     bookings: &Bookings<'_>,
     incoming: &[Transaction],
@@ -103,8 +136,7 @@ pub(super) fn judge(
     // The bookings an entry may be, by amount and then date.
     let mut by_amount: HashMap<Money, Vec<(Date, usize)>> = HashMap::new();
     for (index, tx) in &bookings.stored {
-        let other_source = tx.provenance.source != overlap.source && tx.provenance.source != TransactionSource::Manual;
-        if tx.status.is_booked() && other_source && !recognised.contains(index) {
+        if overlap.compares(tx) && !recognised.contains(index) {
             by_amount.entry(tx.amount).or_default().push((tx.booking_date, *index));
         }
     }
@@ -139,6 +171,11 @@ pub(super) fn judge(
             booked.add_days(-POSSIBLE_DUPLICATE_DAYS) >= from && booked.add_days(POSSIBLE_DUPLICATE_DAYS) <= to
         })
     };
+    // As sure as an import is where it proposes to leave an entry out.
+    let strong = |tx: &Transaction, index: usize| {
+        let same = |stored: &Transaction| tx.booking_date == stored.booking_date || similar_parties(tx, stored);
+        bookings.transaction(index).is_some_and(same)
+    };
     for &i in &in_overlap {
         let tx = &incoming[i];
         let found = near(tx.booking_date, tx.amount);
@@ -147,7 +184,9 @@ pub(super) fn judge(
             [] if tx.booking_date >= overlap.start => None,
             [] if !tx.status.is_booked() => None,
             _ if !tx.status.is_booked() => Some(Verdict::Unmatched),
-            [(booked, index)] if uses.get(index) == Some(&1) && covered(*booked) => Some(Verdict::Matched(*index)),
+            [(booked, index)] if uses.get(index) == Some(&1) && covered(*booked) && strong(tx, *index) => {
+                Some(Verdict::Matched(*index))
+            }
             _ => Some(Verdict::Unmatched),
         };
     }

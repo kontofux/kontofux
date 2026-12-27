@@ -92,11 +92,9 @@ impl AlsoReported {
 
     /// Whether `entry` is the booking so reported, whose amount is `amount`
     /// (the user may have changed it): like a sync recognises a booking of
-    /// its own (`super::recognise`).
+    /// its own (`super::recognise`), so also through another connection. A
+    /// connection removed and set up again is a new one.
     fn is(&self, amount: Money, entry: &Self, entry_amount: Money) -> bool {
-        if self.connection_id != entry.connection_id {
-            return false;
-        }
         match (&self.bank_ref, &entry.bank_ref) {
             (Some(noted), Some(reference)) => {
                 let same = (self.day, amount) == (entry.day, entry_amount);
@@ -229,7 +227,8 @@ mod tests {
         assert!(!is_found(&first, &entry(9, -500, Some("B1"), 2)), "a reference used again");
         assert!(!is_found(&first, &entry(8, -500, Some("B2"), 2)), "another booking of the day");
         assert!(is_found(&first, &entry(8, -500, None, 2)), "a reference given twice in a batch counts as none");
-        assert!(!is_found(&first, &entry(8, -500, Some("B1"), 3)), "another connection");
+        assert!(is_found(&first, &entry(8, -500, Some("B1"), 3)), "the connection was set up again");
+        assert!(!is_found(&first, &entry(8, -501, Some("B1"), 3)), "another booking there");
         let unreferenced = entry(8, -500, None, 2);
         assert!(is_found(&unreferenced, &unreferenced));
         assert!(!is_found(&unreferenced, &corrected(unreferenced.clone())));

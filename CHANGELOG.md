@@ -34,6 +34,15 @@ A release's section is also its release notes on GitHub.
 - **Transfer To** is no longer offered for accounts whose bank offers no
   transfers, and for accounts of plugins, which only read.
 
+- Synchronizing an account with your bank after importing a file for it no
+  longer adds what the file brought already a second time, also with **Fetch
+  Older Transactions…**: transactions that are certainly the same are left
+  out, those that may be are marked as possible duplicates, and the summary
+  says how many. Accounts without imported files are synchronized as before.
+- After switching an account to another connection, a transaction of the same
+  amount within three days is only left out if the day is the same or the
+  name is similar; else it is added and marked as a possible duplicate.
+
 ### Fixed
 
 - The payee check of banks that send its result only in a separate report
@@ -65,7 +74,8 @@ A release's section is also its release notes on GitHub.
   left out because the account has them from the earlier connection came in
   again with later synchronizations, marked as possible duplicates or, for the
   day of the switch, unmarked. They stay away now, also when you delete the
-  transaction they were recognised as. Copies that are there already stay:
+  transaction they were recognised as, or remove the connection and set it up
+  again. Copies that are there already stay:
   delete the one you don't want.
 - **Remove Import** could delete the only copy of a transaction your bank had
   reported too, which no synchronization brings back: one Kontofux had left
