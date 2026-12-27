@@ -86,9 +86,9 @@ impl Database {
     /// accounts, and between others the sum differs by an account that joins,
     /// not by money. Pending transactions aren't in a balance and don't
     /// count. Securities accounts count with the total of their newest
-    /// statement. Of several accounts, those kept by hand count from the
-    /// start ([`BalanceTrace::in_sum`]) and are named in
-    /// [`BalanceHistory::assumed`].
+    /// statement. Those kept by hand count from the start, as in
+    /// [`BalanceTrace::in_sum`], and are named in [`BalanceHistory::assumed`];
+    /// one alone starts the series itself, with its first entry.
     ///
     /// `account_ids` restricts this to the given accounts (`None`: all).
     pub fn balance_history(
@@ -98,14 +98,12 @@ impl Database {
         today: Date,
     ) -> Result<BalanceHistory, MoneyError> {
         let mut by_currency: BTreeMap<Currency, Vec<BalanceTrace>> = BTreeMap::new();
-        let traces = self.balance_traces(account_ids, today);
-        let several = traces.len() > 1;
-        for trace in traces {
+        for trace in self.balance_traces(account_ids, today) {
             by_currency.entry(trace.currency).or_default().push(trace);
         }
         let mut history = BalanceHistory::default();
         for (currency, traces) in &by_currency {
-            add_series(&mut history, *currency, traces, several, period)?;
+            add_series(&mut history, *currency, traces, period)?;
         }
         history.left_out.sort_by_key(|left_out| std::cmp::Reverse(left_out.since.unwrap_or(Date::MAX)));
         Ok(history)
@@ -174,10 +172,8 @@ fn add_series(
     history: &mut BalanceHistory,
     currency: Currency,
     traces: &[BalanceTrace],
-    several: bool,
     period: BalancePeriod,
 ) -> Result<(), MoneyError> {
-    let assumed = |trace: &BalanceTrace| trace.assumed_before().filter(|_| several);
     let first_change = |trace: &BalanceTrace| trace.ends().first().map(|(day, _)| period_key(*day, period));
     let last_change = |trace: &BalanceTrace| trace.ends().last().map(|(day, _)| period_key(*day, period));
     // The period each account starts the line in: that of its first booking if
@@ -192,7 +188,7 @@ fn add_series(
         .iter()
         .map(|trace| match trace.since {
             KnownSince::Always => Some(i64::MIN),
-            _ if assumed(trace).is_some() => Some(i64::MIN),
+            _ if trace.assumed_before().is_some() => Some(i64::MIN),
             _ => known_since(trace),
         })
         .collect();
@@ -231,7 +227,7 @@ fn add_series(
     }
     for (trace, since) in traces.iter().zip(&since) {
         let Some(reason) = trace.reason else { continue };
-        if let Some(balance) = assumed(trace) {
+        if let Some(balance) = trace.assumed_before() {
             // Only where it counts before it is known.
             if series.is_some_and(|(first, _)| known_since(trace).is_some_and(|since| since > first)) {
                 let balance = Money::from_minor_i128(balance, currency)?;

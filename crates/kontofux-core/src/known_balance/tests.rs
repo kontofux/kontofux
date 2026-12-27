@@ -252,6 +252,12 @@ fn a_reviewed_booking_is_no_sign_of_doubling() {
     let example = example();
     assert!(!example.database.review_decides_pairs(&[1, 3, 4].into()), "no amount two sources have");
     assert!(!example.database.review_decides_pairs(&HashSet::new()));
+    // Very many of one amount aren't compared: rather refreshed in vain.
+    let many = |count: u64| {
+        let example = Example::new(0, Some(TODAY)).booked(CSV, &vec![(day(8, 1), 5); count as usize]);
+        example.database.review_decides_pairs(&(1..=count).collect())
+    };
+    assert_eq!((many(100), many(101)), (false, true));
 }
 
 /// Where the mark changes what is known, the views are told so.
@@ -354,6 +360,17 @@ fn deleted_bookings_end_what_the_first_sync_proves() {
     assert_eq!(cleared.known(), since(day(12, 20), UnknownBalance::NoHistory));
     cleared.link().backfill_due = false;
     assert_eq!(cleared.known(), read);
+    // Not for an account nothing was forgotten of, nor one never read, whose
+    // first sync reads as much anyway.
+    let again = |cleared: &mut Example, id| {
+        cleared.database.dismissed_bookings = vec![dismissed(id, day(12, 1), true)];
+        cleared.database.forget_dismissed_bookings(id);
+        cleared.link().backfill_due
+    };
+    let (own, other) = (cleared.id, cleared.id + 1);
+    assert!(!again(&mut cleared, other));
+    cleared.link().synced_through = None;
+    assert!(!again(&mut cleared, own));
 }
 
 /// An account whose first booking brought it from zero was opened with it.
@@ -415,7 +432,7 @@ fn a_file_without_a_balance_leaves_the_past_unknown() {
     assert_eq!(older.known(), since(day(5, 5), UnknownBalance::NoHistory));
     assert_eq!(older.at(day(5, 31)), Some(300_000));
     // Nor does a balance of those days say anything about the past.
-    let older = older.stated(None, &[(CLOSING, day(6, 30), 1)]);
+    let older = older.stated(None, &[(CLOSING, day(6, 30), 1), (CLOSING, day(6, 5), 2)]);
     assert_eq!(older.known(), since(day(5, 5), UnknownBalance::NoHistory));
     let trace = older.trace();
     assert!(trace.is_settled(day(5, 31)) && trace.is_settled(day(6, 4)) && !trace.is_settled(day(6, 5)));
@@ -435,6 +452,10 @@ fn an_account_kept_by_hand_is_known_from_its_first_entry_on() {
     let from_zero = Example::new(0, None).entered(day(11, 3), 2_000);
     assert_eq!(from_zero.known(), (KnownSince::Always, None));
     assert_eq!(from_zero.at(day(1, 1)), Some(0));
+    // In a sum with others, the first counts from the start, too.
+    assert_eq!((cash.trace().assumed_before(), from_zero.trace().assumed_before()), (Some(10_000), None));
+    let in_sum = cash.trace().in_sum();
+    assert_eq!((in_sum.at_end_of(day(1, 1)), in_sum.at_end_of(day(11, 3))), (Some(10_000), Some(8_000)));
     // Also if a bank it was linked to sent nothing for it.
     let linked = Example::new(0, None).linked(TODAY).entered(day(11, 3), 2_000);
     assert_eq!(linked.known(), (KnownSince::Always, None));
@@ -475,7 +496,15 @@ fn a_balance_made_later_overrules_what_was_said_before() {
     // Of the same day, but not of a newer one: that doesn't reach back so far.
     assert_eq!(example(Some(day(12, 20)), (day(12, 12), 496_000)), known);
     assert_eq!(example(Some(day(12, 20)), (day(12, 14), 496_000)), since(day(12, 14), UnknownBalance::Disagrees));
-    // One that disagrees itself overrules nothing.
+    // One of a moment during its day agrees with nothing, so it overrules
+    // nothing either.
+    let bookings = [(day(11, 5), 100_000), (day(12, 10), -4_000), (day(12, 10), 500), (day(12, 15), -1_500)];
+    let within = Example::new(495_000, Some(day(12, 23))).booked(BANK, &bookings);
+    let within = within.stated(Some(day(12, 24)), &[(CLOSING, day(12, 23), 495_000)]);
+    let within = within.stated(Some(day(12, 13)), &[(CLOSING, day(12, 12), 500_000)]);
+    let within = within.stated(Some(day(12, 20)), &[(OPENING, day(12, 10), 496_000)]);
+    assert_eq!(within.known(), cut);
+    // Nor does one that disagrees.
     assert_eq!(example(Some(day(12, 20)), (day(12, 10), 499_000)), cut);
 }
 

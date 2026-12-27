@@ -291,12 +291,16 @@ fn accounts_kept_by_hand_count_with_their_opening_balance_in_a_sum() {
     assert_eq!(points(&alone(wallet))[0], (day(10, 1), 1_500, 0));
     assert_eq!((alone(cash).assumed, alone(wallet).assumed), (vec![], vec![]));
     assert_eq!(per_day(&database, Some(&[wallet])), [(day(10, 20), 1_500), (day(12, 24), 1_200)]);
+    // Not even on the day of an earlier booking the user moved to it.
+    let mut moved = database.clone();
+    let booking = moved.transactions.iter().find(|tx| tx.account_id == giro).unwrap().id;
+    moved.transaction_mut(booking).unwrap().account_id = wallet;
+    assert_eq!(per_day(&moved, Some(&[wallet])), [(day(10, 20), 1_500), (day(12, 24), 1_200)]);
     // Two of them: the line starts with the first entry, whose account needs
     // no word.
     let two = database.balance_history(Some(&[cash, wallet]), BalancePeriod::Month, TODAY).unwrap();
     assert_eq!(points(&two)[0], (day(10, 1), 51_500, 0));
     assert_eq!(two.assumed, [Assumed { account_id: cash, balance: eur(50_000) }]);
-    let _ = giro;
 }
 
 /// What comes from a bank or a file is never assumed: strict as ever.
