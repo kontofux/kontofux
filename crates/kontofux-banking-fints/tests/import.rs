@@ -369,6 +369,17 @@ fn amounts_that_cant_be_held_exactly_skip_their_entry() {
     }
 }
 
+/// A balance is no entry: it is left out, but no transaction is missing.
+#[test]
+fn a_balance_that_cant_be_held_exactly_is_no_skipped_entry() {
+    // The first 3200.00 is the available balance, the next an entry's.
+    let xml = SINGLE_ACCOUNT_CAMT.replacen(">3349.01<", ">3349.015<", 1).replacen(">3200.00<", ">3200.005<", 1);
+    let account = camt(&xml).remove(0);
+    assert_eq!((account.data.booked_balance, account.data.available_balance), (None, None), "never rounded");
+    assert_eq!(account.data.skipped_entries, 0);
+    assert_eq!(transactions(&account).len(), 2);
+}
+
 #[test]
 fn amounts_use_the_minor_unit_of_their_own_currency() {
     let xml = SINGLE_ACCOUNT_CAMT.replace("<Amt Ccy=\"EUR\">850.99</Amt>", "<Amt Ccy=\"JPY\">851</Amt>");

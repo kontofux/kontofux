@@ -373,9 +373,8 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   major version of Kontofux brings, announced with it; that Kontofux keeps
   running 1.x plugins through adapters where it can.
 
-Until Kontofux 0.0.8 is released, `1.0` may still change: then update its
-pins in `tests/worlds.rs` and build its compatibility plugin again (move
-the old `plugin.wasm` away first).
+`1.0` was released with Kontofux 0.0.8: its files, its pins in
+`tests/worlds.rs` and its compatibility plugin never change.
 
 ## Disk space
 
@@ -558,7 +557,7 @@ document names none:
 | `needs a TAN, left out` | by the bank's parameters, or because it said so before |
 | `failed`, `failed, dialog ended`, `failed, connection lost` | refused, unreadable or lost; the codes are the bank's |
 | `not asked for after one that ended the dialog` | an earlier account's list failed that way in this synchronization |
-| `not asked for, the bank refused it or ended the dialog over it lately` | an earlier synchronization's: it is asked for again a day after a refusal or a lost connection, 7 days after the bank ended the dialog or refused the login |
+| `not asked for, the bank refused it or ended the dialog over it lately` | an earlier synchronization's: it is asked for again a day after a refusal, a lost connection or a dialog the bank ended for the first time, 7 days after it ended one again or refused the login |
 
 The orders are HKVMK (this list), HKCUB and HKCUM (internal transfers: the
 accounts they may go to, and the transfer) and HKPOF (the bank's mailbox);

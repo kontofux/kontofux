@@ -123,7 +123,9 @@ pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::extras::{keys, Flag, Key, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
-use crate::import::duplicates::{self, BookingKey, DuplicateDecision, FileEntries, PossibleCheck, PossibleDuplicate};
+use crate::import::duplicates::{
+    self, same_party, BookingKey, DuplicateDecision, FileEntries, PossibleCheck, PossibleDuplicate,
+};
 use crate::POSSIBLE_DUPLICATE_DAYS;
 use crate::{
     AccountType, BankExtras, BookingStatus, Database, Date, DismissedBooking, Money, PendingListFailure, PendingReport,
@@ -241,17 +243,21 @@ pub struct LeftOutEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MatchedElsewhere {
     pub count: usize,
-    /// The latest of them, at most [`Self::MOST_NAMED`], newest first.
+    /// At most [`Self::MOST_NAMED`] of them: first the ones without a
+    /// counterparty to compare (on either side), which only the amount and
+    /// the day say are the same; each newest first.
     pub first: Vec<LeftOutEntry>,
 }
 
 impl MatchedElsewhere {
     pub const MOST_NAMED: usize = 3;
 
-    fn of<'a>(entries: impl Iterator<Item = &'a Transaction>) -> Self {
-        let mut entries: Vec<&Transaction> = entries.collect();
-        entries.sort_by_key(|tx| std::cmp::Reverse(tx.booking_date));
-        let named = entries.iter().take(Self::MOST_NAMED).map(|tx| LeftOutEntry {
+    /// Of the entries left out, each with the booking it was taken for.
+    fn of<'a>(entries: impl Iterator<Item = (&'a Transaction, &'a Transaction)>) -> Self {
+        let mut entries: Vec<(bool, &Transaction)> =
+            entries.map(|(entry, booking)| (same_party(entry, booking).is_some(), entry)).collect();
+        entries.sort_by_key(|(compared, tx)| (*compared, std::cmp::Reverse(tx.booking_date)));
+        let named = entries.iter().take(Self::MOST_NAMED).map(|(_, tx)| LeftOutEntry {
             day: tx.booking_date,
             amount: tx.amount,
             counterparty: tx.counterparty.trim().to_owned(),
@@ -955,7 +961,9 @@ impl Database {
         // one stands for the bank's from now on.
         let left_out: Vec<usize> = (0..held_count).filter(|&i| !held_taken[i] || held_dropped[i]).collect();
         self.note_reported_by_bank(&left_out.iter().map(|&i| held_for[i]).collect());
-        outcome.matched = MatchedElsewhere::of(left_out.iter().map(|&i| &*self.transactions[first_held + i]));
+        outcome.matched = MatchedElsewhere::of(
+            left_out.iter().map(|&i| (&*self.transactions[first_held + i], &*self.transactions[held_for[i]])),
+        );
         let mut unused: HashSet<u64> = HashSet::with_capacity(left_out.len());
         for i in left_out {
             let entry = Arc::clone(&self.transactions[first_held + i]);

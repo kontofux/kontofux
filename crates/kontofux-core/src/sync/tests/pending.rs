@@ -180,6 +180,30 @@ fn without_the_list_an_entry_goes_after_a_month() {
     }
 }
 
+/// A clock that is a year ahead for one sync: a list that comes then keeps
+/// what it names, also what is older than a month by that clock. Without one
+/// the rest goes, the next list brings it back, and what the user added to an
+/// entry never goes.
+#[test]
+fn a_clock_that_was_ahead_loses_no_pending_entry_for_good() {
+    let (mut db, account) = setup();
+    let ahead = day(3).add_days(365);
+    let list = || vec![pending("Hotel", -500, day(1)), pending("Garage", -700, day(2))];
+    sync(&mut db, account, day(3), LISTED, list());
+    comment_on(&mut db, "Garage");
+
+    sync(&mut db, account, ahead, LISTED, list());
+    assert_eq!(still_pending(&db), ["Garage", "Hotel"]);
+
+    sync(&mut db, account, ahead, PendingReport::Unknown, vec![]);
+    assert_eq!(still_pending(&db), ["Garage"]);
+
+    // The clock is right again.
+    sync(&mut db, account, day(4), LISTED, list());
+    assert_eq!(still_pending(&db), ["Garage", "Hotel"]);
+    assert_eq!(find(&db, "Garage")[0].comment.as_deref(), Some("mine"));
+}
+
 /// The rule itself, for what the flows above don't reach.
 #[test]
 fn what_a_batch_replaces() {
@@ -367,10 +391,15 @@ fn fail(db: &mut Database, account: u64, today: Date, failure: PendingListFailur
 #[test]
 fn a_list_that_failed_is_not_asked_for_again_for_a_while() {
     let days = |failure| match failure {
-        PendingListFailure::Refused | PendingListFailure::ConnectionLost => 1,
-        PendingListFailure::DialogEnded => 7,
+        PendingListFailure::Refused | PendingListFailure::ConnectionLost | PendingListFailure::DialogEnded => 1,
+        PendingListFailure::LoginRefused => 7,
     };
-    for failure in [PendingListFailure::Refused, PendingListFailure::ConnectionLost, PendingListFailure::DialogEnded] {
+    for failure in [
+        PendingListFailure::Refused,
+        PendingListFailure::ConnectionLost,
+        PendingListFailure::DialogEnded,
+        PendingListFailure::LoginRefused,
+    ] {
         let (mut db, accounts) = three_accounts();
         assert_eq!(asked(&db, accounts, day(1)), [true; 3]);
 
@@ -387,9 +416,56 @@ fn a_list_that_failed_is_not_asked_for_again_for_a_while() {
     }
 }
 
+/// Once may be a trouble of that day; a bank that does it again does it with
+/// every list. The connection's next account would only do it again, too.
+#[test]
+fn a_dialog_ended_again_without_a_list_in_between_pauses_for_a_week() {
+    let pause = |db: &Database, accounts, from: Date| {
+        (0..20).find(|later| asked(db, accounts, from.add_days(*later))[0]).unwrap()
+    };
+    for before in [PendingListFailure::ConnectionLost, PendingListFailure::DialogEnded] {
+        let (mut db, accounts) = three_accounts();
+        fail(&mut db, accounts[0], day(1), before);
+        assert_eq!(pause(&db, accounts, day(1)), 1, "{before:?}");
+        fail(&mut db, accounts[1], day(5), PendingListFailure::DialogEnded);
+        assert_eq!(pause(&db, accounts, day(5)), 7, "{before:?}");
+        fail(&mut db, accounts[0], day(12), PendingListFailure::DialogEnded);
+        assert_eq!(pause(&db, accounts, day(12)), 7, "{before:?}: and each time from then on");
+        // A lost connection stays the network's.
+        fail(&mut db, accounts[0], day(20), PendingListFailure::ConnectionLost);
+        assert_eq!(pause(&db, accounts, day(20)), 1, "{before:?}");
+        // A list that came: the next time is a first one.
+        sync(&mut db, accounts[0], day(21), LISTED, vec![]);
+        fail(&mut db, accounts[0], day(22), PendingListFailure::DialogEnded);
+        assert_eq!(pause(&db, accounts, day(22)), 1, "{before:?}");
+    }
+    // One noted while the clock was ahead says nothing.
+    let (mut db, accounts) = three_accounts();
+    fail(&mut db, accounts[0], day(20), PendingListFailure::DialogEnded);
+    fail(&mut db, accounts[0], day(1), PendingListFailure::DialogEnded);
+    assert_eq!(pause(&db, accounts, day(1)), 1);
+}
+
+/// The first account's list comes every time, which says nothing about the
+/// second one's: that one would cost a second login each day.
+#[test]
+fn a_dialog_ended_by_one_account_s_list_alone_pauses_for_a_week_too() {
+    let (mut db, accounts) = three_accounts();
+    let mut tried = Vec::new();
+    for later in 0..16 {
+        let today = day(1).add_days(later);
+        if asked(&db, accounts, today)[..2] == [true; 2] {
+            sync(&mut db, accounts[0], today, LISTED, vec![]);
+            fail(&mut db, accounts[1], today, PendingListFailure::DialogEnded);
+            tried.push(later);
+        }
+    }
+    assert_eq!(tried, [0, 1, 8, 15]);
+}
+
 #[test]
 fn a_list_that_came_ends_the_pause_and_nothing_else_does() {
-    for failure in [PendingListFailure::Refused, PendingListFailure::DialogEnded] {
+    for failure in [PendingListFailure::Refused, PendingListFailure::DialogEnded, PendingListFailure::LoginRefused] {
         let (mut db, accounts) = three_accounts();
         fail(&mut db, accounts[0], day(1), failure);
         for report in [WITH_BOOKED, PendingReport::Unknown, PendingReport::NeedsTan] {

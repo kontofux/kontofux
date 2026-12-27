@@ -66,6 +66,70 @@ const DATE_NAMES: [&str; 8] = ["date", "day", "today", "since", "until", "first_
 /// whole word for one with texts.
 const GETTEXT: &str = concat!("gettext", "(");
 
+/// The macros that make text of their arguments.
+const MACROS: [&str; 3] = ["format!(", "write!(", "println!("];
+
+/// Whether `text` ends with a name that dates usually have, of a variable, a
+/// field or a method (`booking_date`, `tx.booking_date()`).
+fn ends_with_date_name(text: &str) -> bool {
+    let text = text.strip_suffix("()").unwrap_or(text);
+    DATE_NAMES
+        .iter()
+        .any(|name| text.strip_suffix(name).is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric())))
+}
+
+/// Whether `code` has `date.map(|date| date.to_string())`.
+fn maps_a_date_to_text(code: &str) -> bool {
+    code.match_indices(".map(|").any(|(at, start)| {
+        let closure = &code[at + start.len()..];
+        ends_with_date_name(&code[..at])
+            && closure
+                .split_once('|')
+                .is_some_and(|(name, body)| body.trim_start().starts_with(&format!("{name}.to_string()")))
+    })
+}
+
+/// The arguments of a macro or call, whose opening bracket is right before
+/// `code`, and `None` if its closing one isn't there.
+fn arguments(code: &str) -> Option<Vec<&str>> {
+    let (mut arguments, mut start, mut depth) = (Vec::new(), 0, 0);
+    let (mut in_text, mut escaped) = (false, false);
+    for (at, c) in code.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if in_text => escaped = true,
+            '"' => in_text = !in_text,
+            _ if in_text => {}
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ',' if depth == 0 => {
+                arguments.push(code[start..at].trim());
+                start = at + 1;
+            }
+            ')' => {
+                arguments.push(code[start..at].trim());
+                return Some(arguments);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The code behind the opening bracket of each macro in `code`.
+fn macros(code: &str) -> impl Iterator<Item = &str> {
+    MACROS.iter().flat_map(move |name| code.match_indices(name).map(move |(at, _)| &code[at + name.len()..]))
+}
+
+/// Whether a value after the text of a macro in `code` is a date
+/// (`format!("{} · {name}", tx.booking_date)`).
+fn has_date_argument(code: &str) -> bool {
+    macros(code).filter_map(arguments).any(|arguments| {
+        let values = arguments.iter().skip_while(|argument| !argument.starts_with('"')).skip(1);
+        values.into_iter().any(|value| ends_with_date_name(value))
+    })
+}
+
 /// Whether `line` writes, reads or picks a date by hand.
 fn by_hand(line: &str) -> bool {
     let code = line.trim_start();
@@ -81,30 +145,45 @@ fn by_hand(line: &str) -> bool {
     // of a C library or GLib.
     let written = [":02}", ":04}", ":02$}", "month_name(", "month_abbr(", "strftime", "format(\"%"];
     // A date itself, whose text is for machines.
-    let itself = DATE_NAMES.iter().any(|name| {
-        let ends_with_name = |before: &str| {
-            before.ends_with(name) && !before[..before.len() - name.len()].ends_with(|c: char| c.is_alphanumeric())
-        };
-        code.match_indices(".to_string()").any(|(at, _)| ends_with_name(&code[..at]))
-            || (["format!(", "write!(", "println!("].iter().any(|macro_name| has(macro_name))
-                && !has("log::")
-                && code.match_indices('}').any(|(at, _)| {
+    let itself = code.match_indices(".to_string()").any(|(at, _)| ends_with_date_name(&code[..at]))
+        || maps_a_date_to_text(code)
+        || (MACROS.iter().any(|name| has(name))
+            && !has("log::")
+            && (has_date_argument(code)
+                || code.match_indices('}').any(|(at, _)| {
                     let inside = code[..at].rsplit('{').next().unwrap_or_default();
-                    !inside.contains(' ') && ends_with_name(inside)
-                })
-                // A translated text and `.replace("{date}", …)` are filled
-                // in with what `dates` made.
-                && !has(GETTEXT)
-                && !has(".replace("))
-    });
+                    !inside.contains(' ') && ends_with_date_name(inside)
+                }))
+            // A translated text and `.replace("{date}", …)` are filled in
+            // with what `dates` made.
+            && !has(GETTEXT)
+            && !has(".replace("));
     let read_or_picked = ["parse_iso(", "gtk::Calendar::new", "gtk::Calendar::builder"];
     parts || itself || written.iter().chain(&read_or_picked).any(|pattern| has(pattern))
 }
 
-/// The lines of `source` before its tests, numbered from one.
-fn lines_before_tests(source: &str) -> impl Iterator<Item = (usize, &str)> {
+/// The most lines one macro is followed over, should its end be missed.
+const MAX_MACRO_LINES: usize = 12;
+
+/// The lines of `source` before its tests, numbered from one. A macro written
+/// over several lines is one line, at its first.
+fn lines_before_tests(source: &str) -> Vec<(usize, String)> {
     let end = source.find("#[cfg(test)]\nmod tests {").unwrap_or(source.len());
-    source[..end].lines().enumerate().map(|(index, line)| (index + 1, line))
+    let mut lines = source[..end].lines().enumerate();
+    let mut joined = Vec::new();
+    while let Some((index, line)) = lines.next() {
+        let mut line = line.to_owned();
+        for _ in 1..MAX_MACRO_LINES {
+            if macros(&line).all(|code| arguments(code).is_some()) {
+                break;
+            }
+            let Some((_, next)) = lines.next() else { break };
+            line.push(' ');
+            line.push_str(next.trim());
+        }
+        joined.push((index + 1, line));
+    }
+    joined
 }
 
 fn repo_root() -> PathBuf {
@@ -139,7 +218,7 @@ fn no_date_is_written_read_or_picked_by_hand() {
     assert!(files.iter().any(|file| file == "apps/gnome/src/window.rs"), "the sources are found");
     for file in files.iter().filter(|file| !ONE_WAY.iter().any(|one_way| file.starts_with(one_way))) {
         let source = fs::read_to_string(repo_root().join(file)).expect("a readable source");
-        for (number, line) in lines_before_tests(&source).filter(|(_, line)| by_hand(line)) {
+        for (number, line) in lines_before_tests(&source).into_iter().filter(|(_, line)| by_hand(line)) {
             match ALLOWED.iter().position(|(name, part)| name == file && line.contains(part)) {
                 Some(index) => allowed_used[index] = true,
                 None => found.push(format!("{file}:{number}: {}", line.trim())),
@@ -170,6 +249,12 @@ fn dates_by_hand_are_recognised() {
         "let text = time.format(\"%d.%m.%Y\");",
         "let date = Date::parse_iso(&row.text());",
         "let calendar = gtk::Calendar::new();",
+        "let text = format!(\"{}\", date);",
+        "format!(\"{} · {name}\", tx.booking_date())",
+        "format!(\"{} · {}\", order.booking_date, name)",
+        "let text = tx.booking_date().to_string();",
+        "let text = order.last_day.map(|d| d.to_string());",
+        "let text = tx.value_date().map(|date| date.to_string());",
     ] {
         assert!(by_hand(line), "{line}");
     }
@@ -181,8 +266,23 @@ fn dates_by_hand_are_recognised() {
         "let count = holiday_count.to_string();",
         "log::info!(\"synced until {until}\");",
         "let text = format!(\"{amount} · {name}\");",
+        "let text = format!(\"{} · {name}\", format_date(tx.booking_date));",
+        "let text = format!(\"{} · {}\", dates::format_date(date), name);",
+        "let count = entries.map(|n| n.to_string());",
+        "let text = format!(\"{}\", with_name(name, date));",
     ] {
         assert!(!by_hand(line), "{line}");
     }
     assert!(!by_hand(&format!("format!(\"{{}}\", {GETTEXT}\"until {{date}}\"))")));
+}
+
+#[test]
+fn a_macro_over_several_lines_is_one_line() {
+    let source = "let text = format!(\n    \"{} · {}\",\n    name,\n    tx.booking_date\n);\nlet next = 1;\n";
+    let lines = lines_before_tests(source);
+    assert_eq!(lines.iter().map(|(number, _)| *number).collect::<Vec<_>>(), [1, 6]);
+    assert!(by_hand(&lines[0].1) && !by_hand(&lines[1].1), "{lines:?}");
+    // A bracket in a text doesn't hide what comes later.
+    let source = format!("let a = format!(\"(\");\n{}let b = date.to_string();\n", "x();\n".repeat(20));
+    assert!(lines_before_tests(&source).iter().any(|(_, line)| by_hand(line) && line.contains("let b")));
 }

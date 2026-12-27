@@ -77,9 +77,11 @@ pub enum PendingListFailure {
     Refused,
     /// No answer came, and the dialog was lost: the bank, or the network.
     ConnectionLost,
-    /// The bank's answer ended the dialog, or it refused the login with it or
-    /// right after it.
+    /// The bank's answer ended the dialog.
     DialogEnded,
+    /// The bank refused the login (the PIN, the access) with it or right
+    /// after it.
+    LoginRefused,
 }
 
 #[cfg(test)]

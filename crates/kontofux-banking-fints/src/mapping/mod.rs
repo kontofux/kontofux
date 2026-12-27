@@ -23,6 +23,7 @@ mod extras;
 pub mod securities;
 pub mod transactions;
 
+use kontofux_banking::types::Balance;
 use kontofux_fints_banking::{Amount, Date as BankDate};
 use kontofux_model::extras::ExactAmount;
 use kontofux_model::{Currency, Date, Decimal, Money};
@@ -36,6 +37,17 @@ pub fn money(amount: Amount) -> Option<Money> {
     let scale = u8::try_from(currency.exponent()).ok()?;
     let minor = amount.value.to_minor_units(scale)?;
     Some(Money::from_minor(minor, currency))
+}
+
+/// A balance of `amount` on `date`; `None` (logged, without the amount) if it
+/// can't be represented exactly. It isn't counted with the skipped entries: a
+/// balance is none.
+pub fn app_balance(amount: Amount, date: Option<Date>) -> Option<Balance> {
+    let amount = money(amount);
+    if amount.is_none() {
+        log::warn!("a balance can't be represented and is left out");
+    }
+    Some(Balance { amount: amount?, date })
 }
 
 /// `amount` as the bank wrote it, also where [`money`] can't hold it.

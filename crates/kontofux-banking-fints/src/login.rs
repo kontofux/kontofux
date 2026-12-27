@@ -208,9 +208,11 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             DialogFate::Unknown => PendingListFailure::ConnectionLost,
             _ => PendingListFailure::DialogEnded,
         };
-        if kind != PendingListFailure::Refused {
-            self.dialog_ended_with_list(failure, answered);
+        if kind == PendingListFailure::Refused {
+            return (!cancelled).then_some(kind);
         }
+        self.dialog_ended_with_list(failure, answered);
+        let kind = if self.ended.is_some() { PendingListFailure::LoginRefused } else { kind };
         (!cancelled).then_some(kind)
     }
 

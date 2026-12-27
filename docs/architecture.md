@@ -1419,9 +1419,12 @@ Files next to `database.kfxdb` (`storage.rs`):
   at every save, the newest time read once per session), `before-import`,
   `before-account-deletion`, `before-category-deletion`,
   `before-statement-deletion` (since 0.0.9; earlier versions list such a
-  file as unknown and never delete it) (the version before
+  file as unknown and never delete it; one for the statements deleted within an
+  hour, as long as it holds them and nothing may have pushed it out:
+  `App::with_statement_backup`) (the version before
   the change, on a worker: `App::with_backup`; a link of the file if
-  everything was saved, else sealed from memory), `before-password-change`
+  everything was saved and no save has replaced it since
+  (`DatabaseFile::version`), else sealed from memory), `before-password-change`
   (a link, in the save that changes the key block), `before-restore` (the
   database a restore replaced, saved by the session the restore ended),
   `set-aside` (a database file a restore replaced that no session opened:
@@ -1628,7 +1631,9 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   `kontofux_platform::documents::write_new_copy`: created exclusively, so
   nothing there is ever replaced. A file of that name with the same content
   counts as already there, another one makes the next name be tried
-  (`…-2.pdf`). A statement that fails is named and the others go on; what
+  (`…-2.pdf`). The account may be deleted right afterwards, so a copy counts,
+  also one that was there already, only once the closed file reads as it
+  should and the file and the folder are synced. A statement that fails is named and the others go on; what
   concerns the folder or the disk stops the export and says how many are left.
 - File names (`kontofux_banking_app::statement_names`): `exported_name` writes
   number, year, period and dates into the name (ISO dates, ASCII), and
@@ -2308,9 +2313,14 @@ written, read or picked by hand.
 - **Fields** are `date_row::DateRow` in the GNOME app (an `AdwEntryRow` with a
   calendar and a note below), whose rules are `kontofux_app::date_row`. It keeps
   the day it read while the text was typed (`Entered`), so another style shows
-  the same day (`restyle_all`) and never reads the old text anew. `read()` gives
-  a date, none for an empty row, or the problem: an unreadable date is never
-  taken for none, which for a transfer would mean "at once".
+  the same day (`restyle_all`) and never reads a date anew; only a text that was
+  none is read again. `read()` gives a date, none for an empty row, or the
+  problem: an unreadable date is never taken for none, which for a transfer
+  would mean "at once". Where the row adjusts what is entered (`set_adjust`, a
+  standing order's execution days), `read()` first says so once: the form never
+  goes on with another day than the user typed without a word. When the rule
+  changes (`readjust`), the day typed is adjusted anew, not the one it was
+  changed to, and another result is said again.
 
 The style is one value of the process, like the translator, set by `App::new`
 and `App::update_settings` before observers refresh their views: texts are made
@@ -2319,6 +2329,16 @@ the database, `settings.xml`, the helper's protocol, FinTS, import profiles,
 plugins, file names, fingerprints, logs. The crates that make those don't depend
 on kontofux-app, and `tests/date_style.rs` compares what they write with each
 style.
+
+### Leaving a text field
+
+GTK leaves the keyboard focus, with its frame and cursor, in a text field when
+an empty area is clicked. `unfocus::install`, one gesture on the window, takes
+it away then, for every page and every dialog in the window; no field does
+anything for it, and each learns of it as of any other loss of the focus. The
+gesture comes after everything else that takes a click and claims none, so no
+click does less than before. The focus goes to the navigation page or dialog the
+field is in (else to nothing), so that Escape and Tab work on from there.
 
 ## 9. Online banking
 
@@ -3196,17 +3216,19 @@ A list that failed isn't asked for again right away, or a bank that ends the
 dialog over it would cost a second login (perhaps a TAN, or the remembered PIN)
 with every sync. The adapter only reports what happened
 (`AccountData::pending_list_failure`: `Refused`, `ConnectionLost`,
-`DialogEnded`), the app decides (`Database::asks_for_pending_list`) and says so
+`DialogEnded`, `LoginRefused`), the app decides (`Database::asks_for_pending_list`) and says so
 in the next requests (`AccountFetch::pending_list`):
 
 | What happened | Not asked again | For |
 |---|---|---|
 | refused or unreadable, the dialog went on | until the next day: it costs one request, and may be over tomorrow | the account |
 | no answer, the connection was lost | until the next day: likely the network's fault | all accounts of the connection |
-| the answer ended the dialog, or the bank refused the PIN with it or the login after it | 7 days: a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+| the answer ended the dialog | until the next day: it may have been a trouble of that day; 7 days if the try before failed too, for the account (its list never came since) or the connection (none did): a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+| the bank refused the PIN with it, or the login after it | 7 days | all accounts of the connection |
 
-The day it is asked again from is a note in the `extras` of the account or the
-connection (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes both. A
+The day it is asked again from is a note in the `extras` of the account, the
+connection or both (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes the
+connection's and its own account's. A
 day further away than any pause was written with a wrong clock and doesn't
 count. A sync the user cancelled notes nothing. The user isn't told, as nothing
 they could do would help; the log line says it.
@@ -3430,15 +3452,16 @@ vanished meanwhile):
   and not the same one, or at most 3 days apart with the same one.
   `duplicates::same_party` is stricter there than what an import proposes, as
   nobody is asked: all of the shorter name must be in the longer one, one
-  shared word ("REWE Berlin", "ALDI Berlin") isn't enough, and neither is the
-  purpose. Any other entry with such a booking near it is stored and marked
+  shared word ("REWE Berlin", "ALDI Berlin") isn't enough, a name under four
+  letters ("dm") must be equal in full, and the purpose doesn't count. Any other entry with such a booking near it is stored and marked
   `POSSIBLE_DUPLICATE`: so are the copies of the first and last 3 days a first
   sync reads, and equal amounts within 3 days of each other. One with none
   near it is new and unmarked: a booking the file lacks is never marked. What
   an entry was taken for is noted on the booking (`sync/also_reported.rs`,
   "One source per account" below), which makes every later sync recognise it,
   and it counts as reported by the bank, so "Remove Import" keeps it.
-  `SyncSummary::matched_elsewhere` (with the latest three of them) and
+  `SyncSummary::matched_elsewhere` (with three of them, first the ones where a side
+  names no counterparty) and
   `possible_duplicates` say it once in the sync's report; a booking's details
   show the bank's version of it for good ("Also Reported by Your Bank",
   `kontofux_core::also_reported`). Where the source was just switched, the
@@ -4025,7 +4048,8 @@ as delivered that the app hasn't stored:
   are several. One `GtkListView`, filled only while the tab is shown: there
   can be thousands. New ones are marked; a row opens its document, buttons
   save a copy (see §5 "Attachment blobs"), delete it (after a question, with
-  a backup before and an undo: `App::delete_statement`) and show what the bank
+  a backup before and an undo: `App::delete_statement`; the ones deleted within
+  an hour share the backup before the first, see "Backups") and show what the bank
   has to tell with it. "Export All…" and, for a single account, "Import…" are
   in §5, too; "Delete Account?" offers the export and asks again afterwards. An account's context menu (for linked accounts and accounts with
   stored statements) and the badge of new statements on its row select the

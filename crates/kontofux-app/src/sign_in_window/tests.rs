@@ -257,6 +257,28 @@ fn the_session_bus_is_never_the_accessibility_bus() {
     assert_eq!(session_bus_sockets(None, None), Vec::<PathBuf>::new());
 }
 
+/// An address that is refused for the accessibility bus still names the
+/// session bus.
+#[test]
+fn the_session_bus_is_found_in_an_unusual_address() {
+    for address in [
+        "unix:path=/run/dbus/session,extra=1",
+        "unix:extra,path=/run/dbus/session",
+        "unix:path=/run/dbus/session,path=/run/other",
+        " unix:path=/run/dbus/session ",
+        "tcp:host=localhost;unix:abstract=/x,path=%2Frun%2fdbus/session",
+    ] {
+        let sockets = session_bus_sockets(Some(address), None);
+        assert_eq!(sockets.first(), Some(&PathBuf::from("/run/dbus/session")), "{address}");
+    }
+    let named = |address| session_bus_sockets(Some(address), None);
+    assert_eq!(named("unix:path=/run/ä b%zz%2"), [PathBuf::from("/run/ä b%zz%2")]);
+    assert_eq!(named("unix:path=/run/../run/bus"), [PathBuf::from("/run/../run/bus")], "compared as a file");
+    for none in ["", "unix:path=", "unix:path=bus", "unix:tmpdir=/tmp", "tcp:path=/run/bus"] {
+        assert!(named(none).is_empty(), "{none:?}");
+    }
+}
+
 /// Of several addresses the first Unix socket by path; escapes undone.
 #[test]
 fn the_accessibility_bus_is_the_first_socket_by_path() {

@@ -79,12 +79,31 @@ pub enum Copied {
     NameTaken,
 }
 
+/// Why a copy could not be written.
+#[derive(Debug)]
+pub struct NotCopied {
+    pub error: io::Error,
+    /// Something of it may still be in the folder under its name: it could
+    /// not be removed.
+    pub left_behind: bool,
+}
+
+impl From<io::Error> for NotCopied {
+    fn from(error: io::Error) -> Self {
+        NotCopied { error, left_behind: false }
+    }
+}
+
 /// Writes `data` to the new file `name` in `folder`, which the user chose,
 /// readable by the user only (on Unix). Whatever has that name already, a
 /// symbolic link too, is neither replaced nor followed: the system creates
 /// the file only if nothing is there. A file that can't be written
 /// completely is removed again.
-pub fn write_new_copy(folder: &Path, name: &str, data: &[u8]) -> io::Result<Copied> {
+///
+/// The user may delete the original right afterwards: the copy counts (also
+/// one that is there already) only once the file and its name are on the
+/// disk, as far as the system can say, and the closed file reads as `data`.
+pub fn write_new_copy(folder: &Path, name: &str, data: &[u8]) -> Result<Copied, NotCopied> {
     write_new_copy_with(folder, name, data, |file| {
         file.write_all(data)?;
         file.sync_all()
@@ -98,10 +117,10 @@ fn write_new_copy_with(
     name: &str,
     data: &[u8],
     write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<Copied> {
+) -> Result<Copied, NotCopied> {
     // Anything but a plain name could lead out of the folder.
     if Path::new(name).file_name() != Some(OsStr::new(name)) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file name"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file name").into());
     }
     let path = folder.join(name);
     let mut options = OpenOptions::new();
@@ -111,19 +130,66 @@ fn write_new_copy_with(
     let mut file = match options.open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            return Ok(if holds(&path, data) { Copied::AlreadyThere } else { Copied::NameTaken });
+            if !holds(&path, data) {
+                return Ok(Copied::NameTaken);
+            }
+            // An earlier attempt may have failed to get it onto the disk.
+            sync_copy(&path)?;
+            sync_folder(folder)?;
+            return Ok(Copied::AlreadyThere);
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
-    if let Err(e) = write(&mut file) {
-        // Closed first: some systems don't remove an open file.
-        drop(file);
-        if let Err(e) = fs::remove_file(&path) {
-            log::warn!("Could not remove an incomplete copy of a document: {e}");
+    let written = write(&mut file);
+    // Closed before anything else: some file systems (on a network) report
+    // a failed write only now, which `File` can't tell, and some systems
+    // don't remove an open file.
+    drop(file);
+    let written = written.and_then(|()| match holds(&path, data) {
+        true => sync_folder(folder),
+        false => Err(io::Error::other("the copy doesn't hold what was written")),
+    });
+    match written {
+        Ok(()) => Ok(Copied::Written),
+        Err(error) => {
+            let removed = fs::remove_file(&path);
+            if let Err(e) = &removed {
+                log::warn!("Could not remove an incomplete copy of a document: {e}");
+            }
+            Err(NotCopied { error, left_behind: removed.is_err() })
         }
-        return Err(e);
     }
-    Ok(Copied::Written)
+}
+
+/// Puts what was written to the file `path` earlier onto the disk.
+#[cfg(unix)]
+fn sync_copy(path: &Path) -> io::Result<()> {
+    crate::files::open_regular_file(path)?.sync_all()
+}
+
+/// Windows syncs only a file opened for writing, which one that is only
+/// compared never is.
+#[cfg(not(unix))]
+fn sync_copy(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Puts the names in `folder` onto the disk. A folder that can't be synced (a
+/// file system without that, or one the user may write to but not read) is
+/// no error.
+#[cfg(unix)]
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    use io::ErrorKind::{InvalidInput, PermissionDenied, Unsupported};
+    match File::open(folder).and_then(|folder| folder.sync_all()) {
+        Err(e) if matches!(e.kind(), InvalidInput | Unsupported | PermissionDenied) => Ok(()),
+        synced => synced,
+    }
+}
+
+/// `std` can't sync a folder on Windows; NTFS keeps a journal of names.
+#[cfg(not(unix))]
+fn sync_folder(_folder: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Whether the regular file `path` (no symbolic link) holds exactly `data`.
@@ -511,12 +577,53 @@ mod portable_tests {
             file.write_all(b"%PDF")?;
             Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
         });
-        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        let failed = failed.unwrap_err();
+        assert_eq!((failed.error.kind(), failed.left_behind), (io::ErrorKind::StorageFull, false));
         assert_eq!(folder.names(), Vec::<String>::new());
 
         let missing = folder.0.join("missing");
-        assert_eq!(write_new_copy(&missing, "a.pdf", b"").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(write_new_copy(&missing, "a.pdf", b"").unwrap_err().error.kind(), io::ErrorKind::NotFound);
         assert!(!missing.exists());
+    }
+
+    /// The account may be deleted right after the export: a copy counts only
+    /// if it reads as what was to be written, whatever the writing said.
+    #[test]
+    fn a_copy_that_was_cut_off_without_an_error_is_no_copy() {
+        let folder = Folder::new();
+        let failed = write_new_copy_with(&folder.0, "a.pdf", b"%PDF-1", |file| file.write_all(b"%PDF"));
+        assert!(!failed.unwrap_err().left_behind);
+        assert_eq!(folder.names(), Vec::<String>::new());
+    }
+
+    /// One that can't be removed again is reported, for the user to delete.
+    #[cfg(unix)]
+    #[test]
+    fn an_incomplete_copy_that_stays_is_reported() {
+        let folder = Folder::new();
+        let allow = |mode| fs::set_permissions(&folder.0, fs::Permissions::from_mode(mode)).unwrap();
+        let failed = write_new_copy_with(&folder.0, "a.pdf", b"%PDF-1", |file| {
+            file.write_all(b"%PDF")?;
+            allow(0o500);
+            Err(io::Error::other("pulled"))
+        });
+        // Root may write anywhere.
+        let stayed = !folder.names().is_empty();
+        allow(0o700);
+        assert_eq!(failed.unwrap_err().left_behind, stayed);
+    }
+
+    /// What can't be synced for a reason of its own is no failed copy; a
+    /// folder that is gone is one.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_t_be_read_still_takes_copies() {
+        let folder = Folder::new();
+        fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o300)).unwrap();
+        let copied = [(); 2].map(|()| write_new_copy(&folder.0, "a.pdf", b"%PDF-1").map_err(|e| e.error.kind()));
+        fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(copied, [Ok(Copied::Written), Ok(Copied::AlreadyThere)]);
+        assert_eq!(sync_folder(&folder.0.join("gone")).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// A link with the copy's name is neither written through nor read, also

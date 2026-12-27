@@ -384,13 +384,15 @@ fn similar_parties(a: &Transaction, b: &Transaction) -> bool {
 /// stricter than [`similar_parties`], which proposes. All that the shorter
 /// name says beyond [`GENERIC_WORDS`] and numbers is in the longer one, word
 /// by word or as its beginning (names are cut). One shared word isn't enough:
-/// "REWE Berlin" and "ALDI Berlin", "… sagt Danke". Nothing but the names
-/// counts; without two of them, `None`.
+/// "REWE Berlin" and "ALDI Berlin", "… sagt Danke". A short name ("dm", "OBI")
+/// says enough only where the two are equal in full, numbers included.
+/// Nothing but the names counts; without two of them, `None`.
 pub(crate) fn same_party(a: &Transaction, b: &Transaction) -> Option<bool> {
     let (a, b) = (a.counterparty.trim().to_lowercase(), b.counterparty.trim().to_lowercase());
     if a.is_empty() || b.is_empty() {
         return None;
     }
+    let equal = a.split_whitespace().eq(b.split_whitespace());
     let words = |name: &str| -> Vec<String> {
         let words = name.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().any(char::is_alphabetic));
         words.filter(|word| !GENERIC_WORDS.contains(word)).map(str::to_owned).collect()
@@ -398,7 +400,8 @@ pub(crate) fn same_party(a: &Transaction, b: &Transaction) -> Option<bool> {
     let (a, b) = (words(&a), words(&b));
     let length = |words: &[String]| words.iter().map(|word| word.chars().count()).sum::<usize>();
     let (shorter, longer) = if length(&a) <= length(&b) { (a, b) } else { (b, a) };
-    let says_enough = shorter.iter().any(|word| word.chars().count() >= 4) || length(&shorter) >= 4;
+    let says_enough =
+        shorter.iter().any(|word| word.chars().count() >= 4) || length(&shorter) >= 4 || (equal && !shorter.is_empty());
     let within = shorter.iter().all(|word| longer.contains(word)) || longer.concat().starts_with(&shorter.concat());
     Some(says_enough && within)
 }
@@ -451,6 +454,9 @@ mod tests {
             ("Max Mustermann", "MUSTERMANN, MAX"),
             ("Stadtwerke Musterstadt GmbH", "Stadtwerke Musters"),
             ("C&A Mode", "C A MODE 0815"),
+            ("dm", "DM"),
+            ("OBI  12 ", "obi 12"),
+            ("H M", "H M"),
         ] {
             assert_eq!(same(a, b), Some(true), "{a} / {b}");
         }
@@ -462,7 +468,10 @@ mod tests {
             ("Kartenzahlung", "KARTENZAHLUNG"),
             ("1234", "1234"),
             ("Aral", "Shell"),
-            ("H M", "H M"),
+            ("dm", "dm 123"),
+            ("dm 123", "dm 456"),
+            ("H M", "H&M"),
+            ("GmbH", "GmbH"),
         ] {
             assert_eq!(same(a, b), Some(false), "{a} / {b}");
         }

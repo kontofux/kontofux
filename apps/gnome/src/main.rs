@@ -105,6 +105,7 @@ mod transaction_dialog;
 mod transactions;
 mod transfer_shortcut;
 mod transfers_dialog;
+mod unfocus;
 mod unlock_page;
 mod widgets;
 mod window;
