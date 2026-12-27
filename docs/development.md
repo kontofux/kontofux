@@ -547,7 +547,7 @@ document names none:
 
 | Text | Meaning |
 |---|---|
-| `listed 3` | the bank gave it; `, incomplete`: some items couldn't be read or are missing |
+| `listed 3` | the bank gave it; `, incomplete`: some items couldn't be read or are missing, and Kontofux stores none of them |
 | `not asked for, the bank named them with the booked ones` | nothing else to ask |
 | `not given, the empty document counts` | the bank says "none" and keeps the list back (a TAN, no permission, or a refusal, then with its codes) |
 | `not offered`, `not permitted for this account` | by the bank's or the user's parameters |
@@ -560,3 +560,9 @@ The orders are HKVMK (this list), HKCUB and HKCUM (internal transfers: the
 accounts they may go to, and the transfer) and HKPOF (the bank's mailbox);
 Kontofux uses the first one only. "With a TAN" is what the bank's parameters
 say; the bank may waive it.
+
+The line counts what the bank sent, not what Kontofux stored: if the
+statement itself has gaps (the synchronization then says "The bank did not send
+all transactions"), it can say `listed 4` while no pending transaction is
+added or removed. Only booked ones are taken from such an answer, as the
+booking of a listed item may be what is missing.
