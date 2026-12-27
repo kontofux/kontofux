@@ -2506,6 +2506,7 @@ mod tests {
         let point = |day| BalancePoint {
             period_start: Date::new(2026, 6, day).unwrap(),
             balance: Money::from_minor(123_456_789, Currency::EUR),
+            missing: 0,
         };
         DetailData {
             name: LONG_NAME.repeat(3),

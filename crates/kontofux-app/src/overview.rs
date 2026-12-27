@@ -41,7 +41,7 @@
 
 use kontofux_core::depot::change::Unknown;
 use kontofux_core::reports::{DuePayment, Forecast, Gap, GapReason, Period, PeriodChange};
-use kontofux_core::{AccountType, Database, Date, Money, Settings, Transaction};
+use kontofux_core::{AccountType, Database, Date, Money, Settings, Transaction, UnknownBalance};
 
 use crate::dates;
 use crate::depot_rows::{self, UNKNOWN};
@@ -558,6 +558,7 @@ pub fn period_note(change: &PeriodChange) -> Option<String> {
 /// Why a part isn't known, e.g. "Broker: securities were transferred in."
 pub fn gap_text(gap: &Gap, names: &dyn Fn(u64) -> String) -> String {
     let reason = match gap.reason {
+        GapReason::Balance(reason) => unknown_balance_text(reason),
         GapReason::Depot(Unknown::NoEarlierValue) => gettext("no value from before this period."),
         GapReason::Depot(Unknown::NoNewPrices(Some(day))) => {
             // Translators: {day} e.g. "20 November".
@@ -586,6 +587,19 @@ pub fn gap_text(gap: &Gap, names: &dyn Fn(u64) -> String) -> String {
             gettext("{account}: {reason}").replace("{account}", &names(account)).replace("{reason}", &reason)
         }
         None => capitalised(&reason),
+    }
+}
+
+/// Why an account's balance isn't known before some day, after its name.
+pub fn unknown_balance_text(reason: UnknownBalance) -> String {
+    match reason {
+        UnknownBalance::Undated => gettext("enter its balance and the balance date in Edit Account."),
+        UnknownBalance::NoHistory => gettext("no earlier transactions."),
+        UnknownBalance::NoStatement => gettext("no earlier statement of its holdings."),
+        UnknownBalance::Duplicates => gettext("transactions may be there twice."),
+        UnknownBalance::Disagrees => gettext("transactions don’t add up to your bank’s balance."),
+        UnknownBalance::OtherCurrency => gettext("a transaction is in another currency."),
+        UnknownBalance::Undecided => gettext("the next synchronization or import will tell."),
     }
 }
 

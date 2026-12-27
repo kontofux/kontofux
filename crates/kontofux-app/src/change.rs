@@ -26,6 +26,9 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use kontofux_core::extras::keys;
+use kontofux_core::{Database, Transaction};
+
 /// The kind of a change to the session database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
@@ -126,6 +129,18 @@ impl Change {
         }
     }
 
+    /// The change of marking the transactions `ids` as reviewed or not:
+    /// confirming a possible duplicate also decides since when its account's
+    /// balance is known (`Database::balance_traces`).
+    pub fn of_review(database: &Database, ids: &HashSet<u64>, reviewed: bool) -> Change {
+        let confirms = |tx: &Transaction| tx.extras.has(keys::POSSIBLE_DUPLICATE);
+        if reviewed && database.transactions_with_ids(ids).any(confirms) {
+            Change::Ledger
+        } else {
+            Change::TransactionMarks
+        }
+    }
+
     /// This change, made to the transactions `ids` only (see
     /// [`Touched::Only`]).
     pub fn on(self, ids: impl IntoIterator<Item = u64>) -> Changed {
@@ -202,5 +217,18 @@ mod tests {
     fn transfer_marks_refresh_the_holdings_only_with_a_securities_account() {
         assert_eq!(Change::of_transfer_marks(false), Change::Categorisation);
         assert_eq!(Change::of_transfer_marks(true), Change::Ledger);
+    }
+
+    #[test]
+    fn confirming_a_possible_duplicate_refreshes_the_balances() {
+        let mut database = kontofux_core::test_support::demo_database(kontofux_core::Date::new(2026, 12, 17).unwrap());
+        let ids: Vec<u64> = database.transactions.iter().map(|tx| tx.id).take(2).collect();
+        let mut marked = database.transaction(ids[0]).unwrap().extras.edit();
+        marked.mark(keys::POSSIBLE_DUPLICATE, true);
+        database.transaction_mut(ids[0]).unwrap().extras = marked.build();
+        let of = |ids: &[u64], reviewed| Change::of_review(&database, &ids.iter().copied().collect(), reviewed);
+        assert_eq!(of(&ids, true), Change::Ledger);
+        assert_eq!(of(&ids, false), Change::TransactionMarks, "the mark stays");
+        assert_eq!(of(&ids[1..], true), Change::TransactionMarks);
     }
 }

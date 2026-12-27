@@ -59,6 +59,7 @@ use super::recurring::{missed, MIN_FORECAST_CONFIDENCE};
 use super::scope::ReportScope;
 use super::stats::{div_round, quantile};
 use super::usual::typical;
+use crate::known_balance::BalanceTrace;
 use crate::{AccountType, Currency, Date, Money, MoneyError};
 
 /// The chart covers at most this many days of a period.
@@ -452,28 +453,35 @@ impl Analysis {
     }
 
     /// The accounts' balance at the end of each day from `start` (at most
-    /// 400 days back) to today, back from `now`.
+    /// 400 days back), or from the first day all of them are known on
+    /// (`crate::known_balance`), to today's, which is `now`. A pending entry
+    /// counts from its day on.
     fn actual_balances(&self, accounts: &Accounts, start: Date, now: i128) -> Result<Vec<ForecastDay>, MoneyError> {
         let today = self.today;
+        let traces: Vec<&BalanceTrace> = self
+            .traces
+            .iter()
+            .enumerate()
+            .filter_map(|(index, trace)| trace.as_ref().filter(|_| accounts.spendable[index]))
+            .filter(|trace| trace.currency == accounts.currency)
+            .collect();
         let start = start.max(today.add_days(-(MAX_CHART_DAYS - 1))).min(today);
-        let rows = self.rows_between(start, today);
+        let pending = |row: &&Row| row.pending && self.counts_now(row, accounts);
+        let earlier = self.rows_between(Date::MIN, start.add_days(-1));
+        let mut provisional: i128 = earlier.iter().filter(pending).map(|row| i128::from(row.amount)).sum();
         let mut balances = Vec::with_capacity(usize::try_from(start.days_until(today) + 1).unwrap_or(0));
-        let mut running = now;
-        let mut rows = rows.iter().rev().peekable();
-        let mut date = today;
-        loop {
-            balances.push(ForecastDay { date, balance: money(running, accounts.currency)? });
-            while let Some(row) = rows.next_if(|row| row.day == date) {
-                if self.counts_now(row, accounts) {
-                    running -= i128::from(row.amount);
-                }
+        for offset in 0..start.days_until(today) {
+            let date = start.add_days(offset);
+            let rows = self.rows_between(date, date);
+            provisional += rows.iter().filter(pending).map(|row| i128::from(row.amount)).sum::<i128>();
+            let booked: Option<i128> = traces.iter().map(|trace| trace.at_end_of(date)).sum();
+            // An account is known from some day on, so no day is left out
+            // after the first one that isn't.
+            if let Some(booked) = booked {
+                balances.push(ForecastDay { date, balance: money(booked + provisional, accounts.currency)? });
             }
-            if date <= start {
-                break;
-            }
-            date = date.add_days(-1);
         }
-        balances.reverse();
+        balances.push(ForecastDay { date: today, balance: money(now, accounts.currency)? });
         Ok(balances)
     }
 }

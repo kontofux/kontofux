@@ -812,28 +812,39 @@ fn the_balance_history_adds_each_depot_from_its_first_snapshot_on() {
     // A snapshot without a total adds nothing, not even a period.
     database.add_depot_snapshot(DepotSnapshot { as_of: day(5, 1), ..bank_snapshot(1, None, Vec::new()) }).unwrap();
 
-    let history = database.balance_history(None, BalancePeriod::Month).unwrap();
+    let history = database.balance_history(None, BalancePeriod::Month, day(4, 20)).unwrap();
 
-    let point = |month, minor| BalancePoint { period_start: day(month, 1), balance: eur(minor) };
+    let point = |month, minor, missing| BalancePoint { period_start: day(month, 1), balance: eur(minor), missing };
     // Cash 1,000 then 1,500; the depot from February: the newest snapshot
-    // of each month, carried forward.
-    assert_eq!(history, [point(1, 1_000), point(2, 12_000), point(3, 12_500), point(4, 10_500)]);
+    // of each month, carried forward. January says that it is missing.
+    let points = [point(1, 1_000, 1), point(2, 12_000, 0), point(3, 12_500, 0), point(4, 10_500, 0)];
+    assert_eq!(history.points, points);
+    let [left_out] = &history.left_out[..] else { panic!("{:?}", history.left_out) };
+    assert_eq!((left_out.account_id, left_out.since), (DEPOT, Some(day(2, 5))));
     assert_eq!(database.total_balances(None).unwrap(), [eur(10_500)]);
 
-    let depot_only = database.balance_history(Some(&[DEPOT]), BalancePeriod::Month).unwrap();
-    assert_eq!(depot_only, [point(2, 11_000), point(3, 11_000), point(4, 9_000)]);
+    let depot_only = database.balance_history(Some(&[DEPOT]), BalancePeriod::Month, day(4, 20)).unwrap();
+    assert_eq!(depot_only.points, [point(2, 11_000, 0), point(3, 11_000, 0), point(4, 9_000, 0)]);
+    assert_eq!(depot_only.left_out, []);
 }
 
+/// Its balance counts from today on, like that of any account with nothing
+/// but one: the history ends on the total.
 #[test]
-fn a_depot_without_snapshots_adds_nothing_to_the_history() {
+fn a_depot_without_snapshots_has_no_past() {
     let (mut database, ..) = database();
-    database.account_mut(DEPOT).unwrap().balance = eur(50_000);
+    let day = |month, day| Date::new(2026, month, day).unwrap();
     database
-        .add_transaction(GIRO, Transaction { amount: eur(1_000), booking_date: date(1), ..Transaction::default() })
+        .add_transaction(GIRO, Transaction { amount: eur(1_000), booking_date: day(4, 1), ..Transaction::default() })
         .unwrap();
-    let history = database.balance_history(None, BalancePeriod::Month).unwrap();
-    assert_eq!(history, [BalancePoint { period_start: date(1), balance: eur(1_000) }]);
-    assert_eq!(database.total_balances(None).unwrap(), [eur(51_000)], "its balance still counts");
+    let missing = |database: &Database| {
+        let history = database.balance_history(None, BalancePeriod::Month, day(5, 9)).unwrap();
+        history.points.iter().map(|point| (point.balance.minor(), point.missing)).collect::<Vec<_>>()
+    };
+    assert_eq!(missing(&database), [(1_000, 0)], "it holds nothing");
+    database.account_mut(DEPOT).unwrap().balance = eur(50_000);
+    assert_eq!(missing(&database), [(1_000, 1), (51_000, 0)]);
+    assert_eq!(database.total_balances(None).unwrap(), [eur(51_000)]);
 }
 
 #[test]
@@ -977,7 +988,7 @@ fn a_position_history_starts_when_listed_counts_a_sale_as_zero_and_skips_unknown
 
     let history = database.depot_position_history(DEPOT, share, BalancePeriod::Day);
 
-    let point = |day, minor| BalancePoint { period_start: date(day), balance: eur(minor) };
+    let point = |day, minor| BalancePoint { period_start: date(day), balance: eur(minor), missing: 0 };
     // Day 1: not yet listed; days 3 to 5: no value in euros, carried over.
     assert_eq!(
         history,

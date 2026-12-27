@@ -14,7 +14,10 @@ use crate::depot::change::Unknown;
 use crate::depot::{DepotSnapshot, EntrySource, PaymentLink, SecurityDraft, SnapshotPosition, SnapshotSource, Trade};
 use crate::model::ReferenceChoice;
 use crate::reports::PeriodMode;
-use crate::{AccountType, BookingStatus, Database, Isin, Quantity, QuantityKind, Transaction};
+use crate::{
+    AccountType, BookingStatus, Database, ImportFormat, Isin, Quantity, QuantityKind, Transaction,
+    TransactionProvenance, TransactionSource,
+};
 
 const GIRO_IBAN: &str = "DE89370400440532013000";
 const SAVINGS_IBAN: &str = "DE02120300000000202051";
@@ -635,14 +638,46 @@ fn the_change_is_the_booked_balance_s_as_in_its_history() {
 
     let change = example.change(ReportScope::Account(giro));
 
-    let history = example.database.balance_history(Some(&[giro]), crate::BalancePeriod::Day).unwrap();
-    let before = history.iter().rfind(|point| point.period_start < change.period.start).unwrap().balance;
-    let now = history.last().unwrap().balance;
+    let history =
+        example.database.balance_history(Some(&[giro]), crate::BalancePeriod::Day, day(2026, 12, 21)).unwrap();
+    let before = history.points.iter().rfind(|point| point.period_start < change.period.start).unwrap().balance;
+    let now = history.points.last().unwrap().balance;
     assert_eq!((before, now), (eur(504_000), eur(500_000)));
     assert_eq!(change.change, Ok(vec![eur(-4_000)]));
     assert_eq!((change.income, change.spending), (eur(300_000), eur(4_000 + 2_500 + 9_900)));
     assert_eq!(change.still_booking, Some(eur(-(300_000 - 2_500 - 9_900))));
     assert_adds_up(&change);
+}
+
+/// Where the balance history shows nothing of an account before the period,
+/// its change isn't known either: never what a doubled booking adds up to.
+#[test]
+fn an_account_unknown_before_the_period_has_no_change_but_one_kept_by_hand() {
+    let mut example = accounts();
+    let giro = example.giro;
+    example.push(giro, "Shop", -4_000, dec(3));
+    let by_hand = example.change(ReportScope::Account(giro));
+    assert_eq!(by_hand.change, Ok(vec![eur(-4_000)]), "every entry is there");
+
+    // The same from a file and from the bank.
+    example.database.account_mut(giro).unwrap().balance_date = Some(dec(18));
+    let sources = [TransactionSource::FileImport(ImportFormat::Csv), TransactionSource::BankSync { connection_id: 1 }];
+    let ids: Vec<u64> =
+        example.database.transactions.iter().filter(|tx| tx.account_id == giro).map(|tx| tx.id).collect();
+    for id in ids {
+        let copy = example.database.transaction(id).unwrap().clone();
+        example.database.transaction_mut(id).unwrap().provenance.source = sources[0];
+        example.push_tx(Transaction {
+            provenance: TransactionProvenance { source: sources[1], ..copy.provenance.clone() },
+            ..copy
+        });
+    }
+    let doubled = example.change(ReportScope::Account(giro));
+    let unknown = gap(giro, GapReason::Balance(UnknownBalance::Duplicates));
+    assert_eq!((doubled.change, doubled.still_booking), (Err(unknown), None));
+    assert_eq!(example.change(ReportScope::All).change, Err(unknown), "no partial sum");
+    let history = example.database.balance_history(Some(&[giro]), crate::BalancePeriod::Day, today()).unwrap();
+    assert_eq!(history.points[0].period_start, dec(3), "nor does the chart show it before");
 }
 
 #[test]

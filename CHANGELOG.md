@@ -69,6 +69,17 @@ A release's section is also its release notes on GitHub.
 - When Kontofux opens, the cursor is in the password field: you can type
   your password without clicking into it first. The first start and the
   page that offers a backup also begin at their first field.
+- **Financial Development** no longer shows past balances that can't be known,
+  for example far below zero because transactions from your bank and from a
+  file are there twice. Kontofux compares the transactions with the balances
+  your bank names in its statements and shows each account from the day on its
+  balance is known. Before that, the line is dashed and shows the other
+  accounts, and a note below the chart names the account and the reason. An
+  account whose history starts later (a loan, a credit card, a securities
+  account) no longer looks like a gain or a loss: the line is interrupted
+  there. The change below the balance is "—" with the reason if the balance
+  before the period isn't known, and the forecast's line starts where the
+  balance is known. See "Past balances" in the user guide.
 - **Financial Development** and the change shown below the balance on the
   Overview no longer count pending transactions: they aren't in the balance
   yet, so every earlier day was off by their sum. In the list below, they are

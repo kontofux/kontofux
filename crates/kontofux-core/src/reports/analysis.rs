@@ -50,6 +50,7 @@ use super::transfers::{
 };
 use super::uncategorised::{Collected, Collector, Member};
 use crate::depot::{DepotPaymentSuggestion, SecuritiesTrades};
+use crate::known_balance::BalanceTrace;
 use crate::sepa::validate_any_iban;
 use crate::{AccountType, Currency, Database, Date, Money, Transaction};
 
@@ -178,6 +179,8 @@ pub struct Analysis {
     pub(super) books_payments: Vec<bool>,
     /// Per account index: its type and balance, if it is a known account.
     pub(super) account_info: Vec<Option<AccountInfo>>,
+    /// Per account index: what its balance was, if it is a known account.
+    pub(super) traces: Vec<Option<BalanceTrace>>,
     /// Per account index: its group, if it is a known account.
     pub(super) account_groups: Vec<Option<u64>>,
     /// The earliest booking date of any transaction (`today` without).
@@ -405,6 +408,10 @@ impl Analysis {
             books_payments[row.account as usize] |= row.amount > 0 && (row.counterpart.is_transfer() || excluded);
         }
 
+        let mut known: HashMap<u64, BalanceTrace> =
+            database.balance_traces(None, today).into_iter().map(|trace| (trace.account_id, trace)).collect();
+        let traces = accounts.iter().map(|id| known.remove(id)).collect();
+
         let mut analysis = Analysis {
             today,
             earliest: rows.first().map_or(today, |row| row.day),
@@ -417,6 +424,7 @@ impl Analysis {
             account_earliest,
             books_payments,
             account_info,
+            traces,
             account_groups,
             salary: SalaryAnalysis::default(),
             plans: Vec::new(),

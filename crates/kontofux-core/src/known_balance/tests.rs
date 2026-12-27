@@ -529,6 +529,9 @@ fn odd_data_is_no_problem() {
     for day in [Date::MIN, TODAY, Date::MAX] {
         let _ = (trace.at_end_of(day), trace.is_settled(day), trace.change(day, None));
     }
+    for period in [crate::BalancePeriod::Day, crate::BalancePeriod::Year] {
+        let _ = example.database.balance_history(None, period, TODAY);
+    }
 }
 
 /// Random histories with a mistake in them: what is said to be known is

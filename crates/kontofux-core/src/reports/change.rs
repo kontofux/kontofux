@@ -43,9 +43,11 @@
 //
 // Nothing is estimated and no partial sum is shown: a part that can't be
 // known is a `Gap` with its reason, and then the rest isn't known either.
-// The change of a cash account is the sum of its booked transactions since
-// the period began (its balance less what it was then, as the balance history
-// reconstructs it); of a securities account its value then and now. More
+// The change of a cash account is its balance now less what it was before the
+// period, both from `known_balance` like the balance history beside it: where
+// that shows nothing before the period, the change isn't known either (but for
+// an account kept by hand, whose entries are all its changes). That of a
+// securities account is its value then and now. More
 // than one currency: the change per currency, the parts in the report
 // currency only, the money moved, the securities and the rest unknown.
 
@@ -57,7 +59,7 @@ use super::periods::Period;
 use super::scope::ReportScope;
 use crate::depot::change::{securities_change, DepotChange, Statement, Unknown};
 use crate::depot::{EntryKind, EntryState, SecurityEntry};
-use crate::{AccountType, BankExtras, Currency, Database, Date, Money, MoneyError};
+use crate::{AccountType, BankExtras, Currency, Database, Date, Money, MoneyError, UnknownBalance};
 
 /// What a period's change needs of one securities account.
 #[derive(Debug)]
@@ -102,6 +104,8 @@ impl DepotFacts {
 pub enum GapReason {
     /// A securities account's value or gain (`depot::change`).
     Depot(Unknown),
+    /// An account's balance from before the period (`crate::known_balance`).
+    Balance(UnknownBalance),
     /// The selection has money in more than one currency.
     Currencies,
     /// A purchase or sale isn't linked to its payment, which may have come
@@ -289,8 +293,18 @@ impl<'a> Parts<'a> {
     /// The change of the total per currency, the report currency first.
     fn change(&self, currency: Currency) -> Result<Vec<Money>, Gap> {
         let mut sums: BTreeMap<Currency, i128> = BTreeMap::new();
-        for row in self.cash_rows().filter(|row| !row.pending) {
-            *sums.entry(row.currency).or_default() += i128::from(row.amount);
+        // The current period's change goes to today's balance, with what the
+        // bank dates later but has booked.
+        let through = (self.through != self.analysis.today).then_some(self.through);
+        for (index, trace) in self.analysis.traces.iter().enumerate() {
+            let Some(trace) = trace.as_ref().filter(|_| self.filter.mask[index]) else { continue };
+            if self.analysis.is_depot(index as u32) {
+                continue;
+            }
+            let part = trace
+                .change(self.period.start.add_days(-1), through)
+                .map_err(|reason| Gap::of(trace.account_id, GapReason::Balance(reason)))?;
+            *sums.entry(trace.currency).or_default() += part;
         }
         for (depot, change) in &self.depots {
             let values = change.values.map_err(|reason| Gap::of(depot.id, GapReason::Depot(reason)))?;

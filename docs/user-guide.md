@@ -183,7 +183,10 @@ rate stay there.
   tab).
 - **Financial Development**: the balance over a day, week, month, quarter
   or year, securities included. Pending transactions count once they are
-  booked.
+  booked. An account is in it from the day on its balance is known; before
+  that, the line is dashed and shows the other accounts, and a note below
+  names the account and why (see [Past balances](#past-balances)). Where an
+  account joins, the line is interrupted: the difference is no gain.
 
 A group of only securities accounts shows its value and change, a row per
 securities account with its value and gain, and the chart. One securities
@@ -191,6 +194,42 @@ account has cards of its own (see [Securities accounts](#securities-accounts)).
 What needs the analysis of your transactions (the change, its parts, Coming
 Up, the attention row) appears a moment after unlocking, in its place. In a
 narrow window everything stands in one column.
+
+### Past balances
+
+Banks and files give Kontofux today's balance and the transactions. A balance
+of the past is today's less what was booked since, so it is right only if all
+transactions since then are there, each once. Kontofux checks that with the
+balances your bank names in its statements and shows a past balance only where
+it can know it, never an estimate. Before that, the note below **Financial
+Development** gives the reason:
+
+- **No earlier transactions** (or statements of a securities account's
+  holdings): the history starts there. **Fetch Older Transactions…** or a file
+  from your bank reaches further back.
+- **Transactions may be there twice**: transactions from two sources (your
+  bank and a file, say) overlap, or are marked as possible duplicates. Delete
+  what is there twice. If it is a lot, the clean way is to delete the account's
+  transactions and synchronize or import them again.
+- **Transactions don't add up to your bank's balance**: some are missing, there
+  twice or were changed.
+- **Enter its balance and the balance date in Edit Account**: a file brought
+  transactions but no balance.
+- **A transaction is in another currency**: what it took from the account isn't
+  known.
+- **The next synchronization or import will tell**: whether an entry made by
+  hand, or one your bank dates ahead, is in the balance already.
+
+The change of the balance on the Overview is "—" with the same reason if the
+balance from before the period isn't known. In accounts you keep by hand,
+the balance is known from the first entry on.
+
+Kontofux can't notice everything. If your bank names no balances in its
+statements, or the transactions come from tables (CSV), nothing shows that one
+is missing, was deleted by mistake or got another amount: the balances before
+it are then off by its amount. An entry you make by hand for an earlier day in
+an account that is synchronized shifts the past until the next
+synchronization, which replaces the balance.
 
 ## Reports
 
@@ -1102,8 +1141,9 @@ the bank, or **New Group…**) can be changed; **Taken from the File** shows
 what the account gets from the file: IBAN, BIC, bank code and account
 number, holder and currency. A file without a balance (MT942, some CAMT
 files, tables) offers **Current Balance (Optional)**: without it the new
-account starts at 0, and its balance and history are off by the difference
-until you enter it, also later in **Edit Account**. A file that names no
+account starts at 0, its balance is off by the difference, and no past balances
+are shown until you enter it, also later in **Edit Account** (together with the
+**Balance Date**). A file that names no
 currency (QIF, most tables) is read in the account's currency; a new
 account asks for it (**Currency**). Entries in another currency than the
 account's are left out and counted. Nothing is created before you press

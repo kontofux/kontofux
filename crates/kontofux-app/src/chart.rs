@@ -9,10 +9,16 @@
 // `chart` draws it): its summary for screen readers, how wide it is and
 // which points are in view, its axis labels and how many of them fit, and
 // the gridlines. Positions are in pixels of the plot's content.
+//
+// A balance history leaves out accounts whose balance isn't known yet
+// (`kontofux_core::BalanceHistory`). Where one joins, the sum differs by an
+// account, not by money: the line is interrupted there ([`strokes`]), it is
+// lighter and dashed where some are missing, and [`left_out_notes`] says which
+// and why.
 
-use kontofux_core::{Money, NumberFormat};
+use kontofux_core::{BalanceHistory, BalancePoint, Currency, Money, NumberFormat};
 
-use crate::i18n::{self, gettext};
+use crate::i18n::{self, gettext, ngettext};
 
 /// Minimum horizontal space, in pixels, reserved per data point. Chosen to
 /// comfortably fit a 45°-rotated axis label (see `axis_label`) without
@@ -26,30 +32,113 @@ pub const PAD_LEFT: f64 = 8.0;
 pub const PAD_RIGHT: f64 = 12.0;
 
 /// What the chart shows, for screen readers: the time span and the first,
-/// last, lowest and highest balance. `None` without data.
-pub fn summary(balances: &[kontofux_core::BalancePoint], settings: kontofux_core::Settings) -> Option<String> {
-    let (first, last) = (balances.first()?, balances.last()?);
+/// last, lowest and highest balance, of the points with all accounts (of all
+/// points if there are none), and whether others are missing some. `None`
+/// without data.
+pub fn summary(balances: &[BalancePoint], settings: kontofux_core::Settings) -> Option<String> {
+    let whole = balances.iter().position(|point| point.missing == 0);
+    let shown = &balances[whole.unwrap_or(0)..];
+    let (first, last) = (shown.first()?, shown.last()?);
     let amount = |money: Money| {
         format!("{} {}", settings.format_money(money), crate::i18n::currency_symbol(money.currency().as_str()))
     };
-    let lowest = balances.iter().min_by_key(|point| point.balance.minor())?;
-    let highest = balances.iter().max_by_key(|point| point.balance.minor())?;
-    Some(
-        gettext(
-            "Balance from {start} to {end}: {first} at the start, {last} at the end, lowest {lowest}, highest {highest}.",
-        )
-        .replace("{start}", &crate::dates::format_date(first.period_start))
-        .replace("{end}", &crate::dates::format_date(last.period_start))
-        .replace("{first}", &amount(first.balance))
-        .replace("{last}", &amount(last.balance))
-        .replace("{lowest}", &amount(lowest.balance))
-        .replace("{highest}", &amount(highest.balance)),
+    let lowest = shown.iter().min_by_key(|point| point.balance.minor())?;
+    let highest = shown.iter().max_by_key(|point| point.balance.minor())?;
+    let start = crate::dates::format_date(first.period_start);
+    let text = gettext(
+        "Balance from {start} to {end}: {first} at the start, {last} at the end, lowest {lowest}, highest {highest}.",
     )
+    .replace("{start}", &start)
+    .replace("{end}", &crate::dates::format_date(last.period_start))
+    .replace("{first}", &amount(first.balance))
+    .replace("{last}", &amount(last.balance))
+    .replace("{lowest}", &amount(lowest.balance))
+    .replace("{highest}", &amount(highest.balance));
+    let missing = match whole {
+        Some(0) => return Some(text),
+        // Translators: said after the balance chart's description by screen
+        // readers; {start} is a date.
+        Some(_) => gettext("Before {start}, some accounts are left out.").replace("{start}", &start),
+        None => gettext("Some accounts are left out."),
+    };
+    Some(format!("{text} {missing}"))
+}
+
+/// The currency the chart shows of `history`, which has a series for each:
+/// EUR, else the first one.
+pub fn chart_currency(history: &BalanceHistory) -> Currency {
+    let currencies = history.points.iter().map(|point| point.balance.currency());
+    let currencies = currencies.chain(history.left_out.iter().map(|left_out| left_out.currency));
+    currencies.min_by_key(|currency| (*currency != Currency::EUR, *currency)).unwrap_or(Currency::EUR)
+}
+
+/// A part of the line: points next to each other that are of the same
+/// accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stroke {
+    /// The indices of its first and last point.
+    pub first: usize,
+    pub last: usize,
+    /// Of all accounts; else some are missing.
+    pub whole: bool,
+}
+
+/// The parts of the line through the points `first` to `last` of `balances`.
+/// Between two of them an account joins: nothing connects them, so that it
+/// can't look like money that came in.
+pub fn strokes(balances: &[BalancePoint], first: usize, last: usize) -> Vec<Stroke> {
+    let mut strokes: Vec<Stroke> = Vec::new();
+    for (index, point) in balances.iter().enumerate().take(last.saturating_add(1)).skip(first) {
+        match strokes.last_mut() {
+            Some(stroke) if balances[stroke.last].missing == point.missing => stroke.last = index,
+            _ => strokes.push(Stroke { first: index, last: index, whole: point.missing == 0 }),
+        }
+    }
+    strokes
+}
+
+/// Most accounts [`left_out_notes`] names.
+const MAX_NOTES: usize = 3;
+
+/// Below the chart in `currency`: a line per account it leaves out before
+/// some day, and why, e.g. "Without “Depot” before 9 December 2026: no earlier
+/// statement of its holdings.", those hiding most first; at most
+/// [`MAX_NOTES`], then how many more there are.
+pub fn left_out_notes(history: &BalanceHistory, currency: Currency, names: &dyn Fn(u64) -> String) -> Vec<String> {
+    let left_out: Vec<_> = history.left_out.iter().filter(|left_out| left_out.currency == currency).collect();
+    // One more line would say as much as naming it.
+    let named = if left_out.len() == MAX_NOTES + 1 { MAX_NOTES + 1 } else { MAX_NOTES };
+    let mut notes: Vec<String> = left_out
+        .iter()
+        .take(named)
+        .map(|left_out| {
+            let text = match left_out.since {
+                // Translators: an account the balance chart leaves out before
+                // a day, and why, e.g. "Without “Depot” before 9 December
+                // 2026: no earlier transactions."
+                Some(since) => gettext("Without “{account}” before {date}: {reason}")
+                    .replace("{date}", &crate::dates::format_long_date(since)),
+                // Translators: an account the balance chart leaves out, and
+                // why.
+                None => gettext("Without “{account}”: {reason}"),
+            };
+            text.replace("{reason}", &crate::overview::unknown_balance_text(left_out.reason))
+                .replace("{account}", &names(left_out.account_id))
+        })
+        .collect();
+    let more = u32::try_from(left_out.len().saturating_sub(named)).unwrap_or(u32::MAX);
+    if more > 0 {
+        // Translators: after the accounts the balance chart leaves out before
+        // some day.
+        let text = ngettext("And without {n} more account.", "And without {n} more accounts.", more);
+        notes.push(text.replace("{n}", &more.to_string()));
+    }
+    notes
 }
 
 /// Whether a series has enough points for a line (else the overview says
 /// there is nothing to show yet).
-pub fn has_development(balances: &[kontofux_core::BalancePoint]) -> bool {
+pub fn has_development(balances: &[BalancePoint]) -> bool {
     balances.len() >= 2
 }
 
@@ -177,16 +266,82 @@ pub fn format_k(val: f64, format: NumberFormat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kontofux_core::DecimalSeparator;
+    use kontofux_core::{DecimalSeparator, LeftOut, UnknownBalance};
 
     const COMMA: NumberFormat = NumberFormat::new(DecimalSeparator::Comma, true);
     const PERIOD: NumberFormat = NumberFormat::new(DecimalSeparator::Period, true);
 
-    fn point(year: i32, month: u32, minor: i64) -> kontofux_core::BalancePoint {
-        kontofux_core::BalancePoint {
+    fn point(year: i32, month: u32, minor: i64) -> BalancePoint {
+        BalancePoint {
             period_start: kontofux_core::Date::new(year, month, 1).unwrap(),
-            balance: Money::from_minor(minor, kontofux_core::Currency::EUR),
+            balance: Money::from_minor(minor, Currency::EUR),
+            missing: 0,
         }
+    }
+
+    fn without(missing: u32, point: BalancePoint) -> BalancePoint {
+        BalancePoint { missing, ..point }
+    }
+
+    /// The jump where an account joins is no gain: nothing connects its two
+    /// sides, and the figures read out are those of all accounts.
+    #[test]
+    fn the_line_is_interrupted_where_an_account_joins() {
+        let points = [
+            without(2, point(2026, 1, 1_000)),
+            without(2, point(2026, 2, 900)),
+            without(1, point(2026, 3, -15_000_000)),
+            point(2026, 4, 20_000),
+            point(2026, 5, 30_000),
+        ];
+        let stroke = |first, last, whole| Stroke { first, last, whole };
+        assert_eq!(strokes(&points, 0, 4), [stroke(0, 1, false), stroke(2, 2, false), stroke(3, 4, true)]);
+        assert_eq!(strokes(&points, 1, 3), [stroke(1, 1, false), stroke(2, 2, false), stroke(3, 3, true)]);
+        assert_eq!(strokes(&[], 0, 0), []);
+
+        let text = summary(&points, kontofux_core::Settings::default()).unwrap();
+        assert!(text.contains("200,00") && text.contains("300,00") && !text.contains("150.000"), "{text}");
+        assert!(text.ends_with("Before 2026-04-01, some accounts are left out."), "{text}");
+        let partial = summary(&points[..3], kontofux_core::Settings::default()).unwrap();
+        assert!(partial.contains("-150.000,00") && partial.ends_with(" Some accounts are left out."), "{partial}");
+    }
+
+    #[test]
+    fn the_accounts_left_out_are_named_with_the_reason() {
+        let usd = Currency::new("USD").unwrap();
+        let left_out = |account_id, currency, day: Option<u32>, reason| LeftOut {
+            account_id,
+            currency,
+            since: day.and_then(|day| kontofux_core::Date::new(2026, 12, day)),
+            reason,
+        };
+        let names = |id: u64| format!("Account {id}");
+        let mut history = BalanceHistory {
+            points: Vec::new(),
+            left_out: vec![
+                left_out(1, Currency::EUR, None, UnknownBalance::Undated),
+                left_out(9, usd, Some(20), UnknownBalance::NoHistory),
+                left_out(2, Currency::EUR, Some(9), UnknownBalance::NoStatement),
+            ],
+        };
+        assert_eq!(chart_currency(&history), Currency::EUR);
+        let notes = |history: &BalanceHistory| left_out_notes(history, Currency::EUR, &names);
+        let first = [
+            "Without “Account 1”: enter its balance and the balance date in Edit Account.",
+            "Without “Account 2” before 9 December 2026: no earlier statement of its holdings.",
+        ];
+        assert_eq!(notes(&history), first);
+        let more = |history: &mut BalanceHistory, id| {
+            history.left_out.push(left_out(id, Currency::EUR, Some(1), UnknownBalance::Duplicates));
+        };
+        more(&mut history, 3);
+        more(&mut history, 4);
+        assert_eq!(notes(&history).len(), 4, "the fourth one takes no more room than its number");
+        more(&mut history, 5);
+        assert_eq!(notes(&history).len(), 4);
+        assert_eq!(notes(&history)[3], "And without 2 more accounts.");
+        assert_eq!(left_out_notes(&history, usd, &names).len(), 1);
+        assert_eq!(notes(&BalanceHistory::default()), Vec::<String>::new());
     }
 
     #[test]

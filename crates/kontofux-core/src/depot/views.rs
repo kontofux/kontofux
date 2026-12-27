@@ -76,6 +76,7 @@ impl Database {
                 Some(BalancePoint {
                     period_start: period_start(key, period),
                     balance: Money::from_minor(known?, currency),
+                    missing: 0,
                 })
             })
             .collect()

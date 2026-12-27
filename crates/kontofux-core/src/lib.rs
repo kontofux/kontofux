@@ -30,6 +30,7 @@
 
 mod attachments;
 mod backups;
+mod balance_history;
 mod bank_link;
 pub mod consistency;
 pub mod contacts;
@@ -86,11 +87,11 @@ pub use attachments::{
     MAX_ATTACHMENT_LEN, UNREFERENCED_BLOB_GRACE,
 };
 pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
+pub use balance_history::{BalanceHistory, LeftOut, OverviewFigures};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal, LinkedAt, SwitchRefusal, SwitchStart, SOURCE_OVERLAP_DAYS};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{
-    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,
-    SameAsError,
+    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, ReferenceAccountError, SameAsError,
 };
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
@@ -166,6 +167,9 @@ pub struct BalancePoint {
     pub period_start: Date,
     /// The balance at the end of the period, in the series' currency.
     pub balance: Money,
+    /// How many of the accounts it is of are left out, as their balance
+    /// isn't known then.
+    pub missing: u32,
 }
 
 /// Opens the database file at `path` with `password`.

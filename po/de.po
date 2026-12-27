@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 17:04+0100\n"
+"POT-Creation-Date: 2026-12-27 17:38+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -271,7 +271,7 @@ msgstr ""
 #. Translators: the purchase or sale of securities a transaction paid for.
 #: apps/gnome/resources/reports-view.ui:720
 #: crates/kontofux-app/src/overview.rs:353
-#: crates/kontofux-app/src/overview.rs:745
+#: crates/kontofux-app/src/overview.rs:759
 #: crates/kontofux-app/src/transaction_details.rs:388
 msgid "Securities"
 msgstr "Wertpapiere"
@@ -494,7 +494,7 @@ msgstr "Konto"
 
 #: apps/gnome/resources/transaction-dialog.ui:56
 #: crates/kontofux-app/src/depot_payments.rs:134
-#: crates/kontofux-app/src/overview.rs:665
+#: crates/kontofux-app/src/overview.rs:679
 msgid "Transaction"
 msgstr "Transaktion"
 
@@ -641,7 +641,7 @@ msgstr "Datenbank erstellen"
 
 #: apps/gnome/resources/window.ui:398 apps/gnome/src/bank_connections.rs:728
 #: apps/gnome/src/bank_setup.rs:414 apps/gnome/src/bank_setup.rs:1178
-#: apps/gnome/src/bank_setup.rs:1207 crates/kontofux-app/src/overview.rs:745
+#: apps/gnome/src/bank_setup.rs:1207 crates/kontofux-app/src/overview.rs:759
 msgid "Accounts"
 msgstr "Konten"
 
@@ -685,11 +685,11 @@ msgstr ""
 "Die Entwicklung Ihres Kontostands erscheint hier, sobald es Umsätze in "
 "mindestens zwei Zeiträumen gibt."
 
-#: apps/gnome/resources/window.ui:665
+#: apps/gnome/resources/window.ui:678
 msgid "No Accounts in This Group"
 msgstr "Keine Konten in dieser Gruppe"
 
-#: apps/gnome/resources/window.ui:666
+#: apps/gnome/resources/window.ui:679
 msgid ""
 "Add a new account, or move one here: drag it onto the group, or choose “Move "
 "to Group” in its menu."
@@ -697,33 +697,33 @@ msgstr ""
 "Fügen Sie ein neues Konto hinzu oder verschieben Sie eines hierher: Ziehen "
 "Sie es auf die Gruppe oder wählen Sie „In Gruppe verschieben“ in seinem Menü."
 
-#: apps/gnome/resources/window.ui:669 apps/gnome/resources/window.ui:816
+#: apps/gnome/resources/window.ui:682 apps/gnome/resources/window.ui:829
 msgid "New _Account…"
 msgstr "Neues _Konto …"
 
-#: apps/gnome/resources/window.ui:692
+#: apps/gnome/resources/window.ui:705
 msgid "Transactions"
 msgstr "Transaktionen"
 
-#: apps/gnome/resources/window.ui:707 apps/gnome/src/holdings_view.rs:425
+#: apps/gnome/resources/window.ui:720 apps/gnome/src/holdings_view.rs:425
 #: apps/gnome/src/overview.rs:479
 msgid "Holdings"
 msgstr "Bestand"
 
-#: apps/gnome/resources/window.ui:722
+#: apps/gnome/resources/window.ui:735
 msgid "Reports"
 msgstr "Auswertungen"
 
-#: apps/gnome/resources/window.ui:734
+#: apps/gnome/resources/window.ui:747
 msgctxt "view switcher"
 msgid "Statements"
 msgstr "Auszüge"
 
-#: apps/gnome/resources/window.ui:754
+#: apps/gnome/resources/window.ui:767
 msgid "No Accounts Yet"
 msgstr "Noch keine Konten"
 
-#: apps/gnome/resources/window.ui:755
+#: apps/gnome/resources/window.ui:768
 msgid ""
 "Connect your bank to fetch your accounts and transactions, add an account to "
 "keep by hand, or import transactions from a file."
@@ -731,73 +731,73 @@ msgstr ""
 "Verbinden Sie Ihre Bank, um Ihre Konten und Umsätze abzurufen, legen Sie ein "
 "Konto zur Pflege von Hand an oder importieren Sie Umsätze aus einer Datei."
 
-#: apps/gnome/resources/window.ui:763
+#: apps/gnome/resources/window.ui:776
 msgid "_Connect Your Bank…"
 msgstr "Ihre Bank _verbinden …"
 
-#: apps/gnome/resources/window.ui:774
+#: apps/gnome/resources/window.ui:787
 msgid "_Add Account…"
 msgstr "Konto _hinzufügen …"
 
-#: apps/gnome/resources/window.ui:784 apps/gnome/resources/window.ui:832
+#: apps/gnome/resources/window.ui:797 apps/gnome/resources/window.ui:845
 msgid "_Import Transactions from File…"
 msgstr "Transaktionen aus Datei i_mportieren …"
 
-#: apps/gnome/resources/window.ui:820
+#: apps/gnome/resources/window.ui:833
 msgid "New _Bank Connection…"
 msgstr "Neue _Bankverbindung …"
 
-#: apps/gnome/resources/window.ui:824
+#: apps/gnome/resources/window.ui:837
 msgid "New Account _Group…"
 msgstr "Neue Konto_gruppe …"
 
-#: apps/gnome/resources/window.ui:836
+#: apps/gnome/resources/window.ui:849
 msgid "Import _History"
 msgstr "Import-_Verlauf"
 
-#: apps/gnome/resources/window.ui:842
+#: apps/gnome/resources/window.ui:855
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:846 apps/gnome/src/payment_dialog.rs:670
+#: apps/gnome/resources/window.ui:859 apps/gnome/src/payment_dialog.rs:670
 #: apps/gnome/src/payment_orders_view.rs:128
 #: apps/gnome/src/payment_orders_view.rs:161 apps/gnome/src/unlock_page.rs:573
 msgid "_Payment Orders"
 msgstr "_Zahlungsaufträge"
 
-#: apps/gnome/resources/window.ui:850
+#: apps/gnome/resources/window.ui:863
 msgid "A_ddress Book"
 msgstr "A_dressbuch"
 
-#: apps/gnome/resources/window.ui:856
+#: apps/gnome/resources/window.ui:869
 msgid "_Bank Connections"
 msgstr "_Bankverbindungen"
 
-#: apps/gnome/resources/window.ui:862
+#: apps/gnome/resources/window.ui:875
 msgid "_Find Transactions"
 msgstr "Transaktionen s_uchen"
 
-#: apps/gnome/resources/window.ui:868
+#: apps/gnome/resources/window.ui:881
 msgid "_Change Password…"
 msgstr "_Passwort ändern …"
 
-#: apps/gnome/resources/window.ui:872
+#: apps/gnome/resources/window.ui:885
 msgid "Sa_ve a Copy…"
 msgstr "K_opie speichern …"
 
-#: apps/gnome/resources/window.ui:876
+#: apps/gnome/resources/window.ui:889
 msgid "_Lock"
 msgstr "_Sperren"
 
-#: apps/gnome/resources/window.ui:882
+#: apps/gnome/resources/window.ui:895
 msgid "_Preferences"
 msgstr "_Einstellungen"
 
-#: apps/gnome/resources/window.ui:886
+#: apps/gnome/resources/window.ui:899
 msgid "_Keyboard Shortcuts"
 msgstr "_Tastenkürzel"
 
-#: apps/gnome/resources/window.ui:890
+#: apps/gnome/resources/window.ui:903
 msgid "_About Kontofux"
 msgstr "_Info zu Kontofux"
 
@@ -913,8 +913,8 @@ msgid "The value comes from the holdings and their prices."
 msgstr "Der Wert ergibt sich aus den Beständen und ihren Kursen."
 
 #: crates/kontofux-app/src/account_groups.rs:70
-#: apps/gnome/src/categories_dialog.rs:463 apps/gnome/src/window.rs:1400
-#: apps/gnome/src/window.rs:1682
+#: apps/gnome/src/categories_dialog.rs:463 apps/gnome/src/window.rs:1402
+#: apps/gnome/src/window.rs:1684
 msgid "“{name}” deleted"
 msgstr "„{name}“ gelöscht"
 
@@ -1112,9 +1112,9 @@ msgstr ""
 #: crates/kontofux-app/src/save_copy.rs:29 crates/kontofux-app/src/saver.rs:405
 #: crates/kontofux-app/src/sign_in_window.rs:281
 #: apps/gnome/src/transfers_dialog.rs:481
-#: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1265
-#: apps/gnome/src/window.rs:1463 apps/gnome/src/window.rs:1658
-#: apps/gnome/src/window.rs:1715 apps/gnome/src/window.rs:1870
+#: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1267
+#: apps/gnome/src/window.rs:1465 apps/gnome/src/window.rs:1660
+#: apps/gnome/src/window.rs:1717 apps/gnome/src/window.rs:1872
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
@@ -1446,7 +1446,7 @@ msgstr "Sie kann danach nicht wiederhergestellt werden."
 #: crates/kontofux-app/src/backups.rs:250
 #: crates/kontofux-app/src/backups.rs:279
 #: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
-#: apps/gnome/src/window.rs:1464 apps/gnome/src/window.rs:1659
+#: apps/gnome/src/window.rs:1466 apps/gnome/src/window.rs:1661
 msgid "_Delete"
 msgstr "_Löschen"
 
@@ -1579,7 +1579,7 @@ msgid_plural "Backup restored; {n} of its documents are missing"
 msgstr[0] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlt"
 msgstr[1] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlen"
 
-#: crates/kontofux-app/src/backups.rs:411 apps/gnome/src/window.rs:1517
+#: crates/kontofux-app/src/backups.rs:411 apps/gnome/src/window.rs:1519
 msgid "_Undo"
 msgstr "_Rückgängig"
 
@@ -4735,7 +4735,7 @@ msgstr "Ohne Kategorie"
 msgid "Let the rules choose"
 msgstr "Die Regeln entscheiden lassen"
 
-#: crates/kontofux-app/src/chart.rs:39
+#: crates/kontofux-app/src/chart.rs:49
 msgid ""
 "Balance from {start} to {end}: {first} at the start, {last} at the end, "
 "lowest {lowest}, highest {highest}."
@@ -4743,10 +4743,41 @@ msgstr ""
 "Kontostand vom {start} bis {end}: {first} zu Beginn, {last} am Ende, "
 "niedrigster {lowest}, höchster {highest}."
 
+#. Translators: said after the balance chart's description by screen
+#. readers; {start} is a date.
+#: crates/kontofux-app/src/chart.rs:61
+msgid "Before {start}, some accounts are left out."
+msgstr "Vor dem {start} fehlen einige Konten."
+
+#: crates/kontofux-app/src/chart.rs:62
+msgid "Some accounts are left out."
+msgstr "Einige Konten fehlen."
+
+#. Translators: an account the balance chart leaves out before
+#. a day, and why, e.g. "Without “Depot” before 9 December
+#. 2026: no earlier transactions."
+#: crates/kontofux-app/src/chart.rs:119
+msgid "Without “{account}” before {date}: {reason}"
+msgstr "„{account}“ fehlt vor dem {date}: {reason}"
+
+#. Translators: an account the balance chart leaves out, and
+#. why.
+#: crates/kontofux-app/src/chart.rs:123
+msgid "Without “{account}”: {reason}"
+msgstr "„{account}“ fehlt: {reason}"
+
+#. Translators: after the accounts the balance chart leaves out before
+#. some day.
+#: crates/kontofux-app/src/chart.rs:133
+msgid "And without {n} more account."
+msgid_plural "And without {n} more accounts."
+msgstr[0] "{n} weiteres Konto fehlt."
+msgstr[1] "{n} weitere Konten fehlen."
+
 #. Translators: a quarter on the balance chart's axis, e.g.
 #. "Q3 '26": {quarter} is 1 to 4, {year} the year's last two
 #. digits.
-#: crates/kontofux-app/src/chart.rs:128
+#: crates/kontofux-app/src/chart.rs:217
 msgid "Q{quarter} '{year}"
 msgstr "Q{quarter} '{year}"
 
@@ -5979,7 +6010,7 @@ msgstr "Gewinn {amount} ({percent})"
 
 #: crates/kontofux-app/src/depot_rows.rs:327
 #: crates/kontofux-app/src/overview.rs:393
-#: crates/kontofux-app/src/overview.rs:615
+#: crates/kontofux-app/src/overview.rs:629
 msgid "gain {amount}"
 msgstr "Gewinn {amount}"
 
@@ -5991,7 +6022,7 @@ msgstr "Verlust {amount} ({percent})"
 
 #: crates/kontofux-app/src/depot_rows.rs:331
 #: crates/kontofux-app/src/overview.rs:396
-#: crates/kontofux-app/src/overview.rs:611
+#: crates/kontofux-app/src/overview.rs:625
 msgid "loss {amount}"
 msgstr "Verlust {amount}"
 
@@ -6060,7 +6091,7 @@ msgstr "Ihre Buchungen passen nicht zum Bestand, den Ihre Bank meldet."
 #. Translators: read out by a screen reader, e.g. "value 18.204,11 €".
 #: crates/kontofux-app/src/depot_rows.rs:647
 #: crates/kontofux-app/src/depot_rows.rs:831
-#: crates/kontofux-app/src/overview.rs:803
+#: crates/kontofux-app/src/overview.rs:817
 msgid "value {amount}"
 msgstr "Wert {amount}"
 
@@ -6425,7 +6456,7 @@ msgstr ""
 "Wahrscheinlich zwischen {low} und {high}"
 
 #: crates/kontofux-app/src/forecast_chart.rs:128
-#: crates/kontofux-app/src/overview.rs:678
+#: crates/kontofux-app/src/overview.rs:692
 msgid "Today"
 msgstr "Heute"
 
@@ -8006,7 +8037,7 @@ msgstr "Größte Positionen"
 msgid "No positions with a value yet."
 msgstr "Noch keine Positionen mit einem Wert."
 
-#: apps/gnome/src/overview.rs:490 crates/kontofux-app/src/overview.rs:828
+#: apps/gnome/src/overview.rs:490 crates/kontofux-app/src/overview.rs:842
 msgid "Coming Up"
 msgstr "Demnächst"
 
@@ -8116,88 +8147,116 @@ msgstr ""
 "Transaktionen in {currencies} sind nicht enthalten: Die Aufteilung zeigt nur "
 "{currency}."
 
-#: crates/kontofux-app/src/overview.rs:561
+#: crates/kontofux-app/src/overview.rs:562
 msgid "no value from before this period."
 msgstr "kein Wert von vor diesem Zeitraum."
 
 #. Translators: {day} e.g. "20 November".
-#: crates/kontofux-app/src/overview.rs:564
+#: crates/kontofux-app/src/overview.rs:565
 msgid "no new prices since {day}."
 msgstr "keine neuen Kurse seit {day}."
 
-#: crates/kontofux-app/src/overview.rs:566
+#: crates/kontofux-app/src/overview.rs:567
 msgid "no prices yet."
 msgstr "noch keine Kurse."
 
-#: crates/kontofux-app/src/overview.rs:567
+#: crates/kontofux-app/src/overview.rs:568
 msgid "a statement of holdings arrived incomplete."
 msgstr "eine Depotaufstellung kam unvollständig an."
 
-#: crates/kontofux-app/src/overview.rs:569
+#: crates/kontofux-app/src/overview.rs:570
 msgid "the purchases and sales don’t explain how the holdings changed."
 msgstr "die Käufe und Verkäufe erklären die Änderung des Bestands nicht."
 
-#: crates/kontofux-app/src/overview.rs:571
+#: crates/kontofux-app/src/overview.rs:572
 msgid "securities were transferred in or out."
 msgstr "Wertpapiere wurden ein- oder ausgeliefert."
 
-#: crates/kontofux-app/src/overview.rs:573
+#: crates/kontofux-app/src/overview.rs:574
 msgid "a purchase or sale has no amount and no linked payment."
 msgstr "ein Kauf oder Verkauf hat keinen Betrag und keine verknüpfte Zahlung."
 
-#: crates/kontofux-app/src/overview.rs:576
+#: crates/kontofux-app/src/overview.rs:577
 msgid "the amounts are in several currencies."
 msgstr "die Beträge sind in mehreren Währungen."
 
-#: crates/kontofux-app/src/overview.rs:578
+#: crates/kontofux-app/src/overview.rs:579
 msgid "the amounts are too large."
 msgstr "die Beträge sind zu groß."
 
-#: crates/kontofux-app/src/overview.rs:579
+#: crates/kontofux-app/src/overview.rs:580
 msgid "a purchase or sale isn’t linked to its payment."
 msgstr "ein Kauf oder Verkauf ist nicht mit seiner Zahlung verknüpft."
 
-#: crates/kontofux-app/src/overview.rs:580
+#: crates/kontofux-app/src/overview.rs:581
 msgid "a payment of securities isn’t linked to its purchase or sale."
 msgstr ""
 "eine Wertpapierzahlung ist nicht mit ihrem Kauf oder Verkauf verknüpft."
 
-#: crates/kontofux-app/src/overview.rs:586
+#: crates/kontofux-app/src/overview.rs:587
 msgid "{account}: {reason}"
 msgstr "{account}: {reason}"
 
-#: crates/kontofux-app/src/overview.rs:670
+#: crates/kontofux-app/src/overview.rs:596
+msgid "enter its balance and the balance date in Edit Account."
+msgstr "Geben Sie unter „Konto bearbeiten“ den Kontostand und sein Datum ein."
+
+#: crates/kontofux-app/src/overview.rs:597
+msgid "no earlier transactions."
+msgstr "keine früheren Transaktionen."
+
+#: crates/kontofux-app/src/overview.rs:598
+msgid "no earlier statement of its holdings."
+msgstr "keine frühere Depotaufstellung."
+
+#: crates/kontofux-app/src/overview.rs:599
+msgid "transactions may be there twice."
+msgstr "Transaktionen sind womöglich doppelt vorhanden."
+
+#: crates/kontofux-app/src/overview.rs:600
+msgid "transactions don’t add up to your bank’s balance."
+msgstr "die Transaktionen passen nicht zum Kontostand Ihrer Bank."
+
+#: crates/kontofux-app/src/overview.rs:601
+msgid "a transaction is in another currency."
+msgstr "eine Transaktion ist in einer anderen Währung."
+
+#: crates/kontofux-app/src/overview.rs:602
+msgid "the next synchronization or import will tell."
+msgstr "klärt sich mit der nächsten Synchronisierung oder dem nächsten Import."
+
+#: crates/kontofux-app/src/overview.rs:684
 msgid "pending"
 msgstr "vorgemerkt"
 
-#: crates/kontofux-app/src/overview.rs:680
+#: crates/kontofux-app/src/overview.rs:694
 msgid "Yesterday"
 msgstr "Gestern"
 
 #. Translators: a payment expected earlier, e.g. "late, 3 Dec".
-#: crates/kontofux-app/src/overview.rs:705
+#: crates/kontofux-app/src/overview.rs:719
 msgid "late, {day}"
 msgstr "überfällig, {day}"
 
-#: crates/kontofux-app/src/overview.rs:715
+#: crates/kontofux-app/src/overview.rs:729
 #: crates/kontofux-app/src/report_text.rs:993
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
 #. Translators: {amount} e.g. "1.020,00 €" still to pay.
-#: crates/kontofux-app/src/overview.rs:718
+#: crates/kontofux-app/src/overview.rs:732
 msgid "Still due before your salary: {amount}"
 msgstr "Noch fällig vor Ihrem Gehalt: {amount}"
 
-#: crates/kontofux-app/src/overview.rs:720
+#: crates/kontofux-app/src/overview.rs:734
 msgid "Still due in this period: {amount}"
 msgstr "Noch fällig in diesem Zeitraum: {amount}"
 
-#: crates/kontofux-app/src/overview.rs:817
+#: crates/kontofux-app/src/overview.rs:831
 msgid "No transactions yet."
 msgstr "Noch keine Transaktionen."
 
-#: crates/kontofux-app/src/overview.rs:825
+#: crates/kontofux-app/src/overview.rs:839
 msgid "Coming Up ({n})"
 msgid_plural "Coming Up ({n})"
 msgstr[0] "Demnächst ({n})"
@@ -13194,45 +13253,45 @@ msgstr "Gutes Passwort"
 msgid "Strong password"
 msgstr "Starkes Passwort"
 
-#: apps/gnome/src/window.rs:1264
+#: apps/gnome/src/window.rs:1266
 msgid "Change Type?"
 msgstr "Typ ändern?"
 
-#: apps/gnome/src/window.rs:1266
+#: apps/gnome/src/window.rs:1268
 msgid "C_hange Type"
 msgstr "Typ ä_ndern"
 
-#: apps/gnome/src/window.rs:1398
+#: apps/gnome/src/window.rs:1400
 msgid "Transaction deleted"
 msgstr "Transaktion gelöscht"
 
-#: apps/gnome/src/window.rs:1420
+#: apps/gnome/src/window.rs:1422
 msgid "The selected transactions are already marked as reviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1422
+#: apps/gnome/src/window.rs:1424
 msgid "The selected transactions are already marked as unreviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1433
+#: apps/gnome/src/window.rs:1435
 msgid "{n} transaction marked as reviewed"
 msgid_plural "{n} transactions marked as reviewed"
 msgstr[0] "{n} Transaktion als geprüft markiert"
 msgstr[1] "{n} Transaktionen als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1435
+#: apps/gnome/src/window.rs:1437
 msgid "{n} transaction marked as unreviewed"
 msgid_plural "{n} transactions marked as unreviewed"
 msgstr[0] "{n} Transaktion als ungeprüft markiert"
 msgstr[1] "{n} Transaktionen als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1455
+#: apps/gnome/src/window.rs:1457
 msgid "Delete {n} Transaction?"
 msgid_plural "Delete {n} Transactions?"
 msgstr[0] "{n} Transaktion löschen?"
 msgstr[1] "{n} Transaktionen löschen?"
 
-#: apps/gnome/src/window.rs:1459
+#: apps/gnome/src/window.rs:1461
 msgid ""
 "Bookings from your bank don’t come back with the next synchronization. You "
 "can undo this right afterwards."
@@ -13240,21 +13299,21 @@ msgstr ""
 "Buchungen Ihrer Bank kommen mit der nächsten Synchronisierung nicht zurück. "
 "Sie können das direkt danach rückgängig machen."
 
-#: apps/gnome/src/window.rs:1475
+#: apps/gnome/src/window.rs:1477
 msgid "{n} transaction deleted"
 msgid_plural "{n} transactions deleted"
 msgstr[0] "{n} Transaktion gelöscht"
 msgstr[1] "{n} Transaktionen gelöscht"
 
-#: apps/gnome/src/window.rs:1526
+#: apps/gnome/src/window.rs:1528
 msgid "Can't undo: other changes were made since"
 msgstr "Rückgängig nicht möglich: Seitdem wurde anderes geändert"
 
-#: apps/gnome/src/window.rs:1657
+#: apps/gnome/src/window.rs:1659
 msgid "Delete Account?"
 msgstr "Konto löschen?"
 
-#: apps/gnome/src/window.rs:1707
+#: apps/gnome/src/window.rs:1709
 msgid ""
 "Kontofux keeps {n} transaction you deleted from “{name}” from being imported "
 "again from your bank or a statement file. If you allow it again, the next "
@@ -13286,15 +13345,15 @@ msgstr[1] ""
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
 
-#: apps/gnome/src/window.rs:1714
+#: apps/gnome/src/window.rs:1716
 msgid "Allow Deleted Transactions Again?"
 msgstr "Gelöschte Transaktionen wieder zulassen?"
 
-#: apps/gnome/src/window.rs:1716
+#: apps/gnome/src/window.rs:1718
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: apps/gnome/src/window.rs:1812
+#: apps/gnome/src/window.rs:1814
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -13305,7 +13364,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: apps/gnome/src/window.rs:1816
+#: apps/gnome/src/window.rs:1818
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -13313,29 +13372,29 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: apps/gnome/src/window.rs:1819
+#: apps/gnome/src/window.rs:1821
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: apps/gnome/src/window.rs:1820
+#: apps/gnome/src/window.rs:1822
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: apps/gnome/src/window.rs:1821
+#: apps/gnome/src/window.rs:1823
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: apps/gnome/src/window.rs:1867
+#: apps/gnome/src/window.rs:1869
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: apps/gnome/src/window.rs:1869
+#: apps/gnome/src/window.rs:1871
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: apps/gnome/src/window.rs:1871
+#: apps/gnome/src/window.rs:1873
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 

@@ -196,6 +196,8 @@ mod imp {
         #[template_child]
         pub chart_empty_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub chart_notes_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub holdings_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
@@ -666,8 +668,10 @@ impl KontofuxWindow {
             if let Some(win) = weak.upgrade() {
                 // Also confirms a possible duplicate (see
                 // `Database::set_transactions_reviewed`).
-                win.app().core().mutate(Change::TransactionMarks.on([id]), |db| {
-                    db.set_transactions_reviewed(&std::iter::once(id).collect(), reviewed);
+                let ids = HashSet::from([id]);
+                let Some(change) = win.app().with_database(|db| Change::of_review(db, &ids, reviewed)) else { return };
+                win.app().core().mutate(change.on([id]), |db| {
+                    db.set_transactions_reviewed(&ids, reviewed);
                 });
             }
         });
@@ -1423,10 +1427,11 @@ impl KontofuxWindow {
                     });
                     return;
                 }
-                let result =
-                    self.app().core().mutate_with_undo(Change::TransactionMarks.on(ids.iter().copied()), |db| {
-                        Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
-                    });
+                let change = self.app().with_database(|db| Change::of_review(db, &ids, reviewed));
+                let change = change.unwrap_or(Change::TransactionMarks).on(ids.iter().copied());
+                let result = self.app().core().mutate_with_undo(change, |db| {
+                    Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
+                });
                 if let Some(Ok((changed, token))) = result {
                     let n = u32::try_from(changed).unwrap_or(u32::MAX);
                     let message = if reviewed {

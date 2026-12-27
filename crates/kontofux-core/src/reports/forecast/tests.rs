@@ -23,7 +23,7 @@
 use super::*;
 use crate::reports::salary::add_months;
 use crate::reports::{ManualRecurring, PayDay, PayeeKey, SeriesStatus, Shift};
-use crate::BookingStatus;
+use crate::{BookingStatus, TransactionProvenance, TransactionSource};
 use crate::{Database, Transaction};
 
 const GIRO: u64 = 1;
@@ -178,6 +178,24 @@ fn the_balance_so_far_is_traced_back_from_now() {
     assert_eq!(actual[8].balance, eur(202_500), "9 November");
     assert_eq!(actual[9].balance, eur(200_000), "10 November");
     assert_eq!(actual[16].balance, eur(200_000));
+}
+
+/// The line so far starts where the balance history's does.
+#[test]
+fn the_balance_so_far_starts_where_it_is_known() {
+    let mut database = history();
+    let card = database.add_account("Bank", "Card".to_string(), AccountType::CreditCard, eur(-3_000));
+    database.account_mut(card).unwrap().balance_date = Some(date(2026, 11, 17));
+    let source = TransactionSource::BankSync { connection_id: 1 };
+    let provenance = TransactionProvenance { source, origin_account_id: Some(card), ..Default::default() };
+    push(&mut database, Transaction { account_id: card, provenance, ..tx("Laden", -3_000, date(2026, 11, 10)) });
+    push(&mut database, Transaction { status: BookingStatus::Pending, ..tx("Laden", -700, date(2026, 11, 12)) });
+
+    let forecast = forecast(&database, date(2026, 11, 17), ReportScope::All);
+
+    let actual: Vec<(u32, i64)> = forecast.actual.iter().map(|day| (day.date.day(), day.balance.minor())).collect();
+    assert_eq!(actual[..3], [(10, 197_000), (11, 197_000), (12, 196_300)]);
+    assert_eq!((actual.len(), actual.last()), (8, Some(&(17, 196_300))));
 }
 
 #[test]
