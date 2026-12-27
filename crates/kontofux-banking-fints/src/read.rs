@@ -43,7 +43,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use kontofux_banking::types::{
-    AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest, FetchedData,
+    AccountData, AccountFetch, AccountFetchResult, ConnectionRef, DateRange, FetchRequest, FetchedData,
 };
 use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_POSITIONS_TOTAL};
 use kontofux_banking::{BankError, Event, Operation, Progress};
@@ -58,7 +58,7 @@ use crate::documents;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
 use crate::mapping::transactions::Mapped;
-use crate::mapping::{self, bank_date, money, Budget};
+use crate::mapping::{self, app_balance, bank_date, Budget};
 use crate::services;
 use crate::store::Checkpoints;
 
@@ -111,8 +111,9 @@ fn fetch_data_and_statements<C: Connector>(
 fn note_refused_login(accounts: &mut [AccountFetchResult]) {
     let failures =
         accounts.iter_mut().filter_map(|account| account.outcome.as_mut().ok()?.pending_list_failure.as_mut());
-    for failure in failures.filter(|failure| **failure == PendingListFailure::ConnectionLost) {
-        *failure = PendingListFailure::DialogEnded;
+    // Refused for the account alone, the list cost no dialog.
+    for failure in failures.filter(|failure| **failure != PendingListFailure::Refused) {
+        *failure = PendingListFailure::LoginRefused;
     }
 }
 
@@ -281,16 +282,8 @@ fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, 
     extras.bound(&mut data.balance_details);
     let booked = balances.booked();
     let date = mapping::date(booked.date());
-    // Not counted with the skipped entries: a balance is none.
-    let balance = |amount| {
-        let Some(amount) = money(amount) else {
-            log::warn!("a balance can't be represented and is left out");
-            return None;
-        };
-        Some(Balance { amount, date })
-    };
-    data.booked_balance = balance(booked.amount());
-    data.available_balance = balances.available().and_then(balance);
+    data.booked_balance = app_balance(booked.amount(), date);
+    data.available_balance = balances.available().and_then(|amount| app_balance(amount, date));
 }
 
 /// The transactions of `account` (the `index`th of the request) in

@@ -25,7 +25,7 @@ use kontofux_fints_banking::statement::{BalanceKind, Statement};
 use kontofux_model::Currency;
 
 use super::transactions::{bounded, statements};
-use super::{date, money, Budget};
+use super::{app_balance, date, Budget};
 
 /// The length of a German bank code ("Bankleitzahl").
 const BANK_CODE_DIGITS: usize = 8;
@@ -60,11 +60,7 @@ pub fn imported_account(statement: &Statement, budget: &mut Budget) -> ImportedA
 /// The balance of `kind`, if the statement has one the app can hold.
 fn balance(statement: &Statement, kind: BalanceKind) -> Option<Balance> {
     let balance = statement.balance(kind)?;
-    let Some(amount) = money(balance.amount()) else {
-        log::warn!("a statement's balance can't be represented and is left out");
-        return None;
-    };
-    Some(Balance { amount, date: balance.date().and_then(date) })
+    app_balance(balance.amount(), balance.date().and_then(date))
 }
 
 /// The account a statement names: by IBAN, else by bank code and number,
