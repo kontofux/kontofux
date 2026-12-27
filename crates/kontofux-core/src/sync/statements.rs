@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 
-use crate::extras::{keys, Key, Record, Scope};
+use crate::extras::{keys, Key, Moment, Record, Scope};
 use crate::{Account, BankExtras, Database, Date, StatementRecord};
 
 /// The most statements kept per account: decades of daily ones. Beyond
@@ -55,7 +55,7 @@ impl Database {
         let mut read: Vec<StatementRecord> = Vec::new();
         let mut places: HashMap<Identity, usize> = HashMap::new();
         for BankStatement { day, extras } in statements {
-            let extras = without_known(extras, account);
+            let extras = with_moment_read(without_known(extras, account), today);
             if extras.is_empty() {
                 continue;
             }
@@ -125,6 +125,8 @@ impl Database {
 /// `keys::NESTED` numbers them.
 const ENTRY_LISTS: [Key<[Record]>; 3] = [keys::INFORMATION_ENTRIES, keys::UNUSABLE_ENTRIES, keys::UNCOUNTED_MOVEMENTS];
 
+/// The number of a closing balance in [`keys::BALANCE_KIND`].
+const CLOSING: i64 = 2;
 /// The most balances one statement keeps from several reads.
 const MAX_BALANCES: usize = 100;
 
@@ -223,6 +225,33 @@ fn with_balances(
     }
 }
 
+/// `extras` of a statement read on `today`, where the bank doesn't say when it
+/// was made (MT940): a closing balance of that day (or a later one) isn't the
+/// day's last word, so it notes when it was read ([`keys::AS_OF`]). Once it is
+/// read again on a later day, that would be lost.
+fn with_moment_read(extras: BankExtras, today: Date) -> BankExtras {
+    let unfinished = |balance: &Record| {
+        balance.get(keys::BALANCE_KIND) == Some(CLOSING)
+            && balance.get(keys::AS_OF).is_none()
+            && balance.get(keys::DAY).is_some_and(|day| day >= today)
+    };
+    let balances = extras.records(keys::BALANCES);
+    if extras.get(keys::PREPARED_AT).is_some() || !balances.iter().any(unfinished) {
+        return extras;
+    }
+    let noted = balances.iter().map(|balance| {
+        let mut noted = balance.edit();
+        if unfinished(balance) {
+            noted.put(keys::AS_OF, Moment { date: today, time: None });
+        }
+        noted.build().unwrap_or_else(|| balance.clone())
+    });
+    let noted = noted.collect();
+    let mut changed = extras.edit();
+    changed.records(keys::BALANCES, noted);
+    changed.build()
+}
+
 /// `extras` without what the account has fields for, as the bank says it
 /// again in every statement.
 fn without_known(extras: BankExtras, account: &Account) -> BankExtras {
@@ -249,7 +278,7 @@ fn without_known(extras: BankExtras, account: &Account) -> BankExtras {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extras::{ExactAmount, Moment};
+    use crate::extras::ExactAmount;
     use crate::{AccountType, Currency, Money};
 
     const TODAY: Date = Date::new(2026, 11, 16).unwrap();
@@ -359,7 +388,6 @@ mod tests {
     }
 
     const OPENING: i64 = 1;
-    const CLOSING: i64 = 2;
 
     /// A statement of the 10th made on `made`: its balances (kind, day and
     /// amount) and credit lines (the number of a balance, and a name).
@@ -446,6 +474,38 @@ mod tests {
         database.record_statements(id, vec![with_balances_of(day(12), &[], &[])], TODAY);
         let kept = [(CLOSING, 9, 800, None), (CLOSING, 10, 900, Some(10)), (OPENING, 10, 810, Some(10))];
         assert_eq!(balances_kept(&database).0, kept);
+    }
+
+    /// MT940 doesn't say when a statement was made. A closing balance read on
+    /// its own day isn't that day's last word, whatever is read later.
+    #[test]
+    fn a_closing_balance_read_on_its_own_day_notes_when_that_was() {
+        let statement = |balances: &[(i64, Date, i64)]| {
+            let mut extras = with_balances_of(day(10), balances, &[]).extras.edit();
+            extras.remove(keys::PREPARED_AT.number());
+            BankStatement { day: Some(day(10)), extras: extras.build() }
+        };
+        let read = |on: u32, statement: BankStatement| {
+            let (mut database, id) = database();
+            database.record_statements(id, vec![statement], day(on));
+            let kept = balances_kept(&database).0;
+            (database, id, kept)
+        };
+        let balances = [(OPENING, day(10), 1), (CLOSING, day(9), 2), (CLOSING, day(10), 3), (CLOSING, day(11), 4)];
+        let (mut database, id, kept) = read(10, statement(&balances));
+        let noted =
+            [(OPENING, 10, 1, None), (CLOSING, 9, 2, None), (CLOSING, 10, 3, Some(10)), (CLOSING, 11, 4, Some(10))];
+        assert_eq!(kept, noted);
+        // A day later the 10th is over: its last word takes the place.
+        database.record_statements(id, vec![statement(&[(CLOSING, day(10), 5)])], day(11));
+        let balances_now = balances_kept(&database).0;
+        assert!(
+            balances_now.contains(&(CLOSING, 10, 5, None)) && !balances_now.contains(&noted[2]),
+            "{balances_now:?}"
+        );
+        assert_eq!(read(12, statement(&balances)).2[2], (CLOSING, 10, 3, None));
+        // Where the bank says when it was made, nothing is noted.
+        assert_eq!(read(10, with_balances_of(day(10), &balances, &[])).2[2], (CLOSING, 10, 3, None));
     }
 
     #[test]
