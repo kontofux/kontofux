@@ -42,7 +42,10 @@ A release's section is also its release notes on GitHub.
   account holder's name when it almost matched.
 - A payee name that matches but that your bank wants confirmed is no longer
   shown as a warning with "Send Anyway", nor as "You chose to send it anyway"
-  afterwards, also for earlier transfers in Payment Orders.
+  afterwards. Payment Orders also shows it right for earlier transfers if your
+  bank sent the result directly. For banks that send only the report, Kontofux
+  didn't keep the result of earlier transfers: Payment Orders now says that it
+  couldn't read it.
 - If Kontofux can't read the result of the payee check, it says so when you
   confirm the transfer and on the last page, instead of leaving it out. A
   payee name that doesn't match stands out in the TAN and approval dialogs.
