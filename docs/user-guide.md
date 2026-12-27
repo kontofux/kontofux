@@ -892,7 +892,8 @@ Bank**, with the day it is of: the kind of account, transactions announced but
 not booked yet, the credit line and how much of it is used, limits for transfers,
 interest rates, and when a credit card is charged. Kontofux only shows these; some
 banks give the whole balance under **Pending Transactions**, so it is never added
-to yours.
+to yours. If your bank names that sum but sends none of the transactions,
+the row says so.
 
 To fetch balances and transactions, press the **Synchronize** button in the
 header bar (Ctrl+R): all linked accounts are updated, the first time with the

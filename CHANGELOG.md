@@ -20,6 +20,12 @@ A release's section is also its release notes on GitHub.
   correct the payee's name. The corrected transfer is reviewed, checked by
   your bank and authorized like any other.
 
+- Where your bank names only the sum of an account's pending transactions
+  and sends none of them, **Edit Account** says so. If pending transactions
+  your bank's app shows are missing in Kontofux, a line in the log tells what
+  the bank sent, without personal data (see "Pending transactions are
+  missing" in the user guide).
+
 ### Changed
 
 - The **+** button above the transactions starts a new transfer for accounts

@@ -12,11 +12,13 @@
 //
 // The balance of the pending transactions is only shown: some banks send the
 // account's balance including them in its place, so it is never added to one.
+// Where the bank sent that sum without the transactions, the row says so:
+// else the user looks for them in Kontofux.
 // The amount that can be seized is stored, but not shown.
 
 use crate::i18n::{gettext, ngettext};
 use kontofux_core::extras::{keys, ExactAmount, Record};
-use kontofux_core::{Account, BankExtras, Database, Settings, StatementRecord};
+use kontofux_core::{Account, BankExtras, Database, Settings, StatementRecord, Transaction, TransactionSource};
 
 use crate::bank_details::{exact_text, interest_rate_text};
 use crate::dates::{format_date, format_moment};
@@ -46,6 +48,12 @@ pub fn bank_facts(database: &Database, account: &Account, settings: Settings) ->
     let extras = &account.extras;
     let amount = |amount: Option<ExactAmount>| amount.map(|amount| exact_text(amount, settings));
     let pending = extras.get(keys::PENDING_BALANCE);
+    let pending_text = amount(pending).map(|sum| match has_only_the_sum(database, account) {
+        // Translators: below the sum of the pending transactions ("Vorgemerkte
+        // Umsätze") in the account's details.
+        true => format!("{sum}\n{}", gettext("Your bank sent only this sum, no single transactions.")),
+        false => sum,
+    });
     let credit_line = amount(extras.get(keys::CREDIT_LINE)).or_else(|| {
         let of_statement = |extras: &BankExtras| !extras.records(keys::CREDIT_LINES).is_empty();
         credit_lines(database.newest_statement(account.id, of_statement)?, settings)
@@ -56,7 +64,7 @@ pub fn bank_facts(database: &Database, account: &Account, settings: Settings) ->
         fact(gettext("Account Product"), extras.text(keys::PRODUCT_NAME).map(str::to_owned)),
         // Translators: the amount of the transactions the bank announced but
         // hasn't booked yet ("Vorgemerkte Umsätze").
-        fact(gettext("Pending Transactions"), amount(pending))
+        fact(gettext("Pending Transactions"), pending_text)
             .map(|fact| BankFact { negative: pending.is_some_and(|amount| amount.value.is_negative()), ..fact }),
         // Translators: how much the bank lets the account be overdrawn
         // ("Kreditlinie").
@@ -79,6 +87,24 @@ pub fn bank_facts(database: &Database, account: &Account, settings: Settings) ->
     let statement = database.newest_statement(account.id, with_rates);
     facts.extend(statement.map(|statement| interest_conditions(statement, settings)));
     BankFacts { as_of: extras.get(keys::BALANCE_AT).map(format_moment).filter(|_| !facts.is_empty()), facts }
+}
+
+/// Whether the bank sent no pending transaction with the sum of them it
+/// named for `account`: its transactions were read completely up to the day
+/// of that balance (an incomplete read leaves pending ones out), and
+/// Kontofux has no pending one from a bank or file, nor had one the user
+/// deleted.
+fn has_only_the_sum(database: &Database, account: &Account) -> bool {
+    let read_through = database.account_link(account.id).and_then(|link| link.synced_through);
+    let complete = read_through.is_some_and(|through| account.balance_date.is_some_and(|day| day <= through));
+    let of_account = |tx: &&Transaction| tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account.id;
+    complete
+        && !database
+            .transactions
+            .iter()
+            .filter(of_account)
+            .any(|tx| !tx.status.is_booked() && tx.provenance.source != TransactionSource::Manual)
+        && !database.dismissed_bookings.iter().any(|deleted| deleted.account_id == account.id && !deleted.booked)
 }
 
 /// The credit lines `statement` names, and its day.
@@ -177,7 +203,10 @@ fn limit_fact(limit: &Record, settings: Settings) -> Option<BankFact> {
 #[cfg(test)]
 mod tests {
     use kontofux_core::extras::{ExtrasBuilder, Moment, RecordBuilder, TimeOfDay};
-    use kontofux_core::{Currency, Date};
+    use kontofux_core::{
+        AccountType, BankAccount, BookingStatus, ConnectionKind, Currency, Date, FinTsPinTan, LinkDecision, Money,
+        TransactionProvenance,
+    };
 
     use super::*;
 
@@ -327,6 +356,68 @@ mod tests {
                         Dispo: 1,00 % (1,00 € – 2,00 €)\nDispo: 0,50 % (credit balance up to 10.000,00 €)\n\
                         Dispo: 9,75 % (debit balance)\nAs of 2026-12-11";
         assert_eq!(interest_conditions(&statement, Settings::default()).value, expected);
+    }
+
+    /// The row of the pending transactions of an account whose bank named a
+    /// sum of them, after `change`d what was read.
+    fn pending_row(change: impl FnOnce(&mut Database)) -> String {
+        let mut database = Database::empty();
+        let id = database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let settings = ConnectionKind::FinTsPinTan(FinTsPinTan {
+            bank_code: "00000000".into(),
+            bic: None,
+            server_url: "https://fints.invalid/".into(),
+            user_id: "user".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let backend = kontofux_core::BackendId::new("fake").unwrap();
+        let connection = database.add_bank_connection("Bank".into(), settings, backend, None);
+        let remote = BankAccount { backend_ref: Some("1".into()), ..BankAccount::default() };
+        database.link_bank_accounts(connection, &[(remote, LinkDecision::Link(id))]).unwrap();
+        database.account_links[0].synced_through = Some(DAY);
+        let account = database.account_mut(id).unwrap();
+        account.balance_date = Some(DAY);
+        account.extras = BankExtras::builder().put(keys::PENDING_BALANCE, eur("-45")).clone().build();
+        change(&mut database);
+        shown(bank_facts(&database, database.account(id).unwrap(), Settings::default())).remove(0)
+    }
+
+    fn from_bank(status: BookingStatus) -> Transaction {
+        let source = TransactionSource::BankSync { connection_id: 1 };
+        let provenance = TransactionProvenance { source, ..TransactionProvenance::default() };
+        Transaction { id: 1, account_id: 1, status, provenance, booking_date: DAY, ..Transaction::default() }
+    }
+
+    #[test]
+    fn a_sum_of_pending_transactions_without_any_says_so() {
+        const ONLY_THE_SUM: &str =
+            "Pending Transactions: -45,00 €\nYour bank sent only this sum, no single transactions.";
+        assert_eq!(pending_row(|_| {}), ONLY_THE_SUM);
+        assert_eq!(pending_row(|db| db.transactions.push(from_bank(BookingStatus::Booked))), ONLY_THE_SUM);
+        let by_hand = Transaction { provenance: Default::default(), ..from_bank(BookingStatus::Pending) };
+        assert_eq!(pending_row(|db| db.transactions.push(by_hand)), ONLY_THE_SUM);
+        let elsewhere = Transaction { account_id: 2, ..from_bank(BookingStatus::Pending) };
+        assert_eq!(pending_row(|db| db.transactions.push(elsewhere)), ONLY_THE_SUM);
+    }
+
+    #[test]
+    fn a_sum_with_pending_transactions_or_without_a_complete_read_stands_alone() {
+        const SUM: &str = "Pending Transactions: -45,00 €";
+        for status in [BookingStatus::Pending, BookingStatus::Future] {
+            assert_eq!(pending_row(|db| db.transactions.push(from_bank(status))), SUM);
+        }
+        let deleted = |db: &mut Database| {
+            db.transactions.push(from_bank(BookingStatus::Pending));
+            db.transactions.make_mut(0).provenance.bank_ref = Some("R".into());
+            db.remove_transaction(1).unwrap();
+        };
+        assert_eq!(pending_row(deleted), SUM, "deleted by the user");
+        let through = |day| pending_row(|db| db.account_links[0].synced_through = day);
+        assert_eq!(through(None), SUM, "no transactions read");
+        assert_eq!(through(Some(DAY.add_days(-1))), SUM, "the read of that day was incomplete");
+        assert_eq!(pending_row(|db| db.account_links.clear()), SUM);
     }
 
     /// What the demo shows, to try the dialog in dev mode.

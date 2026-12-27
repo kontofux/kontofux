@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 14:44+0100\n"
+"POT-Creation-Date: 2026-12-27 15:06+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -2311,111 +2311,117 @@ msgstr "ISO-Geschäftsvorfallcode"
 msgid "Further Text"
 msgstr "Weiterer Text"
 
+#. Translators: below the sum of the pending transactions ("Vorgemerkte
+#. Umsätze") in the account's details.
+#: crates/kontofux-app/src/bank_facts.rs:54
+msgid "Your bank sent only this sum, no single transactions."
+msgstr "Ihre Bank hat nur diese Summe gesendet, keine einzelnen Umsätze."
+
 #. Translators: the bank's name for a kind of account, e.g.
 #. "Girokonto Komfort".
-#: crates/kontofux-app/src/bank_facts.rs:56
+#: crates/kontofux-app/src/bank_facts.rs:64
 msgid "Account Product"
 msgstr "Kontoprodukt"
 
 #. Translators: the amount of the transactions the bank announced but
 #. hasn't booked yet ("Vorgemerkte Umsätze").
-#: crates/kontofux-app/src/bank_facts.rs:59
+#: crates/kontofux-app/src/bank_facts.rs:67
 msgid "Pending Transactions"
 msgstr "Vorgemerkte Umsätze"
 
 #. Translators: how much the bank lets the account be overdrawn
 #. ("Kreditlinie").
-#: crates/kontofux-app/src/bank_facts.rs:63
+#: crates/kontofux-app/src/bank_facts.rs:71
 msgid "Credit Line"
 msgstr "Kreditlinie"
 
 #. Translators: how much of the money available was used already
 #. ("Bereits verfügt").
-#: crates/kontofux-app/src/bank_facts.rs:66
+#: crates/kontofux-app/src/bank_facts.rs:74
 msgid "Already Used"
 msgstr "Bereits verfügt"
 
 #. Translators: how much the account is overdrawn beyond its credit
 #. line ("Überziehung").
-#: crates/kontofux-app/src/bank_facts.rs:69
+#: crates/kontofux-app/src/bank_facts.rs:77
 msgid "Overdraft Beyond the Credit Line"
 msgstr "Überziehung"
 
 #. Translators: the day a credit card account is charged
 #. ("Fälligkeit").
-#: crates/kontofux-app/src/bank_facts.rs:72
+#: crates/kontofux-app/src/bank_facts.rs:80
 msgid "Due Date"
 msgstr "Fälligkeit"
 
-#: crates/kontofux-app/src/bank_facts.rs:110
+#: crates/kontofux-app/src/bank_facts.rs:136
 msgid "Interest Rates"
 msgstr "Zinssätze"
 
 #. Translators: an interest rate is for balances from {amount} on.
-#: crates/kontofux-app/src/bank_facts.rs:121
+#: crates/kontofux-app/src/bank_facts.rs:147
 msgid "from {amount}"
 msgstr "ab {amount}"
 
 #. Translators: an interest rate is for balances up to {amount}.
-#: crates/kontofux-app/src/bank_facts.rs:123
+#: crates/kontofux-app/src/bank_facts.rs:149
 msgid "up to {amount}"
 msgstr "bis {amount}"
 
 #. Translators: an interest rate is for a credit balance ("Guthaben")
 #. in the range {range}, e.g. "up to 10,000.00 €".
-#: crates/kontofux-app/src/bank_facts.rs:129
+#: crates/kontofux-app/src/bank_facts.rs:155
 msgid "credit balance {range}"
 msgstr "Guthaben {range}"
 
-#: crates/kontofux-app/src/bank_facts.rs:130
+#: crates/kontofux-app/src/bank_facts.rs:156
 msgid "credit balance"
 msgstr "Guthaben"
 
 #. Translators: an interest rate is for a debit balance, an overdraft
 #. ("Überziehung"), in the range {range}, e.g. "up to 2,000.00 €".
-#: crates/kontofux-app/src/bank_facts.rs:133
+#: crates/kontofux-app/src/bank_facts.rs:159
 msgid "debit balance {range}"
 msgstr "Überziehung {range}"
 
-#: crates/kontofux-app/src/bank_facts.rs:134
+#: crates/kontofux-app/src/bank_facts.rs:160
 msgid "debit balance"
 msgstr "Überziehung"
 
 #. Translators: the day (and time) the bank's figures are of.
-#: crates/kontofux-app/src/bank_facts.rs:147
+#: crates/kontofux-app/src/bank_facts.rs:173
 msgid "As of {date}"
 msgstr "Stand: {date}"
 
-#: crates/kontofux-app/src/bank_facts.rs:153
+#: crates/kontofux-app/src/bank_facts.rs:179
 msgid "Limit for Transfers"
 msgstr "Überweisungslimit"
 
-#: crates/kontofux-app/src/bank_facts.rs:154
+#: crates/kontofux-app/src/bank_facts.rs:180
 msgid "Limit for Instant Transfers"
 msgstr "Limit für Echtzeitüberweisungen"
 
-#: crates/kontofux-app/src/bank_facts.rs:155
+#: crates/kontofux-app/src/bank_facts.rs:181
 msgid "Account Limit"
 msgstr "Kontolimit"
 
 #. Translators: the most money that may leave an account.
-#: crates/kontofux-app/src/bank_facts.rs:161
+#: crates/kontofux-app/src/bank_facts.rs:187
 msgid "{amount} per order"
 msgstr "{amount} pro Auftrag"
 
-#: crates/kontofux-app/src/bank_facts.rs:162
+#: crates/kontofux-app/src/bank_facts.rs:188
 msgid "{amount} per day"
 msgstr "{amount} pro Tag"
 
-#: crates/kontofux-app/src/bank_facts.rs:163
+#: crates/kontofux-app/src/bank_facts.rs:189
 msgid "{amount} per week"
 msgstr "{amount} pro Woche"
 
-#: crates/kontofux-app/src/bank_facts.rs:164
+#: crates/kontofux-app/src/bank_facts.rs:190
 msgid "{amount} per month"
 msgstr "{amount} pro Monat"
 
-#: crates/kontofux-app/src/bank_facts.rs:167
+#: crates/kontofux-app/src/bank_facts.rs:193
 msgid "{amount} within {n} day"
 msgid_plural "{amount} within {n} days"
 msgstr[0] "{amount} innerhalb von {n} Tag"
@@ -2423,7 +2429,7 @@ msgstr[1] "{amount} innerhalb von {n} Tagen"
 
 #. Translators: a limit applies to a time of so many days; the bank
 #. doesn't say the amount.
-#: crates/kontofux-app/src/bank_facts.rs:171
+#: crates/kontofux-app/src/bank_facts.rs:197
 msgid "Within {n} day"
 msgid_plural "Within {n} days"
 msgstr[0] "Innerhalb von {n} Tag"
