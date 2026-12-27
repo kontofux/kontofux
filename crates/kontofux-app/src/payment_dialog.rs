@@ -15,7 +15,7 @@
 use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, Response};
 use kontofux_banking_app::payments::Delivery;
 use kontofux_core::extras::keys;
-use kontofux_core::{PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings};
+use kontofux_core::{NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings};
 
 use crate::bank_prompts::payee_finding_stands_out;
 use crate::bank_service::BankFailure;
@@ -382,6 +382,24 @@ impl PayeeResult {
     }
 }
 
+/// Whether the result page of an order of `kind` offers "Correct and Try
+/// Again", back to the form: for a new transfer that is recorded as
+/// cancelled, rejected or not sent. Never where the bank may have executed it
+/// (unknown, accepted, an instant transfer that failed afterwards), and not
+/// while orders nobody checked block every new one.
+pub fn offers_correction(kind: &PaymentOrderKind, result: &SendResult) -> bool {
+    let new_transfer = matches!(kind, PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer);
+    let nothing_sent = match result {
+        SendResult::Recorded { state, .. } => match state {
+            PaymentOrderState::Cancelled | PaymentOrderState::Rejected { .. } => true,
+            PaymentOrderState::NotSent { reason, .. } => *reason != NotSentReason::OrdersUnsettled,
+            _ => false,
+        },
+        SendResult::NotStored(_) => false,
+    };
+    new_transfer && nothing_sent && !blocked_by_unsettled_orders(result)
+}
+
 /// Whether the result page offers to save the payee to the address book:
 /// after the bank accepted the transfer, for a payee that is neither one
 /// of the user's accounts nor in the address book already
@@ -744,5 +762,41 @@ mod tests {
             assert_eq!(shown, payee(None, false, unreadable));
             assert_eq!(PayeeResult::of_order(database.payment_order(id).unwrap()), shown);
         }
+    }
+
+    #[test]
+    fn correcting_is_offered_only_where_a_new_transfer_was_not_sent() {
+        let cancelled = recorded(PaymentOrderState::Cancelled, Some(PaymentOutcome::Cancelled));
+        let rejected = recorded(PaymentOrderState::Rejected { reason: None }, None);
+        let not_sent_network = recorded(not_sent(NotSentReason::Network, None), None);
+        for kind in [PaymentOrderKind::Transfer, PaymentOrderKind::InstantTransfer] {
+            for result in [&cancelled, &rejected, &not_sent_network] {
+                assert!(offers_correction(&kind, result), "{kind:?} {result:?}");
+            }
+            let unsettled = BankError::new(BankErrorKind::OrdersUnsettled, "record full");
+            for result in [
+                recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown)),
+                // The outcome is the recorded one, whatever the helper said.
+                recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Cancelled)),
+                recorded(PaymentOrderState::Sending, None),
+                recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted)),
+                recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Cancelled)),
+                instant(InstantTransferStatus::Failed),
+                instant(InstantTransferStatus::Received),
+                recorded(not_sent(NotSentReason::OrdersUnsettled, None), None),
+                recorded(not_sent(NotSentReason::Other, None), Some(PaymentOutcome::NotSent(unsettled))),
+                SendResult::NotStored("disk full".into()),
+            ] {
+                assert!(!offers_correction(&kind, &result), "{kind:?} {result:?}");
+            }
+        }
+        let schedule = kontofux_core::StandingOrderSchedule {
+            period: kontofux_core::StandingOrderPeriod::Monthly,
+            cycle: 1,
+            execution_day: 1,
+            first_execution: None,
+            last_execution: None,
+        };
+        assert!(!offers_correction(&PaymentOrderKind::StandingOrder(schedule), &cancelled), "only New Transfer has it");
     }
 }

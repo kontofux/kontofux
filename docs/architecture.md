@@ -3850,6 +3850,14 @@ and "no deviation reported" is in warning style. The result is stored on the
 order, and that the user sent it anyway only if there was a warning
 (`ClientSession` records it from the user's own answer).
 
+**Correct and Try Again** on the result page of New Transfer
+(`payment_dialog::offers_correction`) goes back to the form as it was left:
+only where the order is recorded as cancelled, rejected or not sent, never
+where the bank may have executed it, nor while unsettled orders block new
+ones. The review with its prepared order is dropped, so the next attempt is
+an order of its own, with a new id, reference, review, payee check and TAN; the
+earlier one stays in "Payment Orders".
+
 ### Data mapping
 
 - Backend amounts → `Money` exactly, never via f64 (see "File import").

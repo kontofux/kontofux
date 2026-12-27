@@ -1211,6 +1211,13 @@ Kontofux can't read the result your bank sent, it says so before you
 authorize the payment and afterwards: the name may match or not, so check
 name and IBAN again.
 
+If you cancelled a new transfer, or your bank refused it or never got it,
+**Correct and Try Again** on the last page brings back the form with what you
+typed. The corrected transfer is a new one: you review it again, your bank
+checks the payee again and asks for a new TAN or approval. The first attempt
+stays in **Payment Orders**. Kontofux doesn't offer this when the bank may have
+executed the transfer.
+
 Log out or shut down only once the order is done: until its outcome is
 saved, also while it waits for your TAN or approval, your desktop names
 Kontofux as a reason to wait. If you go ahead anyway, the order's outcome is

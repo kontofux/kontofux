@@ -25,6 +25,10 @@
 //     included ("ü" as "ue"), and has an explicit "Send Transfer" button;
 //     nothing is a default widget there, so Enter never sends. What is
 //     sent is the prepared order the user reviewed.
+//   - The way back from the result is "Correct and Try Again", only where
+//     nothing was sent for certain (`offers_correction`): to the form, never
+//     to the review, so every attempt is a new order with a review, payee
+//     check and TAN of its own; the earlier one stays in Payment Orders.
 //   - Before sending, the order is stored as `Sending` and the database is
 //     saved — and the transfer is only sent once that save succeeded.
 //   - An outcome that isn't certain is shown as "unknown" — never as
@@ -62,8 +66,8 @@ use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, delivery_of, no_sender_text, offers_save, result_status, result_texts,
-    similar_order_line, unavailable_reason, OrderSummary, PayeeResult, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, delivery_of, no_sender_text, offers_correction, offers_save, result_status,
+    result_texts, similar_order_line, unavailable_reason, OrderSummary, PayeeResult, PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
@@ -244,6 +248,9 @@ fn sender_row(accounts: &[(u64, String, Option<String>)], requested: Option<u64>
     (row, senders)
 }
 
+/// The page of New Transfer's form, to go back to.
+const FORM_TAG: &str = "transfer-form";
+
 struct TransferDialog {
     app: glib::WeakRef<KontofuxApplication>,
     window: glib::WeakRef<KontofuxWindow>,
@@ -377,7 +384,9 @@ impl TransferDialog {
                 glib::spawn_future_local(async move { this.prepare().await });
             }
         });
-        page(&gettext("New Transfer"), &scrolled(&content), Some(&self.continue_button))
+        let form = page(&gettext("New Transfer"), &scrolled(&content), Some(&self.continue_button));
+        form.set_tag(Some(FORM_TAG));
+        form
     }
 
     fn selected_account(&self) -> Option<u64> {
@@ -455,6 +464,7 @@ impl TransferDialog {
     async fn send(self: Rc<Self>, order: PaymentOrder, prepared: PreparedOrder) {
         let Some(app) = self.app.upgrade() else { return };
         let summary = OrderSummary::of(app.settings(), &order);
+        let kind = order.kind().clone();
         let payee = ContactDraft::payee(order.payee_name(), order.payee_iban(), order.payee_bic());
         // No way back to the form while (and after) the order is sent.
         if let Some(review) = self.navigation.visible_page() {
@@ -462,7 +472,8 @@ impl TransferDialog {
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
         let save = offers_save(&outcome, is_new_payee(&app, &payee.iban)).then_some(payee);
-        let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save);
+        let correct = offers_correction(&kind, &outcome).then(|| correct_button(&self.navigation));
+        let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save, correct);
         self.navigation.push(&result);
     }
 }
@@ -622,13 +633,15 @@ impl OutcomeRecorder for OrderRecorder {
 // ---------------------------------------------------------------------------
 
 /// The page shown after sending. With `save`, it offers to save the payee
-/// to the address book (see [`offers_save`]).
+/// to the address book (see [`offers_save`]); `correct` is the button back to
+/// the form, where that is offered (see [`offers_correction`]).
 pub(crate) fn result_page(
     summary: &OrderSummary,
     result: &SendResult,
     dialog: &adw::Dialog,
     window: glib::WeakRef<KontofuxWindow>,
     save: Option<ContactDraft>,
+    correct: Option<gtk::Button>,
 ) -> adw::NavigationPage {
     let (icon, title, text) = result_texts(summary, result);
     let status = adw::StatusPage::builder().icon_name(icon).title(&title).build();
@@ -677,6 +690,9 @@ pub(crate) fn result_page(
     if let Some(draft) = save {
         body.append(&save_payee_button(draft, window, &toasts));
     }
+    if let Some(correct) = correct {
+        body.append(&correct);
+    }
     let done = gtk::Button::with_mnemonic(&gettext("_Done"));
     done.add_css_class("pill");
     done.add_css_class("suggested-action");
@@ -697,6 +713,24 @@ pub(crate) fn result_page(
     // Going back would offer sending again.
     page.set_can_pop(false);
     page
+}
+
+/// "Correct and Try Again": back to the form as the user left it. The pages
+/// after it go with their prepared order: going on from the form checks and
+/// prepares a new one, which is reviewed, checked by the bank and authorised
+/// like any other.
+fn correct_button(navigation: &adw::NavigationView) -> gtk::Button {
+    let button = gtk::Button::with_mnemonic(&gettext("Correct and _Try Again"));
+    button.add_css_class("pill");
+    button.set_halign(gtk::Align::Center);
+    // Weak: the navigation contains the button.
+    let navigation = navigation.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(navigation) = navigation.upgrade() {
+            navigation.pop_to_tag(FORM_TAG);
+        }
+    });
+    button
 }
 
 /// "Save to Address Book…": opens the contact editor filled in with the
@@ -791,7 +825,7 @@ mod tests {
                     payee: PayeeResult::default(),
                     instant_status: status,
                 };
-                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None);
+                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None, None);
                 let texts: Vec<String> =
                     crate::display_test::labels(page.upcast_ref()).iter().map(|label| label.text().into()).collect();
                 let below = texts.iter().rposition(|text| text == title).expect("the title is shown") + 1;
@@ -800,6 +834,31 @@ mod tests {
                     None => assert!(texts[below].starts_with("Your bank accepted"), "{texts:?}"),
                 }
             }
+        });
+    }
+
+    /// The form comes back with what was typed; the review with the order
+    /// that was sent is gone.
+    #[test]
+    fn correcting_goes_back_to_the_form_as_it_was_left() {
+        crate::display_test::with_gtk(|| {
+            let navigation = adw::NavigationView::new();
+            let entry = gtk::Entry::new();
+            let form = page("New Transfer", &entry, None);
+            form.set_tag(Some(FORM_TAG));
+            navigation.add(&form);
+            entry.set_text("Erika Musterman");
+            for title in ["Review", "Cancelled"] {
+                let page = page(title, &gtk::Box::new(gtk::Orientation::Vertical, 0), None);
+                page.set_can_pop(false);
+                navigation.push(&page);
+            }
+
+            correct_button(&navigation).emit_clicked();
+
+            assert_eq!(navigation.visible_page(), Some(form));
+            assert_eq!(navigation.navigation_stack().n_items(), 1, "nothing else is left to go back to");
+            assert_eq!(entry.text(), "Erika Musterman");
         });
     }
 
@@ -822,7 +881,7 @@ mod tests {
                     payee: PayeeResult { verification, confirmed: false, unreadable },
                     instant_status: None,
                 };
-                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None);
+                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None, None);
                 let labels = crate::display_test::labels(page.upcast_ref());
                 let label = labels.iter().find(|label| label.text() == expected).expect("the check is shown");
                 assert!(label.has_css_class(class), "{expected}");

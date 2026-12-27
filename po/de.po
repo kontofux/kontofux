@@ -8302,6 +8302,10 @@ msgstr ""
 msgid "_Done"
 msgstr "_Fertig"
 
+#: apps/gnome/src/payment_dialog.rs:723
+msgid "Correct and _Try Again"
+msgstr "Korrigieren und _erneut versuchen"
+
 #: apps/gnome/src/payment_dialog.rs:744
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"

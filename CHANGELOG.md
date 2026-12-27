@@ -15,6 +15,10 @@ A release's section is also its release notes on GitHub.
   below the recipient. Payment Orders shows the same few words instead of
   a sentence. While Kontofux waits for your bank to confirm the arrival,
   it says so.
+- **Correct and Try Again** after a new transfer that was cancelled, refused
+  or not sent brings back the form with what you typed, for example to
+  correct the payee's name. The corrected transfer is reviewed, checked by
+  your bank and authorized like any other.
 
 ### Changed
 

@@ -314,7 +314,7 @@ impl HeldOrdersView {
         }
         let result = send_order(&app, &self.dialog, order, prepared).await;
         self.banner.set_revealed(true);
-        self.navigation.push(&result_page(&summary, &result, &self.dialog, self.window.clone(), None));
+        self.navigation.push(&result_page(&summary, &result, &self.dialog, self.window.clone(), None, None));
     }
 }
 
