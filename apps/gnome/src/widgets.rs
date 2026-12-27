@@ -54,9 +54,14 @@ pub(crate) fn ask(
     question: &kontofux_app::message::Question,
     on_confirm: impl Fn() + 'static,
 ) {
+    asking(question, on_confirm).present(Some(parent));
+}
+
+/// [`ask`]'s dialog, not yet shown.
+fn asking(question: &kontofux_app::message::Question, on_confirm: impl Fn() + 'static) -> adw::AlertDialog {
     let dialog = question_dialog(question);
     dialog.connect_response(Some(CONFIRM), move |_, _| on_confirm());
-    dialog.present(Some(parent));
+    dialog
 }
 
 /// The alert that asks `question`, with the responses [`CONFIRM`] and, by
@@ -267,6 +272,29 @@ mod tests {
 
     fn focus(window: &gtk::Window) -> Option<gtk::Widget> {
         gtk::prelude::GtkWindowExt::focus(window)
+    }
+
+    /// Nothing asked about happens on Escape, Enter or Cancel, e.g. no
+    /// statement is deleted.
+    #[test]
+    fn what_is_asked_happens_only_if_the_user_confirms() {
+        crate::display_test::with_gtk(|| {
+            let confirmed = Rc::new(std::cell::Cell::new(0));
+            let counted = Rc::clone(&confirmed);
+            let question = kontofux_app::statements_view::delete_question("Statement 5/2026");
+            let dialog = asking(&question, move || counted.set(counted.get() + 1));
+            let unconfirmed = [dialog.default_response().unwrap(), dialog.close_response()];
+            assert_eq!(unconfirmed, ["cancel", "cancel"]);
+            let answer = |response: &'static str| {
+                let detail = glib::Quark::from_str(response);
+                dialog.emit_by_name_with_details::<()>("response", detail, &[&response]);
+            };
+            answer("cancel");
+            assert_eq!(confirmed.get(), 0);
+            answer(CONFIRM);
+            assert_eq!(confirmed.get(), 1);
+            assert_eq!(dialog.response_appearance(CONFIRM), adw::ResponseAppearance::Destructive);
+        });
     }
 
     /// Made insensitive with the focus, a field would lose it without its
