@@ -14,7 +14,6 @@ members = [
     "template",
     "demo-website",
     "demo-aggregator",
-    "open-banking-io",
 ]
 resolver = "3"
 

@@ -207,7 +207,6 @@ plugin can have the licence you choose):
 | `plugins/testkit` (`kontofux-plugin-testkit`) | `FakeHost`: runs a plugin natively in `cargo test`, with the plugin host's rules and limits, scripted prompt answers, replayed HTTP fixtures, its state; `fixture` (the fixture format and replay); `scrub` (scrubbing and the review of recorded fixtures) |
 | `plugins/template` | a plugin to start from, against a made-up bank API, with made-up fixtures and its tests |
 | `plugins/demo-website`, `plugins/demo-aggregator` | dev mode's demo plugins ([Dev mode](#dev-mode)) |
-| `plugins/open-banking-io` | the open-banking.io plugin, developed here until it moves to the plugins repository ([Official plugins](#official-plugins)) |
 
 `crates/kontofux-plugin-dev` is the runner (`kontofux-plugin-dev`): part of
 Kontofux's own workspace (GPL-3.0-or-later, it links the plugin host), for
@@ -645,8 +644,7 @@ that only runs for a release tag after a maintainer's approval
 The project's key has the fingerprint `72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`: Kontofux shows it for a
 plugin signed with it. Kontofux itself ships
 no plugin; this repository keeps only the SDK, the test kit, the template
-and the demo plugins (and, until 0.0.8 is released, the open-banking.io
-plugin under development).
+and the demo plugins.
 
 ### Review checklist
 
