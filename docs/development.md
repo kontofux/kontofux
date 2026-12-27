@@ -373,9 +373,8 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   major version of Kontofux brings, announced with it; that Kontofux keeps
   running 1.x plugins through adapters where it can.
 
-Until Kontofux 0.0.8 is released, `1.0` may still change: then update its
-pins in `tests/worlds.rs` and build its compatibility plugin again (move
-the old `plugin.wasm` away first).
+`1.0` was released with Kontofux 0.0.8: its files, its pins in
+`tests/worlds.rs` and its compatibility plugin never change.
 
 ## Disk space
 

@@ -15,9 +15,7 @@ A released world's plugin is never rebuilt, edited or replaced once its
 world is released, not even with the same toolchain: it stands for the
 plugins its authors built for that world, with the tools of the time, and
 `tests/worlds.rs` pins its SHA-256. `build.sh` builds one only where `plugin.wasm` doesn't exist (with
-the paths of the checkout and the home directory replaced). Until Kontofux
-0.0.8 is released, `1.0` may still change: move its `plugin.wasm` away and
-run `1.0/build.sh` again.
+the paths of the checkout and the home directory replaced).
 
 A new world (a new minor version, docs/development.md, "Changing the plugin
 interface") gets a folder of its own here: copy the newest one, point its

@@ -121,8 +121,7 @@ pub(crate) mod tests {
     /// exactly this, so any change to the encoding of `crate::model` makes
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
     /// fail. Extend it whenever a persisted type or variant is added, with a
-    /// new schema version and fixture once version 5 is released (0.0.8);
-    /// until then the fixture is generated again.
+    /// new schema version and fixture: version 5 is released (0.0.8).
     pub(crate) fn sample_database() -> Database {
         let eur = |minor| Money::from_minor(minor, Currency::EUR);
         let date = |day| Date::new(2026, 5, day).unwrap();
