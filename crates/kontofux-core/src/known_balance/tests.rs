@@ -886,6 +886,23 @@ fn a_balance_of_the_day_it_was_made_confirms_but_never_contradicts() {
     assert_eq!(confirmed.known(), fully);
 }
 
+/// December's rent twice, and an undated closing balance read on the 1st of
+/// November before that day's rent: it equals the trace after it, by chance.
+#[test]
+fn an_undated_balance_of_a_day_with_bookings_proves_nothing_by_chance() {
+    let rent = [(day(10, 1), -100_000), (day(11, 1), -100_000), (day(12, 1), -100_000), (day(12, 1), -100_000)];
+    let example = |made: Option<Date>| {
+        let example = Example::new(500_000, Some(TODAY)).booked(BANK, &rent);
+        // 7,000.00 at noon, 6,000.00 after the rent; the trace has 7,000.00
+        // after it.
+        let example = example.stated(made, &[(CLOSING, day(11, 1), 700_000)]);
+        example.stated(Some(day(10, 16)), &[(CLOSING, day(10, 15), 700_000)])
+    };
+    assert_eq!(example(None).known(), since(TODAY, UnknownBalance::Disagrees));
+    // Said to be made later, it is a proof (which this one couldn't be).
+    assert_eq!(example(Some(day(11, 2))).known(), since(day(11, 1), UnknownBalance::Disagrees));
+}
+
 /// A closing balance of a moment within its day, from a bank that doesn't say
 /// when, is cleared by an older one that agrees, and only by that.
 #[test]
@@ -1066,6 +1083,13 @@ fn what_is_known_is_right_whatever_is_missing_doubled_or_changed() {
             example = example.stated(made, &[(CLOSING, at, truth(&right, at))]);
             let noon = at.add_days(1);
             example = example.stated(Some(noon), &[(CLOSING, noon, random(1_000_000) as i64)]);
+            // One read at noon of a day, after some of its bookings, by a bank
+            // that doesn't say so.
+            let of_day: Vec<i64> = right.iter().filter(|(day, _)| *day == noon).map(|(_, minor)| *minor).collect();
+            if !of_day.is_empty() && random(2) == 0 {
+                let booked: i64 = of_day[..random(of_day.len() as u64) as usize].iter().sum();
+                example = example.stated(None, &[(CLOSING, noon, truth(&right, at) + booked)]);
+            }
             // An opening balance of ten days before, made later than others: of
             // the start of its day or of its end.
             let opening = at.add_days(-10).max(start.add_days(-1));

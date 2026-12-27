@@ -36,7 +36,8 @@
 //! every month, a balance from before the rent equals the one after it once
 //! another rent is there twice. So a balance that may mean two moments (an
 //! opening one: banks mean the start or the end of its day; one made during
-//! its day) proves something only if its day has no bookings ([`Verdict`]).
+//! its day, or by a bank that doesn't say when) proves something only if its
+//! day has no bookings ([`Verdict`]).
 //! And two things are no contradiction: a balance of a moment within a day
 //! whose last word agrees, and one a later statement overrules. Banks book
 //! some payments days later with an earlier date, which older balances lack
@@ -749,7 +750,9 @@ impl<'a> Line<'a> {
             verdicts.extend(of_day.iter().map(|balance| {
                 let minor = balance.minor;
                 if minor == end && (quiet || is_final(balance)) {
-                    return Verdict::Agrees { quiet };
+                    // Made at noon, it could be the end of the day by chance.
+                    let sure = quiet || balance.made.is_some();
+                    return if sure { Verdict::Agrees { quiet } } else { Verdict::Fits };
                 }
                 // More may have been booked that day after it was made.
                 let unfinished = balance.made.is_some_and(|made| made <= day);
@@ -783,8 +786,9 @@ enum Verdict {
     },
     Contradicts,
     /// An opening balance of a day with bookings that is the one at its start
-    /// or its end: banks mean either, and with equal payments every month it
-    /// can be by chance. It proves nothing alone.
+    /// or its end: banks mean either. Or a closing one that is the one at its
+    /// end, if the bank doesn't say when it was made. With equal payments
+    /// every month both can be by chance: it proves nothing alone.
     Fits,
     /// A closing balance of a moment within its day, whose last word isn't
     /// there: made at noon (MT940 doesn't say when), or something is wrong.

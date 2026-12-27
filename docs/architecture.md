@@ -653,12 +653,14 @@ files keep is never assumed.
 4. A coincidence must not pass for a proof: with a rent of the same amount every
    month, the balance before one rent equals the one after it once another rent
    is there twice. So a balance agrees only if it can mean nothing else
-   (`Verdict`): a closing balance made after its day (MT940 doesn't say when)
-   is the one at the end of its day; an opening one, which banks date by the
-   start or the end of a day, and one made during its day count only if the
+   (`Verdict`): a closing balance made after its day is the one at the end of
+   its day; an opening one, which banks date by the start or the end of a day,
+   one made during its day, and one of a bank that doesn't say when it was made
+   (MT940: at noon, it can equal the end of the day by chance) count only if the
    trace has no booking on that day. An opening balance that is the one at the
-   start or the end of a day with bookings `Fits`: it proves nothing alone, but
-   helps to tell two readings apart (below).
+   start or the end of a day with bookings, or such a closing one that is the
+   one at its end, `Fits`: it proves nothing alone, but helps to tell two
+   readings apart (below).
 5. Some balances that don't fit are no contradiction. One of a moment within a
    day (at its start or after some of its bookings), if another closing balance
    of that day agrees with its end. Without that last word a closing one is
