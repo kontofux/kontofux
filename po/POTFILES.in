@@ -73,6 +73,7 @@ crates/kontofux-app/src/import_history.rs
 apps/gnome/src/import_profiles.rs
 crates/kontofux-app/src/import_profiles.rs
 crates/kontofux-app/src/import_table.rs
+crates/kontofux-app/src/instant_status.rs
 apps/gnome/src/order_review.rs
 crates/kontofux-app/src/order_review.rs
 apps/gnome/src/overview.rs

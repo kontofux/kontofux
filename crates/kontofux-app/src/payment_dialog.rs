@@ -12,13 +12,15 @@
 // open, and an outcome that isn't certain is shown as "unknown" — never
 // as failed or done — with the advice to check with the bank.
 
-use kontofux_banking::{BankErrorKind, Capabilities, InstantStatus, PaymentOutcome, Response};
+use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, Response};
 use kontofux_banking_app::payments::Delivery;
 use kontofux_core::{PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings};
 
 use crate::bank_service::BankFailure;
 use crate::dates::format_timestamp;
+use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::instant_status::InstantTransferStatus;
 use crate::payment_form::format_amount;
 use crate::payment_orders_view::{not_sent_text, state_label};
 
@@ -73,8 +75,8 @@ pub enum SendResult {
         outcome: Option<PaymentOutcome>,
         payee_verification: Option<PayeeVerification>,
         payee_warning_accepted: bool,
-        /// Where an accepted instant transfer stood.
-        instant_status: Option<InstantStatus>,
+        /// Where an accepted instant transfer stands.
+        instant_status: Option<InstantTransferStatus>,
     },
     /// Not sent: the order couldn't be stored or saved first.
     NotStored(String),
@@ -234,6 +236,15 @@ pub fn blocked_by_unsettled_orders(result: &SendResult) -> bool {
     )
 }
 
+/// The row right below the result page's title: whether an instant transfer
+/// arrived. `None` for any other order. What a failure means says the text.
+pub fn result_status(result: &SendResult) -> Option<DetailTexts> {
+    match result {
+        SendResult::Recorded { instant_status, .. } => instant_status.map(InstantTransferStatus::result_row),
+        SendResult::NotStored(_) => None,
+    }
+}
+
 /// The result page's icon, title and text.
 pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static str, String, String) {
     let texts = subject_texts(summary.subject);
@@ -241,7 +252,7 @@ pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static st
     match result {
         SendResult::NotStored(reason) => ("dialog-error-symbolic", texts.not_sent_title, format!("{reason} {nothing}")),
         SendResult::Recorded { state, outcome, instant_status, .. } => match state {
-            PaymentOrderState::Accepted if *instant_status == Some(InstantStatus::Failed) => (
+            PaymentOrderState::Accepted if *instant_status == Some(InstantTransferStatus::Failed) => (
                 "dialog-warning-symbolic",
                 gettext("Instant Transfer Failed"),
                 // Translators: {amount} e.g. "12,50 €", {payee} a name.
@@ -251,25 +262,11 @@ pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static st
                 .replace("{amount}", &summary.amount)
                 .replace("{payee}", &summary.payee),
             ),
-            PaymentOrderState::Accepted => {
-                let accepted =
-                    texts.accepted.replace("{amount}", &summary.amount).replace("{payee}", &summary.payee);
-                let arrived = match instant_status {
-                    Some(InstantStatus::Executed) => Some(gettext("The money is on the payee's account.")),
-                    Some(InstantStatus::InProcess) => {
-                        Some(gettext("Your bank was still processing the instant transfer when Kontofux last asked."))
-                    }
-                    Some(InstantStatus::Failed) | None => None,
-                };
-                (
-                    "object-select-symbolic",
-                    texts.accepted_title,
-                    match arrived {
-                        Some(arrived) => format!("{accepted} {arrived}"),
-                        None => accepted,
-                    },
-                )
-            }
+            PaymentOrderState::Accepted => (
+                "object-select-symbolic",
+                texts.accepted_title,
+                texts.accepted.replace("{amount}", &summary.amount).replace("{payee}", &summary.payee),
+            ),
             PaymentOrderState::Cancelled => (
                 "process-stop-symbolic",
                 gettext("Cancelled"),
@@ -342,6 +339,7 @@ mod tests {
     use kontofux_core::{BackendId, NotSentReason, PaymentRules, Timestamp};
 
     use super::*;
+    use crate::detail_row::StatusMark;
 
     fn capabilities(vop: bool, operations: SupportedOperations) -> Capabilities {
         Capabilities {
@@ -413,7 +411,7 @@ mod tests {
         }
     }
 
-    fn instant(status: InstantStatus) -> SendResult {
+    fn instant(status: InstantTransferStatus) -> SendResult {
         SendResult::Recorded {
             state: PaymentOrderState::Accepted,
             outcome: Some(PaymentOutcome::Accepted),
@@ -431,7 +429,7 @@ mod tests {
         let not_sent = recorded(not_sent(NotSentReason::Network, None), None);
         for (result, is_new_payee, expected) in [
             (&accepted, true, true),
-            (&instant(InstantStatus::Executed), true, true),
+            (&instant(InstantTransferStatus::Received), true, true),
             (&accepted, false, false),
             (&unknown, true, false),
             (&rejected, true, false),
@@ -455,14 +453,36 @@ mod tests {
 
     #[test]
     fn an_instant_transfer_says_where_it_stands() {
-        let (_, title, text) = result_texts(&summary(), &instant(InstantStatus::Executed));
-        assert_eq!(title, "Transfer Sent");
-        assert!(text.contains("on the payee's account"), "{text}");
-        let (_, _, text) = result_texts(&summary(), &instant(InstantStatus::InProcess));
-        assert!(text.contains("still processing"), "{text}");
-        let (icon, title, text) = result_texts(&summary(), &instant(InstantStatus::Failed));
+        for (status, value) in [
+            (InstantTransferStatus::Received, "Received by Payee"),
+            (InstantTransferStatus::NotConfirmed, "Not Confirmed Yet"),
+            (InstantTransferStatus::NotReported, "Not Reported by Bank"),
+        ] {
+            let result = instant(status);
+            let row = result_status(&result).unwrap();
+            assert_eq!((row.title.as_str(), row.value.text.as_str()), ("Instant Transfer Status", value));
+            // The row says it, not one more sentence.
+            let (_, title, text) = result_texts(&summary(), &result);
+            assert_eq!(title, "Transfer Sent");
+            assert!(text.ends_with("It can't be undone."), "{text}");
+        }
+        let failed = instant(InstantTransferStatus::Failed);
+        let row = result_status(&failed).unwrap();
+        assert_eq!((row.value.text.as_str(), row.mark), ("Failed", Some(StatusMark::Failed)));
+        let (icon, title, text) = result_texts(&summary(), &failed);
         assert_eq!((icon, title.as_str()), ("dialog-warning-symbolic", "Instant Transfer Failed"));
         assert!(text.contains("come back"), "{text}");
+    }
+
+    #[test]
+    fn only_an_instant_transfer_has_a_status_row() {
+        for result in [
+            recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted)),
+            recorded(PaymentOrderState::Unknown, None),
+            SendResult::NotStored("disk full".into()),
+        ] {
+            assert_eq!(result_status(&result), None, "{result:?}");
+        }
     }
 
     #[test]

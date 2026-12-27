@@ -65,20 +65,6 @@ pub fn not_sent_text(reason: NotSentReason) -> String {
     }
 }
 
-/// Where an accepted instant transfer stood, as a sentence: a failed one
-/// moved no money, although the bank accepted it.
-pub fn instant_status_text(status: InstantStatus) -> String {
-    match status {
-        InstantStatus::Executed => gettext("The money arrived on the payee's account."),
-        InstantStatus::InProcess => {
-            gettext("Your bank was still processing it when Kontofux last asked: check your account.")
-        }
-        InstantStatus::Failed => {
-            gettext("It failed after your bank had accepted it: the money should come back to your account.")
-        }
-    }
-}
-
 /// The warning for an order recorded as not executed whose booking showed
 /// it was executed after all.
 pub fn executed_despite_text(previous: &PaymentOrderState) -> String {
@@ -179,16 +165,6 @@ mod tests {
     use kontofux_core::{PaymentOrderKind, Timestamp};
 
     use super::*;
-
-    #[test]
-    fn every_instant_status_is_told_apart() {
-        let texts: Vec<String> =
-            [InstantStatus::Executed, InstantStatus::InProcess, InstantStatus::Failed].map(instant_status_text).into();
-        for (index, text) in texts.iter().enumerate() {
-            assert!(!text.is_empty() && !texts[..index].contains(text), "{text}");
-        }
-        assert!(texts[2].contains("come back"));
-    }
 
     #[test]
     fn every_state_has_a_label() {

@@ -43,13 +43,14 @@ use crate::KontofuxWindow;
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
 use kontofux_app::detail_row::DetailTexts;
+use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::payee_result_text;
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::kind_label;
 use kontofux_app::payment_orders_view::{
-    count_u32, executed_despite_text, instant_status_text, needs_attention, not_sent_text, reference_rows, state_label,
-    unrecognised_title, Listed, PAGE_SIZE,
+    count_u32, executed_despite_text, needs_attention, not_sent_text, reference_rows, state_label, unrecognised_title,
+    Listed, PAGE_SIZE,
 };
 
 fn state_icon(order: &PaymentOrder) -> &'static str {
@@ -398,12 +399,9 @@ impl View {
             detail.add_css_class("property");
             row.add_row(&detail);
         }
-        if let Some(status) = order.instant_status() {
-            let detail = plain_row(&gettext("Instant Transfer"), Some(&instant_status_text(status)));
+        if let Some(status) = InstantTransferStatus::of_order(order) {
+            let detail = detail_row(&status.recorded_row(), &[]);
             detail.add_css_class("property");
-            if status == InstantStatus::Failed {
-                detail.add_css_class("error");
-            }
             row.add_row(&detail);
         }
         if let Some(text) = payee_result_text(order.payee_verification(), order.payee_warning_accepted()) {

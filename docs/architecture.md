@@ -3754,7 +3754,9 @@ bank's rules, unsettled orders, stale, cancelled, other).
    (`InstantStatus::{Executed, InProcess, Failed}`, kept on the order: an
    accepted instant transfer that failed moved no money, so "Payment
    Orders" shows it as such and the similar-order reminder doesn't count it
-   as paid). An error response, a lost helper or a killed operation →
+   as paid). `kontofux_app::instant_status` words it for the result page, the
+   details of the matched transaction and "Payment Orders"; a booking never
+   counts as received. An error response, a lost helper or a killed operation →
    `Unknown`; only a request that never reached a helper counts as not sent
    (`BankFailure::sent_nothing`: busy, locked, unavailable, demo bank only,
    no sandbox, cancelled before it was sent, a connection of another

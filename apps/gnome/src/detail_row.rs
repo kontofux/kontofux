@@ -26,7 +26,7 @@ use gtk::prelude::*;
 use crate::iban_text;
 use crate::side_by_side::side_by_side;
 use crate::{style, widgets};
-use kontofux_app::detail_row::DetailTexts;
+use kontofux_app::detail_row::{DetailTexts, StatusMark};
 use kontofux_app::iban_text::IbanText;
 
 /// A row showing `texts`, with `buttons` at its end. The value can be
@@ -58,7 +58,10 @@ pub(crate) fn detail_row(texts: &DetailTexts, buttons: &[&gtk::Button]) -> gtk::
     value.set_selectable(true);
     value.set_visible(!texts.value.text.is_empty());
     style::mark_negative(&value, texts.negative);
-    box_of_texts.append(&value);
+    match texts.mark {
+        Some(mark) => box_of_texts.append(&marked_value(&value, mark)),
+        None => box_of_texts.append(&value),
+    }
     if let Some(rest) = rest {
         box_of_texts.append(&show_more_button(&box_of_texts, &value, rest, texts.negative));
     }
@@ -94,6 +97,24 @@ pub(crate) fn detail_row(texts: &DetailTexts, buttons: &[&gtk::Button]) -> gtk::
         gtk::accessible::Relation::DescribedBy(&description),
     ]);
     row
+}
+
+/// The `value` of a status, in bold after the icon of its `mark`; a failure
+/// in the error colour.
+fn marked_value(value: &gtk::Label, mark: StatusMark) -> gtk::Box {
+    // The words say it to a screen reader.
+    let icon =
+        gtk::Image::builder().icon_name(mark.icon_name()).accessible_role(gtk::AccessibleRole::Presentation).build();
+    icon.set_valign(gtk::Align::Start);
+    value.add_css_class("heading");
+    if mark == StatusMark::Failed {
+        icon.add_css_class("error");
+        value.add_css_class("error");
+    }
+    let marked = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    marked.append(&icon);
+    marked.append(value);
+    marked
 }
 
 /// A text of a detail row.
@@ -231,6 +252,32 @@ mod tests {
             ..DetailTexts::new("Erika", "Geschenk")
         };
         assert_eq!(reading_order(&part), (Part::Title, vec![Part::Amount, Part::Value]));
+    }
+
+    /// A status is noticed by its icon and bold text; a failed one is red.
+    #[test]
+    fn a_status_has_its_icon_and_only_a_failure_is_red() {
+        crate::display_test::with_gtk(|| {
+            for mark in [StatusMark::Done, StatusMark::Waiting, StatusMark::Failed, StatusMark::Unknown] {
+                let row = detail_row(&DetailTexts::new("Instant Transfer Status", "Text").marked(mark), &[]);
+                let labels = crate::display_test::labels(row.upcast_ref());
+                let value = labels.iter().find(|label| label.text() == "Text").expect("the value is shown");
+                let icon = value.prev_sibling().and_downcast::<gtk::Image>().expect("the icon is before it");
+                assert_eq!(icon.icon_name().as_deref(), Some(mark.icon_name()));
+                let failed = mark == StatusMark::Failed;
+                assert!(value.has_css_class("heading"));
+                assert_eq!((value.has_css_class("error"), icon.has_css_class("error")), (failed, failed), "{mark:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn every_instant_transfer_status_fits_the_least_window_and_wraps_only_where_needed() {
+        use kontofux_app::instant_status::InstantTransferStatus as Status;
+        let statuses = [Status::Received, Status::NotConfirmed, Status::Failed, Status::NotReported];
+        crate::display_test::assert_rows_fit(
+            [statuses.map(Status::result_row), statuses.map(Status::recorded_row)].concat(),
+        );
     }
 
     /// A long text is laid out a page at a time, cut where a line ends if

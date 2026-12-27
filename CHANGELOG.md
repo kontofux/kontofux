@@ -7,6 +7,15 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- **Instant Transfer Status** says at a glance whether an instant transfer
+  arrived ("Received by Payee"): right below "Transfer Sent" after sending
+  it, and in the details of its transaction in the transactions list,
+  below the recipient. Payment Orders shows the same few words instead of
+  a sentence. While Kontofux waits for your bank to confirm the arrival,
+  it says so.
+
 ### Fixed
 
 - When Kontofux opens, the cursor is in the password field: you can type

@@ -62,6 +62,7 @@ pub mod import_dialog;
 pub mod import_history;
 pub mod import_profiles;
 pub mod import_table;
+pub mod instant_status;
 pub mod lifecycle;
 pub mod message;
 pub mod order_review;

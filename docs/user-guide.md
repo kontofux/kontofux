@@ -1201,6 +1201,17 @@ saved, also while it waits for your TAN or approval, your desktop names
 Kontofux as a reason to wait. If you go ahead anyway, the order's outcome is
 unknown the next time you start Kontofux.
 
+After an instant transfer Kontofux asks your bank for up to half a minute
+whether the money arrived. **Instant Transfer Status** below "Transfer Sent"
+says what the bank reported: **Received by Payee**, **Not Confirmed Yet** (the
+bank had no final answer), **Failed** (in red: the money should come back to
+your account) or **Not Reported by Bank**. Once the transfer is booked and
+Kontofux recognised the booking, the details of its transaction show the
+status as well, and so does **Payment Orders**. Kontofux doesn't ask again
+later: there, a transfer without a final answer says **Not Confirmed When Last
+Asked**; your account or the payee can tell. That the transfer is booked only
+means that the money left your account.
+
 Sent orders are listed under **Payment Orders**, the newest first; **Show
 Older Orders** at the end of the list adds older ones. An order you should
 check is always listed, however old it is. If Kontofux can't tell whether

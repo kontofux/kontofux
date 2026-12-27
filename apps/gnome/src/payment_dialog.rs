@@ -49,6 +49,7 @@ use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderSt
 use crate::address_book;
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
+use crate::detail_row::detail_row;
 use crate::iban_text;
 use crate::order_review::{self, review_page};
 use crate::payment_form::{problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues};
@@ -59,9 +60,10 @@ use kontofux_app::address_book::ContactDraft;
 use kontofux_app::bank_service::OutcomeRecorder;
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
+use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, delivery_of, offers_save, payee_result_text, result_texts, similar_order_line,
-    unavailable_reason, OrderSummary, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, delivery_of, offers_save, payee_result_text, result_status, result_texts,
+    similar_order_line, unavailable_reason, OrderSummary, PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
@@ -507,6 +509,7 @@ pub(crate) async fn send_order(
     prepared: PreparedOrder,
 ) -> SendResult {
     let now = Timestamp::now();
+    let kind = order.kind().clone();
     // Its outcome is recorded before the database may lock.
     let _unlocked = app.core().hold_unlocked();
     // From the moment it is stored as being sent, the end of the session
@@ -554,7 +557,7 @@ pub(crate) async fn send_order(
     dialog.set_can_close(true);
     match recorded {
         Some(Ok(outcome)) => SendResult::Recorded {
-            instant_status: outcome.instant_status.filter(|_| outcome.state == PaymentOrderState::Accepted),
+            instant_status: InstantTransferStatus::of(&kind, &outcome.state, outcome.instant_status),
             state: outcome.state,
             outcome: reported,
             payee_verification: outcome.payee_verification,
@@ -610,6 +613,13 @@ pub(crate) fn result_page(
     let (icon, title, text) = result_texts(summary, result);
     let status = adw::StatusPage::builder().icon_name(icon).title(&title).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    if let Some(texts) = result_status(result) {
+        let list = crate::widgets::boxed_list();
+        let row = detail_row(&texts, &[]);
+        row.add_css_class("property");
+        list.append(&row);
+        body.append(&list);
+    }
     let description = gtk::Label::new(Some(&text));
     description.set_use_markup(false);
     description.set_wrap(true);
@@ -715,4 +725,44 @@ fn save_payee_button(
 fn is_new_payee(app: &KontofuxApplication, iban: &str) -> bool {
     let session = app.session();
     session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, iban))
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_app::payment_dialog::PaymentSubject;
+
+    use super::*;
+
+    /// The status of an instant transfer is the first thing below the title,
+    /// where it can't be missed.
+    #[test]
+    fn the_result_page_starts_with_an_instant_transfers_status() {
+        crate::display_test::with_gtk(|| {
+            for (status, title, value) in [
+                (Some(InstantTransferStatus::Received), "Transfer Sent", Some("Received by Payee")),
+                (Some(InstantTransferStatus::Failed), "Instant Transfer Failed", Some("Failed")),
+                (None, "Transfer Sent", None),
+            ] {
+                let summary =
+                    OrderSummary {
+                        amount: "12,34 €".into(), payee: "Erika".into(), subject: PaymentSubject::Transfer
+                    };
+                let result = SendResult::Recorded {
+                    state: PaymentOrderState::Accepted,
+                    outcome: None,
+                    payee_verification: None,
+                    payee_warning_accepted: false,
+                    instant_status: status,
+                };
+                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None);
+                let texts: Vec<String> =
+                    crate::display_test::labels(page.upcast_ref()).iter().map(|label| label.text().into()).collect();
+                let below = texts.iter().rposition(|text| text == title).expect("the title is shown") + 1;
+                match value {
+                    Some(value) => assert_eq!(texts[below..][..2], ["Instant Transfer Status", value], "{texts:?}"),
+                    None => assert!(texts[below].starts_with("Your bank accepted"), "{texts:?}"),
+                }
+            }
+        });
+    }
 }
