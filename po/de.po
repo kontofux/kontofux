@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 19:02+0100\n"
+"POT-Creation-Date: 2026-12-27 19:26+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -1114,7 +1114,7 @@ msgstr ""
 #: apps/gnome/src/transfers_dialog.rs:481
 #: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1280
 #: apps/gnome/src/window.rs:1479 apps/gnome/src/window.rs:1674
-#: apps/gnome/src/window.rs:1731 apps/gnome/src/window.rs:1887
+#: apps/gnome/src/window.rs:1732 apps/gnome/src/window.rs:1888
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
@@ -13366,14 +13366,16 @@ msgstr "Konto löschen?"
 msgid ""
 "Kontofux keeps {n} transaction you deleted from “{name}” from being imported "
 "again from your bank or a statement file. If you allow it again, the next "
-"synchronization or import may bring it back.\n"
+"synchronization or import may bring it back; the next synchronization reads "
+"the last {days} days again for that.\n"
 "\n"
 "Kontofux remembers up to {max} deleted transactions per account; beyond "
 "that, the oldest are forgotten."
 msgid_plural ""
 "Kontofux keeps {n} transactions you deleted from “{name}” from being "
 "imported again from your bank or a statement file. If you allow them again, "
-"the next synchronization or import may bring them back.\n"
+"the next synchronization or import may bring them back; the next "
+"synchronization reads the last {days} days again for that.\n"
 "\n"
 "Kontofux remembers up to {max} deleted transactions per account; beyond "
 "that, the oldest are forgotten."
@@ -13381,7 +13383,8 @@ msgstr[0] ""
 "Kontofux verhindert, dass {n} Transaktion, die Sie aus „{name}“ gelöscht "
 "haben, erneut von Ihrer Bank oder aus einer Kontoauszugsdatei importiert "
 "wird. Wenn Sie sie wieder zulassen, kann die nächste Synchronisierung oder "
-"der nächste Import sie zurückbringen.\n"
+"der nächste Import sie zurückbringen; die nächste Synchronisierung ruft "
+"dafür die letzten {days} Tage erneut ab.\n"
 "\n"
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
@@ -13389,20 +13392,21 @@ msgstr[1] ""
 "Kontofux verhindert, dass {n} Transaktionen, die Sie aus „{name}“ gelöscht "
 "haben, erneut von Ihrer Bank oder aus einer Kontoauszugsdatei importiert "
 "werden. Wenn Sie sie wieder zulassen, kann die nächste Synchronisierung oder "
-"der nächste Import sie zurückbringen.\n"
+"der nächste Import sie zurückbringen; die nächste Synchronisierung ruft "
+"dafür die letzten {days} Tage erneut ab.\n"
 "\n"
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
 
-#: apps/gnome/src/window.rs:1730
+#: apps/gnome/src/window.rs:1731
 msgid "Allow Deleted Transactions Again?"
 msgstr "Gelöschte Transaktionen wieder zulassen?"
 
-#: apps/gnome/src/window.rs:1732
+#: apps/gnome/src/window.rs:1733
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: apps/gnome/src/window.rs:1829
+#: apps/gnome/src/window.rs:1830
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -13413,7 +13417,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: apps/gnome/src/window.rs:1833
+#: apps/gnome/src/window.rs:1834
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -13421,29 +13425,29 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: apps/gnome/src/window.rs:1836
+#: apps/gnome/src/window.rs:1837
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: apps/gnome/src/window.rs:1837
+#: apps/gnome/src/window.rs:1838
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: apps/gnome/src/window.rs:1838
+#: apps/gnome/src/window.rs:1839
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: apps/gnome/src/window.rs:1884
+#: apps/gnome/src/window.rs:1885
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: apps/gnome/src/window.rs:1886
+#: apps/gnome/src/window.rs:1887
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: apps/gnome/src/window.rs:1888
+#: apps/gnome/src/window.rs:1889
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 

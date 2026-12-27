@@ -1720,13 +1720,14 @@ impl KontofuxWindow {
         }
         let n = u32::try_from(count).unwrap_or(u32::MAX);
         let body = ngettext(
-            "Kontofux keeps {n} transaction you deleted from “{name}” from being imported again from your bank or a statement file. If you allow it again, the next synchronization or import may bring it back.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
-            "Kontofux keeps {n} transactions you deleted from “{name}” from being imported again from your bank or a statement file. If you allow them again, the next synchronization or import may bring them back.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
+            "Kontofux keeps {n} transaction you deleted from “{name}” from being imported again from your bank or a statement file. If you allow it again, the next synchronization or import may bring it back; the next synchronization reads the last {days} days again for that.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
+            "Kontofux keeps {n} transactions you deleted from “{name}” from being imported again from your bank or a statement file. If you allow them again, the next synchronization or import may bring them back; the next synchronization reads the last {days} days again for that.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
             n,
         )
         .replace("{n}", &count.to_string())
         .replace("{name}", &name)
-        .replace("{max}", &kontofux_core::MAX_DISMISSED_PER_ACCOUNT.to_string());
+        .replace("{max}", &kontofux_core::MAX_DISMISSED_PER_ACCOUNT.to_string())
+        .replace("{days}", &kontofux_core::FIRST_SYNC_DAYS.to_string());
         let dialog = adw::AlertDialog::new(Some(&gettext("Allow Deleted Transactions Again?")), Some(&body));
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("allow", &gettext("_Allow Again"));

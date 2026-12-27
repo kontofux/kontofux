@@ -623,43 +623,55 @@ files keep is never assumed.
 3. The trace is compared with the balances the bank stated in its statements
    (`BALANCES` of the `StatementRecord`s: only opening and closing booked ones,
    kinds 1 and 2, of their own `DAY`, in the account's currency), the newest
-   first. One agrees if it is the traced balance at the end of its day or of
-   the day before (MT940 and camt date an opening balance differently). It
-   proves everything since.
-4. The first one that reliably disagrees ends the walk: the balance is known
-   since the last one that agreed, else since the balance's own day. What
-   agrees further back proves nothing about the days between.
-5. A balance never disagrees reliably that is of the day the bank made it
-   (`PREPARED_AT`, or its `AS_OF`), or that is right after some of its day's
-   bookings: more was booked later that day. (MT940 doesn't say when it was
-   made.) Nor does one count that a later statement overrules: if a balance of
-   the same or an older day, in a statement made on a later day, agrees with
-   the trace, all bookings since that day add up to what the bank says now.
-   Banks book some payments days later with an earlier date; the balances made
-   meanwhile lack them for good. A booking that is there twice or missing
+   first. One that agrees proves everything since. The first one that
+   contradicts ends the walk: the balance is known since the last one that
+   agreed, else since the balance's own day. What agrees further back proves
+   nothing about the days between.
+4. A coincidence must not pass for a proof: with a rent of the same amount every
+   month, the balance before one rent equals the one after it once another rent
+   is there twice. So a balance agrees only if it can mean nothing else
+   (`Verdict`): a closing balance made after its day (MT940 doesn't say when)
+   is the one at the end of its day; an opening one, which banks date by the
+   start or the end of a day, and one made during its day count only if the
+   trace has no booking on that day. Where such a one may be right, it says
+   nothing, neither way.
+5. Two kinds of balances that don't fit are no contradiction. One of a moment
+   within a day (after some of its bookings), if another closing balance of
+   that day agrees with its end. And one that a later statement overrules:
+   banks book some payments days later with an earlier date, and the balances
+   made meanwhile lack them for good. It doesn't count if a balance of the same
+   or an older day, in a statement made on a later day, agrees with the trace
+   and the trace has no booking on its day: then all bookings since that day add
+   up to what the bank says now. A booking that is there twice or missing
    changes the later statement's balance as well, so it doesn't pass; only two
    mistakes that cancel each other out do, or a booking with another day than
    the bank's, and then only the days between the two are off.
 6. Before the oldest one that agreed (or without any) nobody confirms the
-   trace. If the first booking brought the account from exactly zero, it was
-   opened with it and is known before it, too. Else it counts as known back to
-   the first booking, or to the first day the first sync read (`FIRST_SYNC_DAYS`
-   before the last one, less if the bank says it keeps less). That day proves
-   nothing while booked entries since then are remembered as deleted, or the
-   bank is to send these days again (`AccountLink::backfill_due`, also set by
-   "Allow Deleted Transactions Again"). Neither goes for a credit card with
-   bookings: many banks send only its last bill, and it is settled to zero
-   every month. And nothing is known beyond
+   trace. It counts as known back to the first booking, or to the first day the
+   first sync read (`FIRST_SYNC_DAYS` before the last one, less if the bank
+   says it keeps less; not for a credit card with bookings, as many banks send
+   only its last bill). That day proves nothing while booked entries since then
+   are remembered as deleted, or the bank is to send these days again
+   (`AccountLink::backfill_due`, also set by "Allow Deleted Transactions
+   Again"). Nor does a trace that starts at exactly zero say what was before: the
+   account may have been emptied then. And nothing is known beyond
    - the days two sources both have bookings of, if two bookings there may be
      one (the same amount, at most `POSSIBLE_DUPLICATE_DAYS` apart or one on
-     the other's value date) and the user reviewed neither
-     (`Change::of_review` refreshes the balances with such a mark),
+     the other's value date). A pair the user reviewed doesn't count
+     (`Change::of_review` refreshes the balances with such a mark), unless one
+     source is there twice as a whole, as many mark all they see as reviewed:
+     of the days both have, at least 5 bookings of the source with fewer, and
+     more than half of them, are in the other, too, counted one to one. (In
+     three months of usual bookings a source that is there twice shares 98 to
+     100 % with the other, for any part of a week or more; two that share the
+     bookings between them none, or 43 % with daily habits of equal amounts.)
    - an open mark of a possible duplicate,
    - a booking in another currency, as nobody knows what it changed.
 
 Two kinds of entries may be in the balance or not, and nothing stored tells:
 bookings the bank dates after the day it was last read (on a Saturday it books
-on Monday's date and names Monday's balance), and entries made by hand on or
+on Monday's date and names Monday's balance; that the balance is the bank's of
+Saturday doesn't tell, only one of an earlier day does), and entries made by hand on or
 after the balance's day (made after the last sync they changed the balance,
 made before it they were replaced). Both ways are compared with the stated
 balances; if none confirms one, the past isn't known until the next balance
@@ -691,15 +703,16 @@ Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
 | 6 | From a file without a balance | never | no date of the balance |
 | | Its balance of 31 May, newer bookings from a later file | its first booking; the days with newer bookings have no balance per day | no earlier transactions |
 | 7 | By hand, 100.00 when created, first entry on 3 November | 3 November | no earlier transactions |
-| | By hand from 0.00, or a file's or bank's first booking brought it from 0.00 | always | |
+| | By hand from 0.00 | always | |
 | | By hand, in a sum with others | counted from the start with its opening balance, and named | |
 | 8 | A card payment of 10 December that came on the 14th; closing balances of 12 December (without it) and 23 December | 23 December (on the safe side) | the bank's balance |
-| | The same with the opening balance of 10 December from a statement made on the 20th | the first booking | no earlier transactions |
+| | The same with the opening balance of 11 December, a day without bookings, from a statement made on the 20th | the first booking | no earlier transactions |
 | 9 | A real booking of 5 April deleted or edited; closing balance of 30 April, opening one of 31 March | 30 April; without those balances: the first booking (a known limit) | the bank's balance |
 | 10 | A file's booking in USD on a EUR account on 5 April | 5 April | another currency |
 | 11 | An entry of −70.00 made by hand today on a linked account | today; with a stated balance of 17 December: as without it | the next sync tells |
 | 12 | Read on Saturday, a booking dated Monday | today; with a stated balance that tells: as without it | the next sync tells |
-| 13 | A closing balance read at noon, more booked in the afternoon | not affected; it confirms if it agrees | |
+| | Rent on the 1st of each month, December's twice; a stated opening balance of 25 November disagrees, one of 1 October equals the trace after that day's rent | today | the bank's balance |
+| 13 | A closing balance read at noon, more booked in the afternoon | not affected | |
 
 A history of several accounts (`BalanceHistory`) sums those known at a point,
 counts the others in `BalancePoint::missing` and names them with the reason

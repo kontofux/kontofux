@@ -210,9 +210,11 @@ Development** gives the reason:
   from your bank reaches further back.
 - **Transactions may be there twice**: transactions from two sources (your
   bank and a file, say) overlap, or are marked as possible duplicates. Delete
-  what is there twice, and mark one of two as reviewed if they really are two.
+  what is there twice, and mark one of two as reviewed if they really are two
+  (this doesn't help where most transactions of a time are there twice).
   If much is there twice, start the account's transactions anew: delete them
-  all (what you noted on them, such as categories you chose, goes with them), choose **Allow Deleted Transactions Again…** in the account's menu (else
+  all (what you added to them goes with them: categories you chose, notes, attached
+  documents), choose **Allow Deleted Transactions Again…** in the account's menu (else
   they stay away), and synchronize, which reads the last 90 days again. For
   what is older, use **Fetch Older Transactions…** as far as your bank goes, and
   import a file only for the time before that.
@@ -236,7 +238,7 @@ day with nothing else has none. Where a day has no balance, the note below
 none together.
 
 Accounts you keep by hand, such as cash, have a balance you typed in. Among
-several accounts they count with it also before their first entry, and the note
+several accounts they count with it also before their first entry (a loan, too), and the note
 names them with the amount. Selected alone, such an account starts at its first
 entry.
 
