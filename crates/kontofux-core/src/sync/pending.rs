@@ -49,19 +49,26 @@ pub(super) const MAX_PENDING_DAYS: i64 = 30;
 
 /// After how many days the bank is asked for its list again once that failed. A
 /// refusal costs a request, and may be over tomorrow; a lost connection a second
-/// login, but was likely the network's.
+/// login, but was likely the network's. A dialog the bank ended may have been a
+/// trouble of that day, too, the first time.
 const PAUSE_DAYS: i64 = 1;
 
-/// The same where the bank ended the dialog over it: each try costs a second
-/// login, perhaps with a TAN, or the remembered PIN, and a bank changes such a
-/// thing with an update of its system, not from day to day.
+/// The same where the bank ended the dialog over it again, or refused the
+/// login: each try costs a second login, perhaps with a TAN, or the remembered
+/// PIN, and a bank changes such a thing with an update of its system, not from
+/// day to day.
 const LONG_PAUSE_DAYS: i64 = 7;
 
 /// Whether `extras` say on `today` that the bank isn't asked for its list. A
 /// day later than any pause ends (the clock was wrong then) counts for nothing.
 fn is_paused(extras: &BankExtras, today: Date) -> bool {
-    let until = extras.get(keys::PENDING_LIST_PAUSED_UNTIL);
-    until.is_some_and(|until| today < until && until <= today.add_days(LONG_PAUSE_DAYS))
+    noted_pause(extras, today).is_some_and(|until| today < until)
+}
+
+/// Until when the list isn't or wasn't asked for, also if that is over: no list
+/// came since the failure that was noted with it.
+fn noted_pause(extras: &BankExtras, today: Date) -> Option<Date> {
+    extras.get(keys::PENDING_LIST_PAUSED_UNTIL).filter(|until| *until <= today.add_days(LONG_PAUSE_DAYS))
 }
 
 /// Keeps in `extras` that the bank isn't asked for its list before `until`.
@@ -99,12 +106,17 @@ impl Database {
         today: Date,
     ) {
         let came = report == PendingReport::Listed;
+        let failed_before =
+            self.bank_connection(connection_id).is_some_and(|c| noted_pause(&c.extras, today).is_some());
         let (of_account, of_connection) = match failure {
             None if came => (Some(None), Some(None)),
             None => (None, None),
             Some(PendingListFailure::Refused) => (Some(Some(today.add_days(PAUSE_DAYS))), None),
             Some(PendingListFailure::ConnectionLost) => (None, Some(Some(today.add_days(PAUSE_DAYS)))),
-            Some(PendingListFailure::DialogEnded) => (None, Some(Some(today.add_days(LONG_PAUSE_DAYS)))),
+            Some(PendingListFailure::DialogEnded) if !failed_before => (None, Some(Some(today.add_days(PAUSE_DAYS)))),
+            Some(PendingListFailure::DialogEnded | PendingListFailure::LoginRefused) => {
+                (None, Some(Some(today.add_days(LONG_PAUSE_DAYS))))
+            }
         };
         if let Some((until, account)) = of_account.zip(self.account_mut(account_id)) {
             pause(&mut account.extras, until);

@@ -1067,9 +1067,10 @@ it stay until the next one comes or they are booked. If none comes, they
 disappear 30 days after their date, unless you added a category, a comment or
 a document to them. Some banks list only the transactions of the day: then one
 from yesterday can disappear until it is booked. If your bank refuses the list,
-Kontofux asks for it again on the next day, and if it ended the connection
-because of it, after a week, so that this doesn't cost you a second TAN with
-every synchronization.
+or the connection is lost while Kontofux asks for it, Kontofux asks again on
+the next day. If your bank ends the connection because of it more than once,
+or refuses the login after it, Kontofux waits a week, so that this doesn't cost
+you a second TAN with every synchronization.
 
 If your bank's app shows some and Kontofux doesn't, you can look at what the
 bank sent. Quit Kontofux, start it from a terminal with

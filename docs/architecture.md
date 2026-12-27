@@ -3137,14 +3137,15 @@ A list that failed isn't asked for again right away, or a bank that ends the
 dialog over it would cost a second login (perhaps a TAN, or the remembered PIN)
 with every sync. The adapter only reports what happened
 (`AccountData::pending_list_failure`: `Refused`, `ConnectionLost`,
-`DialogEnded`), the app decides (`Database::asks_for_pending_list`) and says so
+`DialogEnded`, `LoginRefused`), the app decides (`Database::asks_for_pending_list`) and says so
 in the next requests (`AccountFetch::pending_list`):
 
 | What happened | Not asked again | For |
 |---|---|---|
 | refused or unreadable, the dialog went on | until the next day: it costs one request, and may be over tomorrow | the account |
 | no answer, the connection was lost | until the next day: likely the network's fault | all accounts of the connection |
-| the answer ended the dialog, or the bank refused the PIN with it or the login after it | 7 days: a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+| the answer ended the dialog | until the next day: it may have been a trouble of that day; 7 days if no list came since the connection's last such note: a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+| the bank refused the PIN with it, or the login after it | 7 days | all accounts of the connection |
 
 The day it is asked again from is a note in the `extras` of the account or the
 connection (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes both. A
