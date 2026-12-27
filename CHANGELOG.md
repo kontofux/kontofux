@@ -9,6 +9,11 @@ A release's section is also its release notes on GitHub.
 
 ### Changed
 
+- **Standing Orders** and **Scheduled Transfers** show the last list of your
+  bank at once, with its date, also without a connection. A synchronization
+  brings new lists along where your bank offers them without a TAN; a list
+  that fails or comes only in part never replaces a complete one. An order
+  is changed or deleted only after the list was fetched again.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without
