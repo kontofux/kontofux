@@ -104,7 +104,8 @@ Deleting a transaction or an account, and importing a statement file, can be
 undone with **Undo** in the message that follows, as long as nothing else
 changed meanwhile. Deleting an account also deletes its transactions,
 stored statements, bank link and payment orders; Kontofux lists them before
-it asks.
+it asks. If it has statements, the question also offers to save them as files
+first (see [Exporting and importing statements](#exporting-and-importing-statements)).
 
 ## Dates
 
@@ -1143,7 +1144,10 @@ document button in the sidebar, which, like **Statements** in the account's
 menu, selects the account and opens the tab. Choosing a statement opens it
 in your PDF viewer (from a temporary decrypted copy that is removed two
 minutes later, or when Kontofux quits); **Save As…** stores a decrypted copy
-where you choose. A statement your bank sends with information on the
+where you choose. The bin deletes the statement after asking, since your bank
+may not send it a second time; **Undo** in the message that follows brings it
+back, later only the backup made before does. If your bank still offers it,
+**Fetch New** brings it again. A statement your bank sends with information on the
 closing of the account (with the time you have to object to it) or on its
 terms has a button that shows it.
 
@@ -1195,6 +1199,55 @@ resumes it. A bank that a synchronization contacts only for statements asks
 for your PIN as usual (unless it is remembered): if you cancel that, the bank
 is skipped for the day, without counting as a failure, and asked again on
 the next day.
+
+### Exporting and importing statements
+
+Banks often offer a statement only once or for a limited time. You can keep
+yours as PDF files and add files to an account:
+
+- **Export All…** on the **Statements** tab saves all statements shown (of the
+  account, the group or all accounts selected in the sidebar) in a folder you
+  choose. **The files are not encrypted**: anyone who can open the folder can
+  read them. A file that is there already is never replaced: a statement the
+  folder has already is counted as "already there", and another file with the
+  same name makes Kontofux use a name with a number at its end. If something
+  can't be exported, the message names it and why. The names, for example
+  `statement-2026-005_from-2026-05-01_to-2026-05-31.pdf`, hold the number,
+  year and period; among several accounts, the account's name comes first.
+- **Import…** on the tab, with one account selected, adds PDF files to that
+  account, several at once (up to 4,096 files of at most 16 MB each, 1 GB
+  together). A list shows them before anything is imported. Kontofux doesn't
+  look into the PDF files: it recognises number, year and period only by the
+  name of a file it exported itself, so don't rename those. For any other
+  file you can set the date with the calendar button of its row, or leave it
+  empty: the statement is then listed by its file's name. A file the account
+  has already is left out, however it is named, and the list says so.
+  **Undo** in the message afterwards removes all of them again, and a backup
+  is made before.
+
+A statement you imported isn't added a second time when your bank sends
+exactly the same document later. If the bank makes a new document of it (some
+print the day of the download on it), both are listed, and you can delete one.
+
+**To remove an account and add it again** without losing its statements:
+
+1. Select the account in the sidebar, open the **Statements** tab and choose
+   **Export All…**. Or choose **Delete…** in the account's menu: the
+   question says how many statements it has, and **Export Statements…** saves
+   them. The question then comes back with the result; the account is deleted
+   only when you choose **Delete** there.
+2. Check that the folder has as many files as the message says.
+3. Delete the account. This deletes its transactions, too: they come again only
+   as far back as your bank sends them, or from files you import.
+4. Add the account again, by hand or from your bank connection.
+5. Select the new account, open its **Statements** tab, choose **Import…**, and
+   select all files in the folder (Ctrl+A).
+6. Look through the list and choose **Import**. The statements have their
+   numbers, periods and dates again. What your bank sent with a statement as
+   text (the information on the closing of the account or on its terms) isn't
+   in the files, nor is the day it arrived.
+7. The files stay in the folder, unencrypted. Delete them once you don't need
+   them any more.
 
 ## Importing transactions from files
 
@@ -1470,8 +1523,9 @@ next to it (see [Where your data is](#where-your-data-is)):
   see below): the database as it was before that change, so the backup is
   how your data looked at the start of the day.
 - **Before risky changes**: an import, removing an import, switching an
-  account to another connection, deleting an account or a category, a
-  password change, and a restore. The five newest of these are kept.
+  account to another connection, deleting an account, a category or a
+  statement, importing statements, a password change, and a restore. The five
+  newest of these are kept.
 - **Back Up Now** in Preferences → **Backups** makes one you keep until you
   delete it.
 

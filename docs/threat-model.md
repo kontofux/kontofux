@@ -41,7 +41,8 @@ user's TAN device.
    texts.
 2. **A crafted file** the user imports (a statement in CAMT, MT940/MT942,
    OFX or QIF, a ZIP archive of statements, a CSV table, an import
-   profile), e.g. from a phishing mail.
+   profile, a PDF file as an electronic statement), e.g. from a phishing
+   mail.
 3. **A local attacker with file access but not running as the user**
    (stolen laptop, backup, cloud sync of the home directory): sees the
    database file, attachment blobs and `settings.xml`.
@@ -143,6 +144,7 @@ on the toolkit.
 |---|---|
 | Parser crash, hang or memory exhaustion | Files ≤ 16 MiB. Parsed in a helper started offline (no network, no backend state, no prompts) with the library's formats crate (CAMT with `quick-xml`: no DTDs, no entity expansion; MT94x), mapped by the same code as synchronised statements; results validated like any other message. Mutation-tested (§7); the library fuzzes its readers too. |
 | Misleading imports (wrong account, duplicates) | Account matching by IBAN / bank code + account number; preview before import; duplicate detection. |
+| PDF files imported as electronic statements | Never parsed: Kontofux checks the size (≤ 16 MiB each, ≤ 4096 files and ≤ 1 GiB per import, read no further than the limit), that it is a regular file (a FIFO or device is refused without waiting on it) and the `%PDF-` header, and stores the bytes encrypted. What a PDF does in the viewer is as with one the bank sent: it is opened by the user, outside Kontofux. Number, year and period come only from a file name that is exactly one Kontofux writes; any other name is just text, cleaned before it is shown or stored. They are what the name says, not proof: a file with a forged name is listed under that number, and a list to look through comes before the import. Only the bytes reviewed are imported (their hash is checked when they are read again). |
 
 ### Disk (attacker 3)
 
@@ -152,6 +154,7 @@ on the toolkit.
 | Getting a remembered PIN from the database file | Stored only inside the encrypted database (never in `settings.xml`, a keyring or a separate file), so it is exactly as safe as the database password: a weak password guessed offline reveals the PIN too. That is the risk the user accepts by turning "Remember PIN" on (off by default, per connection); the switch says so, and the user is responsible for a strong password. Changing the password creates a new data key, so remembered PINs stay protected by the new password, and the old password together with an old copy of the file opens nothing written afterwards. Copies Kontofux keeps are not rewritten or deleted on a password change or when a PIN is forgotten: the backup next to the database (`database.kfxdb.bak`), the originals kept when a database was converted to a newer format (`database.kfxdb.v1.bak`, `database.kfxdb.v2.bak`) and the backups in `backups/` (among them the file from before a password change) each keep the password and the remembered PINs they were made with, until the user deletes them. Someone who learnt an old password can open those old copies. After a password change the app says how many backups still open with an earlier password, and "Delete Backups With Another Password…" deletes them (not the copies of what a restore or another program replaced, which may hold the newest data; the question says how many stay). Automatic and "before …" backups are also deleted by retention in time; those the user made or that a restore or another program replaced stay until deleted by hand. |
 | Backups next to the database | The same encryption as the database (each is a complete database file with its own key block), in the private data folder (`backups/` 0700, files 0600; inside the Flatpak's sandbox, no new permission). A backup protects against mistakes, damage and a lost password change (the file from before it is kept), not against losing the disk. Decision: backups are never deleted or rewritten because of a password or PIN change (re-encrypting them would need every old password, deleting them would lose data the user may need); the user is told and can delete them. |
 | Copies outside the data folder ("Save a Copy…") | Made only when the user asks, to a file the user chooses (in the Flatpak through the file portal: the app gets that one file, no wider permission); never automatically. The copy is the database file as last written (the file is checked before and while it is copied; the copy is not read back), so it opens with the current password, also after a later change, and holds the remembered PINs: the app says so before the location is chosen. Outside the data folder it is only as protected as the place it is kept and the password; the app can't delete or track it. |
+| Statements exported as PDF files ("Export All…", "Export Statements…", "Save As…") | Made only when the user asks, in a folder the user chooses, after the question said that the files aren't encrypted; the app can't delete or track them. Files exported to a folder are created exclusively (`O_EXCL`, which follows no symlink) with mode 0600, so nothing in the folder is replaced or written through, and their names pass the safe-file-name function; Kontofux's own data folder is refused. "Save As…" writes the one file the user names in the file chooser, which asks before replacing one. |
 | The address book outside the database (journal, crash reports, other files) | Contacts are kept only inside the encrypted database, never in `settings.xml` or a file of their own. `Contact`'s and `RecipientSearch`'s (what is typed into a search) `Debug` and the errors of the address book carry no name, IBAN, purpose or note, so no log line or panic message can show them; nothing logs them. The bank helper never receives the address book, only the payee of an order the user sends. |
 | Tampering with the database or blobs | Authenticated encryption; blobs bound to their id; content hash checked on read. |
 | A crafted database header causing huge allocations | KDF parameters bounded (≤ 1 GiB, t ≤ 10, p ≤ 16) before use. |
@@ -299,8 +302,9 @@ PEM bundle, not the host's p11-kit server, so the helper needs no Unix
 socket there (certificates an administrator added only to the host's store
 aren't trusted inside the Flatpak). The Flatpak gets no filesystem permission (only
 network, display and GPU access): files to import and statements to save
-come through the file chooser / document portal, one file at a time, and
-statements are handed to the PDF viewer through the OpenURI portal.
+come through the file chooser / document portal: the files the user chose,
+or, for "Export All…", the one folder the user chose, which the portal then
+lets the app read and write. Statements are handed to the PDF viewer through the OpenURI portal.
 
 **Troubleshooting.** `KONTOFUX_BANK_HELPER_SANDBOX=off` in the app's
 environment skips Landlock and seccomp (logged as a warning, reported to

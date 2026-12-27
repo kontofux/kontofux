@@ -43,6 +43,16 @@ A release's section is also its release notes on GitHub.
   too, 2026-12-31 always; one that could mean two days, such as 03/04/2026, is
   read only in the order of your date format, never guessed.
 
+- **Export All…** on the Statements tab saves the statements shown as PDF files
+  in a folder, and **Import…** adds PDF files to an account, several at once:
+  with number, period and date again if Kontofux exported them, otherwise with
+  a date you can enter. So you can remove an account, add it again and keep
+  its statements, which your bank may not send a second time. The user guide
+  has the steps.
+- **Delete Account?** says how many statements the account has and offers to
+  export them first.
+- A single statement can be deleted, with a backup before it and **Undo**.
+
 - Where your bank names the sum of an account's pending transactions but
   Kontofux got none of them, **Edit Account** says so. If pending transactions
   your bank's app shows are missing in Kontofux, two lines in the log tell what
@@ -72,6 +82,11 @@ A release's section is also its release notes on GitHub.
 - After switching an account to another connection, the same rule decides
   which of its transactions are left out. Before, the amount and a day within
   three days were enough.
+
+- **Save As…** for a statement proposes a longer file name with its period, so
+  that the file can be imported again. Statements without a number or a full
+  period are listed by the end of their period, if your bank names it, instead
+  of the day they arrived.
 
 ### Fixed
 

@@ -1357,7 +1357,9 @@ Files next to `database.kfxdb` (`storage.rs`):
 - Kinds (the reason in the name): `daily` (automatic: the first save after
   the interval, a day or a week as set, links the file it replaces; checked
   at every save, the newest time read once per session), `before-import`,
-  `before-account-deletion`, `before-category-deletion` (the version before
+  `before-account-deletion`, `before-category-deletion`,
+  `before-statement-deletion` (since 0.0.9; earlier versions list such a
+  file as unknown and never delete it) (the version before
   the change, on a worker: `App::with_backup`; a link of the file if
   everything was saved, else sealed from memory), `before-password-change`
   (a link, in the save that changes the key block), `before-restore` (the
@@ -1537,8 +1539,8 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   backup's content (`kontofux_core::oldest_backup_time`: `.bak`,
   `.v<N>.bak`, legacy `.damaged*`, everything in `backups/`) may belong to
   that backup and is kept until the backup is gone; if the backups can't be
-  checked, nothing is collected. Removing an account or a transaction
-  removes its attachments; their blobs go a week later, or once the backups
+  checked, nothing is collected. Removing an account, a transaction or a
+  single statement removes its attachments; their blobs go a week later, or once the backups
   from before are gone. The cost: blobs retired after the oldest kept
   backup stay as long as that backup.
 - The retire time is the save's time, but at least a second after the
@@ -1561,6 +1563,27 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   quits and at the next start (not right after launching: the viewer opens
   the file asynchronously and may reload it), and only from a real private
   directory, never through a symlink. "Save As…" writes a plain copy where the user chooses.
+- Export (`kontofux_app::statement_export`): decrypts one statement after the
+  other on worker threads into the folder the user chose, with
+  `kontofux_platform::documents::write_new_copy`: created exclusively, so
+  nothing there is ever replaced. A file of that name with the same content
+  counts as already there, another one makes the next name be tried
+  (`…-2.pdf`). A statement that fails is named and the others go on; what
+  concerns the folder or the disk stops the export and says how many are left.
+- File names (`kontofux_banking_app::statement_names`): `exported_name` writes
+  number, year, period and dates into the name (ISO dates, ASCII), and
+  `recognise` reads exactly such names, with a copy's number or an account's
+  name in front: whatever it reads must give the same name again, so nothing
+  is guessed from other names. An export so needs no index file.
+- Import (`kontofux_app::statement_import`): `review_statement_files` reads
+  each file once for its size, header and hash; the user looks through the
+  list; `import_statement_files` reads each again, refuses one whose hash
+  changed, writes the blobs and adds all of them with one change (one backup,
+  one undo). On a cancel, a lock or a storage failure nothing is imported and
+  the blobs written are removed. An imported statement is an ordinary one:
+  its date and original file name are the extras a bank's statements also
+  have (`CREATED_ON`, `FILE_NAME`), so the stored format is the same, and a
+  document the bank sends later with the same content is known.
 
 ## 6. Schema versioning and migration policy
 
@@ -3925,8 +3948,10 @@ as delivered that the app hasn't stored:
   newest first with a heading per year; a row names its account where there
   are several. One `GtkListView`, filled only while the tab is shown: there
   can be thousands. New ones are marked; a row opens its document, buttons
-  save a copy (see §5 "Attachment blobs") and show what the bank has to tell
-  with it. An account's context menu (for linked accounts and accounts with
+  save a copy (see §5 "Attachment blobs"), delete it (after a question, with
+  a backup before and an undo: `App::delete_statement`) and show what the bank
+  has to tell with it. "Export All…" and, for a single account, "Import…" are
+  in §5, too; "Delete Account?" offers the export and asks again afterwards. An account's context menu (for linked accounts and accounts with
   stored statements) and the badge of new statements on its row select the
   account and open the tab. "Fetch New" fetches the selection
   (`StatementScope::{All, Group, Account}`), but asks no bank that said it
