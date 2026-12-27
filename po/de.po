@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 16:34+0100\n"
+"POT-Creation-Date: 2026-12-27 17:04+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -75,7 +75,7 @@ msgstr "Kontoinhaber"
 
 #: apps/gnome/resources/account-dialog.ui:87
 #: apps/gnome/resources/transaction-dialog.ui:124
-#: crates/kontofux-app/src/transaction_details.rs:321
+#: crates/kontofux-app/src/transaction_details.rs:340
 msgid "Comment"
 msgstr "Kommentar"
 
@@ -123,14 +123,14 @@ msgid "BIC"
 msgstr "BIC"
 
 #: apps/gnome/resources/account-dialog.ui:150
-#: crates/kontofux-app/src/transaction_details.rs:276
+#: crates/kontofux-app/src/transaction_details.rs:295
 msgid "Account Number"
 msgstr "Kontonummer"
 
 #: apps/gnome/resources/account-dialog.ui:156
 #: apps/gnome/src/bank_connections.rs:290 apps/gnome/src/bank_setup.rs:1189
 #: apps/gnome/src/bank_setup.rs:1352 apps/gnome/src/bank_setup.rs:1366
-#: crates/kontofux-app/src/transaction_details.rs:277
+#: crates/kontofux-app/src/transaction_details.rs:296
 msgid "Bank Code"
 msgstr "Bankleitzahl"
 
@@ -272,7 +272,7 @@ msgstr ""
 #: apps/gnome/resources/reports-view.ui:720
 #: crates/kontofux-app/src/overview.rs:353
 #: crates/kontofux-app/src/overview.rs:745
-#: crates/kontofux-app/src/transaction_details.rs:369
+#: crates/kontofux-app/src/transaction_details.rs:388
 msgid "Securities"
 msgstr "Wertpapiere"
 
@@ -499,7 +499,7 @@ msgid "Transaction"
 msgstr "Transaktion"
 
 #: apps/gnome/resources/transaction-dialog.ui:60
-#: crates/kontofux-app/src/transaction_details.rs:270
+#: crates/kontofux-app/src/transaction_details.rs:289
 msgid "Counterparty"
 msgstr "Gegenseite"
 
@@ -508,7 +508,7 @@ msgstr "Gegenseite"
 #: apps/gnome/src/order_review.rs:194
 #: crates/kontofux-app/src/order_review.rs:29
 #: apps/gnome/src/payment_form.rs:174 apps/gnome/src/payment_orders_view.rs:385
-#: crates/kontofux-app/src/transaction_details.rs:321
+#: crates/kontofux-app/src/transaction_details.rs:340
 msgid "Purpose"
 msgstr "Verwendungszweck"
 
@@ -521,7 +521,7 @@ msgstr "Betrag"
 
 #: apps/gnome/resources/transaction-dialog.ui:86
 #: crates/kontofux-app/src/import_table.rs:1025
-#: crates/kontofux-app/src/transaction_details.rs:332
+#: crates/kontofux-app/src/transaction_details.rs:351
 msgid "Booking Date"
 msgstr "Buchungsdatum"
 
@@ -532,20 +532,20 @@ msgstr "Datum auswählen …"
 
 #: apps/gnome/resources/transaction-dialog.ui:102
 #: crates/kontofux-app/src/import_table.rs:1026
-#: crates/kontofux-app/src/transaction_details.rs:333
+#: crates/kontofux-app/src/transaction_details.rs:352
 msgid "Value Date"
 msgstr "Wertstellung"
 
 #: apps/gnome/resources/transaction-dialog.ui:132
 #: apps/gnome/src/bank_connections.rs:307
 #: crates/kontofux-app/src/import_table.rs:1044
-#: crates/kontofux-app/src/transaction_details.rs:335
+#: crates/kontofux-app/src/transaction_details.rs:354
 msgid "Status"
 msgstr "Status"
 
 #: apps/gnome/resources/transaction-dialog.ui:136
 #: crates/kontofux-app/src/import_table.rs:540
-#: crates/kontofux-app/src/transaction_details.rs:329
+#: crates/kontofux-app/src/transaction_details.rs:348
 msgid "Booked"
 msgstr "Gebucht"
 
@@ -554,7 +554,7 @@ msgid "Off for a planned or pending transaction"
 msgstr "Aus bei einer geplanten oder vorgemerkten Transaktion"
 
 #: apps/gnome/resources/transaction-dialog.ui:144
-#: crates/kontofux-app/src/transaction_details.rs:336
+#: crates/kontofux-app/src/transaction_details.rs:355
 msgid "Reviewed"
 msgstr "Geprüft"
 
@@ -2678,7 +2678,7 @@ msgstr "Auftrag"
 #: apps/gnome/src/order_review.rs:186
 #: crates/kontofux-app/src/order_review.rs:28
 #: apps/gnome/src/payment_form.rs:171 apps/gnome/src/payment_form.rs:182
-#: crates/kontofux-app/src/transaction_details.rs:266
+#: crates/kontofux-app/src/transaction_details.rs:285
 msgid "Recipient"
 msgstr "Empfänger"
 
@@ -3860,7 +3860,7 @@ msgstr "Zuletzt synchronisiert: {}"
 msgid "Not synchronized yet"
 msgstr "Noch nicht synchronisiert"
 
-#: crates/kontofux-app/src/bank_sync.rs:285
+#: crates/kontofux-app/src/bank_sync.rs:289
 msgid ""
 "The bank reports this account as a securities account, so it is one now. "
 "While it has no entries, Edit Account can change its type back."
@@ -3869,7 +3869,7 @@ msgstr ""
 "keine Buchungen hat, können Sie den Typ unter „Konto bearbeiten“ "
 "zurückändern."
 
-#: crates/kontofux-app/src/bank_sync.rs:320
+#: crates/kontofux-app/src/bank_sync.rs:324
 msgid ""
 "{} transaction (booked or pending) in another currency than the account's "
 "was not imported."
@@ -3883,53 +3883,53 @@ msgstr[1] ""
 "{} Transaktionen (gebucht oder vorgemerkt) in einer anderen Währung als der "
 "des Kontos wurden nicht importiert."
 
-#: crates/kontofux-app/src/bank_sync.rs:402
+#: crates/kontofux-app/src/bank_sync.rs:405
 msgid "{} new transaction"
 msgid_plural "{} new transactions"
 msgstr[0] "{} neue Transaktion"
 msgstr[1] "{} neue Transaktionen"
 
-#: crates/kontofux-app/src/bank_sync.rs:406
+#: crates/kontofux-app/src/bank_sync.rs:409
 msgid "{} new securities transaction"
 msgid_plural "{} new securities transactions"
 msgstr[0] "{} neue Wertpapierbuchung"
 msgstr[1] "{} neue Wertpapierbuchungen"
 
 #. Translators: e.g. "12 new transactions, 3 new securities transactions".
-#: crates/kontofux-app/src/bank_sync.rs:412
+#: crates/kontofux-app/src/bank_sync.rs:415
 msgid "{transactions}, {securities}"
 msgstr "{transactions}, {securities}"
 
 #. Translators: e.g. "12 new transactions, 40 completed with more details".
-#: crates/kontofux-app/src/bank_sync.rs:418
+#: crates/kontofux-app/src/bank_sync.rs:421
 msgid "{transactions}, {completed}"
 msgstr "{transactions}, {completed}"
 
-#: crates/kontofux-app/src/bank_sync.rs:422
+#: crates/kontofux-app/src/bank_sync.rs:425
 msgid "{} account updated"
 msgid_plural "{} accounts updated"
 msgstr[0] "{} Konto aktualisiert"
 msgstr[1] "{} Konten aktualisiert"
 
 #. Translators: e.g. "12 new transactions, 2 accounts updated".
-#: crates/kontofux-app/src/bank_sync.rs:425
+#: crates/kontofux-app/src/bank_sync.rs:428
 msgid "{transactions}, {accounts}"
 msgstr "{transactions}, {accounts}"
 
 #. Translators: a synchronization's summary, then e.g. "2 new
 #. statements".
-#: crates/kontofux-app/src/bank_sync.rs:431
+#: crates/kontofux-app/src/bank_sync.rs:434
 msgid "{summary}, {statements}"
 msgstr "{summary}, {statements}"
 
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:442
+#: crates/kontofux-app/src/bank_sync.rs:445
 msgid "Statements of {accounts} could not be fetched; tried again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} konnten nicht abgerufen werden; morgen wird es "
 "erneut versucht."
 
-#: crates/kontofux-app/src/bank_sync.rs:448
+#: crates/kontofux-app/src/bank_sync.rs:451
 msgid ""
 "Statements of {accounts} could not be fetched on several days, so they are "
 "no longer fetched automatically. Use “Fetch New” on the Statements page to "
@@ -3940,13 +3940,13 @@ msgstr ""
 "„Neue abrufen“ auf der Seite „Auszüge“."
 
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:454
+#: crates/kontofux-app/src/bank_sync.rs:457
 msgid "Statements of {accounts} were skipped; asked again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} wurden übersprungen; morgen wird erneut gefragt."
 
 #. Translators: {connections} are the names of one or more bank connections.
-#: crates/kontofux-app/src/bank_sync.rs:458
+#: crates/kontofux-app/src/bank_sync.rs:461
 msgid ""
 "No PIN was entered for the statements of {connections}; asked again tomorrow."
 msgstr ""
@@ -3955,23 +3955,23 @@ msgstr ""
 
 #. Translators: a synchronization's summary, then what it left out
 #. (a sentence of its own).
-#: crates/kontofux-app/src/bank_sync.rs:468
+#: crates/kontofux-app/src/bank_sync.rs:471
 msgid "{summary}. {left_out}"
 msgstr "{summary}. {left_out}"
 
-#: crates/kontofux-app/src/bank_sync.rs:474
+#: crates/kontofux-app/src/bank_sync.rs:477
 msgid "Synchronization Cancelled"
 msgstr "Synchronisierung abgebrochen"
 
-#: crates/kontofux-app/src/bank_sync.rs:476
+#: crates/kontofux-app/src/bank_sync.rs:479
 msgid "Synchronization Complete"
 msgstr "Synchronisierung abgeschlossen"
 
-#: crates/kontofux-app/src/bank_sync.rs:478
+#: crates/kontofux-app/src/bank_sync.rs:481
 msgid "Synchronization Incomplete"
 msgstr "Synchronisierung unvollständig"
 
-#: crates/kontofux-app/src/bank_sync.rs:491
+#: crates/kontofux-app/src/bank_sync.rs:494
 msgid "{} entry from the bank could not be read and was left out."
 msgid_plural "{} entries from the bank could not be read and were left out."
 msgstr[0] ""
@@ -3979,7 +3979,7 @@ msgstr[0] ""
 msgstr[1] ""
 "{} Einträge der Bank konnten nicht gelesen werden und wurden ausgelassen."
 
-#: crates/kontofux-app/src/bank_sync.rs:500
+#: crates/kontofux-app/src/bank_sync.rs:503
 msgid ""
 "The bank did not send all transactions. The booked ones it sent were added; "
 "pending ones were left as they were, and the next synchronization tries "
@@ -3989,13 +3989,13 @@ msgstr ""
 "gesendet hat, wurden hinzugefügt; vorgemerkte blieben unverändert, und die "
 "nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:506
+#: crates/kontofux-app/src/bank_sync.rs:509
 msgid "The bank keeps transactions only since {}; older ones can't be fetched."
 msgstr ""
 "Die Bank hält Transaktionen erst ab {} bereit; ältere können nicht abgerufen "
 "werden."
 
-#: crates/kontofux-app/src/bank_sync.rs:512
+#: crates/kontofux-app/src/bank_sync.rs:515
 msgid ""
 "The bank did not send all of the securities account's data. What it sent was "
 "added, and the next synchronization tries again."
@@ -4003,7 +4003,7 @@ msgstr ""
 "Die Bank hat nicht alle Daten des Depots gesendet. Was sie gesendet hat, "
 "wurde übernommen, und die nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:523
+#: crates/kontofux-app/src/bank_sync.rs:526
 msgid ""
 "{n} securities account was left out: its bank asks for a TAN every time. "
 "Synchronize it on its own."
@@ -4017,7 +4017,7 @@ msgstr[1] ""
 "{n} Depots wurden ausgelassen: Ihre Banken verlangen jedes Mal eine TAN. "
 "Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:537
+#: crates/kontofux-app/src/bank_sync.rs:540
 msgid ""
 "The movements of {n} securities account were left out: its bank asks for a "
 "TAN every time. Synchronize it on its own."
@@ -4031,13 +4031,13 @@ msgstr[1] ""
 "Die Bewegungen von {n} Depots wurden ausgelassen: Ihre Banken verlangen "
 "dafür jedes Mal eine TAN. Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:558
+#: crates/kontofux-app/src/bank_sync.rs:561
 msgid "The account was removed or unlinked while it was being synchronized."
 msgstr ""
 "Das Konto wurde während der Synchronisierung entfernt oder seine Verknüpfung "
 "aufgehoben."
 
-#: crates/kontofux-app/src/bank_sync.rs:560
+#: crates/kontofux-app/src/bank_sync.rs:563
 msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 
@@ -7540,7 +7540,7 @@ msgstr "„{text}“"
 
 #. Translators: the first entry of a list nothing is chosen in yet.
 #: crates/kontofux-app/src/import_table.rs:1008
-#: crates/kontofux-app/src/source_switch.rs:141
+#: crates/kontofux-app/src/source_switch.rs:142
 msgid "Choose…"
 msgstr "Auswählen …"
 
@@ -7584,7 +7584,7 @@ msgstr "Auftraggeber oder Empfänger"
 #. Translators: who money came from, as banks call them on a
 #. statement (the other way round it is the "Recipient").
 #: crates/kontofux-app/src/import_table.rs:1033
-#: crates/kontofux-app/src/transaction_details.rs:269
+#: crates/kontofux-app/src/transaction_details.rs:288
 msgid "Payer"
 msgstr "Auftraggeber"
 
@@ -7601,25 +7601,25 @@ msgid "Payer’s or Payee’s BIC"
 msgstr "BIC des Auftraggebers oder Empfängers"
 
 #: crates/kontofux-app/src/import_table.rs:1038
-#: crates/kontofux-app/src/transaction_details.rs:334
+#: crates/kontofux-app/src/transaction_details.rs:353
 msgid "Booking Text"
 msgstr "Buchungstext"
 
 #: crates/kontofux-app/src/import_table.rs:1039
 #: apps/gnome/src/order_review.rs:196 apps/gnome/src/payment_orders_view.rs:386
-#: crates/kontofux-app/src/transaction_details.rs:384
+#: crates/kontofux-app/src/transaction_details.rs:403
 msgid "End-to-End Reference"
 msgstr "Ende-zu-Ende-Referenz"
 
 #: crates/kontofux-app/src/import_table.rs:1040
 #: crates/kontofux-app/src/rule_dialog.rs:74
-#: crates/kontofux-app/src/transaction_details.rs:382
+#: crates/kontofux-app/src/transaction_details.rs:401
 msgid "Mandate Reference"
 msgstr "Mandatsreferenz"
 
 #: crates/kontofux-app/src/import_table.rs:1041
 #: crates/kontofux-app/src/rule_dialog.rs:73
-#: crates/kontofux-app/src/transaction_details.rs:383
+#: crates/kontofux-app/src/transaction_details.rs:402
 msgid "Creditor ID"
 msgstr "Gläubiger-ID"
 
@@ -9523,7 +9523,7 @@ msgstr "Lizenz"
 
 #. Translators: how a transaction got into Kontofux.
 #: crates/kontofux-app/src/plugins_page.rs:284
-#: crates/kontofux-app/src/transaction_details.rs:416
+#: crates/kontofux-app/src/transaction_details.rs:435
 msgid "Source"
 msgstr "Herkunft"
 
@@ -11385,12 +11385,12 @@ msgid "Counterparty, Purpose or Booking Text Contains"
 msgstr "Gegenseite, Verwendungszweck oder Buchungstext enthält"
 
 #: crates/kontofux-app/src/rule_dialog.rs:72
-#: crates/kontofux-app/src/transaction_details.rs:270
+#: crates/kontofux-app/src/transaction_details.rs:289
 msgid "Counterparty IBAN"
 msgstr "IBAN der Gegenseite"
 
 #: crates/kontofux-app/src/rule_dialog.rs:75
-#: crates/kontofux-app/src/transaction_details.rs:406
+#: crates/kontofux-app/src/transaction_details.rs:425
 msgid "Transaction Code"
 msgstr "Geschäftsvorfallcode"
 
@@ -11763,29 +11763,29 @@ msgstr ""
 "möglicherweise nicht mehr richtig. Aktualisieren Sie das Plugin, oder "
 "importieren Sie bis dahin eine Datei von der Website."
 
-#: crates/kontofux-app/src/source_switch.rs:65
+#: crates/kontofux-app/src/source_switch.rs:66
 msgid "First Day of Bookings"
 msgstr "Erster Tag der Buchungen"
 
 #. Translators: {account} is an account's name, {connection} a bank
 #. connection's.
-#: crates/kontofux-app/src/source_switch.rs:104
+#: crates/kontofux-app/src/source_switch.rs:105
 msgid "“{account}” is already kept up to date by {connection}"
 msgstr "„{account}“ wird bereits von {connection} aktuell gehalten"
 
-#: crates/kontofux-app/src/source_switch.rs:107
+#: crates/kontofux-app/src/source_switch.rs:108
 msgid "Several accounts with this IBAN are already kept up to date"
 msgstr "Mehrere Konten mit dieser IBAN werden bereits aktuell gehalten"
 
 #. Translators: {account} is an account's name, {connection} a bank
 #. connection's.
-#: crates/kontofux-app/src/source_switch.rs:110
+#: crates/kontofux-app/src/source_switch.rs:111
 msgid "This card may be “{account}”, which {connection} keeps up to date"
 msgstr "Diese Karte ist vielleicht „{account}“, das {connection} aktuell hält"
 
 #. Translators: {source} is the name of the bank connection being
 #. set up or refreshed.
-#: crates/kontofux-app/src/source_switch.rs:117
+#: crates/kontofux-app/src/source_switch.rs:118
 msgid ""
 "Which should keep it up to date, {source} or the connection that does now? "
 "Kept as a separate account, its bookings appear twice in totals and reports."
@@ -11795,11 +11795,11 @@ msgstr ""
 "doppelt."
 
 #. Translators: {account} is an account's name.
-#: crates/kontofux-app/src/source_switch.rs:128
+#: crates/kontofux-app/src/source_switch.rs:129
 msgid "“{account}” is a securities account: it keeps its connection."
 msgstr "„{account}“ ist ein Depot: Es behält seine Verbindung."
 
-#: crates/kontofux-app/src/source_switch.rs:130
+#: crates/kontofux-app/src/source_switch.rs:131
 msgid ""
 "“{account}” can’t switch yet: check the outcome of the payment first; it "
 "would lose its link to the bank."
@@ -11807,72 +11807,72 @@ msgstr ""
 "„{account}“ kann noch nicht wechseln: Prüfen Sie zuerst das Ergebnis der "
 "Zahlung; sonst verlöre es seine Verbindung zur Bank."
 
-#: crates/kontofux-app/src/source_switch.rs:132
+#: crates/kontofux-app/src/source_switch.rs:133
 msgid "“{account}” isn’t kept up to date by another connection."
 msgstr "„{account}“ wird von keiner anderen Verbindung aktuell gehalten."
 
-#: crates/kontofux-app/src/source_switch.rs:142
+#: crates/kontofux-app/src/source_switch.rs:143
 msgid "Add as New Account"
 msgstr "Als neues Konto hinzufügen"
 
-#: crates/kontofux-app/src/source_switch.rs:143
+#: crates/kontofux-app/src/source_switch.rs:144
 msgid "Don’t Add"
 msgstr "Nicht hinzufügen"
 
 #. Translators: {} is the name of an existing account.
-#: crates/kontofux-app/src/source_switch.rs:145
+#: crates/kontofux-app/src/source_switch.rs:146
 msgid "Link to “{}”"
 msgstr "Mit „{}“ verknüpfen"
 
-#: crates/kontofux-app/src/source_switch.rs:148
+#: crates/kontofux-app/src/source_switch.rs:149
 msgid "Keep {connection}"
 msgstr "{connection} behalten"
 
 #. Translators: {account} is an account's name, {source} the
 #. connection being set up or refreshed.
-#: crates/kontofux-app/src/source_switch.rs:152
+#: crates/kontofux-app/src/source_switch.rs:153
 msgid "Switch “{account}” to {source}"
 msgstr "„{account}“ zu {source} wechseln"
 
-#: crates/kontofux-app/src/source_switch.rs:155
+#: crates/kontofux-app/src/source_switch.rs:156
 msgid "Keep as a Separate Account"
 msgstr "Als separates Konto behalten"
 
-#: crates/kontofux-app/src/source_switch.rs:156
+#: crates/kontofux-app/src/source_switch.rs:157
 msgid "This Is Another Card"
 msgstr "Das ist eine andere Karte"
 
-#: crates/kontofux-app/src/source_switch.rs:163
+#: crates/kontofux-app/src/source_switch.rs:164
 msgid "Added as a new account"
 msgstr "Als neues Konto hinzugefügt"
 
-#: crates/kontofux-app/src/source_switch.rs:164
+#: crates/kontofux-app/src/source_switch.rs:165
 msgid "Not added"
 msgstr "Nicht hinzugefügt"
 
 #. Translators: {} is the name of an existing account.
-#: crates/kontofux-app/src/source_switch.rs:166
+#: crates/kontofux-app/src/source_switch.rs:167
 msgid "Linked to “{}”"
 msgstr "Mit „{}“ verknüpft"
 
 #. Translators: {} is the name of an existing account.
-#: crates/kontofux-app/src/source_switch.rs:168
+#: crates/kontofux-app/src/source_switch.rs:169
 msgid "Added as a separate account; “{}” stays as it is"
 msgstr "Als separates Konto hinzugefügt; „{}“ bleibt, wie es ist"
 
 #. Translators: {account} is an account's name, {connection}
 #. the bank connection that kept it up to date until now.
-#: crates/kontofux-app/src/source_switch.rs:174
+#: crates/kontofux-app/src/source_switch.rs:175
 msgid "“{account}” switches from {connection}"
 msgstr "„{account}“ wechselt von {connection}"
 
-#: crates/kontofux-app/src/source_switch.rs:209
+#: crates/kontofux-app/src/source_switch.rs:210
 msgid "Switch “{account}” to {source}?"
 msgstr "„{account}“ zu {source} wechseln?"
 
 #. Translators: {old} and {source} are bank connections'
 #. names, {date} a date.
-#: crates/kontofux-app/src/source_switch.rs:214
+#: crates/kontofux-app/src/source_switch.rs:215
 msgid ""
 "Its bookings until {date} stay as {old} fetched them; {source} adds those "
 "from then on and marks any it may have twice."
@@ -11883,7 +11883,7 @@ msgstr ""
 
 #. Translators: {old} and {source} are bank connections'
 #. names, {date} and {first} dates.
-#: crates/kontofux-app/src/source_switch.rs:223
+#: crates/kontofux-app/src/source_switch.rs:224
 msgid ""
 "{old} never fetched a whole range of its transactions. Its bookings so far "
 "go until {date}. Choose the first day {source} adds bookings for, {first} at "
@@ -11895,7 +11895,7 @@ msgstr ""
 
 #. Translators: {old} and {source} are bank connections'
 #. names, {first} a date.
-#: crates/kontofux-app/src/source_switch.rs:227
+#: crates/kontofux-app/src/source_switch.rs:228
 msgid ""
 "{old} never fetched its transactions. Choose the first day {source} adds "
 "bookings for, {first} at the latest."
@@ -11903,43 +11903,43 @@ msgstr ""
 "{old} hat seine Transaktionen nie abgerufen. Wählen Sie den ersten Tag, für "
 "den {source} Buchungen hinzufügt, spätestens den {first}."
 
-#: crates/kontofux-app/src/source_switch.rs:238
+#: crates/kontofux-app/src/source_switch.rs:239
 msgid "It loses:"
 msgstr "Es verliert:"
 
-#: crates/kontofux-app/src/source_switch.rs:240
+#: crates/kontofux-app/src/source_switch.rs:241
 msgid "A backup is made first, and the account can switch back at any time."
 msgstr ""
 "Zuerst wird eine Sicherung angelegt, und das Konto kann jederzeit "
 "zurückwechseln."
 
-#: crates/kontofux-app/src/source_switch.rs:245
+#: crates/kontofux-app/src/source_switch.rs:246
 msgid "_Switch"
 msgstr "_Wechseln"
 
-#: crates/kontofux-app/src/source_switch.rs:270
+#: crates/kontofux-app/src/source_switch.rs:271
 msgid "transfers and instant transfers from it"
 msgstr "Überweisungen und Echtzeitüberweisungen von ihm"
 
-#: crates/kontofux-app/src/source_switch.rs:271
+#: crates/kontofux-app/src/source_switch.rs:272
 msgid "standing orders and scheduled transfers"
 msgstr "Daueraufträge und terminierte Überweisungen"
 
-#: crates/kontofux-app/src/source_switch.rs:272
+#: crates/kontofux-app/src/source_switch.rs:273
 msgid "fetching its electronic statements"
 msgstr "das Abrufen seiner elektronischen Kontoauszüge"
 
-#: crates/kontofux-app/src/source_switch.rs:273
+#: crates/kontofux-app/src/source_switch.rs:274
 msgid "its bank’s other services, such as payee verification"
 msgstr "die anderen Dienste seiner Bank, etwa die Empfängerüberprüfung"
 
-#: crates/kontofux-app/src/source_switch.rs:276
+#: crates/kontofux-app/src/source_switch.rs:277
 msgid "fetching its electronic statements automatically (set it up again)"
 msgstr ""
 "das automatische Abrufen seiner elektronischen Kontoauszüge (richten Sie es "
 "neu ein)"
 
-#: crates/kontofux-app/src/source_switch.rs:292
+#: crates/kontofux-app/src/source_switch.rs:295
 msgid ""
 "{n} older booking was left out: the account has it from its earlier "
 "connection."
@@ -11953,7 +11953,7 @@ msgstr[1] ""
 "{n} ältere Buchungen wurden ausgelassen: Das Konto hat sie von seiner "
 "früheren Verbindung."
 
-#: crates/kontofux-app/src/source_switch.rs:303
+#: crates/kontofux-app/src/source_switch.rs:306
 msgid ""
 "{n} booking before {date} was left out: the account takes this connection’s "
 "bookings from then on."
@@ -11967,21 +11967,37 @@ msgstr[1] ""
 "{n} Buchungen vor dem {date} wurden ausgelassen: Das Konto übernimmt die "
 "Buchungen dieser Verbindung erst ab dann."
 
-#: crates/kontofux-app/src/source_switch.rs:315
+#. Translators: {list} names each by day, amount and counterparty.
+#: crates/kontofux-app/src/source_switch.rs:320
 msgid ""
-"{n} booking was left out because the account already has it from another "
-"source."
+"{n} booking was left out as one the account has from another source: {list}"
 msgid_plural ""
-"{n} bookings were left out because the account already has them from another "
-"source."
+"{n} bookings were left out as ones the account has from another source: "
+"{list}"
 msgstr[0] ""
-"{n} Buchung wurde ausgelassen, weil das Konto sie schon aus einer anderen "
-"Quelle hat."
+"{n} Buchung wurde ausgelassen, weil das Konto sie wohl schon aus einer "
+"anderen Quelle hat: {list}"
 msgstr[1] ""
-"{n} Buchungen wurden ausgelassen, weil das Konto sie schon aus einer anderen "
-"Quelle hat."
+"{n} Buchungen wurden ausgelassen, weil das Konto sie wohl schon aus einer "
+"anderen Quelle hat: {list}"
 
-#: crates/kontofux-app/src/source_switch.rs:325
+#. Translators: {list} names the latest three by day, amount
+#. and counterparty.
+#: crates/kontofux-app/src/source_switch.rs:327
+msgid ""
+"{n} booking was left out as one the account has from another source, the "
+"latest: {list}"
+msgid_plural ""
+"{n} bookings were left out as ones the account has from another source, the "
+"latest: {list}"
+msgstr[0] ""
+"{n} Buchung wurde ausgelassen, weil das Konto sie wohl schon aus einer "
+"anderen Quelle hat, die neueste: {list}"
+msgstr[1] ""
+"{n} Buchungen wurden ausgelassen, weil das Konto sie wohl schon aus einer "
+"anderen Quelle hat, die neuesten: {list}"
+
+#: crates/kontofux-app/src/source_switch.rs:337
 msgid ""
 "{n} booking may already be in the account from another source: it is marked "
 "as a possible duplicate."
@@ -11995,7 +12011,7 @@ msgstr[1] ""
 "{n} Buchungen sind möglicherweise schon aus einer anderen Quelle im Konto: "
 "Sie sind als mögliche Duplikate markiert."
 
-#: crates/kontofux-app/src/source_switch.rs:417
+#: crates/kontofux-app/src/source_switch.rs:444
 msgid "Account switched"
 msgid_plural "{n} accounts switched"
 msgstr[0] "Konto gewechselt"
@@ -12426,123 +12442,140 @@ msgstr "Vergrößern"
 
 #. Translators: heads references and codes the bank sent with a
 #. transaction, shown when it is opened.
-#: crates/kontofux-app/src/transaction_details.rs:85
+#: crates/kontofux-app/src/transaction_details.rs:86
 msgid "More From the Bank"
 msgstr "Weitere Angaben der Bank"
 
-#: crates/kontofux-app/src/transaction_details.rs:86
+#: crates/kontofux-app/src/transaction_details.rs:87
 msgid "References and technical details"
 msgstr "Referenzen und technische Angaben"
 
-#: crates/kontofux-app/src/transaction_details.rs:105
+#: crates/kontofux-app/src/transaction_details.rs:106
 msgid ""
-"When this entry was imported, the account had a booking from another source "
-"that looks the same. If it is the same booking, delete one of them; if not, "
-"mark this one reviewed."
+"When this transaction was added, the account had a booking from another "
+"source that looks the same. If it is the same booking, delete one of them; "
+"if not, mark this one reviewed."
 msgstr ""
-"Als dieser Umsatz importiert wurde, hatte das Konto eine gleich aussehende "
-"Buchung aus einer anderen Quelle. Ist es dieselbe Buchung, löschen Sie eine "
-"davon; wenn nicht, markieren Sie diese als geprüft."
+"Als dieser Umsatz hinzukam, hatte das Konto eine gleich aussehende Buchung "
+"aus einer anderen Quelle. Ist es dieselbe Buchung, löschen Sie eine davon; "
+"wenn nicht, markieren Sie diese als geprüft."
 
-#: crates/kontofux-app/src/transaction_details.rs:266
+#. Translators: how the bank reports a booking: its day and who the
+#. money went to or came from.
+#: crates/kontofux-app/src/transaction_details.rs:121
+msgid "On {date}: {name}"
+msgstr "Am {date}: {name}"
+
+#: crates/kontofux-app/src/transaction_details.rs:122
+msgid "On {date}"
+msgstr "Am {date}"
+
+#. Translators: heads the bank's version of a booking that the account
+#. has from a statement file or an earlier connection already, and that
+#. was therefore left out.
+#: crates/kontofux-app/src/transaction_details.rs:127
+msgid "Also Reported by Your Bank"
+msgstr "Auch von Ihrer Bank gemeldet"
+
+#: crates/kontofux-app/src/transaction_details.rs:285
 msgid "Recipient IBAN"
 msgstr "IBAN des Empfängers"
 
-#: crates/kontofux-app/src/transaction_details.rs:266
+#: crates/kontofux-app/src/transaction_details.rs:285
 msgid "Recipient BIC"
 msgstr "BIC des Empfängers"
 
-#: crates/kontofux-app/src/transaction_details.rs:269
+#: crates/kontofux-app/src/transaction_details.rs:288
 msgid "Payer IBAN"
 msgstr "IBAN des Auftraggebers"
 
-#: crates/kontofux-app/src/transaction_details.rs:269
+#: crates/kontofux-app/src/transaction_details.rs:288
 msgid "Payer BIC"
 msgstr "BIC des Auftraggebers"
 
-#: crates/kontofux-app/src/transaction_details.rs:270
+#: crates/kontofux-app/src/transaction_details.rs:289
 msgid "Counterparty BIC"
 msgstr "BIC der Gegenseite"
 
 #. Translators: on whose behalf the recipient of a payment is paid,
 #. e.g. the shop behind a payment service ("Abweichender Empfänger").
-#: crates/kontofux-app/src/transaction_details.rs:282
+#: crates/kontofux-app/src/transaction_details.rs:301
 msgid "Ultimate Recipient"
 msgstr "Abweichender Empfänger"
 
 #. Translators: on whose behalf the payer pays ("Abweichender
 #. Auftraggeber").
-#: crates/kontofux-app/src/transaction_details.rs:285
+#: crates/kontofux-app/src/transaction_details.rs:304
 msgid "Ultimate Payer"
 msgstr "Abweichender Auftraggeber"
 
-#: crates/kontofux-app/src/transaction_details.rs:286
+#: crates/kontofux-app/src/transaction_details.rs:305
 msgid "Ultimate Counterparty"
 msgstr "Abweichende Gegenseite"
 
 #. Translators: below a recipient's name, IBAN or BIC the bank didn't
 #. send, taken from the transfer the user sent with Kontofux.
-#: crates/kontofux-app/src/transaction_details.rs:305
+#: crates/kontofux-app/src/transaction_details.rs:324
 msgid "From your transfer"
 msgstr "Aus Ihrer Überweisung"
 
-#: crates/kontofux-app/src/transaction_details.rs:309
+#: crates/kontofux-app/src/transaction_details.rs:328
 msgid "From the details of your account “{account}”"
 msgstr "Aus den Angaben zu Ihrem Konto „{account}“"
 
-#: crates/kontofux-app/src/transaction_details.rs:330
+#: crates/kontofux-app/src/transaction_details.rs:349
 msgid "Yes"
 msgstr "Ja"
 
-#: crates/kontofux-app/src/transaction_details.rs:330
+#: crates/kontofux-app/src/transaction_details.rs:349
 #: apps/gnome/src/transactions.rs:2117 apps/gnome/src/transactions.rs:2140
 msgid "No"
 msgstr "Nein"
 
 #. Translators: the user's account a transaction is on.
-#: crates/kontofux-app/src/transaction_details.rs:350
+#: crates/kontofux-app/src/transaction_details.rs:369
 msgid "Your Account"
 msgstr "Ihr Konto"
 
 #. Translators: when a transaction's transfer was sent, e.g. "Instant
 #. transfer · 11.12.2026 14:05".
-#: crates/kontofux-app/src/transaction_details.rs:356
+#: crates/kontofux-app/src/transaction_details.rs:375
 msgid "Sent With Kontofux"
 msgstr "Mit Kontofux gesendet"
 
-#: crates/kontofux-app/src/transaction_details.rs:385
+#: crates/kontofux-app/src/transaction_details.rs:404
 msgid "Customer Reference"
 msgstr "Kundenreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:386
+#: crates/kontofux-app/src/transaction_details.rs:405
 msgid "Batch Reference"
 msgstr "Sammlerreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:387
+#: crates/kontofux-app/src/transaction_details.rs:406
 msgid "Bank Reference"
 msgstr "Bankreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:401
+#: crates/kontofux-app/src/transaction_details.rs:420
 msgid "Imported from a file"
 msgstr "Aus Datei importiert"
 
-#: crates/kontofux-app/src/transaction_details.rs:402
+#: crates/kontofux-app/src/transaction_details.rs:421
 msgid "Online banking"
 msgstr "Onlinebanking"
 
-#: crates/kontofux-app/src/transaction_details.rs:405
+#: crates/kontofux-app/src/transaction_details.rs:424
 msgid "Purpose Code"
 msgstr "Purpose Code"
 
-#: crates/kontofux-app/src/transaction_details.rs:407
+#: crates/kontofux-app/src/transaction_details.rs:426
 msgid "Booking Key"
 msgstr "Buchungsschlüssel"
 
-#: crates/kontofux-app/src/transaction_details.rs:408
+#: crates/kontofux-app/src/transaction_details.rs:427
 msgid "Text Key Extension"
 msgstr "Textschlüsselergänzung"
 
-#: crates/kontofux-app/src/transaction_details.rs:409
+#: crates/kontofux-app/src/transaction_details.rs:428
 msgid "Primanota Number"
 msgstr "Primanota-Nummer"
 

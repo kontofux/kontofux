@@ -66,6 +66,7 @@ pub fn transaction_details(database: &Database, tx: &Transaction, context: Detai
     TransactionDetails {
         payment: [
             possible_duplicate_row(tx).into_iter().collect(),
+            also_reported_row(tx).into_iter().collect(),
             other_side_rows(database, tx, context.transfer),
             bank_details::amount_rows(tx, settings),
             instant_status_row(database, tx).into_iter().collect(),
@@ -102,10 +103,28 @@ fn possible_duplicate_row(tx: &Transaction) -> Option<DetailTexts> {
         DetailTexts::new(
             crate::transaction_rows::possible_duplicate_label(),
             &gettext(
-                "When this entry was imported, the account had a booking from another source that looks the same. If it is the same booking, delete one of them; if not, mark this one reviewed.",
+                "When this transaction was added, the account had a booking from another source that looks the same. If it is the same booking, delete one of them; if not, mark this one reviewed.",
             ),
         )
     })
+}
+
+/// How the bank reports a booking the account has from a file or an earlier
+/// connection, where its own was left out as the same one: a wrong match shows
+/// here, and nowhere else. `None` for any other.
+fn also_reported_row(tx: &Transaction) -> Option<DetailTexts> {
+    let reported = kontofux_core::also_reported(tx)?;
+    let day = format_date(reported.day);
+    let text = match &reported.counterparty {
+        // Translators: how the bank reports a booking: its day and who the
+        // money went to or came from.
+        Some(name) => gettext("On {date}: {name}").replace("{date}", &day).replace("{name}", name),
+        None => gettext("On {date}").replace("{date}", &day),
+    };
+    // Translators: heads the bank's version of a booking that the account
+    // has from a statement file or an earlier connection already, and that
+    // was therefore left out.
+    Some(DetailTexts::new(gettext("Also Reported by Your Bank"), &text))
 }
 
 /// Whether the instant transfer sent with Kontofux that `tx` booked arrived;
@@ -547,8 +566,13 @@ mod tests {
             ..Transaction::default()
         };
         let rows = shown(&transaction_details(&Database::default(), &tx, DetailsContext::default()).payment);
-        assert!(rows[0].starts_with("Possible duplicate: When this entry was imported"), "{rows:#?}");
+        assert!(rows[0].starts_with("Possible duplicate: When this transaction was added"), "{rows:#?}");
         assert!(rows.contains(&"Card Holder: Erika Mustermann".to_owned()), "{rows:#?}");
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(keys::ALSO_REPORTED_AS, "2 2026-05-17 fp1:00112233445566778899aabbccddeeff#0 B1\nCAFE 12");
+        let noted = Transaction { extras: extras.build(), ..tx.clone() };
+        let rows = shown(&transaction_details(&Database::default(), &noted, DetailsContext::default()).payment);
+        assert_eq!(rows[0], "Also Reported by Your Bank: On 2026-05-17: CAFE 12");
         let plain = Transaction { extras: kontofux_core::BankExtras::default(), ..tx };
         let rows = shown(&transaction_details(&Database::default(), &plain, DetailsContext::default()).payment);
         assert!(rows.iter().all(|row| !row.starts_with("Possible") && !row.starts_with("Card Holder")), "{rows:#?}");
