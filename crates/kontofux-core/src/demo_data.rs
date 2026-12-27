@@ -813,11 +813,16 @@ pub(crate) fn seed_held_orders(database: &mut Database, today: Date) {
         backend_ref: None,
         extras: BankExtras::default(),
     };
+    let Some(connection_id) = database.account_link(MAIN_ACCOUNT).map(|link| link.connection_id) else {
+        debug_assert!(false, "the main account is linked");
+        return;
+    };
     for items in [HeldItems::StandingOrders(vec![rent]), HeldItems::ScheduledTransfers(Vec::new())] {
         let at = Timestamp(today.day_number() * 86_400);
-        let read = ReadHeldOrders { items, at, day: today, cut_short: false, left_out: 0 };
+        let read =
+            ReadHeldOrders { connection_id, items, at, day: today, cut_short: false, left_out: 0, needed_tan: false };
         let stored = database.store_held_orders(MAIN_ACCOUNT, read);
-        debug_assert_eq!(stored, HeldStored::Stored, "the main account is linked");
+        debug_assert_eq!(stored, HeldStored::Stored);
     }
 }
 

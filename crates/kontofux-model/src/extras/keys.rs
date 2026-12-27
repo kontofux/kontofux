@@ -724,4 +724,12 @@ keys! {
     /// (`sync/pending.rs` of `kontofux-core`, which writes and reads it).
     /// Added by the app only.
     PENDING_LIST_PAUSED_UNTIL = 248: Date in [];
+    /// Of an account's link: its bank wants a TAN for the list of its standing
+    /// orders without saying so beforehand, so synchronizations go without it
+    /// (`held_orders.rs` of `kontofux-core`, which writes and reads it). Added
+    /// by the app only.
+    STANDING_ORDERS_NEED_TAN = 249: Flag in [];
+    /// As [`STANDING_ORDERS_NEED_TAN`], for the list of its transfers on a
+    /// later date.
+    SCHEDULED_TRANSFERS_NEED_TAN = 250: Flag in [];
 }

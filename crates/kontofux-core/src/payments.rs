@@ -990,6 +990,11 @@ impl Database {
             order.instant_status = outcome.instant_status;
         }
         order.extras = order.extras.updated(Scope::Order, &outcome.extras);
+        // Again: a sync may have read the list meanwhile, before the bank had
+        // the order.
+        if matches!(order.state(), PaymentOrderState::Accepted | PaymentOrderState::Unknown) {
+            self.outdate_lists_changed_by(id);
+        }
         Ok(())
     }
 
@@ -1112,6 +1117,9 @@ impl Database {
             if order.transition(PaymentOrderState::Unknown, at).is_ok() {
                 recovered.push(order.id);
             }
+        }
+        for id in &recovered {
+            self.outdate_lists_changed_by(*id);
         }
         recovered
     }

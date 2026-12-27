@@ -34,6 +34,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::extras::{keys, Flag, Key};
 use crate::{Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
 
 /// The most orders kept of one list; the bank's others are counted.
@@ -100,6 +101,13 @@ impl HeldItems {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        match self {
+            HeldItems::StandingOrders(orders) => orders.is_empty(),
+            HeldItems::ScheduledTransfers(transfers) => transfers.is_empty(),
+        }
+    }
+
     fn none_of(kind: HeldKind) -> Self {
         match kind {
             HeldKind::StandingOrders => HeldItems::StandingOrders(Vec::new()),
@@ -148,7 +156,8 @@ pub enum HeldOutcome {
     NeedsTan,
     /// The bank asked for a TAN it hadn't announced and a sync gave it up,
     /// or the user skipped the TAN or the PIN; not asked again until the list
-    /// is fetched by hand, as every time would send a TAN. No failure.
+    /// was fetched by hand without a TAN, as every time would send one. No
+    /// failure.
     Declined,
     /// The bank doesn't offer the list for this account.
     NotOffered,
@@ -180,6 +189,8 @@ impl<T> HeldList<'_, T> {
 /// A list as a bank gave it, to be kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadHeldOrders {
+    /// The connection it was read through.
+    pub connection_id: u64,
     pub items: HeldItems,
     pub at: Timestamp,
     /// The local day of `at`.
@@ -189,6 +200,9 @@ pub struct ReadHeldOrders {
     /// How many of the orders that came were left out: unreadable, or too
     /// many.
     pub left_out: u32,
+    /// The user entered a TAN or gave an approval while it was fetched:
+    /// perhaps for the list.
+    pub needed_tan: bool,
 }
 
 /// What became of a list that was read ([`Database::store_held_orders`]).
@@ -199,7 +213,8 @@ pub enum HeldStored {
     /// It was cut short, and the last one, a complete one, stays: marked as
     /// outdated.
     LastKept,
-    /// The account has no link to a bank: nothing is kept.
+    /// The account isn't linked to the connection the list was read through
+    /// (any more): nothing is kept.
     NotLinked,
 }
 
@@ -261,15 +276,23 @@ impl HeldOrders {
     }
 }
 
+/// Where an account's link keeps [`Database::held_list_needs_tan`].
+fn needs_tan_key(kind: HeldKind) -> Key<Flag> {
+    match kind {
+        HeldKind::StandingOrders => keys::STANDING_ORDERS_NEED_TAN,
+        HeldKind::ScheduledTransfers => keys::SCHEDULED_TRANSFERS_NEED_TAN,
+    }
+}
+
 impl Database {
     fn held_orders(&self, account_id: u64, kind: HeldKind) -> Option<&HeldOrders> {
         self.held_orders.iter().find(|held| held.key() == (account_id, kind))
     }
 
     /// The account's entry for `kind`, made if it has none; `None` if the
-    /// account isn't linked to a bank.
-    fn held_orders_mut(&mut self, account_id: u64, kind: HeldKind) -> Option<&mut HeldOrders> {
-        let connection_id = self.account_link(account_id)?.connection_id;
+    /// account isn't linked to the connection `connection_id`.
+    fn held_orders_mut(&mut self, account_id: u64, connection_id: u64, kind: HeldKind) -> Option<&mut HeldOrders> {
+        self.account_link(account_id).filter(|link| link.connection_id == connection_id)?;
         let key = (account_id, kind);
         let index = match self.held_orders.iter().position(|held| held.key() == key) {
             Some(index) => index,
@@ -313,40 +336,48 @@ impl Database {
 
     /// Keeps the list the account's bank gave, in place of the last one of
     /// its kind: at most [`MAX_HELD_ORDERS`], without the backend's
-    /// references.
+    /// references. Nothing if the account went to another connection while
+    /// the list was read.
     ///
     /// Orders left out are counted: the list is still what the bank holds
-    /// now. One cut short only takes the place of none or of one that isn't
-    /// complete either: orders would seem to be gone that the bank still
-    /// executes.
+    /// now. One cut short never takes the place of a complete one with
+    /// orders: some would seem to be gone that the bank still executes.
     pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> HeldStored {
-        let ReadHeldOrders { mut items, at, day, cut_short, left_out } = read;
-        let Some(held) = self.held_orders_mut(account_id, items.kind()) else {
+        let ReadHeldOrders { connection_id, mut items, at, day, cut_short, left_out, needed_tan } = read;
+        let kind = items.kind();
+        let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else {
             return HeldStored::NotLinked;
         };
-        if cut_short && held.complete {
+        let stored = if cut_short && held.complete && !held.items.is_empty() {
             held.outdated = true;
             held.record(HeldAttempt { day, outcome: HeldOutcome::Failed });
-            return HeldStored::LastKept;
+            HeldStored::LastKept
+        } else {
+            let cut = u32::try_from(items.limit()).unwrap_or(u32::MAX);
+            held.left_out = left_out.saturating_add(cut);
+            held.complete = !cut_short && held.left_out == 0;
+            held.items = items;
+            held.fetched_at = Some(at);
+            held.outdated = false;
+            held.record(HeldAttempt { day, outcome: HeldOutcome::Done });
+            HeldStored::Stored
+        };
+        if !needed_tan {
+            self.note_list_needs_tan(account_id, kind, false);
         }
-        let cut = u32::try_from(items.limit()).unwrap_or(u32::MAX);
-        held.left_out = left_out.saturating_add(cut);
-        held.complete = !cut_short && held.left_out == 0;
-        held.items = items;
-        held.fetched_at = Some(at);
-        held.outdated = false;
-        held.record(HeldAttempt { day, outcome: HeldOutcome::Done });
-        HeldStored::Stored
+        stored
     }
 
     /// Whether a sync on `today` asks the account's bank for the list: not
-    /// after a TAN for it was given up, until it is fetched by hand; not
+    /// if the bank wants a TAN for it ([`Self::held_list_needs_tan`]); not
     /// again on a day it failed, so that a list over which the whole sync
     /// breaks down can't cost the next one its data too; and for a week not
     /// after it failed on several days.
     pub fn asks_for_held_orders(&self, account_id: u64, kind: HeldKind, today: Date) -> bool {
+        if self.held_list_needs_tan(account_id, kind) {
+            return false;
+        }
         match self.held_orders_attempt(account_id, kind) {
-            (Some(HeldAttempt { outcome: HeldOutcome::Declined, .. }), _) => false,
             (Some(HeldAttempt { day, outcome: HeldOutcome::Failed }), failed_days) => {
                 let pause = if failed_days >= MAX_FAILED_DAYS { PAUSE_DAYS } else { 1 };
                 // Asks also if the clock was wrong and the attempt lies ahead.
@@ -356,11 +387,35 @@ impl Database {
         }
     }
 
-    /// Keeps that a list was to be read and wasn't; the last list stays.
-    /// Nothing for an account without a link to a bank.
-    pub fn record_held_attempt(&mut self, account_id: u64, kind: HeldKind, attempt: HeldAttempt) {
-        if let Some(held) = self.held_orders_mut(account_id, kind) {
-            held.record(attempt);
+    /// Keeps that a list was to be read through `connection_id` and wasn't;
+    /// the last list stays. Nothing for an account that isn't linked to that
+    /// connection (any more).
+    pub fn record_held_attempt(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, attempt: HeldAttempt) {
+        let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else { return };
+        held.record(attempt);
+        if attempt.outcome == HeldOutcome::Declined {
+            self.note_list_needs_tan(account_id, kind, true);
+        }
+    }
+
+    /// Whether the account's bank wants a TAN for the list that it doesn't
+    /// announce. It comes as a message or an approval on the user's phone, so
+    /// no sync asks for the list until it was fetched by hand without one.
+    pub fn held_list_needs_tan(&self, account_id: u64, kind: HeldKind) -> bool {
+        self.account_link(account_id).is_some_and(|link| link.extras.has(needs_tan_key(kind)))
+    }
+
+    fn note_list_needs_tan(&mut self, account_id: u64, kind: HeldKind, needs: bool) {
+        let key = needs_tan_key(kind);
+        let links = self.account_links.iter_mut();
+        for link in links.filter(|link| link.account_id == account_id && link.extras.has(key) != needs) {
+            let mut extras = link.extras.edit();
+            if needs {
+                extras.mark(key, true);
+            } else {
+                extras.remove(key.number());
+            }
+            link.extras = extras.build();
         }
     }
 
