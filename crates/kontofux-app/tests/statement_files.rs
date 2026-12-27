@@ -160,10 +160,10 @@ fn nothing_in_the_folder_is_ever_replaced() {
     std::fs::write(&taken, b"something else").unwrap();
     std::fs::create_dir(folder.path().join("statement_dated-2026-06-01-2.pdf")).unwrap();
     let free = if cfg!(unix) { 5 } else { 3 };
+    let precious = outside.path().join("precious");
+    std::fs::write(&precious, b"precious").unwrap();
     #[cfg(unix)]
     {
-        let precious = outside.path().join("precious");
-        std::fs::write(&precious, b"precious").unwrap();
         std::os::unix::fs::symlink(&precious, folder.path().join("statement_dated-2026-06-01-3.pdf")).unwrap();
         let nowhere = outside.path().join("nowhere");
         std::os::unix::fs::symlink(nowhere, folder.path().join("statement_dated-2026-06-01-4.pdf")).unwrap();
@@ -175,7 +175,6 @@ fn nothing_in_the_folder_is_ever_replaced() {
     assert_eq!(std::fs::read(&taken).unwrap(), b"something else");
     let written = folder.path().join(format!("statement_dated-2026-06-01-{free}.pdf"));
     assert_eq!(std::fs::read(written).unwrap(), b"%PDF-mine");
-    #[cfg(unix)]
     assert_eq!(files(outside.path()), [("precious".to_owned(), b"precious".to_vec())]);
 }
 

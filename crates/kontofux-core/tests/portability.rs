@@ -53,6 +53,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("crates/kontofux-app/src/plugin_setup.rs", "std::os", "test that a symlinked credential file is not read"),
     ("crates/kontofux-app/src/paths.rs", "cfg(unix)", "test that a symlinked plugin extension is not read"),
     ("crates/kontofux-app/src/paths.rs", "std::os", "test that a symlinked plugin extension is not read"),
+    ("crates/kontofux-app/tests/statement_files.rs", "cfg(unix)", "tests with symlinks, a FIFO, a read-only folder"),
+    ("crates/kontofux-app/tests/statement_files.rs", "std::os", "tests with symlinks, a FIFO, a read-only folder"),
     ("crates/kontofux-platform/src/time.rs", "libc", "the C library's local time (std knows no time zones)"),
     ("crates/kontofux-platform/src/time.rs", "cfg(unix)", "localtime_r on Unix, the time zone test"),
     ("crates/kontofux-platform/src/time.rs", "cfg(windows)", "localtime_s on Windows"),
