@@ -154,7 +154,7 @@ reuse lint                # licensing information of every file (REUSE.toml)
 The plugin kit (`plugins/`, a workspace of its own; CI job `plugins`):
 
 ```sh
-cargo fmt --check --manifest-path plugins/Cargo.toml
+(cd plugins && cargo fmt --check)   # --manifest-path finds no targets here
 cargo clippy --manifest-path plugins/Cargo.toml --workspace --all-targets --locked -- -D warnings
 cargo clippy --manifest-path plugins/Cargo.toml --workspace --target wasm32-wasip2 --locked -- -D warnings
 cargo test --manifest-path plugins/Cargo.toml --workspace --locked

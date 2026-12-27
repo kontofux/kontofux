@@ -305,8 +305,11 @@ jobs:
       - name: Add the WebAssembly target
         run: rustup target add wasm32-wasip2
 
+      # In its directory: cargo fmt finds no targets in a workspace without
+      # a root package given by --manifest-path.
       - name: Format
-        run: cargo fmt --check --manifest-path plugins/Cargo.toml
+        run: cargo fmt --check
+        working-directory: plugins
 
       - name: Clippy
         run: cargo clippy --manifest-path plugins/Cargo.toml --workspace --all-targets --locked -- -D warnings
