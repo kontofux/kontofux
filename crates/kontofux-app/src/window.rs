@@ -26,9 +26,11 @@ pub fn account_deletion_text(
     exported: Option<&Exported>,
 ) -> String {
     let question = deletion_text(name, deletion);
+    // Some may have arrived while the others were exported.
+    let not_asked_for = deletion.statements > exported.map_or(0, Exported::asked_for);
+    let hint =
+        not_asked_for.then(|| gettext("Your bank may not send the statements again. To keep them, export them first."));
     let exported = exported.map(Exported::text).filter(|text| !text.is_empty());
-    let hint = (deletion.statements > 0 && exported.is_none())
-        .then(|| gettext("Your bank may not send the statements again. To keep them, export them first."));
     [exported, Some(question), hint].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
 }
 
@@ -314,5 +316,11 @@ mod tests {
         assert!(text.starts_with("35 statements were exported to “Auszüge”."), "{text}");
         assert!(text.contains("• Statement 5/2026: its stored file is damaged\n\n“Giro” will be deleted"), "{text}");
         assert!(!text.contains(hint), "{text}");
+
+        // A synchronization brought another one meanwhile.
+        let deletion = AccountDeletion { statements: 37, ..deletion };
+        assert!(account_deletion_text("Giro", &deletion, Some(&exported)).ends_with(hint));
+        let stopped = Exported::nothing(crate::statement_export::ExportStop::Cancelled, 37);
+        assert!(!account_deletion_text("Giro", &deletion, Some(&stopped)).contains(hint));
     }
 }

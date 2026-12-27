@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 22:27+0100\n"
+"POT-Creation-Date: 2026-12-27 22:40+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -1220,7 +1220,7 @@ msgstr[0] "Höchstens {n} Nachkommastelle, zum Beispiel {example}."
 msgstr[1] "Höchstens {n} Nachkommastellen, zum Beispiel {example}."
 
 #: crates/kontofux-app/src/amount_entry.rs:76
-#: crates/kontofux-app/src/window.rs:200
+#: crates/kontofux-app/src/window.rs:202
 msgid "This amount is too large."
 msgstr "Dieser Betrag ist zu groß."
 
@@ -4690,7 +4690,7 @@ msgstr "Transaktionen kategorisieren"
 #: crates/kontofux-app/src/categorise_dialog.rs:23
 #: crates/kontofux-app/src/report_text.rs:463
 #: crates/kontofux-app/src/report_text.rs:1238
-#: apps/gnome/src/transactions.rs:1059 crates/kontofux-app/src/window.rs:40
+#: apps/gnome/src/transactions.rs:1059 crates/kontofux-app/src/window.rs:42
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
 msgstr[0] "{n} Transaktion"
@@ -8025,7 +8025,7 @@ msgid "Changed From"
 msgstr "Geändert ab"
 
 #: apps/gnome/src/order_review.rs:215
-#: apps/gnome/src/standing_orders_view.rs:370
+#: apps/gnome/src/standing_orders_view.rs:369
 msgid "At Once"
 msgstr "Sofort"
 
@@ -8674,7 +8674,7 @@ msgid "Suspension Not Sent"
 msgstr "Aussetzung nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:227
-#: apps/gnome/src/standing_orders_view.rs:353
+#: apps/gnome/src/standing_orders_view.rs:352
 msgid "Standing Order Not Suspended"
 msgstr "Dauerauftrag nicht ausgesetzt"
 
@@ -8704,7 +8704,7 @@ msgid "Deletion Not Sent"
 msgstr "Löschung nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:236
-#: apps/gnome/src/standing_orders_view.rs:400
+#: apps/gnome/src/standing_orders_view.rs:394
 msgid "Standing Order Not Deleted"
 msgstr "Dauerauftrag nicht gelöscht"
 
@@ -11248,7 +11248,7 @@ msgstr "Zu viele Zahlungen wurden als regelmäßig markiert."
 #: crates/kontofux-app/src/reports.rs:133
 #: crates/kontofux-app/src/rule_dialog.rs:167
 #: crates/kontofux-app/src/sidebar_moves.rs:344
-#: crates/kontofux-app/src/window.rs:149
+#: crates/kontofux-app/src/window.rs:151
 msgid "This account no longer exists."
 msgstr "Dieses Konto gibt es nicht mehr."
 
@@ -12301,11 +12301,11 @@ msgstr "Dauerauftrag aussetzen"
 msgid "Choose the last execution to skip."
 msgstr "Wählen Sie die letzte Ausführung, die ausgesetzt werden soll."
 
-#: apps/gnome/src/standing_orders_view.rs:366
+#: apps/gnome/src/standing_orders_view.rs:365
 msgid "Deletion"
 msgstr "Löschung"
 
-#: apps/gnome/src/standing_orders_view.rs:367
+#: apps/gnome/src/standing_orders_view.rs:366
 msgid ""
 "Your bank can delete the standing order from a later execution on: it is "
 "executed for the last time before that date. Leave the date empty to delete "
@@ -12315,15 +12315,15 @@ msgstr ""
 "wird vor diesem Datum zum letzten Mal ausgeführt. Lassen Sie das Datum leer, "
 "um ihn sofort zu löschen."
 
-#: apps/gnome/src/standing_orders_view.rs:368
+#: apps/gnome/src/standing_orders_view.rs:367
 msgid "No Executions From"
 msgstr "Keine Ausführungen ab"
 
-#: apps/gnome/src/standing_orders_view.rs:369
+#: apps/gnome/src/standing_orders_view.rs:368
 msgid "No executions from"
 msgstr "Keine Ausführungen ab"
 
-#: apps/gnome/src/standing_orders_view.rs:377
+#: apps/gnome/src/standing_orders_view.rs:376
 msgid "Delete Standing Order"
 msgstr "Dauerauftrag löschen"
 
@@ -12399,49 +12399,54 @@ msgstr "Der Datenträger ist voll."
 msgid "Kontofux was locked."
 msgstr "Kontofux wurde gesperrt."
 
-#: crates/kontofux-app/src/statement_export.rs:215
+#: crates/kontofux-app/src/statement_export.rs:222
 msgid "Not All Statements Were Exported"
 msgstr "Nicht alle Kontoauszüge wurden exportiert"
 
-#: crates/kontofux-app/src/statement_export.rs:220
+#: crates/kontofux-app/src/statement_export.rs:227
 msgid "{n} statement exported"
 msgid_plural "{n} statements exported"
 msgstr[0] "{n} Kontoauszug exportiert"
 msgstr[1] "{n} Kontoauszüge exportiert"
 
-#: crates/kontofux-app/src/statement_export.rs:227
+#: crates/kontofux-app/src/statement_export.rs:234
 msgid "{exported}, {n} was there already"
 msgid_plural "{exported}, {n} were there already"
 msgstr[0] "{exported}, {n} war schon da"
 msgstr[1] "{exported}, {n} waren schon da"
 
-#: crates/kontofux-app/src/statement_export.rs:242
+#: crates/kontofux-app/src/statement_export.rs:249
 msgid "{n} statement was exported to “{folder}”."
 msgid_plural "{n} statements were exported to “{folder}”."
 msgstr[0] "{n} Kontoauszug wurde nach „{folder}“ exportiert."
 msgstr[1] "{n} Kontoauszüge wurden nach „{folder}“ exportiert."
 
-#: crates/kontofux-app/src/statement_export.rs:250
+#: crates/kontofux-app/src/statement_export.rs:257
 msgid "“{folder}” already had {n} statement."
 msgid_plural "“{folder}” already had {n} statements."
 msgstr[0] "In „{folder}“ war {n} Kontoauszug schon da."
 msgstr[1] "In „{folder}“ waren {n} Kontoauszüge schon da."
 
-#: crates/kontofux-app/src/statement_export.rs:258
+#: crates/kontofux-app/src/statement_export.rs:265
 msgid "{n} statement was not exported."
 msgid_plural "{n} statements were not exported."
 msgstr[0] "{n} Kontoauszug wurde nicht exportiert."
 msgstr[1] "{n} Kontoauszüge wurden nicht exportiert."
 
-#: crates/kontofux-app/src/statement_export.rs:266
+#: crates/kontofux-app/src/statement_export.rs:273
 msgid "These could not be exported:"
 msgstr "Diese konnten nicht exportiert werden:"
 
 #. Translators: one line of a list: a statement and why it
 #. could not be exported.
-#: crates/kontofux-app/src/statement_export.rs:270
+#: crates/kontofux-app/src/statement_export.rs:277
 msgid "{statement}: {reason}"
 msgstr "{statement}: {reason}"
+
+#: crates/kontofux-app/src/statement_export.rs:284
+msgid "These files may be in the folder and incomplete. Delete them:"
+msgstr ""
+"Diese Dateien sind möglicherweise unvollständig im Ordner. Löschen Sie sie:"
 
 #. Translators: files that can't be imported.
 #: crates/kontofux-app/src/statement_import.rs:195
@@ -13835,36 +13840,36 @@ msgstr "Konto löschen?"
 msgid "_Export Statements…"
 msgstr "Kontoauszüge _exportieren …"
 
-#: crates/kontofux-app/src/window.rs:31
+#: crates/kontofux-app/src/window.rs:32
 msgid ""
 "Your bank may not send the statements again. To keep them, export them first."
 msgstr ""
 "Ihre Bank sendet die Kontoauszüge womöglich nicht noch einmal. Exportieren "
 "Sie sie vorher, um sie zu behalten."
 
-#: crates/kontofux-app/src/window.rs:46
+#: crates/kontofux-app/src/window.rs:48
 msgid "{n} bank statement"
 msgid_plural "{n} bank statements"
 msgstr[0] "{n} Kontoauszug"
 msgstr[1] "{n} Kontoauszüge"
 
-#: crates/kontofux-app/src/window.rs:52
+#: crates/kontofux-app/src/window.rs:54
 msgid "{n} other stored document"
 msgid_plural "{n} other stored documents"
 msgstr[0] "{n} anderes gespeichertes Dokument"
 msgstr[1] "{n} andere gespeicherte Dokumente"
 
-#: crates/kontofux-app/src/window.rs:57
+#: crates/kontofux-app/src/window.rs:59
 msgid "its link to the bank account"
 msgstr "seine Verknüpfung mit dem Bankkonto"
 
-#: crates/kontofux-app/src/window.rs:61
+#: crates/kontofux-app/src/window.rs:63
 msgid "{n} payment order"
 msgid_plural "{n} payment orders"
 msgstr[0] "{n} Zahlungsauftrag"
 msgstr[1] "{n} Zahlungsaufträge"
 
-#: crates/kontofux-app/src/window.rs:68
+#: crates/kontofux-app/src/window.rs:70
 msgid "{n} purchase, sale, transfer or split of securities"
 msgid_plural "{n} purchases, sales, transfers and splits of securities"
 msgstr[0] ""
@@ -13872,20 +13877,20 @@ msgstr[0] ""
 msgstr[1] ""
 "{n} Käufe, Verkäufe, Ein- und Auslieferungen und Splits von Wertpapieren"
 
-#: crates/kontofux-app/src/window.rs:78
+#: crates/kontofux-app/src/window.rs:80
 msgid "{n} record of its holdings and prices"
 msgid_plural "{n} records of its holdings and prices"
 msgstr[0] "{n} Erfassung seiner Bestände und Kurse"
 msgstr[1] "{n} Erfassungen seiner Bestände und Kurse"
 
-#: crates/kontofux-app/src/window.rs:86
+#: crates/kontofux-app/src/window.rs:88
 msgid "“{name}” will be deleted. You can undo this right afterwards."
 msgstr ""
 "„{name}“ wird gelöscht. Sie können dies direkt danach rückgängig machen."
 
 #. Translators: {list} is a bulleted list, one item per line, e.g.
 #. "• 4213 transactions".
-#: crates/kontofux-app/src/window.rs:91
+#: crates/kontofux-app/src/window.rs:93
 msgid ""
 "“{name}” will be deleted together with:{list}\n"
 "\n"
@@ -13895,7 +13900,7 @@ msgstr ""
 "\n"
 "Sie können dies direkt danach rückgängig machen."
 
-#: crates/kontofux-app/src/window.rs:151
+#: crates/kontofux-app/src/window.rs:153
 msgid ""
 "The type wasn’t changed: only an account without transactions can become a "
 "securities account."
@@ -13903,13 +13908,13 @@ msgstr ""
 "Der Typ wurde nicht geändert: Nur ein Konto ohne Transaktionen kann ein "
 "Depot werden."
 
-#: crates/kontofux-app/src/window.rs:154
+#: crates/kontofux-app/src/window.rs:156
 msgid ""
 "The type wasn’t changed: a securities account with entries keeps its type."
 msgstr ""
 "Der Typ wurde nicht geändert: Ein Depot mit Buchungen behält seinen Typ."
 
-#: crates/kontofux-app/src/window.rs:201
+#: crates/kontofux-app/src/window.rs:203
 msgid "Amounts in different currencies can’t be combined."
 msgstr ""
 "Beträge in verschiedenen Währungen können nicht miteinander verrechnet "
