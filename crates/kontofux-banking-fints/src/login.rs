@@ -17,11 +17,17 @@
 //! ones at its end. Where the bank wants the login synchronised again (a
 //! new system id, fresh parameters), [`LoginOperation::log_in`] does that
 //! once and logs in again.
+//!
+//! The bank's own list of pending transactions is read beside the booked ones
+//! and must never cost an account's data: where it ended the dialog
+//! ([`LoginOperation::list_failed`]), the next account is read in a new one,
+//! and no list is asked for any more, as the same answer might end that too. A
+//! PIN the bank refused then is not sent again.
 
 use kontofux_banking::types::{AccountRef, ConnectionRef};
-use kontofux_banking::{BankError, Event, LeftOut, Operation};
+use kontofux_banking::{BankError, BankErrorKind, Event, LeftOut, Operation};
 use kontofux_fints_banking::blocking::Bank;
-use kontofux_fints_banking::{Account, Error, Remedy};
+use kontofux_fints_banking::{Account, DialogFate, Error, PendingFailure, Remedy};
 use kontofux_model::FinTsPinTan;
 
 use crate::access::{self, Connector};
@@ -47,6 +53,10 @@ pub struct LoginOperation<'op, C: Connector> {
     payee: PayeeNote,
     /// Whether the user may skip the TANs of the calls from now on.
     asking: Asking,
+    /// Whether the bank's own lists of pending transactions are asked for.
+    asks_for_lists: bool,
+    /// Such a list ended the dialog: the next call needs a new one.
+    dialog_lost: bool,
     /// Why no further account can be served, once a failure ended the
     /// dialog.
     ended: Option<BankError>,
@@ -109,6 +119,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             accounts: None,
             payee: PayeeNote::default(),
             asking: Asking::Required,
+            asks_for_lists: true,
+            dialog_lost: false,
             ended: None,
         })
     }
@@ -157,6 +169,59 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             }
             other => other.map(drop),
         }
+    }
+
+    /// Whether to ask for the bank's own list of pending transactions along
+    /// with the booked ones: not after one ended the dialog.
+    pub fn asks_for_lists(&self) -> bool {
+        self.asks_for_lists
+    }
+
+    /// Takes note that the bank's own list of pending transactions failed. The
+    /// booked ones are there, but the dialog may be gone, or the PIN refused:
+    /// then no further account has its turn.
+    pub fn list_failed(&mut self, failure: &PendingFailure, answered: bool) {
+        if failure.dialog() == DialogFate::Alive && self.bank.is_logged_in() {
+            return;
+        }
+        self.asks_for_lists = false;
+        let refusal = match failure.remedy() {
+            Remedy::AskForPin => Some((BankErrorKind::BadCredentials, "the bank refused the PIN")),
+            // A lock is the bank's answer; anything else that needs the bank
+            // is about the message.
+            Remedy::ContactBank if answered => Some((BankErrorKind::AccessBlocked, "the access is locked")),
+            Remedy::UpdateLoginData => Some((BankErrorKind::LoginDataChanged, "the bank changed the login data")),
+            _ => None,
+        };
+        let Some((kind, detail)) = refusal else {
+            log::info!("the bank's list of pending transactions ended the dialog; no more of them are asked for");
+            self.dialog_lost = true;
+            return;
+        };
+        log::warn!("with its list of pending transactions {detail}");
+        if kind != BankErrorKind::LoginDataChanged {
+            self.pins.refuse();
+        }
+        self.ended = Some(BankError::new(kind, detail));
+    }
+
+    /// Opens a new dialog if a list of pending transactions ended the last one.
+    ///
+    /// # Errors
+    ///
+    /// Why no further call is possible, for good.
+    pub fn resume_dialog(&mut self) -> Result<(), Failure> {
+        if let Some(error) = &self.ended {
+            return Err(Failure::Stopped(error.clone()));
+        }
+        if !std::mem::take(&mut self.dialog_lost) {
+            return Ok(());
+        }
+        self.log_in().map_err(|failure| {
+            let error = BankError::from(failure);
+            self.ended = Some(error.clone());
+            Failure::Stopped(error)
+        })
     }
 
     /// The login's accounts, with IBAN and BIC where the bank lists its
@@ -223,6 +288,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             if self.ended.is_none() {
                 self.ended = self.op.check_cancelled().err().map(Into::into);
             }
+            // Its failure is every later account's result.
+            let _ = self.resume_dialog();
             if let Some(error) = &self.ended {
                 turns.push(Turn::NeverCame(error.clone()));
                 continue;

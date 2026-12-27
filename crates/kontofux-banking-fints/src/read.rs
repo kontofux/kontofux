@@ -23,6 +23,11 @@
 //! protocol's limits over all its accounts: what goes beyond is left out,
 //! counted and marked incomplete.
 //!
+//! Pending transactions a bank names only in a list of its own (`HKVMK`) come
+//! along with the booked ones where the bank gives that list without a TAN.
+//! Whatever becomes of it is said beside them ([`PendingReport`]) and never
+//! fails the account ([`LoginOperation::list_failed`]).
+//!
 //! Electronic statements, if the request wants some, come last, when all of
 //! that is read ([`documents::fetch_with_sync`]). Each account's turn is
 //! reported ([`Progress`]), so the app can name what it is waiting for.
@@ -41,9 +46,9 @@ use kontofux_banking::types::{
 use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_POSITIONS_TOTAL};
 use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::Balances;
-use kontofux_fints_banking::{Account, Error, Period, Transactions};
+use kontofux_fints_banking::{Account, Error, PendingList, Period, Transactions};
 use kontofux_fints_formats::Format;
-use kontofux_model::BookingStatus;
+use kontofux_model::{BookingStatus, PendingReport};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
@@ -150,6 +155,9 @@ fn fetch_account<C: Connector>(
     }
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
         add_transactions(login, index, account, range, &mut data, extras)?;
+        if wanted.holdings || wanted.depot_movements.is_some() {
+            login.resume_dialog()?;
+        }
     }
     if wanted.holdings && offered.holdings.is_usable() {
         add_holdings(login, account, &mut data, budget, extras)?;
@@ -269,7 +277,8 @@ fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, 
 /// The transactions of `account` (the `index`th of the request) in
 /// `range`: as far as the bank keeps them, and marked incomplete if they
 /// aren't all it holds. A bank that doesn't offer them for the account
-/// gives none.
+/// gives none. Pending ones come from its own list where the answer names
+/// none.
 fn add_transactions<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     index: u32,
@@ -281,19 +290,25 @@ fn add_transactions<C: Connector>(
     let Some(period) = period(range) else {
         return Ok(());
     };
-    let (read, incomplete) =
-        match login.session().run(|bank, credentials| bank.transactions(credentials, account, period)) {
-            Ok(reply) => (reply.into_value(), false),
-            Err(Failure::Bank(Error::NotOffered(_))) => return Ok(()),
-            Err(Failure::Bank(Error::Incomplete(incomplete))) => match incomplete.into_partial::<Transactions>() {
-                Ok(partial) => {
-                    log::warn!("the bank's transactions are incomplete; the part read is kept");
-                    (partial.into_value(), true)
-                }
-                Err(incomplete) => return Err(Failure::Bank(Error::Incomplete(incomplete))),
-            },
-            Err(failure) => return Err(failure),
-        };
+    let lists = login.asks_for_lists();
+    let (read, incomplete) = match login.session().run(|bank, credentials| match lists {
+        true => bank.transactions_with_pending(credentials, account, period),
+        false => bank.transactions(credentials, account, period),
+    }) {
+        Ok(reply) => (reply.into_value(), false),
+        Err(Failure::Bank(Error::NotOffered(_))) => return Ok(()),
+        Err(Failure::Bank(Error::Incomplete(incomplete))) => match incomplete.into_partial::<Transactions>() {
+            Ok(partial) => {
+                log::warn!("the bank's transactions are incomplete; the part read is kept");
+                (partial.into_value(), true)
+            }
+            Err(incomplete) => return Err(Failure::Bank(Error::Incomplete(incomplete))),
+        },
+        Err(failure) => return Err(failure),
+    };
+    if let PendingList::Failed(failure) = read.pending_list() {
+        login.list_failed(failure, read.pending_feedback().iter().next().is_some());
+    }
     let mapped = mapping::transactions::transactions(&read, extras);
     let separately = services::lists_pending_request(&login.bank.capabilities());
     log::info!(
@@ -306,7 +321,25 @@ fn add_transactions<C: Connector>(
     data.statements = mapped.statements;
     data.read_range = Some(read_range(&read.period(), range));
     data.incomplete = incomplete;
+    data.pending = pending_report(&read);
     Ok(())
+}
+
+/// What `read` says about the account's pending transactions: that those in it
+/// are all there are only where the library says so
+/// ([`Transactions::pending_is_complete`]), or where the bank has no list of
+/// its own.
+fn pending_report(read: &Transactions) -> PendingReport {
+    match read.pending_list() {
+        PendingList::Listed if read.pending_is_complete() => PendingReport::Listed,
+        // Named by the answer with the booked ones, or nothing else to ask.
+        PendingList::InStatement | PendingList::NotOffered => PendingReport::WithBooked,
+        PendingList::TanRequired => PendingReport::NeedsTan,
+        // Not for this account, failed, with gaps, for a past period, or not
+        // asked for because one failed before; and whatever a later library
+        // version adds.
+        _ => PendingReport::Unknown,
+    }
 }
 
 /// What the bank sent of an account's transactions, in numbers, for the log:

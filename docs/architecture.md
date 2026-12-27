@@ -1510,7 +1510,8 @@ beyond the fields"). The rules:
   `READ_EARLIER_THROUGH` on an account and `ALSO_REPORTED_AS` on a
   transaction are no exceptions: without them, bookings stored by 0.0.1 and
   0.0.2, or left out after a switch of the account's source, could come in
-  twice, none could get lost.)
+  twice, none could get lost. Nor is `FROM_PENDING_LIST`: without it, a
+  pending entry goes a sync earlier.)
 
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
 (securities accounts) version 2, 0.0.4 (the address book, `BankExtras`)
@@ -2488,7 +2489,8 @@ kinds the backend presents.
   first bank call, its prompt always naming the login. `PinChecked {
   accepted: true }` follows the first answer to a signed message, `false` a
   wrong PIN or a locked login (also one reported later in the operation, or
-  inside an order in doubt; not for new login data, 3072). A refused PIN is
+  inside an order in doubt, or with the bank's list of pending transactions,
+  whose failure is no error of its call; not for new login data, 3072). A refused PIN is
   erased and never sent again; the operation fails (`BadCredentials`) and
   the user starts it again.
 - **`Prompt::Tan` with a `TanChallenge`** — the UI shows its own heading and
@@ -2924,7 +2926,9 @@ keep their data); a cancel stops the run but keeps what was already
 fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
-synced without their movements, for a TAN are a sentence of the summary.
+synced without their movements, for a TAN are a sentence of the summary, and
+so are, once, the accounts whose bank wants a TAN for its list of pending
+transactions.
 `App::synchronize_connection` (kontofux-app, tested headlessly) does one
 connection's part; the GNOME app runs the series and shows the report. The
 electronic statements due by the accounts' schedules come along in the same
@@ -2939,6 +2943,29 @@ both are), mapped by `mapping/` (see "File import"). `AccountData {
 read_range, incomplete }`: the range the bank's retention allowed, and
 whether pages are missing; an incomplete answer applies booked entries
 only, replaces no provisional entry and doesn't advance `synced_through`.
+
+**The bank's own list of pending transactions** (`HKVMK`). Some banks name
+pending transactions with the booked ones, some only in a list of their own.
+The adapter reads both with the library's `transactions_with_pending`: the
+list is one request more per account, sent only where the answer with the
+booked ones names none and the bank offers the list for the account without a
+TAN. `AccountData::pending` (`PendingReport`) says what is known then:
+
+| `PendingReport` | When | Stored pending entries the bank no longer names |
+|---|---|---|
+| `WithBooked` | the statement names them, or says "none" and the bank gives no list; the bank has no list; plugins, files, the demo bank | replaced as ever; one from the list stays unless the statement names some |
+| `Listed` | the list came, whole | gone |
+| `Unknown` | the list failed, was refused, has gaps, isn't permitted for the account, or isn't asked for any more in this operation | stay |
+| `NeedsTan` | the bank wants a TAN for it, so it wasn't asked | stay; said once |
+
+The list never costs anything else: whatever becomes of it, the account's
+balance and booked transactions count, and its range is synced. Where it ended the dialog
+(`LoginOperation::list_failed`), the next account is read in a new one
+(`resume_dialog`: one login more, only if something is left to read, and with
+a TAN if the bank wants one for every login), and no list is asked for again
+in this operation. A PIN refused with it is erased: the accounts not read yet
+fail with that. Where a statement says "none" and the list would need a TAN,
+the statement's word counts (`WithBooked`), and nothing is said.
 
 Date range per account (`sync::transaction_range`): first sync = the last
 `FIRST_SYNC_DAYS` (90, incl. today — beyond that many banks want a TAN);
@@ -3100,6 +3127,27 @@ vanished meanwhile):
   silently. Other provisional entries of the account (outside the range,
   e.g. from a camt.052 or MT942 file) are replaced only by a *booking* of
   the batch that succeeds them by one of the first four criteria.
+- **Pending entries from the bank's own list** (`sync/pending.rs`) carry the
+  app's note `FROM_PENDING_LIST` in their `extras` (never shown, not handed
+  to the booking). They go with the next complete list, whatever their day (a
+  list knows no range), or with a statement that names pending entries
+  itself; not with one that names none, which banks with a list of their own
+  always send. Where the list didn't come (`Unknown`, `NeedsTan`), no pending
+  entry goes, wherever it is from, except to its booking. So that none stays
+  for ever, one whose day is more than 30 days past goes all the same
+  (`MAX_PENDING_DAYS`: transfers are booked within days, what a card payment
+  reserved within about a month), unless the user added something to it. A list is read after the statement,
+  and FinTS has it name "sämtliche Vormerkposten des Tages": what the batch
+  has as booked too is left out of it (`leave_out_booked`: one to one, the same
+  amount and end-to-end reference up to 14 days later, or on the same day the
+  same content or counterparty). Known limits: of two equal payments of a day,
+  the pending one is missing until it is booked too; one listed on another day
+  than it is booked, without a reference, is there twice as long as the bank
+  lists it; and a bank that lists only today's items makes yesterday's
+  disappear until they are booked, except those the user edited. Whether a
+  bank wants a TAN for its list is noted on the account
+  (`PENDING_LIST_NEEDS_TAN`), so that it is said once
+  (`SyncSummary::pending_list_needs_tan`).
 - **Across sources** (camt file vs. FinTS sync, MT940 file vs. camt, …)
   references differ and texts may be wrapped differently (MT940's 27-char
   lines), so fp1 can miss. A booked entry not recognised otherwise is also a

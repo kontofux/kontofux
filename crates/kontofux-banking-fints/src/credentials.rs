@@ -98,6 +98,19 @@ impl<'a> Pins<'a> {
             Err(error) if refuses_pin(error) => Verdict::Refused,
             _ => return,
         };
+        self.judge(verdict);
+    }
+
+    /// The bank refused the PIN in an answer that isn't an error of its call
+    /// (its own list of pending transactions, asked for beside the booked
+    /// ones): as a refusal [`Self::note`] sees.
+    pub fn refuse(&mut self) {
+        if self.credentials.is_some() {
+            self.judge(Verdict::Refused);
+        }
+    }
+
+    fn judge(&mut self, verdict: Verdict) {
         self.verdict = verdict;
         if verdict == Verdict::Refused {
             // Erased now, never sent again.
