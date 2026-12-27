@@ -41,7 +41,9 @@ A release's section is also its release notes on GitHub.
 - **Dates can be typed everywhere**, also in transfers and standing orders, and
   every date field has a calendar. Other ways to write a date are understood
   too, 2026-12-31 always; one that could mean two days, such as 03/04/2026, is
-  read only in the order of your date format, never guessed.
+  read only in the order of your date format, never guessed. If you type a
+  first or last execution on which a standing order doesn't run, the form tells
+  you the day it was changed to before it goes on.
 
 - **Export All…** on the Statements tab saves the statements shown as PDF files
   in a folder, and **Import…** adds PDF files to an account, several at once:
@@ -90,6 +92,8 @@ A release's section is also its release notes on GitHub.
 
 ### Fixed
 
+- Suspending a standing order until a date that isn't after today or is more
+  than a year ahead is refused in the form, which says why.
 - West of Germany, an evening's synchronization no longer misses what the bank
   has already dated on its next day, nor drops pending transactions because of
   that.

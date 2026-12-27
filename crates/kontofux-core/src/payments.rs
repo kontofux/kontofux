@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::database::Database;
 use crate::model::{
     Date, HeldPayment, InstantStatus, PayeeVerification, PaymentOrderEvent, PaymentOrderKind, PaymentOrderState,
-    StandingOrderSchedule, Timestamp,
+    StandingOrderSchedule, StandingOrderSuspension, Timestamp,
 };
 use crate::sepa::{self, AmountError, BicError, DateError, IbanError, ScheduleError, TextError};
 use crate::Transaction;
@@ -367,7 +367,8 @@ impl PaymentOrder {
     ///
     /// [`PaymentProblem::NotEntered`] for any other kind, or a suspension
     /// no bank can be asked for; [`PaymentProblem::ExecutionDate`] for a
-    /// dated deletion not after `today`.
+    /// dated deletion or a suspension until a date, if the date isn't after
+    /// `today` or is too far ahead.
     pub fn for_held_order(
         account_id: u64,
         kind: PaymentOrderKind,
@@ -376,6 +377,9 @@ impl PaymentOrder {
     ) -> Result<PaymentOrder, PaymentProblem> {
         let (payment, date): (&HeldPayment, Option<Date>) = match &kind {
             PaymentOrderKind::StandingOrderSuspension { held, suspension } if suspension.is_valid() => {
+                if let StandingOrderSuspension::Until(date) = suspension {
+                    sepa::validate_execution_date(*date, today).map_err(PaymentProblem::ExecutionDate)?;
+                }
                 (&held.payment, None)
             }
             PaymentOrderKind::StandingOrderDeletion { held, effective } => {
