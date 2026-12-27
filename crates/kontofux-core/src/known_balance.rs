@@ -904,13 +904,13 @@ fn shared_bookings(a: &Source<'_>, b: &Source<'_>, (start, end): (Date, Date)) -
     let within = |source: &Source<'_>| {
         let from = source.bookings.partition_point(|booking| booking.day < start);
         let to = source.bookings.partition_point(|booking| booking.day <= end);
-        (from, to.max(from))
+        from..to.max(from)
     };
     let (of_a, of_b) = (within(a), within(b));
-    let (few, many) = (&a.bookings[of_a.0..of_a.1], &b.bookings[of_b.0..of_b.1]);
-    let (few, many) = if few.len() <= many.len() { (few, many) } else { (many, few) };
+    let (few, many) = if of_a.len() <= of_b.len() { (&a.bookings[of_a], b) } else { (&b.bookings[of_b], a) };
     let mut by_amount: HashMap<i64, Vec<(&Booking, bool)>> = HashMap::new();
-    for booking in many {
+    // Also a partner just outside of these days.
+    for booking in &many.bookings {
         by_amount.entry(booking.minor).or_default().push((booking, false));
     }
     // By booking day first: both in order, so the earliest one still free is

@@ -388,6 +388,59 @@ fn an_account_of_a_bank_that_starts_from_zero_is_not_known_before() {
     assert_eq!(example(98_000).at(day(8, 2)), None);
 }
 
+/// Bookings are counted one to one, by their days or by their value dates,
+/// and more than half of them must be there, too.
+#[test]
+fn shared_bookings_are_counted_once() {
+    let bookings =
+        |from: i64, count: i64| (0..count).map(|n| (day(6, 1).add_days(from + n), -100 - n)).collect::<Vec<_>>();
+    // Ten in the bank, the first or some of them in the file, which has more.
+    let bank = bookings(0, 10);
+    let with_others = |same: usize| {
+        let mut file = bank[..same].to_vec();
+        file.extend((0..20).map(|n| (day(6, 1 + n % 10), 7_000 + i64::from(n))));
+        shared(&file, &bank)
+    };
+    assert_eq!(with_others(5), (5, 10, false), "half of them isn't most");
+    assert_eq!(with_others(6), (6, 10, true));
+    // One in the file for three equal ones near it.
+    let equal = [(day(6, 1), -5), (day(6, 2), -5), (day(6, 3), -5)];
+    assert_eq!(shared(&[(day(6, 1), 1), (day(6, 2), -5), (day(6, 3), 2)], &equal).0, 1);
+
+    // A card's file has the day of the purchase, the bank books it five days
+    // later with that value date.
+    let purchases: Vec<(Date, i64)> = (0..12).map(|n| (day(6, 1).add_days(2 * n), -1_000 - 7 * n)).collect();
+    let mut card = Example::new(0, Some(TODAY)).booked(CSV, &purchases);
+    for (bought, minor) in &purchases {
+        card.push(BANK, bought.add_days(5), eur(*minor)).value_date = Some(*bought);
+    }
+    assert_eq!(shared_of(&card), (9, 9, true), "of the days both have, the 6th to the 23rd");
+    // One booking isn't there for two, once by each of its days.
+    let mut once = Example::new(0, Some(TODAY)).booked(CSV, &[(day(6, 1), 1), (day(6, 30), 1)]);
+    once.push(CSV, day(6, 10), eur(-5)).value_date = Some(day(6, 11));
+    for (booked, value_day) in [(day(6, 20), day(6, 10)), (day(6, 22), day(6, 11))] {
+        once.push(BANK, booked, eur(-5)).value_date = Some(value_day);
+    }
+    once = once.booked(BANK, &[(day(6, 2), 3), (day(6, 29), 3)]);
+    assert_eq!(shared_of(&once).0, 1);
+}
+
+/// No real account has bookings from so many sources: nothing is compared,
+/// and nothing trusted.
+#[test]
+fn an_account_of_very_many_sources_is_not_trusted() {
+    let of = |sources: u64| {
+        let mut example = Example::new(500_000, Some(TODAY));
+        for connection_id in 1..=sources {
+            let booked = day(6, 1).add_days(connection_id as i64);
+            example.push(TransactionSource::BankSync { connection_id }, booked, eur(connection_id as i64));
+        }
+        example.known()
+    };
+    assert_eq!(of(16), since(day(6, 2), UnknownBalance::NoHistory));
+    assert_eq!(of(17), since(day(6, 18), UnknownBalance::Duplicates));
+}
+
 /// Example 5: a loan and a credit card with 90 days.
 #[test]
 fn a_loan_and_a_credit_card_are_unknown_before_their_days() {
@@ -925,7 +978,11 @@ fn three_months(with_daily_habits: bool) -> Vec<(Date, i64)> {
 /// How many bookings two sources share of how many of the one with fewer, and
 /// whether that counts as one being there twice.
 fn shared(file: &[(Date, i64)], bank: &[(Date, i64)]) -> (usize, usize, bool) {
-    let example = Example::new(0, Some(TODAY)).booked(CSV, file).booked(BANK, bank);
+    shared_of(&Example::new(0, Some(TODAY)).booked(CSV, file).booked(BANK, bank))
+}
+
+/// [`shared`] of the bookings of an account from a file and a bank.
+fn shared_of(example: &Example) -> (usize, usize, bool) {
     let mut entries = Entries::default();
     example.database.transactions.iter().for_each(|tx| entries.add(tx, Currency::EUR));
     let line = Line::new(0, entries.sourced.iter());
