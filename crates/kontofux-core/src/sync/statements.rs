@@ -504,6 +504,16 @@ mod tests {
             "{balances_now:?}"
         );
         assert_eq!(read(12, statement(&balances)).2[2], (CLOSING, 10, 3, None));
+        // A time the bank gives stays.
+        let mut timed = statement(&[(CLOSING, day(10), 3)]);
+        let at_noon = Moment { date: day(10), time: crate::extras::TimeOfDay::new(12 * 3_600, None).ok() };
+        let mut balance = timed.extras.records(keys::BALANCES)[0].edit();
+        balance.put(keys::AS_OF, at_noon);
+        let mut extras = timed.extras.edit();
+        extras.records(keys::BALANCES, vec![balance.build().unwrap()]);
+        timed.extras = extras.build();
+        let (database, ..) = read(10, timed);
+        assert_eq!(database.statement_records[0].extras.records(keys::BALANCES)[0].get(keys::AS_OF), Some(at_noon));
         // Where the bank says when it was made, nothing is noted.
         assert_eq!(read(10, with_balances_of(day(10), &balances, &[])).2[2], (CLOSING, 10, 3, None));
     }

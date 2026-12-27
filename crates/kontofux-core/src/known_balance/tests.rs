@@ -783,6 +783,24 @@ fn an_opening_balance_that_refutes_one_reading_tells_the_other() {
     assert_eq!(equal.known(), undecided);
     // One that fits neither tells nothing.
     assert_eq!(opening(example(491_000, first), 1).known(), undecided);
+    // An undated closing balance of the end of that day fits as well.
+    let undated = |example: Example, date, minor| example.stated(None, &[(CLOSING, date, minor)]);
+    assert_eq!(undated(example(491_000, first), day(12, 1), 500_000).at(saturday), Some(500_000));
+    // One of the balance's own day tells nothing, also if the bank doesn't say
+    // when it was made.
+    assert_eq!(undated(example(491_000, first), saturday, 491_000).known(), undecided);
+    // The newest one counts: what is wrong before it is another matter.
+    let older = opening(example(491_000, first), 400_000);
+    assert_eq!(undated(older, day(11, 20), 1).at(saturday), Some(500_000));
+    // One of a moment within its day supports nothing, but refutes nothing
+    // either where an older one fits.
+    let twice = || {
+        let bookings = [(day(12, 1), 100_000), (day(12, 10), 40_000), (day(12, 10), 50_000), (day(12, 28), -9_000)];
+        let example = Example::new(581_000, Some(saturday)).linked(saturday).booked(BANK, &bookings);
+        undated(example, day(12, 10), 540_000)
+    };
+    assert_eq!(twice().known(), undecided);
+    assert_eq!(opening(twice(), 400_000).at(saturday), Some(590_000));
 
     // An entry made by hand today, made after the last sync.
     let bookings = [(day(11, 5), 100_000), (day(12, 5), 100_000)];
@@ -925,6 +943,10 @@ fn an_unclear_balance_counts_against_the_trace_until_an_older_one_agrees() {
     assert_eq!(both.known(), cut);
     let both = example().stated(None, &contradicts).stated(None, &agrees).stated(None, &newer);
     assert_eq!(both.known(), since(day(12, 12), UnknownBalance::Disagrees));
+    // Not an opening balance: no bank means a moment within its day by it.
+    let opening = Example::new(465_000, Some(TODAY)).booked(BANK, &bookings);
+    let opening = opening.stated(None, &[(OPENING, day(12, 10), 470_000)]).stated(None, &agrees);
+    assert_eq!(opening.known(), cut);
     // An opening balance that only fits clears nothing.
     let fits = example().stated(Some(TODAY), &[(OPENING, day(11, 5), 400_000)]);
     assert_eq!(fits.known(), cut);
