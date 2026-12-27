@@ -13,9 +13,9 @@
 mod support;
 
 use kontofux_banking_app::sync::FIRST_SYNC_DAYS;
-use kontofux_core::{Transaction, TransactionSource};
+use kontofux_core::{BalanceTrace, KnownSince, Money, Transaction, TransactionSource, UnknownBalance};
 
-use crate::support::{at_bank, payment, Account, Payment};
+use crate::support::{at, at_bank, payment, Account, Payment};
 
 /// Payments from `from` on as both the file and the bank know them: one a
 /// day, every fifth of the same amount, and every third day one that the
@@ -480,4 +480,37 @@ fn most_of_a_usual_table_is_left_out() {
     // the bank's own texts.
     assert_eq!(tables.map(|table| left_out(false, table)), [100, 93, 94, 94]);
     assert_eq!(tables.map(|table| left_out(true, table)), [100, 40, 40, 39]);
+}
+
+/// The past balances of such an account: what is marked as a possible
+/// duplicate ends them, and once the user deleted the copies, they are those
+/// of the payments, each counted once.
+#[test]
+fn past_balances_are_known_once_the_marked_copies_are_gone() {
+    let payments = payments_since(-200);
+    let (mut account, _) = imported(-200, &payments, true);
+    let summary = account.sync(0, &payments);
+    assert!(summary.possible_duplicates > 0);
+    // The bank names the balance: every payment once, from zero on.
+    let paid = |through: i64| -> i64 {
+        let until = payments.iter().filter(|payment| payment.earlier.unwrap() <= through);
+        until.map(|payment| payment.minor).sum()
+    };
+    let owner = account.db.account_mut(account.id).unwrap();
+    (owner.balance, owner.balance_date) = (Money::from_minor(paid(0), owner.currency()), Some(at(0)));
+    let trace =
+        |account: &Account| -> BalanceTrace { account.db.balance_traces(Some(&[account.id]), at(0)).pop().unwrap() };
+
+    let marked = trace(&account);
+    let KnownSince::Day(since) = marked.since else { panic!("{marked:?}") };
+    assert!(since >= at(-3) && marked.reason == Some(UnknownBalance::Duplicates), "{marked:?}");
+
+    let copies: Vec<u64> =
+        account.stored().into_iter().filter(|(_, (_, _, marked))| *marked).map(|(id, _)| id).collect();
+    copies.into_iter().for_each(|id| assert!(account.db.remove_transaction(id).unwrap()));
+    let clean = trace(&account);
+    assert_eq!((clean.since, clean.reason), (KnownSince::Day(at(-200)), Some(UnknownBalance::NoHistory)));
+    for day in -200..=0 {
+        assert_eq!(clean.at_end_of(at(day)), Some(i128::from(paid(day))), "day {day}");
+    }
 }
