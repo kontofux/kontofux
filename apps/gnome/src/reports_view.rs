@@ -414,6 +414,8 @@ mod imp {
         /// Whether the dropdown begins with an item that asks to choose one
         /// (see [`trend_selection`]).
         pub(super) trend_asks: Cell<bool>,
+        /// The category the dropdown names, if a trend is shown.
+        pub(super) trend_shown: Cell<Option<u64>>,
         /// Set while the view itself changes the dropdown.
         pub(super) trend_syncing: Cell<bool>,
         /// Counts category trend queries; only the newest one's answer is
@@ -486,6 +488,10 @@ mod imp {
                 let id = position.and_then(|position| Some(imp.trend_choices.borrow().get(position)?.0));
                 if let Some(id) = id {
                     view.show_trend(id, false);
+                } else if let Some(shown) = imp.trend_category.get().or(imp.trend_shown.get()) {
+                    // The item that asks for one, while the chart shows one.
+                    let choices = Rc::clone(&imp.trend_choices.borrow());
+                    view.set_trend_choices(choices, Some(shown));
                 }
             });
             let actions = gio::SimpleActionGroup::new();
@@ -1022,6 +1028,7 @@ impl KontofuxReportsView {
             imp.trend_choices.replace(Rc::clone(&choices));
             imp.trend_asks.set(asks);
         }
+        imp.trend_shown.set(selected);
         imp.trend_dropdown.set_selected(position);
         imp.trend_syncing.set(false);
     }
