@@ -219,8 +219,12 @@ pub fn accessibility_channel(reading: &ScreenReading) -> Option<AccessibilityCha
 /// path and, always (also for `unix:runtime=yes`, an unreadable address or
 /// none), `bus` in the user's `runtime_dir`, where it usually is. The shell
 /// compares them as files too (the same socket under another path).
+///
+/// The address is read leniently, unlike the accessibility bus's: this list
+/// refuses, so an entry [`unix_socket_path`] doesn't accept, but a D-Bus
+/// library might, belongs into it.
 pub fn session_bus_sockets(address: Option<&str>, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut sockets = address.map(socket_paths).unwrap_or_default();
+    let mut sockets: Vec<PathBuf> = address.map(|address| mentioned_paths(address).collect()).unwrap_or_default();
     sockets.extend(runtime_dir.map(|dir| dir.join("bus")));
     sockets
 }
@@ -228,6 +232,18 @@ pub fn session_bus_sockets(address: Option<&str>, runtime_dir: Option<&Path>) ->
 /// The sockets by path an address list names, in order.
 fn socket_paths(addresses: &str) -> Vec<PathBuf> {
     addresses.split(';').filter_map(unix_socket_path).collect()
+}
+
+/// Every absolute path a Unix entry of an address list mentions, whatever
+/// else the entry says and however its path is written.
+fn mentioned_paths(addresses: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    let entries = addresses.split(';').filter_map(|entry| entry.trim().strip_prefix("unix:"));
+    let values = entries.flat_map(|entry| entry.split(',')).filter_map(|pair| pair.split_once('='));
+    values
+        .filter(|(key, _)| key.trim() == "path")
+        .map(|(_, value)| unescape_leniently(value.trim()))
+        .filter(|path| path.starts_with('/'))
+        .map(PathBuf::from)
 }
 
 /// The path of one D-Bus server address `unix:path=…[,guid=…]`.
@@ -263,6 +279,27 @@ fn unescape_address_value(value: &str) -> Option<String> {
         }
     }
     String::from_utf8(bytes).ok()
+}
+
+/// A D-Bus address value with its valid `%XX` escapes undone; everything
+/// else stays as it is.
+fn unescape_leniently(value: &str) -> String {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let digit = |at: usize| after.get(at).and_then(|&hex| char::from(hex).to_digit(16));
+        match (byte, digit(0), digit(1)) {
+            (b'%', Some(high), Some(low)) => {
+                bytes.push((high * 16 + low) as u8);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The window's texts: the connection's name (or, while it is set up,
