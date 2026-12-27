@@ -84,19 +84,53 @@ fn an_entry_the_statement_names_again_no_longer_counts_as_listed() {
 }
 
 #[test]
-fn a_list_that_did_not_come_leaves_every_pending_entry() {
-    for (report, before) in NOT_KNOWN.into_iter().flat_map(|report| [(report, WITH_BOOKED), (report, LISTED)]) {
+fn a_list_that_did_not_come_leaves_what_it_named() {
+    for report in NOT_KNOWN {
         let (mut db, account) = setup();
-        sync(&mut db, account, day(20), before, vec![pending("Cafe", -100, day(19))]);
+        sync(&mut db, account, day(20), LISTED, vec![pending("Cafe", -100, day(19))]);
 
         // What a list with gaps had isn't taken.
         let entries = vec![booked("Shop", -1, day(18), None), pending("Part", -300, day(19))];
         let summary = sync(&mut db, account, day(21), report, entries);
 
-        assert_eq!((summary.new_transactions, summary.removed_pending), (1, 0), "{report:?} after {before:?}");
-        assert_eq!(still_pending(&db), ["Cafe"], "{report:?} after {before:?}");
+        assert_eq!((summary.new_transactions, summary.removed_pending), (1, 0), "{report:?}");
+        assert_eq!(still_pending(&db), ["Cafe"], "{report:?}");
         assert_eq!(db.account_link(account).unwrap().synced_through, Some(day(21)), "the booked ones are all there");
     }
+}
+
+/// A bank that names pending entries in its statement and has a list it keeps
+/// back: 50 € reserved, 55 € booked (a tip) are one payment.
+#[test]
+fn what_the_statement_named_goes_with_a_statement_that_no_longer_does() {
+    for report in [WITH_BOOKED, LISTED, PendingReport::Unknown, PendingReport::NeedsTan] {
+        for (user, counterparty) in [(false, "RESTAURANT ROMA"), (true, "Restaurant")] {
+            let (mut db, account) = setup();
+            sync(&mut db, account, day(18), WITH_BOOKED, vec![pending("Restaurant", -5_000, day(18))]);
+            if user {
+                comment_on(&mut db, "Restaurant");
+            }
+
+            sync(&mut db, account, day(20), report, vec![booked(counterparty, -5_500, day(20), Some("B1"))]);
+
+            let stored = of_account(&db, account);
+            assert_eq!(stored.len(), 1, "{report:?}: once, also in the reports");
+            assert!(stored[0].status.is_booked() && stored[0].amount == eur(-5_500), "{report:?}");
+            assert_eq!(stored[0].comment.is_some(), user, "{report:?}");
+        }
+    }
+}
+
+/// The list names an entry whose booking has another amount until the next
+/// one comes: only a complete list says that it is gone.
+#[test]
+fn a_listed_entry_booked_with_another_amount_goes_with_the_next_list() {
+    let (mut db, account) = setup();
+    sync(&mut db, account, day(18), LISTED, vec![pending("Restaurant", -5_000, day(18))]);
+    comment_on(&mut db, "Restaurant");
+    sync(&mut db, account, day(20), LISTED, vec![booked("Restaurant", -5_500, day(20), Some("B1"))]);
+    let stored = of_account(&db, account);
+    assert_eq!((stored.len(), stored[0].amount, stored[0].comment.as_deref()), (1, eur(-5_500), Some("mine")));
 }
 
 #[test]
@@ -130,6 +164,14 @@ fn without_the_list_an_entry_goes_after_a_month() {
         assert_eq!(still_pending(&db), ["Edited", "New"], "{report:?}: what the user added is never lost");
         assert_eq!((summary.removed_pending, summary.kept_pending), (1, 1));
     }
+    // A list that came decides, not the age: also where the statement beside it
+    // has gaps, so that it isn't applied.
+    let (mut db, account) = setup();
+    sync(&mut db, account, listed_on, LISTED, vec![pending("Old", -100, listed_on)]);
+    let mut gaps = on(account, last.add_days(1), LISTED, vec![pending("Old", -100, listed_on)]);
+    gaps.transactions.as_mut().unwrap().complete = false;
+    db.apply_sync_batch(gaps).unwrap();
+    assert_eq!(still_pending(&db), ["Old"]);
     // As long as the list names it, it stays.
     let (mut db, account) = setup();
     for today in [listed_on, last.add_days(60)] {
@@ -165,10 +207,8 @@ fn what_a_batch_replaces() {
     assert!(rule(WITH_BOOKED).covers(&earlier), "another connection's list says nothing any more");
     let future = entry(false, source, BookingStatus::Future, day(25));
     for report in NOT_KNOWN {
-        assert!(rule(report).covers(&future), "only ever named with the booked ones");
-        assert!(!rule(report).covers(&named(day(12))) && !rule(report).covers(&listed(day(12))));
-        let later = Replaces { today: day(12).add_days(MAX_PENDING_DAYS), ..rule(report) };
-        assert!(!later.covers(&named(day(12))) && later.covers(&named(day(11))), "after a month all the same");
+        assert!(rule(report).covers(&future) && rule(report).covers(&named(day(12))), "the statement decides");
+        assert!(!rule(report).covers(&listed(day(12))));
         let partial = Replaces { names_some: true, ..rule(report) };
         assert!(!partial.covers(&listed(day(12))), "a part of the list");
     }

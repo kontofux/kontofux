@@ -13,8 +13,8 @@ A release's section is also its release notes on GitHub.
   only in a list of their own, which Kontofux didn't ask for. It is fetched
   with every synchronization now, if your bank offers it for the account
   without a TAN; if it wants one, the summary says so once. If the list
-  can't be fetched, the pending transactions you have stay as they are, for 30
-  days at most.
+  can't be fetched, the pending transactions you have from it stay as they are,
+  for 30 days at most.
 - **Instant Transfer Status** says at a glance whether an instant transfer
   arrived ("Received by Payee"): right below "Transfer Sent" after sending
   it, and in the details of its transaction in the transactions list,

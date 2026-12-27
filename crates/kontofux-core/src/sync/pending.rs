@@ -14,13 +14,14 @@
 //! that it isn't pending any more:
 //!
 //! - One that came with the booked entries goes with every complete report,
-//!   unless the bank has a list of its own that didn't come.
+//!   whatever became of the bank's own list: the same answer would name it
+//!   again, and one booked with another amount must not stay beside its booking.
 //! - One from the bank's own list ([`keys::FROM_PENDING_LIST`]) goes with the
 //!   next complete list, or with a statement that names pending entries
 //!   itself. One that names none says nothing about it: banks that keep a list
 //!   of their own leave them out there.
-//! - Where the list stays away, an entry goes [`MAX_PENDING_DAYS`] after its
-//!   day.
+//! - Where the list stays away, an entry from it goes [`MAX_PENDING_DAYS`]
+//!   after its day.
 //!
 //! A list is fetched after the booked entries and may still name what was
 //! booked the same day ("sämtliche Vormerkposten des Tages", FinTS Messages
@@ -33,8 +34,8 @@ use crate::extras::keys;
 use crate::fingerprint::FingerprintKey;
 use crate::{BookingStatus, Date, Money, PendingReport, Transaction, TransactionSource};
 
-/// How many days after its day a pending entry is kept while the bank's list
-/// doesn't come. Transfers and direct debits are booked within days, and what
+/// How many days after its day an entry from the bank's list is kept while no
+/// list comes. Transfers and direct debits are booked within days, and what
 /// a card payment reserved (a hotel, a hired car) is booked or released within
 /// about a month; an entry older than that is one whose booking wasn't
 /// recognised, or that never got one.
@@ -63,20 +64,17 @@ impl Replaces {
     /// Whether the batch replaces the stored pending entry `tx`.
     pub fn covers(&self, tx: &Transaction) -> bool {
         let day = tx.booking_date;
-        let too_old = day < self.today.add_days(-MAX_PENDING_DAYS);
         if tx.extras.has(keys::FROM_PENDING_LIST) && tx.provenance.source == self.source {
-            // The list knows no range.
-            let named = match self.report {
-                PendingReport::Listed => true,
-                PendingReport::WithBooked => self.names_some,
-                PendingReport::Unknown | PendingReport::NeedsTan => false,
+            let too_old = day < self.today.add_days(-MAX_PENDING_DAYS);
+            let gone = match self.report {
+                PendingReport::Listed => self.complete,
+                PendingReport::WithBooked => (self.complete && self.names_some) || too_old,
+                PendingReport::Unknown | PendingReport::NeedsTan => too_old,
             };
-            return day >= self.source_from && (too_old || (self.complete && named));
+            // The list knows no range.
+            return day >= self.source_from && gone;
         }
-        // An entry for a future day is only ever named with the booked ones.
-        let known = tx.status == BookingStatus::Future
-            || matches!(self.report, PendingReport::WithBooked | PendingReport::Listed);
-        self.complete && day >= self.from && (known || too_old)
+        self.complete && day >= self.from
     }
 }
 

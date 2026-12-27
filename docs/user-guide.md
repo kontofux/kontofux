@@ -1024,10 +1024,10 @@ Kontofux asks for that list with every synchronization if your bank offers it
 for the account, but never if your bank wants a TAN for it: then the pending
 transactions are left out, and the summary says so the first time.
 
-If the list can't be fetched one day, the pending transactions you have stay
-until the next one comes. One that is neither booked nor on a list disappears
-30 days after its date, unless you added a category, a comment or a document
-to it. Some banks list only the transactions of the day: then one from
+If the list can't be fetched one day, the pending transactions you have from
+it stay until the next one comes or they are booked. If none comes, they
+disappear 30 days after their date, unless you added a category, a comment or a document
+to them. Some banks list only the transactions of the day: then one from
 yesterday can disappear until it is booked.
 
 If your bank's app shows some and Kontofux doesn't, you can look at what the

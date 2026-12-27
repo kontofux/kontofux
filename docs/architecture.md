@@ -2978,9 +2978,9 @@ list is one request more per account, sent only where the answer with the
 booked ones names none and the bank offers the list for the account without a
 TAN. `AccountData::pending` (`PendingReport`) says what is known then:
 
-| `PendingReport` | When | Stored pending entries the bank no longer names |
+| `PendingReport` | When | Stored pending entries from the list that aren't named now |
 |---|---|---|
-| `WithBooked` | the statement names them, or says "none" and the bank gives no list; the bank has no list; plugins, files, the demo bank | replaced as ever; one from the list stays unless the statement names some |
+| `WithBooked` | the statement names them, or says "none" and the bank gives no list; the bank has no list; plugins, files, the demo bank | stay unless the statement names some |
 | `Listed` | the list came, whole | gone |
 | `Unknown` | the list failed, was refused, has gaps, isn't permitted for the account, or isn't asked for any more in this operation | stay |
 | `NeedsTan` | the bank wants a TAN for it, so it wasn't asked | stay; said once |
@@ -3159,11 +3159,14 @@ vanished meanwhile):
   to the booking). They go with the next complete list, whatever their day (a
   list knows no range), or with a statement that names pending entries
   itself; not with one that names none, which banks with a list of their own
-  always send. Where the list didn't come (`Unknown`, `NeedsTan`), no pending
-  entry goes, wherever it is from, except to its booking. So that none stays
-  for ever, one whose day is more than 30 days past goes all the same
-  (`MAX_PENDING_DAYS`: transfers are booked within days, what a card payment
-  reserved within about a month), unless the user added something to it. A list is read after the statement,
+  always send, and not where the list didn't come (`Unknown`, `NeedsTan`).
+  Every other pending entry goes with a complete statement that no longer
+  names it, whatever became of the list, as for a bank without one: a payment
+  booked with another amount would stay beside its booking otherwise. So that
+  none from the list stays for ever, one whose day is more than 30 days past
+  goes all the same while no list comes (`MAX_PENDING_DAYS`: transfers are
+  booked within days, what a card payment reserved within about a month),
+  unless the user added something to it. A list is read after the statement,
   and FinTS has it name "sämtliche Vormerkposten des Tages": what the batch
   has as booked too is left out of it (`leave_out_booked`: one to one, the same
   amount and end-to-end reference up to 14 days later, or on the same day the
