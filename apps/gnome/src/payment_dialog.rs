@@ -187,9 +187,7 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
         return;
     }
     // Told without asking the backend (no helper started for it).
-    let (accounts, cannot_send) = app
-        .with_database(|database| (sender_accounts(database), cannot_send_text(database, account_id)))
-        .unwrap_or_default();
+    let accounts = app.with_database(sender_accounts).unwrap_or_default();
     if accounts.is_empty() {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("No Account for Transfers")),
@@ -209,7 +207,7 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
         let Some((frame, capabilities)) = opened else {
             return;
         };
-        TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, cannot_send, recipient);
+        TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, recipient);
     });
 }
 
@@ -287,9 +285,9 @@ impl TransferDialog {
         capabilities: Capabilities,
         accounts: Vec<(u64, String, Option<String>)>,
         account_id: Option<u64>,
-        cannot_send: Option<String>,
         recipient: Option<RecipientSource>,
     ) {
+        let cannot_send = app.with_database(|database| cannot_send_text(database, account_id)).flatten();
         let (account, senders) = sender_row(&accounts, account_id, cannot_send.as_deref());
         let sender = senders.get(account.selected() as usize).copied().flatten();
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
