@@ -43,7 +43,7 @@ const ONE_WAY: [&str; 4] = [
 ];
 
 /// Lines that look like it and are right: file, and a part of the line.
-const ALLOWED: [(&str, &str); 8] = [
+const ALLOWED: [(&str, &str); 9] = [
     // A file name: always YYYY-MM-DD.
     ("crates/kontofux-app/src/save_copy.rs", "format!(\"Kontofux {today}.kfxdb\")"),
     // A plugin's manifest has a format of its own.
@@ -55,6 +55,8 @@ const ALLOWED: [(&str, &str); 8] = [
     ("crates/kontofux-app/src/report_text.rs", "\"on day {day} of the month or the "),
     ("crates/kontofux-app/src/report_text.rs", "\"around day {day} of the month\""),
     ("crates/kontofux-app/src/statement_schedule.rs", "&fields.month_day.to_string()"),
+    // Asks the system for its format.
+    ("apps/gnome/src/i18n.rs", "format(\"%x\")"),
 ];
 
 /// Names that dates usually have.

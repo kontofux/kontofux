@@ -35,8 +35,9 @@
 // which is undefined behaviour.
 
 use gettextrs::{bind_textdomain_codeset, bindtextdomain, setlocale, textdomain, LocaleCategory};
+use kontofux_app::dates;
 use kontofux_app::i18n::locale_code;
-use kontofux_core::Language;
+use kontofux_core::{DateStyle, Language};
 
 use crate::config::{GETTEXT_PACKAGE, LOCALEDIR};
 
@@ -50,10 +51,67 @@ fn is_c_locale(name: Option<&[u8]>) -> bool {
     }
 }
 
+/// Every category the app or its libraries use, for a locale that can't be
+/// set as a whole.
+const CATEGORIES: [LocaleCategory; 6] = [
+    LocaleCategory::LcCType,
+    LocaleCategory::LcCollate,
+    LocaleCategory::LcMessages,
+    LocaleCategory::LcMonetary,
+    LocaleCategory::LcNumeric,
+    LocaleCategory::LcTime,
+];
+
+/// Sets the locale the environment names and returns the one of the
+/// messages.
+///
+/// If the system lacks the data of one category's locale (a Flatpak runtime
+/// only has those of the installed languages, e.g. none for `LC_TIME=fr_FR`
+/// next to English texts), the C library sets none at all; each category is
+/// then set by itself, so that only that one stays "C".
+///
+/// # Safety
+///
+/// As [`init`].
+unsafe fn set_locale() -> Option<Vec<u8>> {
+    // SAFETY: single-threaded, guaranteed by the caller.
+    unsafe {
+        if setlocale(LocaleCategory::LcAll, "").is_none() {
+            for category in CATEGORIES {
+                setlocale(category, "");
+            }
+        }
+        setlocale(LocaleCategory::LcMessages, "")
+    }
+}
+
+/// The locale the user set for dates, from the variables that name it, in
+/// the order the C library takes them.
+fn date_locale(variable: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(|name| variable(name).filter(|value| !value.is_empty()))
+}
+
+/// The style of the system's dates: GLib writes a sample day in the locale's
+/// format if its data is there, else the locale's name tells.
+///
+/// # Safety
+///
+/// As [`init`]; call it before anything but the environment decides the
+/// locale.
+unsafe fn system_date_style() -> Option<DateStyle> {
+    let locale = date_locale(|name| std::env::var(name).ok())?;
+    // SAFETY: single-threaded, guaranteed by the caller.
+    let has_data = unsafe { setlocale(LocaleCategory::LcTime, "") }.is_some();
+    let sample = || crate::dates::to_glib(dates::sample_day())?.format("%x").ok();
+    let sample = if has_data { sample() } else { None };
+    dates::system_style(&locale, sample.as_deref())
+}
+
 /// Sets up the locale and gettext for this run: the system's language, or
 /// `language`'s catalog selected independently of the system locale. The
 /// language stays fixed until the app is restarted. Also installs the
-/// translator of the shared code (`kontofux_app::i18n`).
+/// translator of the shared code (`kontofux_app::i18n`) and tells it the
+/// system's date format, which is independent of the language (`LC_TIME`).
 ///
 /// Selects the catalog through the `LANGUAGE` environment variable rather
 /// than `setlocale(LC_MESSAGES, ...)`: `LANGUAGE` only requires a matching
@@ -74,10 +132,13 @@ fn is_c_locale(name: Option<&[u8]>) -> bool {
 pub(crate) unsafe fn init(language: Language) {
     // SAFETY (the `setlocale` calls and `set_var`s): single-threaded,
     // guaranteed by the caller.
-    if is_c_locale(unsafe { setlocale(LocaleCategory::LcAll, "") }.as_deref()) {
+    let messages = unsafe { set_locale() };
+    // Before the anchor below, which says nothing about the user's dates.
+    dates::set_system_style(unsafe { system_date_style() });
+    if is_c_locale(messages.as_deref()) {
         unsafe {
             std::env::set_var("LANG", "en_US.UTF-8");
-            setlocale(LocaleCategory::LcAll, "");
+            set_locale();
         }
     }
     if let Some(code) = locale_code(language) {
@@ -140,6 +201,120 @@ mod tests {
         for name in [&b"de_DE.UTF-8"[..], b"en_US.UTF-8", b"Ca_ES"] {
             assert!(!is_c_locale(Some(name)), "{}", String::from_utf8_lossy(name));
         }
+    }
+
+    #[test]
+    fn the_locale_for_dates_is_named_by_the_first_variable_set() {
+        let named = |set: &'static [(&str, &str)]| {
+            date_locale(|name| set.iter().find(|(variable, _)| *variable == name).map(|(_, value)| value.to_string()))
+        };
+        let system = &[("LANG", "en_US.UTF-8"), ("LC_TIME", "de_DE.UTF-8")];
+        assert_eq!(named(system).as_deref(), Some("de_DE.UTF-8"));
+        let one_for_all = &[("LANG", "en_US.UTF-8"), ("LC_TIME", "de_DE.UTF-8"), ("LC_ALL", "sv_SE.UTF-8")];
+        assert_eq!(named(one_for_all).as_deref(), Some("sv_SE.UTF-8"));
+        assert_eq!(named(&[("LANG", "en_US.UTF-8"), ("LC_TIME", ""), ("LC_ALL", "")]).as_deref(), Some("en_US.UTF-8"));
+        assert_eq!(named(&[]), None);
+    }
+
+    /// The variable that makes a test process the child of the tests below,
+    /// which set the locale of a whole process.
+    const LOCALE_CHILD: &str = "KONTOFUX_LOCALE_TEST";
+
+    fn is_child() -> bool {
+        std::env::var_os(LOCALE_CHILD).is_some()
+    }
+
+    /// Runs the test `name` of this module alone in a process with only the
+    /// locale variables `locale`.
+    fn run_child(name: &str, locale: &[(&str, &str)]) {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+        child.args(["--exact", &format!("i18n::tests::{name}"), "--nocapture", "--test-threads=1"]);
+        for variable in ["LC_ALL", "LC_CTYPE", "LC_TIME", "LC_MESSAGES", "LC_NUMERIC", "LC_MONETARY", "LC_COLLATE"] {
+            child.env_remove(variable);
+        }
+        let output = child
+            .env_remove("LANG")
+            .env_remove("LANGUAGE")
+            .envs(locale.iter().copied())
+            .env(LOCALE_CHILD, "1")
+            .output()
+            .expect("the test binary runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{locale:?}: {stdout}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(stdout.contains("1 passed"), "{locale:?}: the child ran the test: {stdout}");
+    }
+
+    /// The date format is the one of `LC_TIME`, not of the texts, also where
+    /// the system has no data for it (`xx` stands for such a language, which
+    /// only the name could tell; German dates are known by name). The other
+    /// categories are set even then.
+    #[test]
+    fn the_date_format_follows_lc_time_even_without_its_data() {
+        use kontofux_app::dates::format_date;
+        let day = kontofux_core::Date::new(2026, 12, 28).unwrap();
+        if is_child() {
+            // SAFETY: only this test runs in this process, on one thread.
+            let messages = unsafe {
+                init(Language::System);
+                setlocale(LocaleCategory::LcMessages, "")
+            };
+            assert_eq!(format_date(day), std::env::var("EXPECTED").unwrap());
+            if std::env::var("LANG").is_ok_and(|lang| lang == "C.UTF-8" || lang == "en_US.UTF-8") {
+                assert!(messages.is_some(), "the language of the texts is set");
+            }
+            return;
+        }
+        for (lang, time, expected) in [
+            ("en_US.UTF-8", "de_DE.UTF-8", "28.12.2026"),
+            // No system has the data of this one.
+            ("en_US.UTF-8", "de_XX.UTF-8", "28.12.2026"),
+            ("C.UTF-8", "en_ZZ.UTF-8", "28/12/2026"),
+            ("C.UTF-8", "sv_XX.UTF-8", "2026-12-28"),
+            ("en_US.UTF-8", "xx_XX.UTF-8", "2026-12-28"),
+            // Nobody's choice: the language's, not the United States'.
+            ("C.UTF-8", "C.UTF-8", "2026-12-28"),
+        ] {
+            run_child(
+                "the_date_format_follows_lc_time_even_without_its_data",
+                &[("LANG", lang), ("LC_TIME", time), ("EXPECTED", expected)],
+            );
+        }
+    }
+
+    /// What `kontofux_app` knows about locales by name is what the C library
+    /// says of those installed here (on some systems only a few).
+    #[test]
+    fn the_formats_known_by_name_are_the_installed_ones() {
+        if is_child() {
+            let sample = crate::dates::to_glib(dates::sample_day()).unwrap();
+            let names = std::env::var("LOCALES").unwrap();
+            let mut compared = 0;
+            for name in names.split_whitespace() {
+                // SAFETY: only this test runs in this process, on one thread.
+                if unsafe { setlocale(LocaleCategory::LcTime, name) }.is_none() {
+                    continue;
+                }
+                let written = sample.format("%x").unwrap();
+                let read = dates::system_style(name, Some(&written));
+                if let Some(known) = dates::system_style(name, None) {
+                    assert_eq!(read, Some(known), "{name} writes {written}");
+                    compared += 1;
+                }
+            }
+            eprintln!("{compared} locales compared");
+            return;
+        }
+        let Ok(output) = std::process::Command::new("locale").arg("-a").output() else {
+            eprintln!("skipped: no list of locales");
+            return;
+        };
+        let utf8 = |name: &&str| name.to_ascii_lowercase().replace('-', "").contains("utf8");
+        let all = String::from_utf8_lossy(&output.stdout).into_owned();
+        let names: Vec<&str> = all.lines().filter(utf8).collect();
+        run_child(
+            "the_formats_known_by_name_are_the_installed_ones",
+            &[("LANG", "C.UTF-8"), ("LOCALES", &names.join(" "))],
+        );
     }
 
     fn repo_root() -> std::path::PathBuf {
