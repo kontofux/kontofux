@@ -198,6 +198,19 @@ fn the_balance_so_far_starts_where_it_is_known() {
     assert_eq!((actual.len(), actual.last()), (8, Some(&(17, 196_300))));
 }
 
+/// Some cash with a typed balance counts in it from the period's start, as
+/// in the balance history.
+#[test]
+fn the_balance_so_far_counts_cash_with_only_a_balance() {
+    let mut database = history();
+    let cash = database.add_account("Home", "Cash".to_string(), AccountType::Cash, eur(5_000));
+    let today = date(2026, 11, 17);
+    let all = forecast(&database, today, ReportScope::All);
+    assert_eq!((all.actual.len(), all.actual[0].balance), (17, eur(205_000)));
+    let alone = forecast(&database, today, ReportScope::Account(cash));
+    assert_eq!(alone.actual, [ForecastDay { date: today, balance: eur(5_000) }]);
+}
+
 #[test]
 fn transfers_to_savings_are_due_payments_and_internal_ones_cancel() {
     let mut database = history();

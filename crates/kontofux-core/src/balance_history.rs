@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use crate::database::{period_key, period_start};
 use crate::known_balance::{BalanceTrace, KnownSince, UnknownBalance};
 use crate::{
-    AccountType, BalancePeriod, BalancePoint, Currency, Database, Date, Money, MoneyError, MAX_BALANCE_POINTS,
+    Account, AccountType, BalancePeriod, BalancePoint, Currency, Database, Date, Money, MoneyError, MAX_BALANCE_POINTS,
 };
 
 /// The balance of some accounts over time; see [`Database::balance_history`].
@@ -25,6 +25,17 @@ pub struct BalanceHistory {
     /// The accounts not in all points of their currency, those known the
     /// shortest first.
     pub left_out: Vec<LeftOut>,
+    /// The accounts kept by hand that count with their opening balance in
+    /// points before their first entry (or before today without any).
+    pub assumed: Vec<Assumed>,
+}
+
+/// An account that counts in a sum with a balance the user entered, before
+/// its first entry ([`BalanceTrace::in_sum`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Assumed {
+    pub account_id: u64,
+    pub balance: Money,
 }
 
 /// An account a balance history leaves out before some day.
@@ -75,7 +86,9 @@ impl Database {
     /// accounts, and between others the sum differs by an account that joins,
     /// not by money. Pending transactions aren't in a balance and don't
     /// count. Securities accounts count with the total of their newest
-    /// statement.
+    /// statement. Of several accounts, those kept by hand count from the
+    /// start ([`BalanceTrace::in_sum`]) and are named in
+    /// [`BalanceHistory::assumed`].
     ///
     /// `account_ids` restricts this to the given accounts (`None`: all).
     pub fn balance_history(
@@ -85,12 +98,14 @@ impl Database {
         today: Date,
     ) -> Result<BalanceHistory, MoneyError> {
         let mut by_currency: BTreeMap<Currency, Vec<BalanceTrace>> = BTreeMap::new();
-        for trace in self.balance_traces(account_ids, today) {
+        let traces = self.balance_traces(account_ids, today);
+        let several = traces.len() > 1;
+        for trace in traces {
             by_currency.entry(trace.currency).or_default().push(trace);
         }
         let mut history = BalanceHistory::default();
         for (currency, traces) in &by_currency {
-            add_series(&mut history, *currency, traces, period)?;
+            add_series(&mut history, *currency, traces, several, period)?;
         }
         history.left_out.sort_by_key(|left_out| std::cmp::Reverse(left_out.since.unwrap_or(Date::MAX)));
         Ok(history)
@@ -100,16 +115,19 @@ impl Database {
     /// day with booked transactions of them, oldest first, for the days it
     /// is known: of all of them that aren't securities accounts (whose value
     /// between two statements isn't known), and only if they share a
-    /// currency. A day whose bookings aren't all in the balance yet has none,
+    /// currency. Of several accounts, those kept by hand count as in
+    /// [`Self::balance_history`]. A day whose bookings aren't all in the balance yet has none,
     /// nor one whose sum is too large.
     pub fn balances_per_day(&self, account_ids: Option<&[u64]>, today: Date) -> Vec<(Date, Money)> {
-        let cash: Vec<u64> = self
-            .accounts()
-            .filter(|account| account.account_type != AccountType::Depot)
-            .map(|account| account.id)
-            .filter(|id| account_ids.is_none_or(|ids| ids.contains(id)))
-            .collect();
-        let traces = self.balance_traces(Some(&cash), today);
+        let selected: Vec<&Account> =
+            self.accounts().filter(|account| account_ids.is_none_or(|ids| ids.contains(&account.id))).collect();
+        let several = selected.len() > 1;
+        let cash = selected.iter().filter(|account| account.account_type != AccountType::Depot);
+        let cash: Vec<u64> = cash.map(|account| account.id).collect();
+        let mut traces = self.balance_traces(Some(&cash), today);
+        if several {
+            traces = traces.into_iter().map(BalanceTrace::in_sum).collect();
+        }
         let Some(currency) = traces.first().map(|trace| trace.currency) else { return Vec::new() };
         if traces.iter().any(|trace| trace.currency != currency) {
             return Vec::new();
@@ -156,27 +174,31 @@ fn add_series(
     history: &mut BalanceHistory,
     currency: Currency,
     traces: &[BalanceTrace],
+    several: bool,
     period: BalancePeriod,
 ) -> Result<(), MoneyError> {
-    // From when on each account counts; one that was always there starts no
-    // series before its first booking.
+    let assumed = |trace: &BalanceTrace| trace.assumed_before().filter(|_| several);
+    let first_change = |trace: &BalanceTrace| trace.ends().first().map(|(day, _)| period_key(*day, period));
+    let last_change = |trace: &BalanceTrace| trace.ends().last().map(|(day, _)| period_key(*day, period));
+    // The period each account starts the line in: that of its first booking if
+    // it was always known; `None` if it never is.
+    let known_since = |trace: &BalanceTrace| match trace.since {
+        KnownSince::Always => first_change(trace),
+        KnownSince::Day(day) => Some(period_key(day, period)),
+        KnownSince::Never => None,
+    };
+    // From when on each account counts, if ever.
     let since: Vec<Option<i64>> = traces
         .iter()
         .map(|trace| match trace.since {
             KnownSince::Always => Some(i64::MIN),
-            KnownSince::Day(day) => Some(period_key(day, period)),
-            KnownSince::Never => None,
+            _ if assumed(trace).is_some() => Some(i64::MIN),
+            _ => known_since(trace),
         })
         .collect();
-    let first_change = |trace: &BalanceTrace| trace.ends().first().map(|(day, _)| period_key(*day, period));
-    let starts = traces.iter().zip(&since).filter_map(|(trace, since)| match since {
-        Some(i64::MIN) => first_change(trace),
-        since => *since,
-    });
-    let last_change = |trace: &BalanceTrace| trace.ends().last().map(|(day, _)| period_key(*day, period));
-    let known = || traces.iter().zip(&since).filter_map(|(trace, since)| Some((trace, (*since)?)));
-    let ends =
-        known().flat_map(|(trace, since)| last_change(trace).into_iter().chain((since != i64::MIN).then_some(since)));
+    let starts = traces.iter().filter_map(known_since);
+    let known = traces.iter().filter(|trace| trace.since != KnownSince::Never);
+    let ends = known.flat_map(|trace| [last_change(trace), known_since(trace)]).flatten();
     let series = starts.min().zip(ends.max()).map(|(first, last)| {
         // Only the newest periods: one absurd date (e.g. year 999999) must
         // not make this allocate and draw millions of points.
@@ -209,6 +231,14 @@ fn add_series(
     }
     for (trace, since) in traces.iter().zip(&since) {
         let Some(reason) = trace.reason else { continue };
+        if let Some(balance) = assumed(trace) {
+            // Only where it counts before it is known.
+            if series.is_some_and(|(first, _)| known_since(trace).is_some_and(|since| since > first)) {
+                let balance = Money::from_minor_i128(balance, currency)?;
+                history.assumed.push(Assumed { account_id: trace.account_id, balance });
+            }
+            continue;
+        }
         // What only starts the line is no gap in it, unless more is there
         // that can't be shown.
         let starts_it = series.is_some_and(|(first, _)| since.is_some_and(|since| since <= first));

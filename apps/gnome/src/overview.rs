@@ -752,7 +752,7 @@ impl KontofuxWindow {
     }
 
     /// Draws `balance_history` (of the selected period) in the chart, with
-    /// the accounts it leaves out below; see [`Self::draw_chart`].
+    /// what to know about its accounts below; see [`Self::draw_chart`].
     fn show_chart(
         &self,
         balance_history: Result<kontofux_core::BalanceHistory, kontofux_core::MoneyError>,
@@ -767,7 +767,7 @@ impl KontofuxWindow {
         });
         let currency = kontofux_app::chart::chart_currency(&history);
         let names = |id: u64| database.account(id).map(|account| account.name.clone()).unwrap_or_default();
-        self.show_chart_notes(&kontofux_app::chart::left_out_notes(&history, currency, &names));
+        self.show_chart_notes(&kontofux_app::chart::notes(&history, currency, &names, settings));
         let series: Vec<_> = history.points.into_iter().filter(|b| b.balance.currency() == currency).collect();
         imp.chart_stack.set_visible_child_name(if kontofux_app::chart::has_development(&series) {
             "chart"
@@ -779,7 +779,7 @@ impl KontofuxWindow {
         pan.follow_end();
     }
 
-    /// Says below the chart what it leaves out.
+    /// Says below the chart what it leaves out and what it counts with.
     fn show_chart_notes(&self, notes: &[String]) {
         let label = &self.imp().chart_notes_label;
         label.set_label(&notes.join("\n"));

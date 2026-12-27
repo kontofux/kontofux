@@ -7,9 +7,12 @@
 
 use super::*;
 use crate::depot::{DepotSnapshot, SnapshotSource};
+use crate::extras::{keys, ExactAmount, Moment, Record};
 use crate::test_support::{big_database, BigDatabase};
 use crate::test_util::DEMO_DAY;
-use crate::{BankExtras, BookingStatus, ImportFormat, Transaction, TransactionProvenance, TransactionSource};
+use crate::{
+    BankExtras, BookingStatus, ImportFormat, StatementRecord, Transaction, TransactionProvenance, TransactionSource,
+};
 
 const TODAY: Date = Date::new(2026, 12, 27).unwrap();
 /// After the last bookings of [`big_database`].
@@ -247,16 +250,67 @@ fn an_account_without_a_dated_balance_is_never_in_it() {
     assert_eq!(points(&both), [(day(3, 1), 1_000, 1)]);
 }
 
-/// A balance typed in without any entry: nobody says since when.
+/// Alone, an account kept by hand starts at its first entry (or today). With
+/// others it counts with its opening balance before that, named with it: a
+/// wallet with a typed balance doesn't take every sum its past.
 #[test]
-fn an_account_with_only_a_balance_counts_today() {
+fn accounts_kept_by_hand_count_with_their_opening_balance_in_a_sum() {
     let mut database = Database::default();
-    by_hand(&mut database, eur(0), &[(day(11, 5), 1_000)]);
-    let savings = by_hand(&mut database, eur(500_000), &[]);
-    by_hand(&mut database, eur(0), &[]);
+    let giro = from_file(&mut database, eur(90_000), &[(day(9, 5), 10_000), (day(11, 5), 1_000)]);
+    let cash = by_hand(&mut database, eur(50_000), &[]);
+    let wallet = by_hand(&mut database, eur(2_000), &[(day(10, 20), -500), (day(12, 24), -300)]);
+    // From zero on: nothing to say.
+    by_hand(&mut database, eur(0), &[(day(11, 1), 7)]);
+
     let months = history(&database, BalancePeriod::Month);
-    assert_eq!(points(&months), [(day(11, 1), 1_000, 1), (day(12, 1), 501_000, 0)]);
-    assert_eq!(left_out(&months), [(savings, Some(TODAY), UnknownBalance::NoHistory)]);
+
+    let expected = [
+        (day(9, 1), 89_000 + 50_000 + 2_000, 0),
+        (day(10, 1), 89_000 + 50_000 + 1_500, 0),
+        (day(11, 1), 90_000 + 50_000 + 1_500 + 7, 0),
+        (day(12, 1), 90_000 + 50_000 + 1_200 + 7, 0),
+    ];
+    assert_eq!(points(&months), expected);
+    assert_eq!(months.points.last().unwrap().balance, database.total_balances(None).unwrap()[0]);
+    assert_eq!(left_out(&months), []);
+    let named: Vec<(u64, Money)> = months.assumed.iter().map(|assumed| (assumed.account_id, assumed.balance)).collect();
+    assert_eq!(named, [(cash, eur(50_000)), (wallet, eur(2_000))]);
+    // The list says the same.
+    let days = [
+        (day(9, 5), 141_000),
+        (day(10, 20), 140_500),
+        (day(11, 1), 140_507),
+        (day(11, 5), 141_507),
+        (day(12, 24), 141_207),
+    ];
+    assert_eq!(per_day(&database, None), days);
+
+    // Alone, both start where they are known.
+    let alone = |id| database.balance_history(Some(&[id]), BalancePeriod::Month, TODAY).unwrap();
+    assert_eq!(points(&alone(cash)), [(day(12, 1), 50_000, 0)]);
+    assert_eq!(points(&alone(wallet))[0], (day(10, 1), 1_500, 0));
+    assert_eq!((alone(cash).assumed, alone(wallet).assumed), (vec![], vec![]));
+    assert_eq!(per_day(&database, Some(&[wallet])), [(day(10, 20), 1_500), (day(12, 24), 1_200)]);
+    // Two of them: the line starts with the first entry, whose account needs
+    // no word.
+    let two = database.balance_history(Some(&[cash, wallet]), BalancePeriod::Month, TODAY).unwrap();
+    assert_eq!(points(&two)[0], (day(10, 1), 51_500, 0));
+    assert_eq!(two.assumed, [Assumed { account_id: cash, balance: eur(50_000) }]);
+    let _ = giro;
+}
+
+/// What comes from a bank or a file is never assumed: strict as ever.
+#[test]
+fn only_accounts_kept_by_hand_are_assumed() {
+    let mut database = Database::default();
+    by_hand(&mut database, eur(0), &[(day(1, 5), 1_000)]);
+    let card = from_file(&mut database, eur(-8_500), &[(day(3, 10), -5_000)]);
+    let fund = depot(&mut database, &[(day(2, 20), eur(3_000_000))]);
+    let months = history(&database, BalancePeriod::Month);
+    assert_eq!(months.assumed, []);
+    let named =
+        [(card, Some(day(3, 10)), UnknownBalance::NoHistory), (fund, Some(day(2, 20)), UnknownBalance::NoStatement)];
+    assert_eq!(left_out(&months), named);
 }
 
 fn per_day(database: &Database, account_ids: Option<&[u64]>) -> Vec<(Date, i64)> {
@@ -335,7 +389,25 @@ fn the_balances_of_a_huge_history_are_quick() {
         copy.provenance.source = TransactionSource::FileImport(ImportFormat::Csv);
         doubled.transactions.push(copy);
     }
-    for (name, database) in [("one account", one), ("ten accounts", many), ("doubled", doubled)] {
+    // With a statement of the bank for every day, all of which agree.
+    let mut stated = big_database(BigDatabase { accounts: 1, years: 15, per_month: 560 });
+    let trace = stated.balance_traces(None, YEARS_END).pop().unwrap();
+    for &(day, minor) in trace.ends() {
+        let record = |kind: i64, day: Date, minor: i128| {
+            let mut record = Record::builder();
+            let amount = ExactAmount::of(eur(i64::try_from(minor).unwrap()));
+            record.put(keys::BALANCE_KIND, kind).put(keys::DAY, day).put(keys::AMOUNT, amount);
+            record.build().unwrap()
+        };
+        let mut extras = BankExtras::builder();
+        extras.put(keys::PREPARED_AT, Moment { date: day.add_days(1), time: None });
+        let opening = trace.at_end_of(day.add_days(-1)).unwrap_or(trace.opening());
+        extras.records(keys::BALANCES, vec![record(1, day, opening), record(2, day, minor)]);
+        stated.statement_records.push(StatementRecord { account_id: trace.account_id, day, extras: extras.build() });
+    }
+    println!("{} statements", stated.statement_records.len());
+    let databases = [("one account", one), ("ten accounts", many), ("doubled", doubled), ("stated", stated)];
+    for (name, database) in databases {
         let count = database.transactions.len();
         let time = |what: &str, work: &dyn Fn() -> usize| {
             let mut taken: Vec<_> = (0..20)

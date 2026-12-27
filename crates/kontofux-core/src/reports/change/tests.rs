@@ -680,6 +680,35 @@ fn an_account_unknown_before_the_period_has_no_change_but_one_kept_by_hand() {
     assert_eq!(history.points[0].period_start, dec(3), "nor does the chart show it before");
 }
 
+/// The change of a sum is the difference of its two points in the chart,
+/// also with cash that only has a typed balance and a wallet whose first
+/// entry is in the period.
+#[test]
+fn the_change_of_several_accounts_is_the_charts() {
+    let mut example = accounts();
+    let (giro, savings) = (example.giro, example.savings);
+    example.push(giro, "Shop", -4_000, dec(3));
+    let group = "Cash";
+    example.database.add_account(group, "Cash".into(), AccountType::Cash, eur(50_000));
+    let wallet = example.database.add_account(group, "Wallet".into(), AccountType::Cash, eur(2_000));
+    example.push(wallet, "Kiosk", -300, dec(4));
+    let cash = ReportScope::Group(example.database.group_of(wallet).unwrap().id);
+    let everything: Vec<u64> = example.database.accounts().map(|account| account.id).collect();
+    let ids: Vec<u64> = everything.into_iter().filter(|id| *id != example.depot).collect();
+    let chart = |example: &Example, ids: &[u64]| {
+        let history = example.database.balance_history(Some(ids), crate::BalancePeriod::Day, today()).unwrap();
+        let start = day(2026, 11, 28);
+        let before = history.points.iter().rfind(|point| point.period_start < start).map(|point| point.balance);
+        (before, history.points.last().unwrap().balance)
+    };
+    let of_wallets: Vec<u64> = ids.iter().copied().filter(|id| ![giro, savings].contains(id)).collect();
+    assert_eq!(example.change(cash).change, Ok(vec![eur(-300)]));
+    // Both without any entry before: the line starts with the first one.
+    assert_eq!(chart(&example, &of_wallets), (None, eur(52_000)));
+    let (before, now) = chart(&example, &ids);
+    assert_eq!(now.minor() - before.unwrap().minor(), -4_300);
+}
+
 #[test]
 fn a_past_period_counts_through_its_own_last_day() {
     let mut example = example(Paid::FromSavings);

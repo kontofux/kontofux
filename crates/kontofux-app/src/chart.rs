@@ -16,9 +16,10 @@
 // lighter and dashed where some are missing, and [`left_out_notes`] says which
 // and why.
 
-use kontofux_core::{BalanceHistory, BalancePoint, Currency, Money, NumberFormat};
+use kontofux_core::{Assumed, BalanceHistory, BalancePoint, Currency, Money, NumberFormat, Settings};
 
 use crate::i18n::{self, gettext, ngettext};
+use crate::transaction_rows::amount_text;
 
 /// Minimum horizontal space, in pixels, reserved per data point. Chosen to
 /// comfortably fit a 45°-rotated axis label (see `axis_label`) without
@@ -35,7 +36,7 @@ pub const PAD_RIGHT: f64 = 12.0;
 /// last, lowest and highest balance, of the points with all accounts (of all
 /// points if there are none), and whether others are missing some. `None`
 /// without data.
-pub fn summary(balances: &[BalancePoint], settings: kontofux_core::Settings) -> Option<String> {
+pub fn summary(balances: &[BalancePoint], settings: Settings) -> Option<String> {
     let whole = balances.iter().position(|point| point.missing == 0);
     let shown = &balances[whole.unwrap_or(0)..];
     let (first, last) = (shown.first()?, shown.last()?);
@@ -104,7 +105,22 @@ const MAX_NOTES: usize = 3;
 /// some day, and why, e.g. "Without “Depot” before 9 December 2026: no earlier
 /// statement of its holdings.", those hiding most first; at most
 /// three, then how many more there are.
-pub fn left_out_notes(history: &BalanceHistory, currency: Currency, names: &dyn Fn(u64) -> String) -> Vec<String> {
+///
+/// Then the accounts kept by hand that count before their first entry, with
+/// the balance they count with, e.g. "“Cash” counts with 500.00 €, also before
+/// its first entry."; several in one line.
+pub fn notes(
+    history: &BalanceHistory,
+    currency: Currency,
+    names: &dyn Fn(u64) -> String,
+    settings: Settings,
+) -> Vec<String> {
+    let mut notes = left_out_notes(history, currency, names);
+    notes.extend(assumed_note(history, currency, names, settings));
+    notes
+}
+
+fn left_out_notes(history: &BalanceHistory, currency: Currency, names: &dyn Fn(u64) -> String) -> Vec<String> {
     let left_out: Vec<_> = history.left_out.iter().filter(|left_out| left_out.currency == currency).collect();
     // One more line would say as much as naming it.
     let named = if left_out.len() == MAX_NOTES + 1 { MAX_NOTES + 1 } else { MAX_NOTES };
@@ -134,6 +150,46 @@ pub fn left_out_notes(history: &BalanceHistory, currency: Currency, names: &dyn 
         notes.push(text.replace("{n}", &more.to_string()));
     }
     notes
+}
+
+/// The line of [`notes`] for the accounts that count before their first
+/// entry, if there are any.
+fn assumed_note(
+    history: &BalanceHistory,
+    currency: Currency,
+    names: &dyn Fn(u64) -> String,
+    settings: Settings,
+) -> Option<String> {
+    let assumed: Vec<_> = history.assumed.iter().filter(|assumed| assumed.balance.currency() == currency).collect();
+    let amount = |assumed: &Assumed| amount_text(assumed.balance, settings);
+    if let [only] = assumed[..] {
+        // Translators: an account kept by hand in the sum the balance chart
+        // shows, e.g. "“Cash” counts with 500.00 €, also before its first
+        // entry."
+        let text = gettext("“{account}” counts with {amount}, also before its first entry.");
+        return Some(text.replace("{amount}", &amount(only)).replace("{account}", &names(only.account_id)));
+    }
+    let each = assumed.iter().take(MAX_NOTES).map(|assumed| {
+        // Translators: one of several accounts and the balance it counts
+        // with.
+        gettext("“{account}” with {amount}")
+            .replace("{amount}", &amount(assumed))
+            .replace("{account}", &names(assumed.account_id))
+    });
+    let mut list: Vec<String> = each.collect();
+    if list.is_empty() {
+        return None;
+    }
+    let more = u32::try_from(assumed.len() - list.len()).unwrap_or(u32::MAX);
+    if more > 0 {
+        // Translators: at the end of a list of accounts.
+        list.push(ngettext("{n} more account", "{n} more accounts", more).replace("{n}", &more.to_string()));
+    }
+    // Translators: {accounts} is a list like "“Cash” with 500.00 €, “Wallet”
+    // with 20.00 €": accounts kept by hand in the sum the balance chart shows.
+    let text = gettext("Also before their first entries count: {accounts}.");
+    // Translators: separates the accounts of such a list.
+    Some(text.replace("{accounts}", &list.join(&gettext(", "))))
 }
 
 /// Whether a series has enough points for a line (else the overview says
@@ -317,12 +373,12 @@ mod tests {
         };
         let names = |id: u64| format!("Account {id}");
         let mut history = BalanceHistory {
-            points: Vec::new(),
             left_out: vec![
                 left_out(1, Currency::EUR, None, UnknownBalance::Undated),
                 left_out(9, usd, Some(20), UnknownBalance::NoHistory),
                 left_out(2, Currency::EUR, Some(9), UnknownBalance::NoStatement),
             ],
+            ..BalanceHistory::default()
         };
         assert_eq!(chart_currency(&history), Currency::EUR);
         let notes = |history: &BalanceHistory| left_out_notes(history, Currency::EUR, &names);
@@ -355,6 +411,32 @@ mod tests {
         assert!(text.find("100,00") < text.find("200,00"), "first before last: {text}");
         assert_eq!(summary(&[], settings), None);
         assert!(!has_development(&series[..1]) && has_development(&series[..2]));
+    }
+
+    #[test]
+    fn accounts_kept_by_hand_are_named_with_the_balance_they_count_with() {
+        let usd = Currency::new("USD").unwrap();
+        let assumed = |account_id, minor, currency| Assumed { account_id, balance: Money::from_minor(minor, currency) };
+        let names = |id: u64| format!("Cash {id}");
+        let settings = Settings::default();
+        let of = |assumed: Vec<Assumed>| {
+            let history = BalanceHistory { assumed, ..BalanceHistory::default() };
+            notes(&history, Currency::EUR, &names, settings)
+        };
+        let one = vec![assumed(1, 50_000, Currency::EUR), assumed(9, 1, usd)];
+        assert_eq!(of(one), ["“Cash 1” counts with 500,00 €, also before its first entry."]);
+        let several = |count: u64| (1..=count).map(|id| assumed(id, 1_000, Currency::EUR)).collect::<Vec<_>>();
+        assert_eq!(
+            of(several(2)),
+            ["Also before their first entries count: “Cash 1” with 10,00 €, “Cash 2” with 10,00 €."]
+        );
+        assert!(of(several(5))[0].ends_with("“Cash 3” with 10,00 €, 2 more accounts."), "{:?}", of(several(5)));
+        // After what is left out.
+        let since = kontofux_core::Date::new(2026, 12, 9);
+        let left_out = LeftOut { account_id: 7, currency: Currency::EUR, since, reason: UnknownBalance::NoHistory };
+        let both = BalanceHistory { left_out: vec![left_out], assumed: several(1), ..BalanceHistory::default() };
+        let lines = notes(&both, Currency::EUR, &names, settings);
+        assert!(lines.len() == 2 && lines[0].starts_with("Without") && lines[1].starts_with("“Cash 1”"), "{lines:?}");
     }
 
     #[test]

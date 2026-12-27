@@ -454,16 +454,20 @@ impl Analysis {
 
     /// The accounts' balance at the end of each day from `start` (at most
     /// 400 days back), or from the first day all of them are known on
-    /// (`crate::known_balance`), to today's, which is `now`. A pending entry
-    /// counts from its day on.
+    /// (`crate::known_balance`; in a scope of several accounts as in the
+    /// balance history), to today's, which is `now`. A pending entry counts
+    /// from its day on.
     fn actual_balances(&self, accounts: &Accounts, start: Date, now: i128) -> Result<Vec<ForecastDay>, MoneyError> {
         let today = self.today;
-        let traces: Vec<&BalanceTrace> = self
+        let in_scope = self.account_info.iter().zip(&accounts.filter.mask);
+        let several = in_scope.filter(|(info, included)| info.is_some() && **included).count() > 1;
+        let traces: Vec<BalanceTrace> = self
             .traces
             .iter()
             .enumerate()
             .filter_map(|(index, trace)| trace.as_ref().filter(|_| accounts.spendable[index]))
             .filter(|trace| trace.currency == accounts.currency)
+            .map(|trace| if several { trace.clone().in_sum() } else { trace.clone() })
             .collect();
         let start = start.max(today.add_days(-(MAX_CHART_DAYS - 1))).min(today);
         let pending = |row: &&Row| row.pending && self.counts_now(row, accounts);
