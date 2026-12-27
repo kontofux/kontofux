@@ -1644,6 +1644,7 @@ mod tests {
             transactions,
             read_range: None,
             incomplete: false,
+            pending: kontofux_model::PendingReport::Listed,
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,

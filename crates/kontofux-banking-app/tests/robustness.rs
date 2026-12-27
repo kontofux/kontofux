@@ -106,6 +106,7 @@ fn imported_response() -> ServiceMessage {
             transactions: Some(vec![transaction(-4_200, "A1"), transaction(i64::MAX / 4, "A2")]),
             read_range: None,
             incomplete: false,
+            pending: kontofux_core::PendingReport::WithBooked,
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,

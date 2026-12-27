@@ -20,8 +20,8 @@ use kontofux_model::fints;
 use kontofux_model::sepa;
 use kontofux_model::{
     AccountServices, AccountType, BackendId, BankAccount, BankExtras, BookingStatus, ConnectionKind, Currency, Date,
-    FinTsPinTan, Isin, Money, PayeeVerification, Quantity, SecurityPrice, StandingOrderPeriod, StandingOrderSchedule,
-    TrackedOrder, Wkn,
+    FinTsPinTan, Isin, Money, PayeeVerification, PendingReport, Quantity, SecurityPrice, StandingOrderPeriod,
+    StandingOrderSchedule, TrackedOrder, Wkn,
 };
 use serde::{Deserialize, Serialize};
 
@@ -409,6 +409,9 @@ pub struct AccountData {
     /// it sent couldn't be read, or it cut its answer short. The app then
     /// takes the booked entries only and syncs the range again next time.
     pub incomplete: bool,
+    /// What is known of the pending entries: whether those in `transactions`
+    /// are all there are. Only with transactions.
+    pub pending: PendingReport,
     /// Entries (and balances) the backend received but couldn't represent
     /// exactly — e.g. an amount with more decimals than its currency has —
     /// and therefore left out.
@@ -1134,7 +1137,8 @@ impl Validate for AccountFetchResult {
 impl AccountFetchResult {
     /// Whether this is a plausible result for `fetch`: the same account,
     /// only what was asked for, and transactions (depot movements) of the
-    /// requested range (or a part of it) together with that range.
+    /// requested range (or a part of it) together with that range; what is
+    /// known of pending entries only with transactions.
     pub fn answers(&self, fetch: &AccountFetch) -> bool {
         self.account == fetch.account
             && self.outcome.as_ref().map_or(true, |data| {
@@ -1145,7 +1149,7 @@ impl AccountFetchResult {
                     && (fetch.transactions.is_some() || data.statements.is_empty())
                     && match (&fetch.transactions, &data.transactions, &data.read_range) {
                         (Some(asked), Some(_), Some(read)) => read.lies_within(asked),
-                        (_, None, None) => !data.incomplete,
+                        (_, None, None) => !data.incomplete && data.pending == PendingReport::WithBooked,
                         _ => false,
                     }
                     && (fetch.holdings || data.holdings.is_none())
@@ -1305,6 +1309,14 @@ mod tests {
         assert!(!result(None, Some(range(1, None)), false).answers(&fetch), "a range without transactions");
         assert!(result(None, None, false).answers(&fetch), "the bank had none to give");
         assert!(!result(None, None, true).answers(&fetch), "incomplete without transactions");
+        for pending in [PendingReport::Listed, PendingReport::Unknown, PendingReport::NeedsTan] {
+            let with = |mut result: AccountFetchResult| {
+                result.outcome.as_mut().unwrap().pending = pending;
+                result
+            };
+            assert!(with(result(Some(vec![]), Some(range(1, None)), false)).answers(&fetch), "{pending:?}");
+            assert!(!with(result(None, None, false)).answers(&fetch), "{pending:?} without transactions");
+        }
 
         let balances_only = AccountFetch { transactions: None, balances: true, ..fetch };
         assert!(!result(Some(vec![]), Some(range(1, None)), false).answers(&balances_only), "not asked for");

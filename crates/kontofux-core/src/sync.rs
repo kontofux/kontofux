@@ -63,6 +63,9 @@
 //   content, or same amount and counterparty nearby) is replaced by it
 //   wherever it is dated, also by a statement file (e.g. a camt.052 pending
 //   entry by its camt.053 booking).
+// - Some banks name pending entries only in a list of their own. One from
+//   there isn't gone because a statement names none, and none is gone because
+//   that list didn't come (`pending`).
 // - A booking from a bank or file that the user deleted is remembered
 //   (`DismissedBooking`) and recognised like a stored one, so an overlapping
 //   sync or re-import doesn't bring it back. It only stands for an entry of
@@ -99,6 +102,7 @@ mod also_reported;
 mod complete;
 mod earlier;
 mod overlap;
+mod pending;
 mod recognise;
 mod statements;
 
@@ -116,12 +120,13 @@ use recognise::{cross_key_texts, recognise, Bookings, Entry, Recognised};
 pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
-use crate::extras::{keys, Scope};
+use crate::extras::{keys, Flag, Key, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
 use crate::import::duplicates::{self, BookingKey, DuplicateDecision, FileEntries, PossibleCheck, PossibleDuplicate};
 use crate::POSSIBLE_DUPLICATE_DAYS;
 use crate::{
-    AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
+    AccountType, BankExtras, BookingStatus, Database, Date, DismissedBooking, Money, PendingReport, Timestamp,
+    Transaction, TransactionSource,
 };
 
 /// References banks put in place of a missing one; never used to recognise
@@ -165,6 +170,9 @@ pub struct SyncedTransactions {
     /// is covered: only its booked entries are applied, no pending entry is
     /// replaced and the next sync covers the range again.
     pub complete: bool,
+    /// What is known of the pending entries, which a bank may name in a list
+    /// of its own.
+    pub pending: PendingReport,
     /// Whether the bank sent entries for the range that couldn't be read or
     /// used. They are missing in `entries`, so none of these is sure to be the
     /// only one that may be a booking from elsewhere.
@@ -284,6 +292,9 @@ pub struct SyncSummary {
     /// Earlier pending entries the bank no longer reports, kept because
     /// the user changed them.
     pub kept_pending: usize,
+    /// The bank wants a TAN for its list of pending transactions, so it wasn't
+    /// asked for it: said when it is first noticed, not with every sync.
+    pub pending_list_needs_tan: bool,
     pub balance: BalanceUpdate,
     /// Sent payment orders whose booking arrived with this batch.
     pub reconciled_payments: usize,
@@ -480,17 +491,36 @@ impl Database {
                 self.record_statements(account_id, statements, fetched_on);
             }
             if let Some(needed) = movements_need_tan {
-                self.note_movements_need_tan(account_id, needed);
+                self.note(account_id, keys::MOVEMENTS_NEED_TAN, needed);
             }
         }
 
         let mut synced_to = None;
-        if let Some(SyncedTransactions { from, to, mut entries, complete, unreadable }) =
+        if let Some(SyncedTransactions { from, to, mut entries, complete, pending, unreadable }) =
             transactions.filter(|_| !is_depot)
         {
-            if !complete {
-                entries.retain(|entry| entry.status.is_booked());
+            match pending {
+                PendingReport::NeedsTan => {
+                    summary.pending_list_needs_tan = self.note(account_id, keys::PENDING_LIST_NEEDS_TAN, true);
+                }
+                PendingReport::Listed => _ = self.note(account_id, keys::PENDING_LIST_NEEDS_TAN, false),
+                PendingReport::WithBooked | PendingReport::Unknown => {}
             }
+            let source = TransactionSource::BankSync { connection_id };
+            let replaces = pending::Replaces {
+                source,
+                report: pending,
+                complete,
+                names_some: entries.iter().any(|entry| entry.status == BookingStatus::Pending),
+                from: keeps_from.map_or(from, |first| from.max(first)),
+                source_from: keeps_from.unwrap_or(Date::MIN),
+                today: fetched_on,
+            };
+            entries.retain(|entry| match entry.status {
+                BookingStatus::Booked => true,
+                BookingStatus::Pending => complete && pending::names_pending(pending),
+                BookingStatus::Future => complete,
+            });
             let before = entries.len();
             entries.retain(|entry| entry.amount.currency() == currency);
             summary.other_currency = before - entries.len();
@@ -500,9 +530,10 @@ impl Database {
                     summary.other_currency
                 );
             }
-            // Pending entries before the days the batch is taken for stay
-            // as they are, like those before its range.
-            let mut pending_from = from;
+            if pending == PendingReport::Listed {
+                pending::leave_out_booked(&mut entries);
+                pending::mark_listed(&mut entries);
+            }
             let mut left_out = Vec::new();
             if let Some(first) = keeps_from {
                 let (kept, out): (Vec<Transaction>, Vec<Transaction>) =
@@ -513,12 +544,10 @@ impl Database {
                 // for them.
                 let older = out.iter().any(|tx| reads_from.is_some_and(|reads| tx.booking_date < reads));
                 if first_after_switch && older {
-                    let source = TransactionSource::BankSync { connection_id };
                     let known = out.iter().filter(|tx| self.has_booking_near(account_id, source, tx)).count();
                     summary.switch_left_out = Some(SwitchLeftOut { first_day: first, known, other: out.len() - known });
                 }
                 left_out = out.iter().filter(|tx| tx.status.is_booked()).map(BookingKey::of).collect();
-                pending_from = pending_from.max(first);
             }
             let days = match overlap_start {
                 Some(start) => Some((start.add_days(-crate::SOURCE_OVERLAP_DAYS), start, Others::EarlierSource)),
@@ -527,14 +556,14 @@ impl Database {
             let overlap = days.map(|(first, start, others)| Overlap {
                 from: first,
                 start,
-                source: TransactionSource::BankSync { connection_id },
+                source,
                 // An entry that couldn't be read may be any booking.
                 range: (complete && !unreadable).then_some((from, to)),
                 left_out,
                 others,
             });
             for entry in &mut entries {
-                entry.provenance.source = TransactionSource::BankSync { connection_id };
+                entry.provenance.source = source;
                 entry.provenance.import_batch = None;
                 entry.category_id = None;
                 entry.transfer = None;
@@ -542,7 +571,7 @@ impl Database {
                 entry.checkmark = false;
             }
             let merge = overlap.map_or(Merge::Sync, Merge::SourceOverlap);
-            let outcome = self.merge_transactions(account_id, entries, complete.then_some(pending_from), merge);
+            let outcome = self.merge_transactions(account_id, entries, Some(&replaces), merge);
             summary.new_transactions = outcome.inserted - outcome.successors;
             summary.possible_duplicates = outcome.flagged;
             summary.matched_elsewhere = outcome.matched;
@@ -628,18 +657,19 @@ impl Database {
         })
     }
 
-    /// Keeps whether the bank of the depot asks for a TAN for its movements.
-    fn note_movements_need_tan(&mut self, account_id: u64, needed: bool) {
-        let account = self.account_mut(account_id);
-        let Some(account) = account.filter(|account| account.extras.has(keys::MOVEMENTS_NEED_TAN) != needed) else {
-            return;
+    /// Keeps `applies` as the app's note `key` on the account; whether that is
+    /// news.
+    fn note(&mut self, account_id: u64, key: Key<Flag>, applies: bool) -> bool {
+        let Some(account) = self.account_mut(account_id).filter(|account| account.extras.has(key) != applies) else {
+            return false;
         };
         let mut extras = account.extras.edit();
-        match needed {
-            true => _ = extras.mark(keys::MOVEMENTS_NEED_TAN, true),
-            false => extras.remove(keys::MOVEMENTS_NEED_TAN.number()),
+        match applies {
+            true => _ = extras.mark(key, true),
+            false => extras.remove(key.number()),
         }
         account.extras = extras.build();
+        true
     }
 
     /// The booking date of the oldest pending entry a bank sync stored for
@@ -654,9 +684,9 @@ impl Database {
     }
 
     /// Merges `incoming` bookings (with their provenance source set) into
-    /// `account_id`; see the module documentation. Pending entries from a
-    /// bank sync dated `pending_window` or later are replaced; `None`
-    /// replaces only those a booked entry of `incoming` supersedes. A
+    /// `account_id`; see the module documentation. Pending entries that
+    /// `replaces` covers are replaced; `None` replaces only those a booked
+    /// entry of `incoming` supersedes. A
     /// stored pending entry that `incoming` still lists as pending (by its
     /// fingerprint) is never superseded by a booking of the same batch:
     /// the batch says it is still open. `merge` says where they come from.
@@ -664,7 +694,7 @@ impl Database {
         &mut self,
         account_id: u64,
         mut incoming: Vec<Transaction>,
-        pending_window: Option<Date>,
+        replaces: Option<&pending::Replaces>,
         merge: Merge<'_, '_>,
     ) -> MergeOutcome {
         prepare(&mut incoming, account_id);
@@ -679,7 +709,7 @@ impl Database {
         let is_stale = |tx: &Transaction| {
             tx.account_id == account_id
                 && is_synced_pending(tx)
-                && (pending_window.is_some_and(|from| tx.booking_date >= from)
+                && (replaces.is_some_and(|replaces| replaces.covers(tx))
                     || (superseding.supersedes(tx) && !is_listed(tx)))
         };
         let stale = self.transactions.extract(is_stale);
@@ -1253,10 +1283,7 @@ fn find_successors(
     };
     let same_end_to_end: Criterion = &|old, new| {
         old.amount == new.amount
-            && old.end_to_end_reference.as_deref().is_some_and(|r| {
-                !PLACEHOLDER_REFERENCES.iter().any(|p| r.eq_ignore_ascii_case(p))
-                    && new.end_to_end_reference.as_deref() == Some(r)
-            })
+            && end_to_end_reference(old).is_some_and(|r| new.end_to_end_reference.as_deref() == Some(r))
     };
     let same_amount_and_party: Criterion = &|old, new| old.amount == new.amount && same_party_nearby(old, new);
     let same_party: Criterion =
@@ -1302,13 +1329,23 @@ fn find_successors(
     result
 }
 
+/// The end-to-end reference of `tx`, unless it stands for a missing one.
+fn end_to_end_reference(tx: &Transaction) -> Option<&str> {
+    let reference = tx.end_to_end_reference.as_deref()?;
+    (!PLACEHOLDER_REFERENCES.iter().any(|p| reference.eq_ignore_ascii_case(p))).then_some(reference)
+}
+
+/// The counterparty of `tx` for comparing, ignoring case and spacing; `None`
+/// without one.
+fn party(tx: &Transaction) -> Option<String> {
+    let party = tx.counterparty.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    (!party.is_empty()).then_some(party)
+}
+
 /// Same (non-empty) counterparty, ignoring case and spacing, and dates at
 /// most [`MAX_PENDING_SHIFT_DAYS`] apart.
 fn same_party_nearby(old: &Transaction, new: &Transaction) -> bool {
-    let party = |tx: &Transaction| tx.counterparty.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let old_party = party(old);
-    !old_party.is_empty()
-        && old_party == party(new)
+    party(old).is_some_and(|old| party(new) == Some(old))
         && old.booking_date.days_until(new.booking_date).abs() <= MAX_PENDING_SHIFT_DAYS
 }
 

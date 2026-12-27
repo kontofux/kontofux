@@ -972,6 +972,7 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         transactions: Some(range.map(busy_account_transaction).collect()),
         read_range: None,
         incomplete: false,
+        pending: kontofux_model::PendingReport::WithBooked,
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,

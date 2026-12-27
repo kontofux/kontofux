@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 17:48+0100\n"
+"POT-Creation-Date: 2026-12-27 18:21+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -3860,7 +3860,7 @@ msgstr "Zuletzt synchronisiert: {}"
 msgid "Not synchronized yet"
 msgstr "Noch nicht synchronisiert"
 
-#: crates/kontofux-app/src/bank_sync.rs:289
+#: crates/kontofux-app/src/bank_sync.rs:295
 msgid ""
 "The bank reports this account as a securities account, so it is one now. "
 "While it has no entries, Edit Account can change its type back."
@@ -3869,7 +3869,7 @@ msgstr ""
 "keine Buchungen hat, können Sie den Typ unter „Konto bearbeiten“ "
 "zurückändern."
 
-#: crates/kontofux-app/src/bank_sync.rs:324
+#: crates/kontofux-app/src/bank_sync.rs:330
 msgid ""
 "{} transaction (booked or pending) in another currency than the account's "
 "was not imported."
@@ -3883,53 +3883,63 @@ msgstr[1] ""
 "{} Transaktionen (gebucht oder vorgemerkt) in einer anderen Währung als der "
 "des Kontos wurden nicht importiert."
 
-#: crates/kontofux-app/src/bank_sync.rs:405
+#: crates/kontofux-app/src/bank_sync.rs:411
 msgid "{} new transaction"
 msgid_plural "{} new transactions"
 msgstr[0] "{} neue Transaktion"
 msgstr[1] "{} neue Transaktionen"
 
-#: crates/kontofux-app/src/bank_sync.rs:409
+#: crates/kontofux-app/src/bank_sync.rs:415
 msgid "{} new securities transaction"
 msgid_plural "{} new securities transactions"
 msgstr[0] "{} neue Wertpapierbuchung"
 msgstr[1] "{} neue Wertpapierbuchungen"
 
 #. Translators: e.g. "12 new transactions, 3 new securities transactions".
-#: crates/kontofux-app/src/bank_sync.rs:415
+#: crates/kontofux-app/src/bank_sync.rs:421
 msgid "{transactions}, {securities}"
 msgstr "{transactions}, {securities}"
 
 #. Translators: e.g. "12 new transactions, 40 completed with more details".
-#: crates/kontofux-app/src/bank_sync.rs:421
+#: crates/kontofux-app/src/bank_sync.rs:427
 msgid "{transactions}, {completed}"
 msgstr "{transactions}, {completed}"
 
-#: crates/kontofux-app/src/bank_sync.rs:425
+#: crates/kontofux-app/src/bank_sync.rs:431
 msgid "{} account updated"
 msgid_plural "{} accounts updated"
 msgstr[0] "{} Konto aktualisiert"
 msgstr[1] "{} Konten aktualisiert"
 
 #. Translators: e.g. "12 new transactions, 2 accounts updated".
-#: crates/kontofux-app/src/bank_sync.rs:428
+#: crates/kontofux-app/src/bank_sync.rs:434
 msgid "{transactions}, {accounts}"
 msgstr "{transactions}, {accounts}"
 
 #. Translators: a synchronization's summary, then e.g. "2 new
 #. statements".
-#: crates/kontofux-app/src/bank_sync.rs:434
+#: crates/kontofux-app/src/bank_sync.rs:440
 msgid "{summary}, {statements}"
 msgstr "{summary}, {statements}"
 
+#. Translators: {accounts} are the names of one or more
+#. accounts. Said once per account.
+#: crates/kontofux-app/src/bank_sync.rs:450
+msgid ""
+"Pending transactions of {accounts} are left out: the bank asks for a TAN for "
+"them."
+msgstr ""
+"Vorgemerkte Transaktionen von {accounts} werden ausgelassen: Die Bank "
+"verlangt dafür eine TAN."
+
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:445
+#: crates/kontofux-app/src/bank_sync.rs:457
 msgid "Statements of {accounts} could not be fetched; tried again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} konnten nicht abgerufen werden; morgen wird es "
 "erneut versucht."
 
-#: crates/kontofux-app/src/bank_sync.rs:451
+#: crates/kontofux-app/src/bank_sync.rs:463
 msgid ""
 "Statements of {accounts} could not be fetched on several days, so they are "
 "no longer fetched automatically. Use “Fetch New” on the Statements page to "
@@ -3940,13 +3950,13 @@ msgstr ""
 "„Neue abrufen“ auf der Seite „Auszüge“."
 
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:457
+#: crates/kontofux-app/src/bank_sync.rs:469
 msgid "Statements of {accounts} were skipped; asked again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} wurden übersprungen; morgen wird erneut gefragt."
 
 #. Translators: {connections} are the names of one or more bank connections.
-#: crates/kontofux-app/src/bank_sync.rs:461
+#: crates/kontofux-app/src/bank_sync.rs:473
 msgid ""
 "No PIN was entered for the statements of {connections}; asked again tomorrow."
 msgstr ""
@@ -3955,23 +3965,23 @@ msgstr ""
 
 #. Translators: a synchronization's summary, then what it left out
 #. (a sentence of its own).
-#: crates/kontofux-app/src/bank_sync.rs:471
+#: crates/kontofux-app/src/bank_sync.rs:483
 msgid "{summary}. {left_out}"
 msgstr "{summary}. {left_out}"
 
-#: crates/kontofux-app/src/bank_sync.rs:477
+#: crates/kontofux-app/src/bank_sync.rs:489
 msgid "Synchronization Cancelled"
 msgstr "Synchronisierung abgebrochen"
 
-#: crates/kontofux-app/src/bank_sync.rs:479
+#: crates/kontofux-app/src/bank_sync.rs:491
 msgid "Synchronization Complete"
 msgstr "Synchronisierung abgeschlossen"
 
-#: crates/kontofux-app/src/bank_sync.rs:481
+#: crates/kontofux-app/src/bank_sync.rs:493
 msgid "Synchronization Incomplete"
 msgstr "Synchronisierung unvollständig"
 
-#: crates/kontofux-app/src/bank_sync.rs:494
+#: crates/kontofux-app/src/bank_sync.rs:506
 msgid "{} entry from the bank could not be read and was left out."
 msgid_plural "{} entries from the bank could not be read and were left out."
 msgstr[0] ""
@@ -3979,7 +3989,7 @@ msgstr[0] ""
 msgstr[1] ""
 "{} Einträge der Bank konnten nicht gelesen werden und wurden ausgelassen."
 
-#: crates/kontofux-app/src/bank_sync.rs:503
+#: crates/kontofux-app/src/bank_sync.rs:515
 msgid ""
 "The bank did not send all transactions. The booked ones it sent were added; "
 "pending ones were left as they were, and the next synchronization tries "
@@ -3989,13 +3999,13 @@ msgstr ""
 "gesendet hat, wurden hinzugefügt; vorgemerkte blieben unverändert, und die "
 "nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:509
+#: crates/kontofux-app/src/bank_sync.rs:521
 msgid "The bank keeps transactions only since {}; older ones can't be fetched."
 msgstr ""
 "Die Bank hält Transaktionen erst ab {} bereit; ältere können nicht abgerufen "
 "werden."
 
-#: crates/kontofux-app/src/bank_sync.rs:515
+#: crates/kontofux-app/src/bank_sync.rs:527
 msgid ""
 "The bank did not send all of the securities account's data. What it sent was "
 "added, and the next synchronization tries again."
@@ -4003,7 +4013,7 @@ msgstr ""
 "Die Bank hat nicht alle Daten des Depots gesendet. Was sie gesendet hat, "
 "wurde übernommen, und die nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:526
+#: crates/kontofux-app/src/bank_sync.rs:538
 msgid ""
 "{n} securities account was left out: its bank asks for a TAN every time. "
 "Synchronize it on its own."
@@ -4017,7 +4027,7 @@ msgstr[1] ""
 "{n} Depots wurden ausgelassen: Ihre Banken verlangen jedes Mal eine TAN. "
 "Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:540
+#: crates/kontofux-app/src/bank_sync.rs:552
 msgid ""
 "The movements of {n} securities account were left out: its bank asks for a "
 "TAN every time. Synchronize it on its own."
@@ -4031,13 +4041,13 @@ msgstr[1] ""
 "Die Bewegungen von {n} Depots wurden ausgelassen: Ihre Banken verlangen "
 "dafür jedes Mal eine TAN. Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:561
+#: crates/kontofux-app/src/bank_sync.rs:573
 msgid "The account was removed or unlinked while it was being synchronized."
 msgstr ""
 "Das Konto wurde während der Synchronisierung entfernt oder seine Verknüpfung "
 "aufgehoben."
 
-#: crates/kontofux-app/src/bank_sync.rs:563
+#: crates/kontofux-app/src/bank_sync.rs:575
 msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 

@@ -46,6 +46,28 @@ impl BookingStatus {
     }
 }
 
+/// What a sync knows of an account's pending entries, beside those it read
+/// with the booked ones.
+///
+/// Some banks name them only in a list of their own (FinTS `HKVMK`), which can
+/// be missing while the booked entries are all there: an entry the app has is
+/// gone only where the bank was asked and said so (see `kontofux_core::sync`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PendingReport {
+    /// What came with the booked entries is all the bank says: it has no list
+    /// of its own, or that wasn't needed. Every source without such a list.
+    #[default]
+    WithBooked,
+    /// The pending entries come from the bank's own list and are all of it,
+    /// also where there are none.
+    Listed,
+    /// The bank has a list of its own, and what is on it now isn't known.
+    Unknown,
+    /// Like [`Self::Unknown`]: the bank wants a TAN for its list, so it
+    /// wasn't asked.
+    NeedsTan,
+}
+
 #[cfg(test)]
 mod tests {
     use super::BookingStatus::{self, Booked, Future, Pending};

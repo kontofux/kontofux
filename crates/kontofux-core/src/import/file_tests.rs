@@ -74,6 +74,7 @@ fn sync(db: &mut Database, account: u64, entries: Vec<Transaction>) {
             to: day(28),
             entries,
             complete: true,
+            pending: crate::PendingReport::WithBooked,
             unreadable: false,
         }),
         holdings: None,

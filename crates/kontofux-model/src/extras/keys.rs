@@ -708,4 +708,13 @@ keys! {
     /// when it is read again (`sync/also_reported.rs` of `kontofux-core`,
     /// which writes and reads it). Never shown. Added by the app only.
     ALSO_REPORTED_AS = 245: Text(MAX_NOTE) in [];
+    /// Of a pending transaction: it comes from the bank's own list of pending
+    /// ones, so a statement that names none doesn't say it is gone
+    /// (`sync/pending.rs` of `kontofux-core`, which writes and reads it).
+    /// Never shown. Added by the app only.
+    FROM_PENDING_LIST = 246: Flag in [];
+    /// Of an account: its bank wants a TAN for its list of pending
+    /// transactions, so synchronizations go without it, and the user was told.
+    /// Added by the app only.
+    PENDING_LIST_NEEDS_TAN = 247: Flag in [];
 }

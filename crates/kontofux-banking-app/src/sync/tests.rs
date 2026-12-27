@@ -13,7 +13,7 @@ use kontofux_core::{
 use super::*;
 use kontofux_banking::types::AccountData;
 use kontofux_core::extras::keys;
-use kontofux_core::BookingStatus;
+use kontofux_core::{BookingStatus, PendingReport};
 
 fn day(month: u32, day: u32) -> Date {
     Date::new(2026, month, day).unwrap()
@@ -465,6 +465,7 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         transactions: Some(transactions),
         read_range: None,
         incomplete: false,
+        pending: kontofux_core::PendingReport::WithBooked,
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
@@ -615,6 +616,23 @@ fn unreadable_entries_are_told_to_the_database() {
         let transactions = outcomes[0].result.as_ref().unwrap().transactions.as_ref().unwrap();
         assert_eq!((transactions.unreadable, transactions.complete), (skipped_entries > 0, true));
     }
+}
+
+#[test]
+fn what_is_known_of_pending_entries_reaches_the_database() {
+    let mut f = fixture();
+    let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+    let mut synced = |pending, transactions| {
+        let data = AccountData { pending, ..data(transactions) };
+        let results = vec![result_for(&plans[0].accounts[0], Ok(data))];
+        let outcomes = batches(&plans[0], results, Timestamp(1_000), TODAY).unwrap();
+        apply(&mut f.db, outcomes).remove(0).result.unwrap()
+    };
+    assert_eq!(synced(PendingReport::Listed, vec![remote("A", -1, BookingStatus::Pending)]).new_transactions, 1);
+    assert_eq!(synced(PendingReport::WithBooked, vec![]).removed_pending, 0, "the list named it");
+    let without = synced(PendingReport::NeedsTan, vec![]);
+    assert_eq!((without.removed_pending, without.pending_list_needs_tan), (0, true));
+    assert_eq!(synced(PendingReport::Listed, vec![]).removed_pending, 1);
 }
 
 #[test]

@@ -79,6 +79,7 @@ fn batch(account_id: u64, entries: Vec<Transaction>) -> SyncBatch {
             to: day(20),
             entries,
             complete: true,
+            pending: PendingReport::WithBooked,
             unreadable: false,
         }),
         holdings: None,
@@ -794,8 +795,14 @@ fn a_sync_records_its_progress_on_the_link_and_the_connection() {
     // Fetching older transactions later never moves the progress back.
     let mut older = batch(account, vec![]);
     older.fetched_at = Timestamp(2_000);
-    older.transactions =
-        Some(SyncedTransactions { from: day(1), to: day(5), entries: vec![], complete: true, unreadable: false });
+    older.transactions = Some(SyncedTransactions {
+        from: day(1),
+        to: day(5),
+        entries: vec![],
+        complete: true,
+        pending: PendingReport::WithBooked,
+        unreadable: false,
+    });
     db.apply_sync_batch(older).unwrap();
     let link = db.account_link(account).unwrap();
     assert_eq!((link.last_sync, link.synced_through), (Some(Timestamp(2_000)), Some(day(20))));
@@ -836,8 +843,14 @@ fn batches_for_vanished_or_unlinked_accounts_change_nothing() {
         Err(SyncError::NotLinked { account_id: account, connection_id: 2 })
     );
     let mut backwards = batch(account, vec![]);
-    backwards.transactions =
-        Some(SyncedTransactions { from: day(20), to: day(10), entries: vec![], complete: true, unreadable: false });
+    backwards.transactions = Some(SyncedTransactions {
+        from: day(20),
+        to: day(10),
+        entries: vec![],
+        complete: true,
+        pending: PendingReport::WithBooked,
+        unreadable: false,
+    });
     assert_eq!(db.apply_sync_batch(backwards), Err(SyncError::InvalidRange));
     assert_eq!(db, before);
 }
@@ -1321,4 +1334,5 @@ fn an_earlier_identical_purchase_in_a_file_does_not_replace_a_pending_entry() {
 
 mod completing;
 mod earlier;
+mod pending;
 mod switch;
