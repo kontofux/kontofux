@@ -1062,11 +1062,10 @@ impl KontofuxWindow {
             let today = kontofux_app::dates::today();
             let detail = depot_rows::position_detail(database, account_id, security_id, today.year(), app.settings())?;
             let security = database.security(security_id)?;
-            let matched = database
-                .depot_position(account_id, security_id)
-                .and_then(Result::ok)
-                .and_then(|figures| figures.quantity_match);
+            let figures = database.depot_position(account_id, security_id).and_then(Result::ok);
+            let matched = figures.as_ref().and_then(|figures| figures.quantity_match);
             let can_estimate = database.bank_average_estimate(account_id, security_id).is_some();
+            let actions = depot_edit::mismatch_actions(matched, detail.mismatch_warning, can_estimate);
             Some(DetailData {
                 name: security.name.clone(),
                 detail,
@@ -1074,7 +1073,7 @@ impl KontofuxWindow {
                 history: database.depot_position_history(account_id, security_id, kontofux_core::BalancePeriod::Week),
                 kinds: depot_edit::kind_choices(&security.name),
                 kind_selected: depot_edit::kind_selection(security),
-                actions: depot_edit::mismatch_actions(matched, can_estimate),
+                actions,
                 duplicate: depot_edit::duplicate_hint(database, account_id, security_id),
             })
         });

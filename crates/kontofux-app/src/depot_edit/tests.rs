@@ -486,8 +486,10 @@ fn the_mismatch_banner_offers_what_may_explain_the_difference() {
         (Some(QuantityMatch::NotListed { entries: dec("5") }), true, vec![AddSale]),
     ];
     for (matched, can_estimate, expected) in cases {
-        assert_eq!(mismatch_actions(matched, can_estimate), expected, "{matched:?}");
+        assert_eq!(mismatch_actions(matched, true, can_estimate), expected, "{matched:?}");
     }
+    // Only the bank's older purchases are missing: a ratio is chance.
+    assert_eq!(mismatch_actions(fewer(Some((4, 1))), false, true), [AddPurchase, UseBankAverage]);
 }
 
 /// A manual depot (2) with a share bought on 1 June.

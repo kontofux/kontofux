@@ -505,17 +505,22 @@ Its value is right, and so is the unrealised gain if your bank reports an
 average purchase price. What a sale earned is only known if all purchases
 before it are: most banks send the purchases of the last months only, so for
 a position you have had for longer, **Realised** shows "—" until you add the
-older ones (see "Purchases, sales and prices"). The same goes for **Realised**
-of this year while your bank's data doesn't show whether there were sales; a
-line below the figures says how many positions are missing in it. The detail of
-such a position says that purchases are missing, without a warning sign:
-nothing is wrong. The sign stays for real differences, for example when your
-own entries don't add up to what the bank reports, or a sale is missing.
+older ones (see "Purchases, sales and prices"). Enter them with the day they
+were made: the oldest are sold first, so older ones entered as of today
+don't tell what an earlier sale cost. A split your bank sends as a delivery
+makes the gain of later sales unknown too: switch off **Count This Entry**
+for it and add the split. The same goes for **Realised** of this year while
+your bank's data doesn't show whether there were sales; a line below the
+figures says how many positions are missing in it. In the year you set the
+account up, sales from before may be missing, which a line says as well. The
+detail of such a position says that purchases are missing, without a warning
+sign: nothing is wrong. The sign stays for real differences, for example
+when your own entries don't add up to what the bank reports, or a sale is
+missing.
 
-Gains are
-shown before taxes: Kontofux doesn't compute taxes, and its figures are no
-tax statement. Gains are shown in green and losses in red, each with its
-sign.
+Gains are shown before taxes: Kontofux doesn't compute taxes, and its
+figures are no tax statement. Gains are shown in green and losses in red,
+each with its sign.
 
 ### Purchases, sales and prices
 

@@ -125,10 +125,17 @@ A release's section is also its release notes on GitHub.
   know all purchases before it. Banks send the purchases of the last months
   only, so the gain of a sale from an older savings plan was computed from the
   wrong ones (for example +50 € instead of +710 €). Positions whose purchases
-  are all known keep their figure, and unrealised gains don't change.
+  are all known keep their figure. The same goes for sales after a split that
+  the bank sent as a delivery of securities, and for older purchases entered
+  with a later day than they were made.
+- **Use Bank's Average Price** and **Add Purchase** in a position's detail
+  propose a day before the purchases already known if older ones are missing,
+  also where the bank reports a later purchase day. An estimate you added with
+  a later day gives no realised gain any more until you correct its day.
 - **Realised** in this year no longer says 0,00 € where your bank didn't send
   whether there were sales, but "—". A line below says how many positions the
-  sum leaves out.
+  sum leaves out, and in the year you set the account up, that sales from
+  before may be missing.
 - A position of a securities account that only your bank keeps up to date has
   no warning sign any more just because the bank didn't send its older
   purchases. Real differences keep it.

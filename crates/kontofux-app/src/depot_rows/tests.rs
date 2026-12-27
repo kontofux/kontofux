@@ -933,10 +933,8 @@ fn sync(
     database.apply_sync_batch(batch).unwrap();
 }
 
-/// A depot (1) linked to its bank, which sent: a savings plan of 360 units
-/// with its last three purchases, then a sale of 20 at 96 €; and 5 shares
-/// from before.
-fn bank_depot() -> Database {
+/// A depot (1) linked to its bank, not synchronized yet.
+fn bank_depot_without_history() -> Database {
     use kontofux_core::{BackendId, BankAccount, ConnectionKind, FinTsPinTan, LinkDecision};
     let mut database = Database::empty();
     let login = FinTsPinTan {
@@ -955,7 +953,15 @@ fn bank_depot() -> Database {
         BankAccount { backend_ref: Some("depot".into()), currency: Some(Currency::EUR), ..BankAccount::default() };
     database.link_bank_accounts(connection, &[(remote, LinkDecision::Link(depot))]).unwrap();
     assert_eq!((connection, depot), (1, 1));
+    database
+}
 
+/// A depot (1) linked to its bank, which sent: a savings plan of 360 units
+/// with its last three purchases, then a sale of 20 at 96 €; and 5 shares
+/// from before.
+fn bank_depot() -> Database {
+    let mut database = bank_depot_without_history();
+    let depot = 1;
     let purchases = [
         (FUND_ISIN, false, "10", day(10, 5), 93_000),
         (FUND_ISIN, false, "10", day(11, 5), 94_000),
@@ -982,7 +988,7 @@ fn a_depot_with_only_the_bank_s_data_shows_what_is_known_and_no_warning() {
     let detail = position_detail(&database, 1, fund.security_id, 2026, settings()).unwrap();
     assert_eq!(detail.realised.as_deref(), Some("Realised — (2026: —)"));
     assert_eq!(detail.realised_development, Development::Same);
-    let note = "The gain of a sale isn’t known: its amount, an earlier purchase or its cost is missing.";
+    let note = "The gain of a sale isn’t known: its amount, or an earlier purchase with its day and cost, is missing.";
     assert_eq!(detail.realised_note.as_deref(), Some(note));
     assert!(!detail.mismatch_warning);
     let banner = "Your bank didn’t send all purchases of this position. They are only needed for realised gains.";
@@ -993,7 +999,8 @@ fn a_depot_with_only_the_bank_s_data_shows_what_is_known_and_no_warning() {
     assert_eq!(unrealised_text(summary, settings()).text, "+6.000,00 € · +22,1 %");
     let realised = realised_text(summary, Currency::EUR, settings());
     assert_eq!((realised.text.as_str(), realised.spoken.as_str()), (UNKNOWN, "unknown"));
-    let left_out = "Realised gains without 2 positions: not all of their purchases and sales are known.";
+    let left_out = "Realised gains without 2 positions: not all of their purchases and sales are known.\n\
+                    Sales from before 10 December 2026 may be missing.";
     assert_eq!(left_out_text(summary).as_deref(), Some(left_out));
     assert_eq!(combined_summary(std::slice::from_ref(&page)).realised_left_out, 2);
 }
@@ -1047,7 +1054,8 @@ fn the_user_s_own_entries_keep_the_warning_until_they_explain_the_position() {
     // The sum is of what is known, and names what it lacks.
     let page = depot_page(&database, 1, day(12, 17)).unwrap();
     assert_eq!(realised_text(&page.summary, Currency::EUR, settings()).text, "+420,00 €");
-    let left_out = "Realised gains without 1 position: not all of its purchases and sales are known.";
+    let left_out = "Realised gains without 1 position: not all of its purchases and sales are known.\n\
+                    Sales from before 10 December 2026 may be missing.";
     assert_eq!(left_out_text(&page.summary).as_deref(), Some(left_out));
 }
 
@@ -1058,4 +1066,78 @@ fn a_bank_s_entries_holding_more_than_the_bank_keep_the_warning() {
     let rows = position_rows(&database, 1, 2026);
     let fund = rows.iter().find(|row| row.name == "World ETF").unwrap();
     assert!(fund.mismatch, "a sale is missing: 10 by the entries, 4 by the bank");
+}
+
+#[test]
+fn the_banner_s_actions_lead_to_the_realised_gain() {
+    use crate::depot_edit::{mismatch_actions, mismatch_entry, EntryChoice, MismatchAction};
+    let database = bank_depot();
+    let fund = position_rows(&database, 1, 2026).into_iter().find(|row| row.name == "World ETF").unwrap().security_id;
+    let matched = database.depot_position(1, fund).unwrap().unwrap().quantity_match;
+    assert!(matches!(matched, Some(QuantityMatch::Fewer { split: Some((34, 1)), .. })), "by chance: {matched:?}");
+    let detail = position_detail(&database, 1, fund, 2026, settings()).unwrap();
+    let actions = mismatch_actions(matched, detail.mismatch_warning, true);
+    assert_eq!(actions, [MismatchAction::AddPurchase, MismatchAction::UseBankAverage]);
+
+    // The missing 330 units, bought at 75 € or at the bank's average price.
+    for (action, expected) in
+        [(MismatchAction::AddPurchase, "+420,00 €"), (MismatchAction::UseBankAverage, "+350,00 €")]
+    {
+        let mut database = database.clone();
+        let (choice, prefill) = mismatch_entry(&database, 1, fund, action).unwrap();
+        let (quantity, date) = (prefill.quantity.unwrap(), prefill.date.unwrap());
+        assert_eq!((quantity, date), (dec("330"), day(10, 4)), "{action:?}");
+        let kind = match choice {
+            EntryChoice::Buy => EntryKind::Buy(trade("330", "75", 2_475_000)),
+            _ => EntryKind::TransferIn { quantity: units("330"), cost: prefill.cost },
+        };
+        database.add_security_entry(1, entry(fund, date, kind)).unwrap();
+        let detail = position_detail(&database, 1, fund, 2026, settings()).unwrap();
+        assert_eq!(detail.realised, Some(format!("Realised {expected} (2026: {expected})")), "{action:?}");
+        assert_eq!((detail.mismatch, detail.realised_note.is_some()), (None, true), "only the note about taxes");
+    }
+}
+
+#[test]
+fn a_split_missing_since_the_entries_agreed_keeps_the_sign_and_its_explanation() {
+    let mut database = bank_depot_without_history();
+    let bought = [(SHARE_ISIN, false, "10", day(12, 18), 110_000)];
+    sync(&mut database, 1, &bought, day(12, 22), &[(SHARE_ISIN, "10", None, 110_000)]);
+    sync(&mut database, 1, &[], day(12, 23), &[(SHARE_ISIN, "40", None, 110_000)]);
+    let rows = position_rows(&database, 1, 2026);
+    let texts = position_texts(&rows[0], Some(day(12, 23)), None, settings());
+    assert!(texts.warning.is_some());
+    let detail = position_detail(&database, 1, rows[0].security_id, 2026, settings()).unwrap();
+    assert!(detail.mismatch_warning);
+    let text = detail.mismatch.unwrap();
+    assert!(text.starts_with("Your entries explain 10 of the 40 your bank reports."), "{text}");
+    assert!(text.ends_with("A 1:4 split would explain the difference."), "{text}");
+}
+
+#[test]
+fn an_account_set_up_this_year_doesn_t_claim_that_nothing_was_sold() {
+    let mut database = bank_depot_without_history();
+    let page = |database: &Database, today| depot_page(database, 1, today).unwrap();
+    let texts =
+        |page: &DepotPage| (realised_text(&page.summary, Currency::EUR, settings()).text, left_out_text(&page.summary));
+    assert_eq!(texts(&page(&database, day(12, 10))), ("0,00 €".into(), None), "not synchronized yet");
+
+    // Empty since a sale in spring, for all Kontofux knows.
+    sync(&mut database, 1, &[], day(12, 10), &[]);
+    let empty = page(&database, day(12, 10));
+    let note = Some("Sales from before 10 December 2026 may be missing.".to_string());
+    assert_eq!(texts(&empty), (UNKNOWN.to_string(), note.clone()));
+    let combined = combined_summary(&[empty.clone(), empty]);
+    assert_eq!(
+        (realised_text(&combined, Currency::EUR, settings()).text, left_out_text(&combined)),
+        (UNKNOWN.into(), note.clone())
+    );
+
+    // A purchase and a sale since then: the known gain, with the note.
+    let trades = [(FUND_ISIN, false, "10", day(12, 11), 93_000), (FUND_ISIN, true, "10", day(12, 15), 96_000)];
+    sync(&mut database, 1, &trades, day(12, 21), &[]);
+    assert_eq!(texts(&page(&database, day(12, 21))), ("+30,00 €".into(), note));
+    // From the next year on it is known.
+    let next_year = Date::new(2027, 1, 11).unwrap();
+    assert_eq!(texts(&page(&database, next_year)), ("0,00 €".into(), None));
 }

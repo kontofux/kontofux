@@ -872,6 +872,9 @@ pub struct DepotSummary {
     pub(crate) realised_left_out: usize,
     /// The realised gains don't add up (other currencies, an overflow).
     pub(crate) realised_unknown: bool,
+    /// The day the bank's data begins, if in this year: sales from before it
+    /// may be missing.
+    pub(crate) realised_since: Option<Date>,
 }
 
 /// The header figures of the depot `account_id` with the positions `rows`;
@@ -891,6 +894,7 @@ pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow],
         prices: valuation.map(|valuation| (valuation.as_of, valuation.as_of_minutes, valuation.source)),
         incomplete: valuation.is_some_and(|valuation| valuation.incomplete),
         realised_left_out: gains.realised_left_out + database.securities_gone(account_id, year),
+        realised_since: database.depot_known_since(account_id, year),
         ..gains
     }
 }
@@ -904,6 +908,7 @@ pub fn combined_summary(pages: &[DepotPage]) -> DepotSummary {
         prices: None,
         incomplete: pages.iter().any(|page| page.summary.incomplete),
         realised_left_out: pages.iter().map(|page| page.summary.realised_left_out).sum(),
+        realised_since: pages.iter().filter_map(|page| page.summary.realised_since).max(),
         ..summary_of_rows(pages.iter().flat_map(|page| &page.rows))
     }
 }
@@ -939,6 +944,7 @@ fn summary_of_rows<'a>(rows: impl Iterator<Item = &'a PositionRow> + Clone) -> D
         realised_this_year: realised,
         realised_left_out,
         realised_unknown,
+        realised_since: None,
     }
 }
 
@@ -1046,7 +1052,9 @@ pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Setti
             development: Development::gain(gain),
             spoken: realised_words(gain, settings),
         },
-        None if summary.realised_unknown || summary.realised_left_out > 0 => GainTexts::unknown(),
+        None if summary.realised_unknown || summary.realised_left_out > 0 || summary.realised_since.is_some() => {
+            GainTexts::unknown()
+        }
         None => {
             let nothing = money_text(Money::zero(currency), settings);
             GainTexts { text: nothing.clone(), development: Development::Same, spoken: nothing }
@@ -1054,8 +1062,8 @@ pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Setti
     }
 }
 
-/// Which positions the header's gains leave out, if any: a line for each of
-/// the two gains.
+/// What the header's gains leave out, if anything: a line for each of the
+/// two gains, and one about sales from before the bank's data.
 pub fn left_out_text(summary: &DepotSummary) -> Option<String> {
     let line = |left_out: usize, text: fn(u32) -> String| {
         (left_out > 0).then(|| text(u32::try_from(left_out).unwrap_or(u32::MAX)).replace("{n}", &left_out.to_string()))
@@ -1070,7 +1078,12 @@ pub fn left_out_text(summary: &DepotSummary) -> Option<String> {
             n,
         )
     });
-    let lines: Vec<String> = unrealised.into_iter().chain(realised).collect();
+    let earlier = summary.realised_since.map(|day| {
+        // Translators: {day} is a date, e.g. "9 December 2026"; the bank's
+        // data of a securities account begins on it.
+        gettext("Sales from before {day} may be missing.").replace("{day}", &dates::format_long_date(day))
+    });
+    let lines: Vec<String> = [unrealised, realised, earlier].into_iter().flatten().collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -1509,7 +1522,9 @@ pub fn position_detail(
     };
     let mut sales = figures.ledger.disposals.iter().filter(|disposal| disposal.sale);
     let realised_note = if sales.clone().any(|sale| sale.gain.is_none()) {
-        Some(gettext("The gain of a sale isn’t known: its amount, an earlier purchase or its cost is missing."))
+        Some(gettext(
+            "The gain of a sale isn’t known: its amount, or an earlier purchase with its day and cost, is missing.",
+        ))
     } else {
         sales
             .any(calc::Disposal::proceeds_after_taxes)

@@ -900,14 +900,15 @@ impl MismatchAction {
 }
 
 /// The banner's actions: for fewer entries than the bank's quantity a
-/// purchase, a split where a simple one explains the difference, and the
-/// bank's average price where it reports one (`can_estimate`); for more, a
-/// sale.
-pub fn mismatch_actions(matched: Option<QuantityMatch>, can_estimate: bool) -> Vec<MismatchAction> {
+/// purchase, a split where a simple one explains the difference (`warns`:
+/// not where nothing is wrong, see `PositionFigures::needs_attention`; the
+/// ratio is chance then), and the bank's average price where it reports one
+/// (`can_estimate`); for more, a sale.
+pub fn mismatch_actions(matched: Option<QuantityMatch>, warns: bool, can_estimate: bool) -> Vec<MismatchAction> {
     match matched {
         Some(QuantityMatch::Fewer { split, .. }) => {
             let mut actions = vec![MismatchAction::AddPurchase];
-            if split.is_some() {
+            if warns && split.is_some() {
                 actions.push(MismatchAction::AddSplit);
             }
             if can_estimate {
