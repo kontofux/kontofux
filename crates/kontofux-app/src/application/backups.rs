@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_channel::oneshot;
 use kontofux_core::{
     BackupCandidate, BackupClass, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, BlobId, CopyError,
-    DatabaseError, ReplacedFile,
+    DatabaseError, FileVersion, ReplacedFile,
 };
 use zeroize::Zeroizing;
 
@@ -140,8 +140,9 @@ impl App {
         let taken = SystemTime::now();
         let before = self.settings().backups.automatic.then(|| self.save_snapshot()).flatten();
         // Nothing unsaved: the file on disk is that version, and a link of
-        // it costs no space.
-        let saved = self.saver().all_saved();
+        // it costs no space. Named before the change: a save of the change
+        // may replace the file before the backup is made.
+        let saved = before.as_ref().filter(|_| self.saver().all_saved()).map(|before| before.file.version());
         let generation = self.saver().generation();
         let result = change(self);
         if let Some(before) = before {
@@ -170,9 +171,9 @@ impl App {
     }
 
     /// Keeps the version `snapshot` holds, taken at `taken`, as a backup
-    /// for `reason`: a link of the file if `saved` (it is on disk) and the
-    /// file is still that version, else written.
-    fn spawn_backup(&self, reason: BackupReason, snapshot: Snapshot, taken: SystemTime, saved: bool) {
+    /// for `reason`: a link of the file if that version was on disk as
+    /// `saved` and the file still is it, else written.
+    fn spawn_backup(&self, reason: BackupReason, snapshot: Snapshot, taken: SystemTime, saved: Option<FileVersion>) {
         let jobs = &self.0.backup_jobs;
         if reason.class() == BackupClass::BeforeChange {
             // Another reason ends the run of deleted statements.
@@ -185,7 +186,7 @@ impl App {
         let writing = worker::run("kontofux-backup", move || {
             let Snapshot { file, key, database } = snapshot;
             let version = BackupSource::Version { key: &key, database: &database };
-            match saved.then(|| file.back_up(reason, taken, BackupSource::File)) {
+            match saved.map(|saved| file.back_up(reason, taken, BackupSource::File(saved))) {
                 // Saved over meanwhile (or changed): the version itself.
                 None | Some(Err(BackupError::Changed)) => file.back_up(reason, taken, version),
                 Some(made) => made,
@@ -233,11 +234,12 @@ impl App {
             let Some(snapshot) = app.save_snapshot() else {
                 return Err(BackupNowError::Locked);
             };
+            let saved = snapshot.file.version();
             // Holds the file (and its lock): a restore waits for it.
             app.0.backup_jobs.started();
             let made = worker::run("kontofux-backup", move || {
                 let Snapshot { file, key, database } = snapshot;
-                match file.back_up(BackupReason::Manual, taken, BackupSource::File) {
+                match file.back_up(BackupReason::Manual, taken, BackupSource::File(saved)) {
                     // The file is not what was written: the version itself.
                     Err(BackupError::Changed) => file.back_up(
                         BackupReason::Manual,

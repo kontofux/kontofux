@@ -692,6 +692,26 @@ fn after_a_backup_that_failed_the_next_deleted_statement_gets_one() {
     assert_eq!(statements_in(&fixture, &made[0]), [ids[1]]);
 }
 
+/// Regression: a change saved before its backup was made (Kontofux locks or
+/// closes right after it) was in the backup from before it, which linked the
+/// file as it was by then.
+#[test]
+fn a_backup_holds_the_version_before_a_change_that_was_saved_first() {
+    let fixture = Fixture::unlocked("backup-after-save");
+    let giro = add_account(&fixture, "Giro");
+    let id = store(&fixture, giro, month(1), b"%PDF-1");
+    wait_until_idle(&fixture);
+
+    fixture.app.with_backup(BackupReason::BeforeStatementDeletion, |app| {
+        app.mutate(Change::Sidebar, |db| db.remove_attachment(id)).unwrap();
+        assert!(fixture.host.wait(app.flush()), "the change is on disk");
+    });
+
+    let made = backups_for(&fixture, BackupReason::BeforeStatementDeletion);
+    assert_eq!(made.len(), 1);
+    assert_eq!(statements_in(&fixture, &made[0]), [id]);
+}
+
 /// Deleting a statement never takes another document, and nothing while the
 /// database is locked.
 #[test]

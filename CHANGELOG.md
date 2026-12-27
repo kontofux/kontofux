@@ -96,6 +96,9 @@ A release's section is also its release notes on GitHub.
 
 ### Fixed
 
+- The backup made before an import or a deletion always holds the version from
+  before it. If Kontofux was locked or closed right after the change, it could
+  already hold the version after it.
 - Suspending a standing order until a date that isn't after today or is more
   than a year ahead is refused in the form, which says why.
 - West of Germany, an evening's synchronization no longer misses what the bank

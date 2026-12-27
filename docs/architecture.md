@@ -1363,7 +1363,8 @@ Files next to `database.kfxdb` (`storage.rs`):
   hour, as long as it holds them and nothing may have pushed it out:
   `App::with_statement_backup`) (the version before
   the change, on a worker: `App::with_backup`; a link of the file if
-  everything was saved, else sealed from memory), `before-password-change`
+  everything was saved and no save has replaced it since
+  (`DatabaseFile::version`), else sealed from memory), `before-password-change`
   (a link, in the save that changes the key block), `before-restore` (the
   database a restore replaced, saved by the session the restore ended),
   `set-aside` (a database file a restore replaced that no session opened:

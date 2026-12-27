@@ -69,6 +69,7 @@ use std::fmt;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -118,7 +119,14 @@ pub struct DatabaseFile {
     /// Held for the lock; closing it releases the lock.
     _lock: File,
     state: Mutex<FileState>,
+    /// Counts the versions of the file this session wrote or adopted;
+    /// changed only while `state` is locked, read also without.
+    version: AtomicU64,
 }
+
+/// A version of a session's database file (see [`DatabaseFile::version`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileVersion(u64);
 
 impl fmt::Debug for DatabaseFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -245,9 +253,11 @@ pub enum OutsideVersion {
 /// What a backup made with [`DatabaseFile::back_up`] holds.
 #[derive(Debug, Clone, Copy)]
 pub enum BackupSource<'a> {
-    /// The database file as this session last wrote it (a link, else a
-    /// copy): for a database whose changes are all saved.
-    File,
+    /// The database file (a link, else a copy), if it still is this version:
+    /// for a database whose changes were all saved when
+    /// [`DatabaseFile::version`] named it. [`BackupError::Changed`] once a
+    /// later save replaced it: the file then holds what came after.
+    File(FileVersion),
     /// This version of the database, sealed with this key (a new file):
     /// the version before a change that is not saved yet.
     Version { key: &'a DatabaseKey, database: &'a Database },
@@ -285,7 +295,21 @@ impl DatabaseFile {
                 policy: None,
                 newest_automatic: None,
             }),
+            version: AtomicU64::new(0),
         }
+    }
+
+    /// The version of the file as it is now, for a [`BackupSource::File`].
+    /// Never waits for a save or a backup; while a save runs, it is the
+    /// version before or after it.
+    pub fn version(&self) -> FileVersion {
+        FileVersion(self.version.load(Ordering::Acquire))
+    }
+
+    /// The file is another version from now on: what `state` says of it
+    /// has changed.
+    fn next_version(&self, _state: &mut FileState) {
+        self.version.fetch_add(1, Ordering::Release);
     }
 
     /// Backs the file up as `policy` says from the next save on.
@@ -313,7 +337,7 @@ impl DatabaseFile {
         source: BackupSource<'_>,
     ) -> Result<(), BackupError> {
         let sealed = match source {
-            BackupSource::File => None,
+            BackupSource::File(_) => None,
             BackupSource::Version { key, database } => {
                 let encoded = schema::encode(database).map_err(|e| failed(&e))?;
                 Some(crypto::seal(key, schema::CURRENT_VERSION, &encoded).map_err(|e| failed(&e))?)
@@ -327,7 +351,8 @@ impl DatabaseFile {
             }
             None => {
                 let current = read_header(&self.path).ok().flatten().and_then(|header| crypto::payload_nonce(&header));
-                if current.is_none()
+                if matches!(source, BackupSource::File(version) if version != self.version())
+                    || current.is_none()
                     || current != state.payload_nonce
                     || hash_file(&self.path).ok().flatten() != Some(state.hash)
                 {
@@ -439,6 +464,7 @@ impl DatabaseFile {
         state.payload_nonce = crypto::payload_nonce(&header);
         state.hash = hash;
         state.blobs = blobs;
+        self.next_version(&mut state);
         // The version the session started from is gone: `.bak` keeps the
         // one it has, the replaced version is in `backups/`.
         state.first_save_done = true;
@@ -635,6 +661,7 @@ impl DatabaseFile {
             state.hash = new_hash;
             state.key_block = key.key_block().to_vec();
             state.blobs = blobs;
+            self.next_version(&mut state);
         }
         written.map_err(write_error)?;
         Ok(report)
@@ -1567,7 +1594,7 @@ mod tests {
         let mut unlocked = create_test(&path, "pw");
         let order = add_sending_order(&mut unlocked.database);
         unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
-        unlocked.file.back_up(BackupReason::Manual, at(1), BackupSource::File).unwrap();
+        unlocked.file.back_up(BackupReason::Manual, at(1), BackupSource::File(unlocked.file.version())).unwrap();
         drop(unlocked);
         let manual = listed(&path, BackupKind::Made(BackupReason::Manual));
 
@@ -1772,7 +1799,7 @@ mod tests {
         let path = dir.join("db.kfxdb");
         let unlocked = create_test(&path, "pw");
         unlocked.file.set_backup_policy(policy(2, |_| None));
-        unlocked.file.back_up(BackupReason::Manual, at(HOUR), BackupSource::File).unwrap();
+        unlocked.file.back_up(BackupReason::Manual, at(HOUR), BackupSource::File(unlocked.file.version())).unwrap();
 
         for day in 1..=4 {
             unlocked
@@ -1882,6 +1909,25 @@ mod tests {
     }
 
     /// The file is linked only while it is what this session last wrote.
+    /// Regression: a backup of the version before a change linked the file
+    /// although a save of the change had replaced it already.
+    #[test]
+    fn a_file_saved_over_is_not_backed_up_as_the_version_before() {
+        let dir = TempDir::new("storage-back-up-saved-over");
+        let path = dir.join("db.kfxdb");
+        let unlocked = create_test(&path, "pw");
+        let before = unlocked.file.version();
+        assert_eq!(unlocked.file.version(), before);
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+
+        let made = unlocked.file.back_up(BackupReason::BeforeImport, at(1), BackupSource::File(before));
+
+        assert_eq!(made, Err(BackupError::Changed));
+        assert!(names_in_backups(&dir).is_empty());
+        let now = BackupSource::File(unlocked.file.version());
+        assert_eq!(unlocked.file.back_up(BackupReason::BeforeImport, at(1), now), Ok(()));
+    }
+
     #[test]
     fn a_file_changed_in_place_is_not_backed_up() {
         let dir = TempDir::new("storage-back-up-changed");
@@ -1891,7 +1937,7 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 1;
         write_in_place(&path, &bytes);
 
-        let made = unlocked.file.back_up(BackupReason::Manual, at(1), BackupSource::File);
+        let made = unlocked.file.back_up(BackupReason::Manual, at(1), BackupSource::File(unlocked.file.version()));
 
         assert_eq!(made, Err(BackupError::Changed));
         assert!(names_in_backups(&dir).is_empty());
