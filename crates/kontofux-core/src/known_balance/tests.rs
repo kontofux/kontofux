@@ -417,6 +417,7 @@ fn shared_bookings_are_counted_once() {
     assert_eq!(shared_of(&card), (9, 9, true), "of the days both have, the 6th to the 23rd");
     // One booking isn't there for two, once by each of its days.
     let mut once = Example::new(0, Some(TODAY)).booked(CSV, &[(day(6, 1), 1), (day(6, 30), 1)]);
+    once = once.booked(CSV, &(3..9).map(|n| (day(6, n), 70 + i64::from(n))).collect::<Vec<_>>());
     once.push(CSV, day(6, 10), eur(-5)).value_date = Some(day(6, 11));
     for (booked, value_day) in [(day(6, 20), day(6, 10)), (day(6, 22), day(6, 11))] {
         once.push(BANK, booked, eur(-5)).value_date = Some(value_day);
