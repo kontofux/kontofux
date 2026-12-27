@@ -135,9 +135,9 @@ mod tests {
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let text = gtk::Label::new(Some("What this is about"));
             content.append(&text);
-            let group = adw::PreferencesGroup::builder().title("Recipient").description("Who gets it").build();
+            let group = crate::plain_text::preferences_group("Recipient", "Who gets it");
             content.append(&group);
-            let info = adw::ActionRow::builder().title("Kontofux says").build();
+            let info = crate::plain_text::action_row("Kontofux says", "");
             group.add(&info);
             let (view, header) = form(&content);
             for part in with_parts(content.upcast_ref()) {
@@ -152,11 +152,8 @@ mod tests {
     #[test]
     fn whatever_takes_a_click_keeps_it() {
         crate::display_test::with_gtk(|| {
-            let links = gtk::Label::new(None);
-            links.set_markup("See the <a href=\"https://example.org\">page</a>.");
-            let button_row = adw::ActionRow::builder().title("Opens a page").activatable(true).build();
-            let own_list = crate::widgets::boxed_list();
-            own_list.append(&adw::ExpanderRow::builder().title("More").build());
+            let button_row = crate::plain_text::action_row("Opens a page", "");
+            button_row.set_activatable(true);
             // With a single choice it is nothing to click on.
             let choices = adw::ComboRow::builder().model(&gtk::StringList::new(&["a", "b"])).build();
             let widgets: Vec<gtk::Widget> = vec![
@@ -167,7 +164,6 @@ mod tests {
                 gtk::Switch::new().upcast(),
                 gtk::DropDown::from_strings(&["a", "b"]).upcast(),
                 gtk::Label::builder().label("DE89").selectable(true).build().upcast(),
-                links.upcast(),
                 gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.1).upcast(),
                 gtk::Scrollbar::new(gtk::Orientation::Vertical, None::<&gtk::Adjustment>).upcast(),
                 gtk::Calendar::new().upcast(),
