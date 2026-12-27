@@ -1359,7 +1359,9 @@ Files next to `database.kfxdb` (`storage.rs`):
   at every save, the newest time read once per session), `before-import`,
   `before-account-deletion`, `before-category-deletion`,
   `before-statement-deletion` (since 0.0.9; earlier versions list such a
-  file as unknown and never delete it) (the version before
+  file as unknown and never delete it; one for the statements deleted within an
+  hour, as long as it holds them and nothing may have pushed it out:
+  `App::with_statement_backup`) (the version before
   the change, on a worker: `App::with_backup`; a link of the file if
   everything was saved, else sealed from memory), `before-password-change`
   (a link, in the save that changes the key block), `before-restore` (the
@@ -1568,7 +1570,9 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   `kontofux_platform::documents::write_new_copy`: created exclusively, so
   nothing there is ever replaced. A file of that name with the same content
   counts as already there, another one makes the next name be tried
-  (`…-2.pdf`). A statement that fails is named and the others go on; what
+  (`…-2.pdf`). The account may be deleted right afterwards, so a copy counts,
+  also one that was there already, only once the closed file reads as it
+  should and the file and the folder are synced. A statement that fails is named and the others go on; what
   concerns the folder or the disk stops the export and says how many are left.
 - File names (`kontofux_banking_app::statement_names`): `exported_name` writes
   number, year, period and dates into the name (ISO dates, ASCII), and
@@ -3952,7 +3956,8 @@ as delivered that the app hasn't stored:
   are several. One `GtkListView`, filled only while the tab is shown: there
   can be thousands. New ones are marked; a row opens its document, buttons
   save a copy (see §5 "Attachment blobs"), delete it (after a question, with
-  a backup before and an undo: `App::delete_statement`) and show what the bank
+  a backup before and an undo: `App::delete_statement`; the ones deleted within
+  an hour share the backup before the first, see "Backups") and show what the bank
   has to tell with it. "Export All…" and, for a single account, "Import…" are
   in §5, too; "Delete Account?" offers the export and asks again afterwards. An account's context menu (for linked accounts and accounts with
   stored statements) and the badge of new statements on its row select the
