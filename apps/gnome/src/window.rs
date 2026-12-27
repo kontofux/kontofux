@@ -61,6 +61,7 @@ use crate::transfer_shortcut;
 use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
 use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
 use kontofux_app::accounts::AccountFilter;
+use kontofux_app::add_button::{transfer_sender, AddOptions};
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -522,7 +523,7 @@ impl KontofuxWindow {
             .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
             .build();
         let new_transfer_action = gio::ActionEntry::builder("new-transfer")
-            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None, None))
+            .activate(move |win: &Self, _, _| win.present_transfer_from_selection())
             .build();
         let new_transfer_from_action = gio::ActionEntry::builder(transfer_shortcut::NEW_TRANSFER_FROM_ACTION)
             .parameter_type(Some(&u64::static_variant_type()))
@@ -839,7 +840,7 @@ impl KontofuxWindow {
     /// show the new scope, the list from its top.
     fn refresh_selection(&self) {
         let imp = self.imp();
-        self.update_transfer_sender();
+        self.update_add_button();
         self.refresh_overview();
         imp.transactions_pending.replace(Pending::reload());
         imp.transactions_scroll_to_top.set(true);
@@ -898,7 +899,7 @@ impl KontofuxWindow {
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(resolved);
         drop(session_ref);
-        self.update_transfer_sender();
+        self.update_add_button();
         self.update_adaptive_chrome();
         resolved != previous
     }
@@ -954,17 +955,19 @@ impl KontofuxWindow {
         })
     }
 
-    /// Offers transfers from the selected account on the transactions' "+"
-    /// button, if it sends any (see `transfer_shortcut::sender_of`).
-    fn update_transfer_sender(&self) {
-        let app = self.app();
-        let session = app.session();
-        let sender = session.as_ref().and_then(|session| {
-            transfer_shortcut::sender_of(self.imp().selected_filter.get(), |id| {
-                kontofux_core::recipients::sends_transfers(&session.database, id)
-            })
-        });
-        self.transactions_view().set_transfer_sender(sender);
+    /// Has the transactions' "+" button offer what fits the selection.
+    fn update_add_button(&self) {
+        let filter = self.imp().selected_filter.get();
+        let options = self.app().with_database(|database| AddOptions::of(database, filter)).unwrap_or_default();
+        self.transactions_view().set_add_options(options);
+    }
+
+    /// Opens "New Transfer" from the selected account, or the first of the
+    /// selection that sends transfers.
+    fn present_transfer_from_selection(&self) {
+        let filter = self.imp().selected_filter.get();
+        let from = self.app().with_database(|database| transfer_sender(database, filter)).flatten();
+        crate::payment_dialog::present_transfer(self, from, None);
     }
 
     /// Which account ids `imp.selected_filter`'s current scope covers, for

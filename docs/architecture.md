@@ -3676,12 +3676,13 @@ filled in, is "Save to Address Book…" on a transfer's result page
 and "Add Payee to Address Book…" in a transaction's menu (filled from the
 counterparty, completed by the transfer sent, `OtherSide::of`; offered when the menu opens); bank-supplied names are checked
 like typed ones when saved. "Transfer To" (`transfer_shortcut.rs`: a submenu of
-a linked account's context menu and of the transactions' "+" button, which
-is an `AdwSplitButton` while one such account is shown) opens New Transfer
+a linked account's context menu and of the transactions' "+" button's; what
+that button does and has in its menu for the accounts shown decides
+`kontofux_app::add_button::AddOptions`) opens New Transfer
 with sender and recipient filled in (`present_transfer(window, from,
 Some(recipient))` → `PayeeFields::choose`). Its items come from
-`recipients::transfer_targets` (`sends_transfers`: linked, euro, not a
-depot; only own accounts, never contacts; a savings account with a valid
+`recipients::transfer_targets` (`sends_transfers`: linked to a FinTS
+login whose bank doesn't rule transfers out, euro, not a depot; only own accounts, never contacts; a savings account with a valid
 reference account offers only that one, built from the account itself
 rather than picked from the picker's list, which lists an IBAN once under
 the first account that has it; any other account every own account the

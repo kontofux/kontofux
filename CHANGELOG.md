@@ -16,8 +16,19 @@ A release's section is also its release notes on GitHub.
   a sentence. While Kontofux waits for your bank to confirm the arrival,
   it says so.
 
+### Changed
+
+- The **+** button above the transactions starts a new transfer for accounts
+  you can send money from; **Add Transaction…** moved to its menu. For
+  accounts kept by hand (and groups with one) it still adds a transaction.
+- **Transfer To** is no longer offered for accounts whose bank offers no
+  transfers, and for accounts of plugins, which only read.
+
 ### Fixed
 
+- **New Transfer** (Ctrl+T) starts from the selected account instead of
+  always the first one. If you can't send money from it, no account is
+  filled in and you choose one.
 - When Kontofux opens, the cursor is in the password field: you can type
   your password without clicking into it first. The first start and the
   page that offers a backup also begin at their first field.

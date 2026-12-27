@@ -54,6 +54,11 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
     })
 }
 
+/// What is missing in a new transfer whose sender the user hasn't chosen.
+pub fn no_sender_text() -> String {
+    gettext("Choose the account to send the money from.")
+}
+
 /// One similar order, for the reminder, e.g. "12,34 € to Erika on
 /// 16.11.2026, 14:05: Outcome unknown".
 pub fn similar_order_line(amount: &str, order: &PaymentOrder) -> String {

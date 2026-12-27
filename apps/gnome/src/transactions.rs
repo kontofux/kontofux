@@ -87,6 +87,7 @@ use crate::row_stack::RowStack;
 use crate::style;
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 use crate::widgets::set_tooltip_of_new;
+use kontofux_app::add_button::AddOptions;
 use kontofux_app::bank_details::Section;
 use kontofux_app::dates;
 use kontofux_app::depot_payments::{record_kind, record_label, RecordKind};
@@ -908,10 +909,9 @@ impl TransactionsView {
         view
     }
 
-    /// Offers transfers from `sender` on the "+" button (see
-    /// `crate::transfer_shortcut::sender_of`), or only "Add Transaction".
-    pub(crate) fn set_transfer_sender(&self, sender: Option<u64>) {
-        self.add.set_sender(sender);
+    /// What the "+" button offers for the accounts shown.
+    pub(crate) fn set_add_options(&self, options: AddOptions) {
+        self.add.set_options(options);
     }
 
     /// The widget to put on the Transactions tab.

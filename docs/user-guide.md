@@ -1169,10 +1169,21 @@ refused.
 
 Quicker: **Transfer To** in a linked account's context menu lists your
 accounts and opens a new transfer from that account to the one you pick,
-filled in as with **Choose…**, ready for the amount. While the
-transactions of one linked account are shown, the **+** button above them
-has a menu with **New Transfer…** and **Transfer To** as well; the button
-itself still adds a transaction. Savings accounts can usually send money
+filled in as with **Choose…**, ready for the amount.
+
+The **+** button above the transactions starts a new transfer while an
+account you can send money from is shown: one linked to a FinTS bank
+connection whose bank offers transfers for it. Its menu has **Transfer To**
+and **Add Transaction…**, for one you enter by hand. For every other account
+the button adds a transaction. With a group or all accounts it starts a
+transfer if you can send money from one of them and all are linked to a bank;
+if one is kept by hand, it adds a transaction and **New Transfer…** is in its
+menu. The button's tooltip says which. The transfer starts from the account
+shown (of several, the first you can send money from), also with Ctrl+T; if
+you can't send money from any account shown, choose one under **From
+Account**.
+
+Savings accounts can usually send money
 only to their reference account: a savings account that has one (**Edit
 Account** → **Reference Account**) offers only that account here (nothing
 if it has no IBAN, or the savings account's own); without one, and for

@@ -62,8 +62,8 @@ use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, delivery_of, offers_save, payee_result_text, result_status, result_texts,
-    similar_order_line, unavailable_reason, OrderSummary, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, delivery_of, no_sender_text, offers_save, payee_result_text, result_status,
+    result_texts, similar_order_line, unavailable_reason, OrderSummary, PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
@@ -183,9 +183,10 @@ pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, O
 // New Transfer
 // ---------------------------------------------------------------------------
 
-/// Opens "New Transfer", from `account_id` if given, to `recipient` (one
-/// the form offers, filled in as if chosen with "Choose…") if given and
-/// still offered.
+/// Opens "New Transfer", from `account_id` if payments can leave from it;
+/// else the user chooses the account, none is taken in its place. To
+/// `recipient` (one the form offers, filled in as if chosen with "Choose…")
+/// if given and still offered.
 pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>, recipient: Option<RecipientSource>) {
     let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
         return;
@@ -216,6 +217,28 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
         };
         TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, recipient);
     });
+}
+
+/// "From Account", offering `accounts` with the one `requested` selected; none
+/// if it isn't offered, or none was requested.
+fn sender_row(accounts: &[(u64, String, Option<String>)], requested: Option<u64>) -> adw::ComboRow {
+    let row = plain_text::combo_row(&gettext("From Account"));
+    let labels: Vec<IbanText> = accounts
+        .iter()
+        .map(|(_, name, iban)| {
+            let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
+            IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
+        })
+        .collect();
+    iban_text::fill_combo(&row, labels);
+    let index = requested.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id));
+    row.set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
+    row
+}
+
+/// The account of `accounts` selected in `row` (see [`sender_row`]).
+fn account_at(accounts: &[(u64, String, Option<String>)], row: &adw::ComboRow) -> Option<u64> {
+    accounts.get(row.selected() as usize).map(|(id, _, _)| *id)
 }
 
 struct TransferDialog {
@@ -255,18 +278,8 @@ impl TransferDialog {
         account_id: Option<u64>,
         recipient: Option<RecipientSource>,
     ) {
-        let account = plain_text::combo_row(&gettext("From Account"));
-        let labels: Vec<IbanText> = accounts
-            .iter()
-            .map(|(_, name, iban)| {
-                let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
-                IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
-            })
-            .collect();
-        iban_text::fill_combo(&account, labels);
-        let index = account_id.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id)).unwrap_or(0);
-        account.set_selected(index as u32);
-
+        let account = sender_row(&accounts, account_id);
+        let sender = account_at(&accounts, &account);
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
         instant.set_subtitle(&gettext("Arrives within seconds; your bank may charge a fee"));
         let execute_on = DateRow::new(&gettext("Execute On (Optional)"), None, &gettext("As Soon as Possible"), true);
@@ -286,7 +299,7 @@ impl TransferDialog {
             account,
             instant,
             execute_on,
-            fields: PayeeFields::new(app, PayeeValues::default(), accounts.get(index).map(|(id, _, _)| *id)),
+            fields: PayeeFields::new(app, PayeeValues::default(), sender),
             problems: problems_label(),
             continue_button: action_button(&gettext("_Continue")),
             busy: Cell::new(false),
@@ -362,7 +375,7 @@ impl TransferDialog {
     }
 
     fn selected_account(&self) -> Option<u64> {
-        self.accounts.get(self.account.selected() as usize).map(|(id, _, _)| *id)
+        account_at(&self.accounts, &self.account)
     }
 
     /// Checks the form, then lets the backend prepare the transfer as it
@@ -371,7 +384,10 @@ impl TransferDialog {
         if self.busy.get() {
             return;
         }
-        let (Some(app), Some(account_id)) = (self.app.upgrade(), self.selected_account()) else {
+        let Some(app) = self.app.upgrade() else { return };
+        let Some(account_id) = self.selected_account() else {
+            show_problems(&self.problems, &[no_sender_text()]);
+            self.account.grab_focus();
             return;
         };
         let kind =
@@ -732,6 +748,24 @@ mod tests {
     use kontofux_app::payment_dialog::PaymentSubject;
 
     use super::*;
+
+    /// Regression: an account the form doesn't offer was silently replaced by
+    /// the first one, and the transfer would have left from that.
+    #[test]
+    fn a_transfer_never_starts_from_another_account_than_requested() {
+        crate::display_test::with_gtk(|| {
+            let accounts = [(3, "Giro".to_owned(), None), (5, "Savings".to_owned(), None)];
+            for (requested, selected) in [(Some(3), Some(3)), (Some(5), Some(5)), (Some(9), None), (None, None)] {
+                let row = sender_row(&accounts, requested);
+                assert_eq!(account_at(&accounts, &row), selected, "{requested:?}");
+                assert_eq!(row.selected_item().is_some(), selected.is_some(), "{requested:?}");
+            }
+            // The user can still choose one.
+            let row = sender_row(&accounts, None);
+            row.set_selected(1);
+            assert_eq!(account_at(&accounts, &row), Some(5));
+        });
+    }
 
     /// The status of an instant transfer is the first thing below the title,
     /// where it can't be missed.

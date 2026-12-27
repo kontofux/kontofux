@@ -20,6 +20,7 @@
 pub mod account_dialog;
 pub mod account_groups;
 pub mod accounts;
+pub mod add_button;
 pub mod address_book;
 pub mod amount_entry;
 pub mod analysis;

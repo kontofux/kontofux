@@ -255,10 +255,14 @@ pub fn known_recipient(db: &Database, sender: Option<u64>, iban: &str) -> Option
 }
 
 /// Whether the account `account_id` sends transfers, and so has a
-/// "Transfer To" shortcut: it is linked to a bank, in euro and not a
-/// securities account.
+/// "Transfer To" shortcut: it is in euro, not a securities account and
+/// linked to a FinTS login (plugins only read) whose bank offers transfers
+/// for it, or hasn't said yet.
 pub fn sends_transfers(db: &Database, account_id: u64) -> bool {
-    db.account_link(account_id).is_some()
+    let Some(link) = db.account_link(account_id) else { return false };
+    let connection = db.bank_connection(link.connection_id);
+    connection.is_some_and(|connection| connection.kind.fints().is_some())
+        && link.services.is_none_or(|services| services.transfers.is_usable())
         && db
             .account(account_id)
             .is_some_and(|account| account.currency() == Currency::EUR && account.account_type != AccountType::Depot)
@@ -318,8 +322,10 @@ fn holder_of(account: &Account) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::{PluginId, PluginLogin, PluginSettings, SignerId};
     use crate::reports::OtherAccountKind;
-    use crate::{AccountLink, Money};
+    use crate::test_support::no_bank_services;
+    use crate::{offline_demo, AccountLink, AccountServices, Availability, BackendId, ConnectionKind, Money};
 
     const GIRO: &str = "DE89370400440532013000";
     const SAVINGS: &str = "DE02120300000000202051";
@@ -328,11 +334,20 @@ mod tests {
 
     struct Setup {
         db: Database,
+        /// The FinTS login accounts are linked to.
+        connection: u64,
     }
 
     impl Setup {
         fn new() -> Self {
-            Setup { db: Database::empty() }
+            let mut db = Database::empty();
+            let connection = Self::connect(&mut db, offline_demo::connection_kind());
+            Setup { db, connection }
+        }
+
+        fn connect(db: &mut Database, kind: ConnectionKind) -> u64 {
+            let backend = BackendId::new("example").unwrap();
+            db.add_bank_connection("Bank".into(), kind, backend, Some("login".into()))
         }
 
         fn account(&mut self, name: &str, kind: AccountType, iban: Option<&str>, owner: Option<&str>) -> u64 {
@@ -347,7 +362,7 @@ mod tests {
             self.db.account_links.push(AccountLink {
                 source_start: None,
                 account_id,
-                connection_id: 1,
+                connection_id: self.connection,
                 backend_ref: None,
                 iban: Some(iban.into()),
                 account_number: None,
@@ -902,6 +917,35 @@ mod tests {
             assert_eq!(t.targets(from), [], "{name}");
         }
         assert!(sends_transfers(&t.setup.db, t.giro) && sends_transfers(&t.setup.db, t.savings));
+    }
+
+    #[test]
+    fn an_account_whose_bank_offers_no_transfers_sends_none() {
+        let mut t = Targets::new();
+        for (transfers, sends) in
+            [(Availability::Offered, true), (Availability::BankDecides, true), (Availability::NotOffered, false)]
+        {
+            let link = t.setup.db.account_links.iter_mut().find(|link| link.account_id == t.giro).unwrap();
+            link.services = Some(AccountServices { transfers, ..no_bank_services() });
+            assert_eq!(sends_transfers(&t.setup.db, t.giro), sends, "{transfers:?}");
+            assert_eq!(t.targets(t.giro).is_empty(), !sends, "{transfers:?}");
+        }
+    }
+
+    #[test]
+    fn an_account_of_a_plugin_sends_no_transfers() {
+        let mut t = Targets::new();
+        let plugin = ConnectionKind::Plugin(PluginLogin {
+            plugin: PluginId::new("example").unwrap(),
+            signer: SignerId::from_bytes([0; 32]),
+            settings: PluginSettings::default(),
+        });
+        t.setup.connection = Setup::connect(&mut t.setup.db, plugin);
+        let card = t.setup.account("Card Account", AccountType::Checking, None, None);
+        t.setup.link(card, "DE75512108001245126199");
+
+        assert!(!sends_transfers(&t.setup.db, card));
+        assert!(sends_transfers(&t.setup.db, t.giro), "another login's");
     }
 
     #[test]
