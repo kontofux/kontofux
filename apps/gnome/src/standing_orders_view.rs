@@ -5,13 +5,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "Standing Orders" of an account: the ones the bank holds, fetched on
-// request, and new ones, changes, suspensions and deletions — each
+// "Standing Orders" of an account: the ones the bank holds, as last read or
+// fetched on request, and new ones, changes, suspensions and deletions — each
 // prepared, reviewed and sent like a transfer (`crate::held_orders`).
 // Offered only where the bank offers standing orders for the account;
 // changes only where it lets them change, and only the parts it lets
 // change (the bank's change rules are applied again before the review).
-// Where the bank allows it, a change or deletion may apply from a later
+// An order of a list read earlier is looked for in a new one first
+// (`View::act`). Where the bank allows it, a change or deletion may apply from a later
 // execution instead of the next one (the bank checks its lead days).
 
 use std::cell::RefCell;
@@ -22,20 +23,22 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{Request, Response};
 use kontofux_core::{
-    AccountServices, HeldStandingOrder, ListedStandingOrder, PaymentOrder, PaymentOrderKind, PaymentRules,
+    AccountServices, HeldKind, HeldStandingOrder, ListedStandingOrder, PaymentOrder, PaymentOrderKind, PaymentRules,
     StandingOrderSuspension, Timestamp, MAX_SUSPENDED_EXECUTIONS,
 };
 
 use crate::date_row::DateRow;
-use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
+use crate::held_orders::{self, row_button, HeldOrdersView, NotFetched, ViewTexts};
 use crate::payment_dialog::confirm_no_double_payment;
 use crate::payment_form::{
     problems_label, read_dates, show_form_problems, show_problems, with_free_reference, PayeeFields, PayeeValues,
     ScheduleFields,
 };
 use crate::plain_text;
+use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::date_row::DateRules;
+use kontofux_app::held_orders::{kept_standing_orders, ListState};
 use kontofux_app::payment_dialog::PaymentFeature;
 use kontofux_app::payment_form::{format_amount, validate_input};
 use kontofux_app::payment_form::{problem_text, schedule_text};
@@ -57,7 +60,8 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
             return;
         };
         let base = HeldOrdersView::new(&window, opened, account_id);
-        let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::default() });
+        let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_standing_orders(db, account_id)));
+        let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::new(kept.unwrap_or_default()) });
         let new = view.may_change().then(|| {
             row_button("list-add-symbolic", &gettext("New Standing Order"), Rc::downgrade(&view), (), |view, ()| {
                 view.open_form(None)
@@ -69,7 +73,15 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
                 glib::spawn_future_local(async move { view.fetch().await });
             }
         };
-        base.present(&window, new, fetch, view);
+        let weak = Rc::downgrade(&view);
+        let on_sent = move || {
+            if let Some(view) = weak.upgrade() {
+                view.orders.borrow_mut().order_sent();
+                view.refresh();
+            }
+        };
+        base.present(&window, new, fetch, on_sent, Rc::clone(&view) as Rc<dyn std::any::Any>);
+        view.refresh();
     });
 }
 
@@ -83,6 +95,7 @@ fn texts() -> ViewTexts {
         fetch: gettext("_Fetch Standing Orders"),
         empty_title: gettext("No Standing Orders"),
         empty: gettext("Your bank has no standing orders for this account."),
+        maybe_empty: gettext("The last list Kontofux read has no standing orders, but your bank may have some."),
         not_listed: gettext("Your bank doesn't list standing orders for this account."),
         fetch_failed: gettext("Could Not Fetch Standing Orders"),
     }
@@ -111,7 +124,7 @@ fn effective_date_group(
 
 struct View {
     base: Rc<HeldOrdersView>,
-    orders: RefCell<Vec<ListedStandingOrder>>,
+    orders: RefCell<ListState<ListedStandingOrder>>,
 }
 
 impl View {
@@ -124,27 +137,59 @@ impl View {
         self.base.services.as_ref()
     }
 
-    async fn fetch(self: Rc<Self>) {
+    /// Fetches the list, shows and keeps it; whether that worked.
+    async fn fetch(self: &Rc<Self>) -> bool {
         let request = Request::ListStandingOrders {
             connection: self.base.target.connection.clone(),
             account: self.base.target.account.clone(),
         };
-        match self.base.fetch(request).await {
-            Some(Response::StandingOrders(orders)) => {
-                self.orders.replace(orders.orders);
+        match self.base.fetch(request, HeldKind::StandingOrders).await {
+            Ok((Response::StandingOrders(listing), needed_tan)) => {
+                self.orders.replace(self.base.keep(listing, needed_tan));
                 self.refresh();
+                return true;
             }
-            Some(_) => self.base.show_fetch_failure(&kontofux_app::bank_service::BankFailure::Interrupted(
+            Ok(_) => self.base.show_fetch_failure(&kontofux_app::bank_service::BankFailure::Interrupted(
                 "unexpected response".into(),
             )),
-            None => {}
+            Err(NotFetched::NotListed) => {
+                self.orders.borrow_mut().not_offered();
+                self.refresh();
+            }
+            Err(NotFetched::Failed) => {}
         }
+        false
+    }
+
+    /// Runs `action` on `order`, a row's, if the bank `allows` it. Unless its
+    /// list was just fetched, the list is fetched again first and the order
+    /// looked for in it.
+    fn act(
+        self: &Rc<Self>,
+        order: ListedStandingOrder,
+        allows: fn(&ListedStandingOrder) -> bool,
+        action: fn(&Rc<Self>, ListedStandingOrder),
+    ) {
+        if self.orders.borrow().is_current() {
+            action(self, order);
+            return;
+        }
+        let view = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            if !view.fetch().await {
+                return;
+            }
+            let found = view.orders.borrow().find(&order, |now| now.held().is_some() && allows(now));
+            match found {
+                Ok(order) => action(&view, order),
+                Err(why) => alert(&view.base.dialog, &gettext("Choose the Order Again"), &why),
+            }
+        });
     }
 
     fn refresh(self: &Rc<Self>) {
         let Some(app) = self.base.app.upgrade() else { return };
-        let rows = self.orders.borrow().iter().map(|order| self.row(&app, order)).collect();
-        self.base.show_rows(rows);
+        self.base.show(&self.orders.borrow(), |order| self.row(&app, order));
     }
 
     fn row(
@@ -159,7 +204,9 @@ impl View {
         }
         let row = plain_text::action_row(&order.payment.payee_name, &subtitle);
         row.set_subtitle_lines(2);
-        if order.held().is_none() {
+        // An order of a list read earlier has no name for the bank until the
+        // list is fetched again.
+        if self.orders.borrow().is_current() && order.held().is_none() {
             return row;
         }
         let weak = Rc::downgrade(self);
@@ -169,7 +216,7 @@ impl View {
                 &gettext("Change"),
                 weak.clone(),
                 order.clone(),
-                |view, order| view.open_form(Some(order)),
+                |view, order| view.act(order, |now| now.change.is_usable(), |view, now| view.open_form(Some(now))),
             ));
         }
         if order.suspend.is_usable() {
@@ -178,7 +225,7 @@ impl View {
                 &gettext("Suspend"),
                 weak.clone(),
                 order.clone(),
-                |view, order| view.open_suspension(order),
+                |view, order| view.act(order, |now| now.suspend.is_usable(), View::open_suspension),
             ));
         }
         if order.delete.is_usable() {
@@ -187,7 +234,7 @@ impl View {
                 &gettext("Delete"),
                 weak,
                 order.clone(),
-                |view, order| view.delete(order),
+                |view, order| view.act(order, |now| now.delete.is_usable(), View::delete),
             ));
         }
         row

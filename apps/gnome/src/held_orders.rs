@@ -7,22 +7,23 @@
 
 // What the views of the orders a bank holds for an account share
 // ("Standing Orders", "Scheduled Transfers"): opening them where the bank
-// offers them, the list fetched from the bank on request (it may ask for
-// PIN and TAN) and not stored, and every order on what it holds — a new
-// standing order, a change, a suspension, a deletion — through the same
-// steps as a transfer: prepare, review, send, result (`order_review`,
+// offers them with the list kept of the last time (what they show of it:
+// `kontofux_app::held_orders`), the list fetched from the bank on request
+// (it may ask for PIN and TAN) and kept, and every order on what it holds —
+// a new standing order, a change, a suspension, a deletion — through the
+// same steps as a transfer: prepare, review, send, result (`order_review`,
 // `payment_dialog::send_order`), recorded as payment orders. After an
 // order the list is marked as possibly outdated.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{BankErrorKind, Capabilities, PreparedOrder, Request, Response};
+use kontofux_banking::{BankErrorKind, Capabilities, HeldListing, PreparedOrder, Request, Response};
 use kontofux_banking_app::payments::{self, PaymentTarget};
-use kontofux_core::{AccountServices, PaymentOrder};
+use kontofux_core::{AccountServices, HeldKind, PaymentOrder, Timestamp};
 
 use crate::application::KontofuxApplication;
 use crate::order_review::{self, review_page};
@@ -30,7 +31,9 @@ use crate::payment_dialog::{open_payment_dialog, result_page, scrolled, send_ord
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
+use kontofux_app::bank_progress::StepNames;
 use kontofux_app::bank_service::BankFailure;
+use kontofux_app::held_orders::{HeldOrder, ListPage, ListState};
 use kontofux_app::payment_dialog::{OrderSummary, PaymentFeature};
 
 /// The texts that tell one kind of view from the other.
@@ -41,6 +44,7 @@ pub(crate) struct ViewTexts {
     pub(crate) fetch: String,
     pub(crate) empty_title: String,
     pub(crate) empty: String,
+    pub(crate) maybe_empty: String,
     pub(crate) not_listed: String,
     pub(crate) fetch_failed: String,
 }
@@ -110,11 +114,18 @@ pub(crate) struct HeldOrdersView {
     pub(crate) navigation: adw::NavigationView,
     texts: ViewTexts,
     toasts: adw::ToastOverlay,
+    /// Why the list shown may not be what the bank holds now.
     banner: adw::Banner,
+    /// When the list shown was read.
+    as_of: gtk::Label,
+    /// The page shown before any list was fetched.
+    intro: adw::StatusPage,
     stack: gtk::Stack,
     list: gtk::ListBox,
     fetch_button: gtk::Button,
     busy: Cell<bool>,
+    /// Told that an order was sent, which may change the list.
+    on_sent: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl HeldOrdersView {
@@ -123,6 +134,11 @@ impl HeldOrdersView {
         let fetch_button = gtk::Button::from_icon_name("view-refresh-symbolic");
         fetch_button.set_tooltip_text(Some(&gettext("Fetch from Bank")));
         fetch_button.update_property(&[gtk::accessible::Property::Label(&gettext("Fetch from Bank"))]);
+        let as_of = gtk::Label::new(None);
+        as_of.add_css_class("caption");
+        as_of.add_css_class("dim-label");
+        as_of.set_margin_top(6);
+        as_of.set_visible(false);
         Rc::new(Self {
             app: opened.app.downgrade(),
             window: window.downgrade(),
@@ -135,24 +151,29 @@ impl HeldOrdersView {
             navigation: opened.frame.navigation,
             texts: opened.texts,
             toasts: adw::ToastOverlay::new(),
-            banner: plain_text::banner(&gettext("Your bank's list may have changed. Fetch it again to see it.")),
+            banner: plain_text::banner(""),
+            as_of,
+            intro: adw::StatusPage::new(),
             stack: gtk::Stack::new(),
             list,
             fetch_button,
             busy: Cell::new(false),
+            on_sent: RefCell::default(),
         })
     }
 
     /// Shows the dialog with its list page; `new` (if any) goes into the
-    /// header bar, `fetch` runs when the user asks for the list. `keep` is
-    /// kept alive until the dialog closes.
+    /// header bar, `fetch` runs when the user asks for the list, `on_sent`
+    /// once an order was sent. `keep` is kept alive until the dialog closes.
     pub(crate) fn present(
         self: &Rc<Self>,
         window: &KontofuxWindow,
         new: Option<gtk::Button>,
         fetch: impl Fn() + 'static,
+        on_sent: impl Fn() + 'static,
         keep: Rc<dyn std::any::Any>,
     ) {
+        self.on_sent.replace(Some(Box::new(on_sent)));
         crate::widgets::keep_until_closed(&self.dialog, keep);
         let frame = PaymentDialog { dialog: self.dialog.clone(), navigation: self.navigation.clone() };
         frame.show(window, &self.list_page(new, fetch));
@@ -164,25 +185,30 @@ impl HeldOrdersView {
         fetch_pill.add_css_class("pill");
         fetch_pill.add_css_class("suggested-action");
         fetch_pill.set_halign(gtk::Align::Center);
-        let intro = adw::StatusPage::builder()
-            .icon_name("view-refresh-symbolic")
-            .title(self.dialog.title())
-            .child(&fetch_pill)
-            .vexpand(true)
-            .build();
-        intro.set_plain_description(&texts.intro);
-        let empty = adw::StatusPage::builder()
-            .icon_name("x-office-calendar-symbolic")
-            .title(&texts.empty_title)
-            .vexpand(true)
-            .build();
-        empty.set_plain_description(&texts.empty);
-        self.stack.add_named(&intro, Some("intro"));
-        self.stack.add_named(&empty, Some("empty"));
-        self.stack.add_named(&scrolled(&self.list), Some("list"));
+        self.intro.set_icon_name(Some("view-refresh-symbolic"));
+        self.intro.set_title(&self.dialog.title());
+        self.intro.set_child(Some(&fetch_pill));
+        self.intro.set_vexpand(true);
+        let without_orders = |title: &str, text: &str| {
+            let page =
+                adw::StatusPage::builder().icon_name("x-office-calendar-symbolic").title(title).vexpand(true).build();
+            page.set_plain_description(text);
+            page
+        };
+        let pages = [
+            (ListPage::NeverFetched, self.intro.clone()),
+            (ListPage::NotOffered, without_orders(&gettext("Not Offered"), &texts.not_listed)),
+            (ListPage::Empty, without_orders(&texts.empty_title, &texts.empty)),
+            (ListPage::MaybeEmpty, without_orders(&gettext("No Orders Shown"), &texts.maybe_empty)),
+        ];
+        for (page, widget) in &pages {
+            self.stack.add_named(widget, Some(page_name(*page)));
+        }
+        self.stack.add_named(&scrolled(&self.list), Some(page_name(ListPage::Orders)));
         self.banner.set_button_label(Some(&gettext("_Fetch")));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&self.banner);
+        content.append(&self.as_of);
         content.append(&self.stack);
         self.toasts.set_child(Some(&content));
 
@@ -221,43 +247,69 @@ impl HeldOrdersView {
         self.banner.set_sensitive(sensitive);
     }
 
-    /// Runs the listing `request`: the bank's answer, or `None` after the
-    /// user was told why it failed.
-    pub(crate) async fn fetch(self: &Rc<Self>, request: Request) -> Option<Response> {
-        let app = self.app.upgrade()?;
-        let busy = self.begin_busy()?;
-        let result = app.bank_service().run(request).await;
+    /// Runs the listing `request`: the bank's answer, and whether the user was
+    /// asked for a TAN. If it fails, the user was told why, and a bank that
+    /// doesn't list these orders (`kind`) is remembered.
+    pub(crate) async fn fetch(
+        self: &Rc<Self>,
+        request: Request,
+        kind: HeldKind,
+    ) -> Result<(Response, bool), NotFetched> {
+        let app = self.app.upgrade().ok_or(NotFetched::Failed)?;
+        let busy = self.begin_busy().ok_or(NotFetched::Failed)?;
+        let fetched = app.bank_service().fetch(request, &StepNames::default(), None).await;
         drop(busy);
-        match result {
-            Ok(response) => {
-                self.banner.set_revealed(false);
-                Some(response)
-            }
-            Err(failure) => {
-                self.show_fetch_failure(&failure);
-                None
-            }
+        let failure = match fetched.response {
+            Ok(response) => return Ok((response, fetched.tan_asked)),
+            Err(failure) => failure,
+        };
+        self.show_fetch_failure(&failure);
+        if !not_listed(&failure) {
+            return Err(NotFetched::Failed);
+        }
+        app.core().held_orders_not_offered(self.account_id, self.target.connection_id, kind);
+        Err(NotFetched::NotListed)
+    }
+
+    /// Keeps the list `listing`, just fetched; `needed_tan` as
+    /// [`Self::fetch`] said. Returns what the view shows.
+    pub(crate) fn keep<T: HeldOrder>(&self, listing: HeldListing<T>, needed_tan: bool) -> ListState<T> {
+        match self.app.upgrade() {
+            Some(app) => app.core().keep_held_orders(self.account_id, self.target.connection_id, listing, needed_tan),
+            None => ListState::fetched(listing, Timestamp::now()),
         }
     }
 
     /// Tells that the list couldn't be fetched, and why.
     pub(crate) fn show_fetch_failure(&self, failure: &BankFailure) {
         let Some(window) = self.window.upgrade() else { return };
-        match failure {
-            BankFailure::Bank(error) if error.kind == BankErrorKind::Unsupported => {
-                alert(&self.dialog, &self.texts.fetch_failed, &self.texts.not_listed);
-            }
-            failure => crate::bank_setup::show_failure(&window, &self.texts.fetch_failed, failure),
+        if not_listed(failure) {
+            alert(&self.dialog, &self.texts.fetch_failed, &self.texts.not_listed);
+        } else {
+            crate::bank_setup::show_failure(&window, &self.texts.fetch_failed, failure);
         }
     }
 
-    /// Shows `rows` as the list (or that there is nothing).
-    pub(crate) fn show_rows(&self, rows: Vec<adw::ActionRow>) {
+    /// Shows what `state` knows of the bank's orders, with a row for each.
+    pub(crate) fn show<T: HeldOrder>(&self, state: &ListState<T>, row: impl Fn(&T) -> adw::ActionRow) {
         self.list.remove_all();
-        self.stack.set_visible_child_name(if rows.is_empty() { "empty" } else { "list" });
-        for row in rows {
-            self.list.append(&row);
+        for order in state.orders() {
+            self.list.append(&row(order));
         }
+        let (page, doubt) = (state.page(), state.doubt());
+        self.stack.set_visible_child_name(page_name(page));
+        // The page with the button to fetch the list says it itself.
+        let never_fetched = page == ListPage::NeverFetched;
+        self.banner.set_revealed(doubt.is_some() && !never_fetched);
+        if never_fetched {
+            let intro = [Some(self.texts.intro.clone()), doubt];
+            self.intro.set_plain_description(&intro.into_iter().flatten().collect::<Vec<_>>().join("\n\n"));
+        } else if let Some(doubt) = doubt {
+            self.banner.set_title(&doubt);
+        }
+        let as_of = state.as_of();
+        self.as_of.set_visible(as_of.is_some());
+        self.as_of.set_label(&as_of.unwrap_or_default());
     }
 
     /// Pushes a form page titled `title` with `content` and a "Continue"
@@ -313,8 +365,33 @@ impl HeldOrdersView {
             review.set_can_pop(false);
         }
         let result = send_order(&app, &self.dialog, order, prepared).await;
-        self.banner.set_revealed(true);
+        if let Some(on_sent) = &*self.on_sent.borrow() {
+            on_sent();
+        }
         self.navigation.push(&result_page(&summary, &result, &self.dialog, self.window.clone(), None, None));
+    }
+}
+
+/// Why a list wasn't fetched; see [`HeldOrdersView::fetch`].
+pub(crate) enum NotFetched {
+    /// The bank doesn't list these orders for the account.
+    NotListed,
+    Failed,
+}
+
+/// Whether the bank doesn't list the orders asked for.
+fn not_listed(failure: &BankFailure) -> bool {
+    matches!(failure, BankFailure::Bank(error) if error.kind == BankErrorKind::Unsupported)
+}
+
+/// What the stack calls `page`.
+fn page_name(page: ListPage) -> &'static str {
+    match page {
+        ListPage::NeverFetched => "never-fetched",
+        ListPage::NotOffered => "not-offered",
+        ListPage::Empty => "empty",
+        ListPage::MaybeEmpty => "maybe-empty",
+        ListPage::Orders => "orders",
     }
 }
 

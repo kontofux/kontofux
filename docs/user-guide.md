@@ -1384,6 +1384,27 @@ chosen date (**Execute On**, typed or picked in the calendar); standing orders c
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
 
+**Standing Orders** and **Scheduled Transfers** open with the list your bank
+last sent; below the title, "As of …" says when that was. A synchronization
+brings new lists along where your bank offers them, and never asks you for a
+TAN because of them. If your bank wants one for a list, the synchronization
+leaves that list out; fetch it with the button at the top left. With some banks
+the first attempt can still send a request to your banking app: you can ignore
+it, and Kontofux doesn't ask for that list again by itself. An older list
+stays when a new one can't be fetched, or when your bank sends only a part of
+it. A note above the list says when it may not be up to date: after you sent
+an order that changes it, after restoring a backup, when the last fetch
+failed, or when your bank may hold more orders than it shows. "No Standing
+Orders" appears only if your bank said that there are none. A scheduled
+transfer whose day has passed is **Due since** that day: fetch the list to see
+whether it was executed.
+
+If you change, suspend or delete an order of an older list, Kontofux fetches
+the list again first, which may ask for your PIN and a TAN, and goes on only
+if your bank still holds exactly that order. If it was changed or executed
+meanwhile, or if your bank holds two that are the same, Kontofux says so and
+shows the new list, in which you choose the order again.
+
 To send money to one of your own accounts or to a contact of your address
 book, press **Choose…** next to **Recipient** and pick it: the list holds
 your accounts in Kontofux (in euro, with an IBAN; not securities accounts)
