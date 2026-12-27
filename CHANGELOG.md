@@ -46,6 +46,10 @@ A release's section is also its release notes on GitHub.
 - When Kontofux opens, the cursor is in the password field: you can type
   your password without clicking into it first. The first start and the
   page that offers a backup also begin at their first field.
+- **Financial Development** and the change shown below the balance on the
+  Overview no longer count pending transactions: they aren't in the balance
+  yet, so every earlier day was off by their sum. In the list below, they are
+  part of **Still Being Booked**.
 
 ## [0.0.8] - 2026-12-27
 

@@ -758,8 +758,9 @@ impl Database {
     /// transactions, so their history is reconstructed backwards from the
     /// current total: the most recent period's end-balance is the current
     /// balance, and each earlier period's end-balance is the next period's
-    /// end-balance minus that next period's transactions (zero, for a
-    /// period with none).
+    /// end-balance minus that next period's booked transactions (zero, for a
+    /// period with none). Pending ones aren't in the balance, so they don't
+    /// count (as in `reports::change`).
     ///
     /// Depots (see `crate::depot`) have no transactions but snapshots of
     /// their holdings: each period adds the total of the newest snapshot on
@@ -1170,8 +1171,9 @@ impl<'a> BalanceScope<'a> {
     }
 }
 
-/// The sums of transactions per currency and `period` bucket (see
-/// [`period_key`]), for a balance history.
+/// The sums of the booked transactions per currency and `period` bucket (see
+/// [`period_key`]), for a balance history: an account's balance is the
+/// booked one, so what the bank only announced was never part of it.
 struct PeriodSums {
     period: BalancePeriod,
     /// `None` once a sum overflowed.
@@ -1184,6 +1186,9 @@ impl PeriodSums {
     }
 
     fn add(&mut self, tx: &Transaction) {
+        if !tx.status.is_booked() {
+            return;
+        }
         let Some(sums) = &mut self.sums else { return };
         let sum =
             sums.entry(tx.amount.currency()).or_default().entry(period_key(tx.booking_date, self.period)).or_insert(0);
@@ -1262,7 +1267,7 @@ mod tests {
     use super::*;
     use crate::reports::{PeriodMode, PeriodOwner};
     use crate::test_util::DEMO_DAY;
-    use crate::{AttachmentKind, BlobId, Timestamp};
+    use crate::{AttachmentKind, BlobId, BookingStatus, Timestamp};
 
     fn eur(minor: i64) -> Money {
         Money::from_minor(minor, Currency::EUR)
@@ -2058,6 +2063,28 @@ mod tests {
         // -25, so March's end-balance must be 25 higher than April's.
         assert_eq!(balances[1].balance, eur(0));
         assert_eq!(balances[0].balance, eur(2_500));
+    }
+
+    /// The account's balance is the booked one: what the bank only announced
+    /// neither shifts the past nor adds a period of its own.
+    #[test]
+    fn balance_history_counts_booked_transactions_only() {
+        let mut database = Database::default();
+        let account = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(1_000_000));
+        let on = |status, amount, date| Transaction { account_id: account, status, ..tx(amount, date) };
+        database.transactions = vec![
+            on(BookingStatus::Booked, eur(800_000), (2026, 3, 1)),
+            on(BookingStatus::Booked, eur(-50_000), (2026, 4, 10)),
+            on(BookingStatus::Pending, eur(300_000), (2026, 4, 28)),
+            on(BookingStatus::Future, eur(-70_000), (2026, 5, 2)),
+        ]
+        .into();
+
+        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
+
+        let months: Vec<(u32, Money)> = balances.iter().map(|p| (p.period_start.month(), p.balance)).collect();
+        assert_eq!(months, [(3, eur(1_050_000)), (4, eur(1_000_000))]);
+        assert_eq!(database.overview_figures(Some(&[account]), BalancePeriod::Month).history, Ok(balances));
     }
 
     #[test]

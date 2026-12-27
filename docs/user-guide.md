@@ -165,8 +165,9 @@ rate stay there.
   **Income** and **Spending** (the same figures as on the Reports tab), and
   for securities accounts **Securities**, what the securities gained or lost
   (green or red), with the day of their prices ("Prices of 16 December").
-  **Still Being Booked** names what is left: entries the bank dates after
-  the period, a purchase paid but not in the holdings yet, a transfer whose
+  **Still Being Booked** names what is left: pending transactions (Income
+  and Spending count them already, the balance doesn't), entries the bank
+  dates after the period, a purchase paid but not in the holdings yet, a transfer whose
   other side is booked in another period. Lines that are 0 are left out. A part Kontofux can't know
   is "—" with the reason below it, never an estimate (see
   [Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
@@ -181,7 +182,8 @@ rate stay there.
   securities, **Largest Positions** shows instead (**Holdings** opens the
   tab).
 - **Financial Development**: the balance over a day, week, month, quarter
-  or year, securities included.
+  or year, securities included. Pending transactions count once they are
+  booked.
 
 A group of only securities accounts shows its value and change, a row per
 securities account with its value and gain, and the chart. One securities

@@ -590,7 +590,7 @@ fn what_is_still_being_booked_is_named_when_every_part_is_known() {
     let savings = example.savings;
     // Dated after the period by the bank, already in the balance.
     example.push(savings, "Bank", 4_210, day(2027, 1, 4));
-    // Pending, counted like booked ones: nothing left over for it.
+    // Pending: spent in the reports, not taken off the balance yet.
     let pending = Transaction {
         account_id: savings,
         counterparty: "Shop".into(),
@@ -603,8 +603,45 @@ fn what_is_still_being_booked_is_named_when_every_part_is_known() {
 
     let change = example.change(example.group);
 
-    assert_eq!(change.still_booking, Some(eur(4_210)));
+    assert_eq!(change.still_booking, Some(eur(4_210 + 990)));
     assert_eq!(change.spending, eur(990));
+    assert_adds_up(&change);
+}
+
+/// The Overview shows the change beside the balance's history: both count
+/// what is booked, whatever the bank announced.
+#[test]
+fn the_change_is_the_booked_balance_s_as_in_its_history() {
+    let mut example = accounts();
+    let giro = example.giro;
+    example.database.account_mut(giro).unwrap().balance = eur(500_000);
+    example.push(giro, "Shop", -4_000, dec(3));
+    for (amount, date, status) in [
+        (300_000, dec(17), BookingStatus::Pending),
+        (-2_500, dec(18), BookingStatus::Pending),
+        (-9_900, dec(21), BookingStatus::Future),
+        // After the period: in neither.
+        (-7_700, day(2027, 1, 2), BookingStatus::Future),
+    ] {
+        example.push_tx(Transaction {
+            account_id: giro,
+            counterparty: "Someone".into(),
+            amount: eur(amount),
+            booking_date: date,
+            status,
+            ..Transaction::default()
+        });
+    }
+
+    let change = example.change(ReportScope::Account(giro));
+
+    let history = example.database.balance_history(Some(&[giro]), crate::BalancePeriod::Day).unwrap();
+    let before = history.iter().rfind(|point| point.period_start < change.period.start).unwrap().balance;
+    let now = history.last().unwrap().balance;
+    assert_eq!((before, now), (eur(504_000), eur(500_000)));
+    assert_eq!(change.change, Ok(vec![eur(-4_000)]));
+    assert_eq!((change.income, change.spending), (eur(300_000), eur(4_000 + 2_500 + 9_900)));
+    assert_eq!(change.still_booking, Some(eur(-(300_000 - 2_500 - 9_900))));
     assert_adds_up(&change);
 }
 
@@ -887,6 +924,23 @@ fn a_booking_after_the_period_is_still_being_booked_also_beside_an_unlinked_trad
     let all = example.change(ReportScope::All);
 
     assert_eq!(all.still_booking, Some(eur(-4_210)), "dated after the period");
+    assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))), "only the trade");
+
+    // A pending payment is no part of the trade either; one after the period
+    // is in neither the change nor the report.
+    for (minor, date) in [(-990, dec(17)), (-5_550, day(2027, 1, 5))] {
+        example.push_tx(Transaction {
+            account_id: savings,
+            counterparty: "Shop".into(),
+            amount: eur(minor),
+            booking_date: date,
+            status: BookingStatus::Pending,
+            ..Transaction::default()
+        });
+    }
+    let all = example.change(ReportScope::All);
+    assert_eq!(all.still_booking, Some(eur(-4_210 + 990)), "and not booked yet");
+    assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))));
     assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))), "only the trade");
     assert!(all.moved.is_ok());
 }

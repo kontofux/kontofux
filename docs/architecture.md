@@ -824,7 +824,10 @@ count on today), then:
   up to its last day, less what the trades between the two statements cost,
   by the cut the statements show; splits applied) and the rest
   (`still_booking`: pending entries, trades paid but not in the holdings
-  yet). Income, spending and the money moved are the period's report,
+  yet). The change counts booked transactions only, like `balance_history`
+  beside it (an account's balance is the booked one), while the report counts
+  pending ones: what is pending is a part of the rest, with the opposite
+  sign. Income, spending and the money moved are the period's report,
   unchanged; the money moved includes what the selection's securities
   accounts got from outside it (`Analysis::depot_flows`, also counted by
   the report). Nothing is estimated and no partial sum is shown: a part that

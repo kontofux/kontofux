@@ -34,16 +34,17 @@
 //   reference account is outside the selection or the selection has only
 //   securities accounts;
 // - securities is what the securities gained or lost (`depot::change`);
-// - still booking is the rest: entries the bank dates after the period,
-//   trades paid but not in the holdings yet or the reverse, a transfer whose
-//   other side is booked in another period. With all accounts, what a trade
+// - still booking is the rest: pending entries (the report counts them, the
+//   balance doesn't yet), entries the bank dates after the period, trades
+//   paid but not in the holdings yet or the reverse, a transfer whose other
+//   side is booked in another period. With all accounts, what a trade
 //   without a linked payment may explain is named after it instead (but for
-//   the entries dated after the period).
+//   the pending entries and those dated after the period).
 //
 // Nothing is estimated and no partial sum is shown: a part that can't be
 // known is a `Gap` with its reason, and then the rest isn't known either.
-// The change of a cash account is the sum of its transactions since the
-// period began (its balance less what it was then, as the balance history
+// The change of a cash account is the sum of its booked transactions since
+// the period began (its balance less what it was then, as the balance history
 // reconstructs it); of a securities account its value then and now. More
 // than one currency: the change per currency, the parts in the report
 // currency only, the money moved, the securities and the rest unknown.
@@ -157,12 +158,12 @@ pub struct PeriodChange {
     /// securities account.
     pub securities: Option<Result<Money, Gap>>,
     /// The rest, only if every part is known and it isn't zero; beside a
-    /// trade without a linked payment only the bookings the bank dates
-    /// after the period.
+    /// trade without a linked payment only the pending entries and the
+    /// bookings the bank dates after the period.
     pub still_booking: Option<Money>,
     /// The rest a trade without a linked payment may explain (all
-    /// accounts: it was taken as paid inside), without the bookings dated
-    /// after the period, with why.
+    /// accounts: it was taken as paid inside), without the pending entries
+    /// and the bookings dated after the period, with why.
     pub unexplained: Option<(Money, Gap)>,
     /// The report's: currencies of transactions left out of income,
     /// spending and the money moved.
@@ -260,9 +261,9 @@ impl<'a> Parts<'a> {
             rest.and_then(|_| self.analysis.depot_flows(self.filter, self.period.start, self.period.end).unlinked);
         let (still_booking, unexplained) = match (rest, unlinked) {
             (Some(rest), Some(gap)) => {
-                // What the bank dates after the period is still being booked;
-                // only what remains may be the trade's.
-                let ahead = self.booked_after_end(currency);
+                // What is pending or dated after the period is still being
+                // booked; only what remains may be the trade's.
+                let ahead = self.not_booked_in_period(currency);
                 let not_linked = i128::from(rest.minor()) - ahead;
                 let money = |minor: i128| Money::from_minor_i128(minor, currency).ok().filter(|m| !m.is_zero());
                 (money(ahead), money(not_linked).map(|amount| (amount, gap)))
@@ -288,7 +289,7 @@ impl<'a> Parts<'a> {
     /// The change of the total per currency, the report currency first.
     fn change(&self, currency: Currency) -> Result<Vec<Money>, Gap> {
         let mut sums: BTreeMap<Currency, i128> = BTreeMap::new();
-        for row in self.cash_rows() {
+        for row in self.cash_rows().filter(|row| !row.pending) {
             *sums.entry(row.currency).or_default() += i128::from(row.amount);
         }
         for (depot, change) in &self.depots {
@@ -329,7 +330,7 @@ impl<'a> Parts<'a> {
 
     /// The transactions of the selection's cash accounts since the period
     /// began, through its last day (for the current period: also those the
-    /// bank dates later, which its balance holds).
+    /// bank dates later, which its balance holds once they are booked).
     fn cash_rows(&self) -> impl Iterator<Item = &'a super::analysis::Row> + '_ {
         let analysis = self.analysis;
         let last = if self.through == analysis.today { Date::MAX } else { self.through };
@@ -339,12 +340,18 @@ impl<'a> Parts<'a> {
             .filter(|row| self.filter.mask[row.account as usize] && !analysis.is_depot(row.account))
     }
 
-    /// The sum of the selection's bookings in `currency` the bank dates
-    /// after the period's end (counted in the change, not in the report).
-    fn booked_after_end(&self, currency: Currency) -> i128 {
+    /// The part of the selection's change in `currency` that entries not
+    /// booked in the period make up: bookings the bank dates after its end
+    /// (counted in the change, not in the report), less the pending entries
+    /// in it (counted in the report, not in the change).
+    fn not_booked_in_period(&self, currency: Currency) -> i128 {
         self.cash_rows()
-            .filter(|row| row.booked > self.period.end && row.currency == currency)
-            .map(|row| i128::from(row.amount))
+            .filter(|row| row.currency == currency)
+            .map(|row| match (row.pending, row.booked > self.period.end) {
+                (false, true) => i128::from(row.amount),
+                (true, false) => -i128::from(row.amount),
+                (false, false) | (true, true) => 0,
+            })
             .sum()
     }
 
