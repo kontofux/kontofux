@@ -71,14 +71,16 @@ file. A copy of the file as it was is kept next to it as
   installed; in the Flatpak the website's page is expected to be readable
   too): it can only publish its own contents to them, never read or
   operate other programs.
-- An optional plugin for [open-banking.io](https://open-banking.io), an
-  account service that reaches many European banks through PSD2, with your
-  own (paid) account there; published, signed by the Kontofux project, in
-  the [plugins repository](https://github.com/kontofux/kontofux-plugins).
-  Account services' connections show when your bank's consent at the
-  service ends (from 14 days before, in **Bank Connections** and after a
-  synchronization), and **Renew Access** opens the service's page;
-  **Forget Credentials…** deletes the access credentials kept for one.
+- Support for plugins of account services, which reach banks through PSD2
+  with your own access to the service: their connections show when your
+  bank's consent at the service ends (from 14 days before, in **Bank
+  Connections** and after a synchronization), and **Renew Access** opens
+  the service's page; **Forget Credentials…** deletes the access
+  credentials kept for one. The first such plugin, for
+  [open-banking.io](https://open-banking.io) (many European banks, with
+  your own paid account there), is not part of this release: it will be
+  published after Kontofux 0.0.8, signed by the Kontofux project, in the
+  [plugins repository](https://github.com/kontofux/kontofux-plugins).
 - One source per account: a connection that lists an account another
   connection already keeps up to date (for example the same checking
   account through FinTS and through an account service) asks whether to

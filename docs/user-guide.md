@@ -726,10 +726,11 @@ Kontofux reaches an account in one of three ways:
   need your own open-banking.io account (a paid service, from €3 a month;
   its terms and fees are between you and open-banking.io), and your bank's
   approval usually has to be renewed every 180 days on open-banking.io's
-  website (Kontofux reminds you from 14 days before). The plugin is
-  published, signed by the Kontofux project, in the
+  website (Kontofux reminds you from 14 days before). The plugin isn't
+  released yet: it will be published after Kontofux 0.0.8, signed by the
+  Kontofux project, in the
   [Kontofux plugins](https://github.com/kontofux/kontofux-plugins/releases)
-  repository; install it as [Plugins](#plugins) describes. By law PSD2
+  repository; then install it as [Plugins](#plugins) describes. By law PSD2
   covers only payment accounts (checking accounts and most credit cards),
   not savings accounts, securities accounts, loans or building-society
   accounts.

@@ -644,7 +644,8 @@ that only runs for a release tag after a maintainer's approval
 The project's key has the fingerprint `72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`: Kontofux shows it for a
 plugin signed with it. Kontofux itself ships
 no plugin; this repository keeps only the SDK, the test kit, the template
-and the demo plugins.
+and the demo plugins. The first official plugin, for open-banking.io, will
+be released there after Kontofux 0.0.8.
 
 ### Review checklist
 

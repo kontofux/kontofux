@@ -4034,8 +4034,8 @@ The reasoning behind the online banking design, for whoever changes it:
 | From 0.0.1 on, stored data stays readable | users' settings files, databases and attachments of every released version keep loading: a schema change comes with a migration and a test that loads data the previous version wrote, a removed setting is ignored when read; data paths and the app id never change. The app-helper protocol is internal (both are installed together) and changes with `PROTOCOL_VERSION` |
 | From 0.0.8 on, plugins keep working | the plugin world (`kontofux:plugin@1.0.0`), the manifest and the bundle format change only by additions: a new world gets a new minor version and a folder of its own, every released world stays as it is and the host serves all of them; a new manifest key is optional, and an older Kontofux, which refuses keys it doesn't know, reads `api` and `min_kontofux` first and says it needs a newer Kontofux; limits are only relaxed; data without a field goes into documented extras keys; breaking changes need a new world major version, which only a new major version of Kontofux brings, and security fixes are the one exception, announced in the CHANGELOG (docs/development.md, "Changing the plugin interface") |
 
-Open: the first run against a real bank; updating the bank directory
-between releases (today it is the library's embedded list).
+Open: updating the bank directory between releases (today it is the
+library's embedded list).
 
 ## 10. How to replace the banking backend
 

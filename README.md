@@ -28,14 +28,13 @@ between that sees your data.
 
 ## Status
 
-Kontofux is in early development; **0.0.7** is its current release. Everything below
-works against the library's mock bank and a local demo bank, but **online
-banking has never talked to a real bank**, and the open-banking.io plugin
-never to the live service: the first runs against real banks are still
-ahead, and bank-specific behaviour, TAN devices and error handling will
-need fixes. Don't rely on it for your real banking yet. Reports about
-how your bank behaves are welcome (see
-[Contributing](CONTRIBUTING.md#reporting-bugs-and-ideas)).
+Kontofux is in early development; **0.0.8** is its current release. Online
+banking has been used with real banks, but banks differ: bank-specific
+behaviour, TAN devices and error handling may still need fixes. Reports
+about how your bank behaves are welcome (see
+[Contributing](CONTRIBUTING.md#reporting-bugs-and-ideas)). The
+open-banking.io plugin isn't released yet and hasn't been used against the
+live service.
 
 ## Features
 
@@ -98,7 +97,8 @@ how your bank behaves are welcome (see
   and transactions. Off by default.
 - An optional plugin for [open-banking.io](https://open-banking.io), an
   account service (PSD2) for many European banks, with your own account
-  there (published separately).
+  there. It isn't part of this release: it will be published separately,
+  after Kontofux 0.0.8.
 - Website plugins sign in through a locked-down sign-in window, where you
   sign in yourself (second step and CAPTCHA included); the plugin gets the
   session, never your password.
@@ -120,7 +120,8 @@ Be aware of what Kontofux does *not* do (yet):
 - **Banks directly only via FinTS PIN/TAN.** No EBICS, no HBCI with chip
   card or key file, and no PSD2/XS2A interfaces of banks: PSD2 accounts are
   reachable only through an account service's plugin, such as the optional
-  open-banking.io plugin, which needs your own (paid) account there. Plugin
+  open-banking.io plugin (not released yet), which needs your own (paid)
+  account there. Plugin
   connections only read: no transfers, standing orders or statements
   through them. Online banking itself is focused on German banks; other
   accounts (PayPal, Amex, cards without FinTS) can be imported from their
@@ -129,7 +130,6 @@ Be aware of what Kontofux does *not* do (yet):
 - **No spreadsheets or PDF statements** for import (XLSX, ODS, PDF): export
   CSV instead.
 - **No chipTAN USB** (TAN generators connected by cable).
-- **Not yet tested against real banks** (see [Status](#status)).
 - No data export and no currency conversion yet; one user per database.
 
 ## Security
