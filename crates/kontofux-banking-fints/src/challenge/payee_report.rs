@@ -406,6 +406,13 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_group_is_no_match_even_where_only_one_has_a_status() {
+        for body in [group("") + &group("RCVC"), group("RCVC") + &group("") + &block("RCVC", "")] {
+            assert_eq!(found(&body), Err(Unclear::Ambiguous("OrgnlGrpInfAndSts")), "{body}");
+        }
+    }
+
+    #[test]
     fn a_namespace_prefix_changes_nothing() {
         let prefixed = |body: &str| {
             let text = document(V10, body).replace("xmlns=", "xmlns:p=");
