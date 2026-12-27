@@ -169,6 +169,10 @@ A release's section is also its release notes on GitHub.
   propose a day before the purchases already known if older ones are missing,
   also where the bank reports a later purchase day. An estimate you added with
   a later day gives no realised gain any more until you correct its day.
+- **Add Purchase…** in a securities account's menu and **Record as Securities
+  Purchase…** or **Sale…** ask for the security instead of selecting the first
+  one of the list.
+- **Category Trend** in the reports names no category while it shows none.
 - Where a position's entries sell more than they hold, its detail says so,
   instead of "Your entries explain -330 of the 0 your bank reports".
 - **Realised** in this year no longer says 0,00 € where your bank didn't send

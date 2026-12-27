@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 22:57+0100\n"
+"POT-Creation-Date: 2026-12-27 23:05+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -43,7 +43,7 @@ msgstr "Allgemein"
 
 #: apps/gnome/resources/account-dialog.ui:48
 #: apps/gnome/src/categories_dialog.rs:338
-#: apps/gnome/src/categories_dialog.rs:381 apps/gnome/src/depot_dialogs.rs:1062
+#: apps/gnome/src/categories_dialog.rs:381 apps/gnome/src/depot_dialogs.rs:1080
 #: apps/gnome/src/import_dialog.rs:840
 #: crates/kontofux-app/src/plugins_page.rs:735
 #: apps/gnome/src/transfers_dialog.rs:458
@@ -51,7 +51,7 @@ msgid "Name"
 msgstr "Name"
 
 #: apps/gnome/resources/account-dialog.ui:54
-#: apps/gnome/src/depot_dialogs.rs:300 apps/gnome/src/import_dialog.rs:815
+#: apps/gnome/src/depot_dialogs.rs:303 apps/gnome/src/import_dialog.rs:815
 msgid "Type"
 msgstr "Typ"
 
@@ -81,7 +81,7 @@ msgstr "Kommentar"
 
 #: apps/gnome/resources/account-dialog.ui:95
 #: apps/gnome/resources/account-dialog.ui:99
-#: crates/kontofux-app/src/overview.rs:197 apps/gnome/src/reports_view.rs:468
+#: crates/kontofux-app/src/overview.rs:197 apps/gnome/src/reports_view.rs:471
 msgid "Balance"
 msgstr "Kontostand"
 
@@ -94,7 +94,7 @@ msgid "Balance Date"
 msgstr "Datum des Kontostands"
 
 #: apps/gnome/resources/account-dialog.ui:120
-#: apps/gnome/src/depot_dialogs.rs:369 apps/gnome/src/holdings_view.rs:1600
+#: apps/gnome/src/depot_dialogs.rs:372 apps/gnome/src/holdings_view.rs:1600
 #: apps/gnome/src/holdings_view.rs:1602
 msgid "From the Bank"
 msgstr "Von der Bank"
@@ -104,7 +104,7 @@ msgid "Bank Details"
 msgstr "Bankverbindung"
 
 #: apps/gnome/resources/account-dialog.ui:131
-#: apps/gnome/src/depot_dialogs.rs:1065 apps/gnome/src/import_dialog.rs:813
+#: apps/gnome/src/depot_dialogs.rs:1083 apps/gnome/src/import_dialog.rs:813
 #: crates/kontofux-app/src/import_table.rs:1031
 msgid "Currency"
 msgstr "Währung"
@@ -185,7 +185,7 @@ msgstr "Auswertungsoptionen"
 
 #: apps/gnome/resources/reports-view.ui:187
 #: apps/gnome/resources/reports-view.ui:1066
-#: apps/gnome/src/reports_view.rs:1240
+#: apps/gnome/src/reports_view.rs:1249
 msgid "C_hoose Salary…"
 msgstr "Gehalt _wählen …"
 
@@ -200,13 +200,13 @@ msgstr "Zu beachten"
 
 #: apps/gnome/resources/reports-view.ui:271
 #: crates/kontofux-app/src/categories_dialog.rs:36
-#: crates/kontofux-app/src/overview.rs:328 apps/gnome/src/reports_view.rs:459
+#: crates/kontofux-app/src/overview.rs:328 apps/gnome/src/reports_view.rs:462
 msgid "Income"
 msgstr "Einnahmen"
 
 #: apps/gnome/resources/reports-view.ui:317
 #: crates/kontofux-app/src/categories_dialog.rs:35
-#: crates/kontofux-app/src/overview.rs:331 apps/gnome/src/reports_view.rs:460
+#: crates/kontofux-app/src/overview.rs:331 apps/gnome/src/reports_view.rs:463
 msgid "Spending"
 msgstr "Ausgaben"
 
@@ -226,7 +226,7 @@ msgstr "Diagramm der Kontostandsprognose"
 msgid "Payments Still Due"
 msgstr "Noch fällige Zahlungen"
 
-#: apps/gnome/resources/reports-view.ui:534 apps/gnome/src/reports_view.rs:1829
+#: apps/gnome/resources/reports-view.ui:534 apps/gnome/src/reports_view.rs:1838
 msgid "_Categorise…"
 msgstr "_Kategorisieren …"
 
@@ -276,7 +276,7 @@ msgstr ""
 msgid "Securities"
 msgstr "Wertpapiere"
 
-#: apps/gnome/resources/reports-view.ui:758 apps/gnome/src/reports_view.rs:1453
+#: apps/gnome/resources/reports-view.ui:758 apps/gnome/src/reports_view.rs:1462
 msgid "Income and Spending"
 msgstr "Einnahmen und Ausgaben"
 
@@ -883,7 +883,7 @@ msgid "Investment"
 msgstr "Investition"
 
 #: crates/kontofux-app/src/account_dialog.rs:31
-#: apps/gnome/src/bank_setup.rs:434 apps/gnome/src/depot_dialogs.rs:1401
+#: apps/gnome/src/bank_setup.rs:434 apps/gnome/src/depot_dialogs.rs:1419
 msgid "Securities Account"
 msgstr "Depot"
 
@@ -1104,8 +1104,8 @@ msgstr ""
 #: apps/gnome/src/budget_dialog.rs:84 apps/gnome/src/categories_dialog.rs:351
 #: apps/gnome/src/categories_dialog.rs:388
 #: apps/gnome/src/categories_dialog.rs:449 apps/gnome/src/depot_dialogs.rs:115
-#: apps/gnome/src/depot_dialogs.rs:868 apps/gnome/src/depot_dialogs.rs:956
-#: apps/gnome/src/depot_dialogs.rs:1253 apps/gnome/src/depot_dialogs.rs:1383
+#: apps/gnome/src/depot_dialogs.rs:871 apps/gnome/src/depot_dialogs.rs:974
+#: apps/gnome/src/depot_dialogs.rs:1271 apps/gnome/src/depot_dialogs.rs:1401
 #: apps/gnome/src/import_dialog.rs:340 apps/gnome/src/import_history.rs:103
 #: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:522
 #: apps/gnome/src/payment_orders_view.rs:493
@@ -1130,14 +1130,14 @@ msgstr "_Abbrechen"
 
 #: apps/gnome/src/address_book.rs:362 apps/gnome/src/bank_connections.rs:557
 #: apps/gnome/src/bank_connections.rs:611 apps/gnome/src/budget_dialog.rs:85
-#: apps/gnome/src/depot_dialogs.rs:413 apps/gnome/src/depot_dialogs.rs:1114
-#: apps/gnome/src/depot_dialogs.rs:1326 apps/gnome/src/recurring_dialog.rs:140
+#: apps/gnome/src/depot_dialogs.rs:416 apps/gnome/src/depot_dialogs.rs:1132
+#: apps/gnome/src/depot_dialogs.rs:1344 apps/gnome/src/recurring_dialog.rs:140
 #: apps/gnome/src/rule_dialog.rs:305 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Save"
 msgstr "_Speichern"
 
 #: apps/gnome/src/address_book.rs:362 apps/gnome/src/categories_dialog.rs:352
-#: apps/gnome/src/depot_dialogs.rs:1115 apps/gnome/src/transfers_dialog.rs:482
+#: apps/gnome/src/depot_dialogs.rs:1133 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Add"
 msgstr "_Hinzufügen"
 
@@ -1459,7 +1459,7 @@ msgstr "Sie kann danach nicht wiederhergestellt werden."
 
 #: crates/kontofux-app/src/backups.rs:251
 #: crates/kontofux-app/src/backups.rs:280
-#: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:869
+#: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:872
 #: crates/kontofux-app/src/statements_view.rs:89 apps/gnome/src/window.rs:1481
 #: apps/gnome/src/window.rs:1947
 msgid "_Delete"
@@ -1856,7 +1856,7 @@ msgstr "Konten konnten nicht verknüpft werden"
 msgid "Remove Bank Connection?"
 msgstr "Bankverbindung entfernen?"
 
-#: apps/gnome/src/bank_connections.rs:742 apps/gnome/src/depot_dialogs.rs:1254
+#: apps/gnome/src/bank_connections.rs:742 apps/gnome/src/depot_dialogs.rs:1272
 #: apps/gnome/src/import_history.rs:103
 #: apps/gnome/src/payment_orders_view.rs:494
 #: crates/kontofux-app/src/plugins_page.rs:612
@@ -2041,7 +2041,7 @@ msgid "Not all of it is in the amount booked"
 msgstr "Nicht alles davon ist im gebuchten Betrag enthalten"
 
 #: crates/kontofux-app/src/bank_details.rs:186
-#: apps/gnome/src/depot_dialogs.rs:315
+#: apps/gnome/src/depot_dialogs.rs:318
 msgid "Fees"
 msgstr "Gebühren"
 
@@ -2165,7 +2165,7 @@ msgstr "Sammelbuchung"
 
 #: crates/kontofux-app/src/bank_details.rs:409
 #: crates/kontofux-app/src/report_text.rs:987
-#: apps/gnome/src/reports_view.rs:1212
+#: apps/gnome/src/reports_view.rs:1221
 msgid "{n} payment"
 msgid_plural "{n} payments"
 msgstr[0] "{n} Zahlung"
@@ -4092,7 +4092,7 @@ msgstr ""
 "Was in einem Zeitraum übrig bleibt, kommt zum nächsten hinzu, und "
 "Mehrausgaben werden davon abgezogen."
 
-#: apps/gnome/src/budget_dialog.rs:96 apps/gnome/src/reports_view.rs:1067
+#: apps/gnome/src/budget_dialog.rs:96 apps/gnome/src/reports_view.rs:1076
 msgid "Budget"
 msgstr "Budget"
 
@@ -4359,8 +4359,8 @@ msgstr "Kreditkartenabrechnung"
 #. Never written by Kontofux (the database refuses it), only
 #. possible in a hand-made file.
 #. Deleted since the analysis was made; the next one drops it.
-#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:1051
-#: apps/gnome/src/reports_view.rs:1706
+#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:1060
+#: apps/gnome/src/reports_view.rs:1715
 msgctxt "category"
 msgid "Unnamed"
 msgstr "Ohne Namen"
@@ -4754,7 +4754,7 @@ msgstr "Aktuelle Wahl"
 
 #: crates/kontofux-app/src/category_picker.rs:51
 #: crates/kontofux-app/src/report_text.rs:1189
-#: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2162
+#: apps/gnome/src/reports_view.rs:1716 apps/gnome/src/transactions.rs:2162
 msgid "Without category"
 msgstr "Ohne Kategorie"
 
@@ -5199,66 +5199,66 @@ msgstr "Datum auswählen …"
 msgid "The quantities of this position have changed meanwhile."
 msgstr "Die Stückzahlen dieser Position haben sich inzwischen geändert."
 
-#: apps/gnome/src/depot_dialogs.rs:290
+#: apps/gnome/src/depot_dialogs.rs:291
 msgid "Security"
 msgstr "Wertpapier"
 
-#: apps/gnome/src/depot_dialogs.rs:297 apps/gnome/src/depot_dialogs.rs:298
-#: apps/gnome/src/depot_dialogs.rs:1114 apps/gnome/src/holdings_view.rs:1665
+#: apps/gnome/src/depot_dialogs.rs:300 apps/gnome/src/depot_dialogs.rs:301
+#: apps/gnome/src/depot_dialogs.rs:1132 apps/gnome/src/holdings_view.rs:1665
 #: apps/gnome/src/holdings_view.rs:1666
 msgid "Edit Security"
 msgstr "Wertpapier bearbeiten"
 
-#: apps/gnome/src/depot_dialogs.rs:307
+#: apps/gnome/src/depot_dialogs.rs:310
 msgid "Trade Date"
 msgstr "Handelstag"
 
-#: apps/gnome/src/depot_dialogs.rs:308
+#: apps/gnome/src/depot_dialogs.rs:311
 msgid "Settlement Date (Optional)"
 msgstr "Valutatag (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:309
+#: apps/gnome/src/depot_dialogs.rs:312
 #: crates/kontofux-app/src/depot_edit.rs:611
 msgid "Quantity"
 msgstr "Stückzahl"
 
-#: apps/gnome/src/depot_dialogs.rs:316
+#: apps/gnome/src/depot_dialogs.rs:319
 msgid "Taxes Withheld"
 msgstr "Einbehaltene Steuern"
 
-#: apps/gnome/src/depot_dialogs.rs:320
+#: apps/gnome/src/depot_dialogs.rs:323
 msgid "Original Cost (Optional)"
 msgstr "Ursprünglicher Einstand (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:321
+#: apps/gnome/src/depot_dialogs.rs:324
 msgid "Units Before the Split"
 msgstr "Stücke vor dem Split"
 
-#: apps/gnome/src/depot_dialogs.rs:322
+#: apps/gnome/src/depot_dialogs.rs:325
 msgid "Units After the Split"
 msgstr "Stücke nach dem Split"
 
-#: apps/gnome/src/depot_dialogs.rs:323
+#: apps/gnome/src/depot_dialogs.rs:326
 msgid "Note"
 msgstr "Notiz"
 
-#: apps/gnome/src/depot_dialogs.rs:352 apps/gnome/src/payment_form.rs:336
+#: apps/gnome/src/depot_dialogs.rs:355 apps/gnome/src/payment_form.rs:336
 msgid "Payment"
 msgstr "Zahlung"
 
-#: apps/gnome/src/depot_dialogs.rs:355 apps/gnome/src/reports_view.rs:1841
+#: apps/gnome/src/depot_dialogs.rs:358 apps/gnome/src/reports_view.rs:1850
 msgid "_Change…"
 msgstr "_Ändern …"
 
-#: apps/gnome/src/depot_dialogs.rs:356
+#: apps/gnome/src/depot_dialogs.rs:359
 msgid "Change Payment"
 msgstr "Zahlung ändern"
 
-#: apps/gnome/src/depot_dialogs.rs:381
+#: apps/gnome/src/depot_dialogs.rs:384
 msgid "Count This Entry"
 msgstr "Diese Buchung zählen"
 
-#: apps/gnome/src/depot_dialogs.rs:383
+#: apps/gnome/src/depot_dialogs.rs:386
 msgid ""
 "An entry that doesn’t count is left out of the position’s quantity, cost and "
 "gains."
@@ -5266,65 +5266,71 @@ msgstr ""
 "Eine Buchung, die nicht zählt, bleibt bei Bestand, Einstand und Gewinnen der "
 "Position außen vor."
 
-#: apps/gnome/src/depot_dialogs.rs:391
+#: apps/gnome/src/depot_dialogs.rs:394
 msgid "Delete Entry"
 msgstr "Buchung löschen"
 
-#: apps/gnome/src/depot_dialogs.rs:396
+#: apps/gnome/src/depot_dialogs.rs:399
 msgid "Your bank reversed this entry, so it doesn’t count."
 msgstr "Ihre Bank hat diese Buchung storniert, daher zählt sie nicht."
 
-#: apps/gnome/src/depot_dialogs.rs:660
+#: apps/gnome/src/depot_dialogs.rs:663
 msgid "“{name}” wasn’t added: a security needs an entry, such as its purchase."
 msgstr ""
 "„{name}“ wurde nicht hinzugefügt: Ein Wertpapier braucht eine Buchung, etwa "
 "seinen Kauf."
 
-#: apps/gnome/src/depot_dialogs.rs:699
+#: apps/gnome/src/depot_dialogs.rs:702
 msgid "Choose Payment"
 msgstr "Zahlung auswählen"
 
-#: apps/gnome/src/depot_dialogs.rs:711
+#: apps/gnome/src/depot_dialogs.rs:714
 msgid "Linked"
 msgstr "Verknüpft"
 
-#: apps/gnome/src/depot_dialogs.rs:726
+#: apps/gnome/src/depot_dialogs.rs:729
 msgid "Remove Link"
 msgstr "Verknüpfung entfernen"
 
-#: apps/gnome/src/depot_dialogs.rs:851
+#: apps/gnome/src/depot_dialogs.rs:854
 msgid "The entry counts again"
 msgstr "Die Buchung zählt wieder"
 
-#: apps/gnome/src/depot_dialogs.rs:852
+#: apps/gnome/src/depot_dialogs.rs:855
 msgid "The entry no longer counts"
 msgstr "Die Buchung zählt nicht mehr"
 
-#: apps/gnome/src/depot_dialogs.rs:865
+#: apps/gnome/src/depot_dialogs.rs:868
 msgid "Delete Entry?"
 msgstr "Buchung löschen?"
 
-#: apps/gnome/src/depot_dialogs.rs:866
+#: apps/gnome/src/depot_dialogs.rs:869
 msgid "The position’s quantity, cost and gains are computed without it."
 msgstr ""
 "Stückzahl, Einstand und Gewinne der Position werden ohne sie berechnet."
 
-#: apps/gnome/src/depot_dialogs.rs:888
+#: apps/gnome/src/depot_dialogs.rs:891
 msgid "Entry deleted"
 msgstr "Buchung gelöscht"
 
-#: apps/gnome/src/depot_dialogs.rs:953
+#. Translators: in place of the security an entry of a securities account
+#. is for.
+#: apps/gnome/src/depot_dialogs.rs:934
+msgid "Choose a Security"
+msgstr "Wertpapier auswählen"
+
+#: apps/gnome/src/depot_dialogs.rs:971
 msgid "Record in Which Securities Account?"
 msgstr "In welchem Depot erfassen?"
 
-#: apps/gnome/src/depot_dialogs.rs:954
+#: apps/gnome/src/depot_dialogs.rs:972
 msgid ""
 "The entry is added to the securities account you choose, linked to this "
 "payment."
 msgstr ""
 "Die Buchung wird im gewählten Depot erfasst und mit dieser Zahlung verknüpft."
 
-#: apps/gnome/src/depot_dialogs.rs:999
+#: apps/gnome/src/depot_dialogs.rs:1017
 msgid ""
 "Add the security first: on the securities account’s Holdings tab, choose Add "
 "Security."
@@ -5332,70 +5338,70 @@ msgstr ""
 "Füge zuerst das Wertpapier hinzu: im Reiter „Bestand“ des Depots mit "
 "„Wertpapier hinzufügen“."
 
-#: apps/gnome/src/depot_dialogs.rs:1063
+#: apps/gnome/src/depot_dialogs.rs:1081
 msgid "ISIN (Optional)"
 msgstr "ISIN (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:1064
+#: apps/gnome/src/depot_dialogs.rs:1082
 msgid "WKN (Optional)"
 msgstr "WKN (optional)"
 
-#: apps/gnome/src/depot_dialogs.rs:1066
+#: apps/gnome/src/depot_dialogs.rs:1084
 msgid "Held as Nominal Amount"
 msgstr "Als Nennbetrag gehalten"
 
-#: apps/gnome/src/depot_dialogs.rs:1067
+#: apps/gnome/src/depot_dialogs.rs:1085
 msgid ""
 "For bonds: the quantity is an amount of money and the price is in percent."
 msgstr "Für Anleihen: Die Menge ist ein Geldbetrag und der Kurs in Prozent."
 
-#: apps/gnome/src/depot_dialogs.rs:1068 apps/gnome/src/holdings_view.rs:365
+#: apps/gnome/src/depot_dialogs.rs:1086 apps/gnome/src/holdings_view.rs:365
 #: apps/gnome/src/holdings_view.rs:366 apps/gnome/src/holdings_view.rs:1508
 msgid "Security Type"
 msgstr "Wertpapierart"
 
-#: apps/gnome/src/depot_dialogs.rs:1100
+#: apps/gnome/src/depot_dialogs.rs:1118
 msgid "Remove Security"
 msgstr "Wertpapier entfernen"
 
-#: apps/gnome/src/depot_dialogs.rs:1103
+#: apps/gnome/src/depot_dialogs.rs:1121
 msgid "No entry or price uses this security."
 msgstr "Keine Buchung und kein Kurs verwendet dieses Wertpapier."
 
-#: apps/gnome/src/depot_dialogs.rs:1115
+#: apps/gnome/src/depot_dialogs.rs:1133
 msgid "Add Security"
 msgstr "Wertpapier hinzufügen"
 
-#: apps/gnome/src/depot_dialogs.rs:1249
+#: apps/gnome/src/depot_dialogs.rs:1267
 msgid "Remove Security?"
 msgstr "Wertpapier entfernen?"
 
 #. Translators: {name} is a security's name.
-#: apps/gnome/src/depot_dialogs.rs:1251
+#: apps/gnome/src/depot_dialogs.rs:1269
 msgid "“{name}” is no longer offered for entries in any securities account."
 msgstr "„{name}“ wird in keinem Depot mehr für Buchungen angeboten."
 
-#: apps/gnome/src/depot_dialogs.rs:1267
+#: apps/gnome/src/depot_dialogs.rs:1285
 msgid "Security removed"
 msgstr "Wertpapier entfernt"
 
-#: apps/gnome/src/depot_dialogs.rs:1289
+#: apps/gnome/src/depot_dialogs.rs:1307
 msgid "This securities account holds nothing to price."
 msgstr "Dieses Depot enthält nichts, für das ein Kurs eingegeben werden kann."
 
-#: apps/gnome/src/depot_dialogs.rs:1293
+#: apps/gnome/src/depot_dialogs.rs:1311
 msgid "Prices can’t be entered for a day still to come."
 msgstr "Kurse können nicht für einen künftigen Tag eingegeben werden."
 
-#: apps/gnome/src/depot_dialogs.rs:1294
+#: apps/gnome/src/depot_dialogs.rs:1312
 msgid "Date"
 msgstr "Datum"
 
-#: apps/gnome/src/depot_dialogs.rs:1299
+#: apps/gnome/src/depot_dialogs.rs:1317
 msgid "Prices"
 msgstr "Kurse"
 
-#: apps/gnome/src/depot_dialogs.rs:1301
+#: apps/gnome/src/depot_dialogs.rs:1319
 msgid ""
 "The value of each position is its quantity on that day times its price. A "
 "position left empty keeps its last price."
@@ -5403,15 +5409,15 @@ msgstr ""
 "Der Wert jeder Position ist ihre Stückzahl an diesem Tag mal ihr Kurs. Eine "
 "leer gelassene Position behält ihren letzten Kurs."
 
-#: apps/gnome/src/depot_dialogs.rs:1326
+#: apps/gnome/src/depot_dialogs.rs:1344
 msgid "Update Prices"
 msgstr "Kurse aktualisieren"
 
-#: apps/gnome/src/depot_dialogs.rs:1378
+#: apps/gnome/src/depot_dialogs.rs:1396
 msgid "Get Older Movements From Bank"
 msgstr "Ältere Bewegungen von der Bank abrufen"
 
-#: apps/gnome/src/depot_dialogs.rs:1380
+#: apps/gnome/src/depot_dialogs.rs:1398
 msgid ""
 "Choose the first day to get purchases, sales and transfers for. Banks "
 "usually ask for a TAN to send movements older than 90 days, and many keep "
@@ -5422,7 +5428,7 @@ msgstr ""
 "Tage sind, verlangen Banken meist eine TAN, und viele bewahren sie nur "
 "begrenzte Zeit auf."
 
-#: apps/gnome/src/depot_dialogs.rs:1384
+#: apps/gnome/src/depot_dialogs.rs:1402
 msgid "_Get Movements"
 msgstr "Bewegungen _abrufen"
 
@@ -5876,7 +5882,7 @@ msgid "Other"
 msgstr "Sonstiges"
 
 #: crates/kontofux-app/src/depot_edit.rs:1021
-#: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1159
+#: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1168
 msgid "Unknown"
 msgstr "Unbekannt"
 
@@ -10919,7 +10925,7 @@ msgstr "Ein Durchschnitt erscheint nach {least} vollständigen Zeiträumen."
 
 #. Translators: {amount} e.g. "400,00 €".
 #: crates/kontofux-app/src/report_text.rs:1135
-#: apps/gnome/src/reports_view.rs:1551
+#: apps/gnome/src/reports_view.rs:1560
 msgid "Budget {amount}"
 msgstr "Budget {amount}"
 
@@ -11279,23 +11285,23 @@ msgstr "Dieser Vorschlag kann nicht geändert werden."
 msgid "Too many suggestions were rejected."
 msgstr "Es wurden zu viele Vorschläge abgelehnt."
 
-#: apps/gnome/src/reports_view.rs:461
+#: apps/gnome/src/reports_view.rs:464
 msgid "Left over"
 msgstr "Übrig"
 
-#: apps/gnome/src/reports_view.rs:469
+#: apps/gnome/src/reports_view.rs:472
 msgid "Expected"
 msgstr "Erwartet"
 
-#: apps/gnome/src/reports_view.rs:470
+#: apps/gnome/src/reports_view.rs:473
 msgid "Likely range"
 msgstr "Wahrscheinlicher Bereich"
 
-#: apps/gnome/src/reports_view.rs:471
+#: apps/gnome/src/reports_view.rs:474
 msgid "Payment due"
 msgstr "Fällige Zahlung"
 
-#: apps/gnome/src/reports_view.rs:901
+#: apps/gnome/src/reports_view.rs:905
 msgid ""
 "Teach Kontofux your categories: {n} transaction in this period has none."
 msgid_plural ""
@@ -11307,59 +11313,65 @@ msgstr[1] ""
 "Bringen Sie Kontofux Ihre Kategorien bei: {n} Transaktionen in diesem "
 "Zeitraum haben keine."
 
-#: apps/gnome/src/reports_view.rs:953
+#: apps/gnome/src/reports_view.rs:957
 msgid "No spending in this period."
 msgstr "Keine Ausgaben in diesem Zeitraum."
 
-#: apps/gnome/src/reports_view.rs:960
+#: apps/gnome/src/reports_view.rs:964
 msgid "No income in this period."
 msgstr "Keine Einnahmen in diesem Zeitraum."
 
-#: apps/gnome/src/reports_view.rs:1065
+#. Translators: in place of the category whose spending over time
+#. is shown.
+#: apps/gnome/src/reports_view.rs:1019
+msgid "Choose a Category"
+msgstr "Kategorie auswählen"
+
+#: apps/gnome/src/reports_view.rs:1074
 msgid "Average"
 msgstr "Durchschnitt"
 
-#: apps/gnome/src/reports_view.rs:1144 apps/gnome/src/reports_view.rs:1147
+#: apps/gnome/src/reports_view.rs:1153 apps/gnome/src/reports_view.rs:1156
 msgid "Still Due"
 msgstr "Noch fällig"
 
-#: apps/gnome/src/reports_view.rs:1181
+#: apps/gnome/src/reports_view.rs:1190
 msgid "Regular payments show here once they have repeated a few times."
 msgstr ""
 "Regelmäßige Zahlungen erscheinen hier, sobald sie sich einige Male "
 "wiederholt haben."
 
-#: apps/gnome/src/reports_view.rs:1188
+#: apps/gnome/src/reports_view.rs:1197
 msgid "No fixed costs or subscriptions found yet."
 msgstr "Noch keine Fixkosten oder Abos gefunden."
 
-#: apps/gnome/src/reports_view.rs:1197
+#: apps/gnome/src/reports_view.rs:1206
 msgid "Regular Savings"
 msgstr "Regelmäßiges Sparen"
 
-#: apps/gnome/src/reports_view.rs:1198
+#: apps/gnome/src/reports_view.rs:1207
 msgid "Regular Income"
 msgstr "Regelmäßige Einnahmen"
 
-#: apps/gnome/src/reports_view.rs:1201
+#: apps/gnome/src/reports_view.rs:1210
 msgid "Possibly Ended"
 msgstr "Möglicherweise beendet"
 
-#: apps/gnome/src/reports_view.rs:1202
+#: apps/gnome/src/reports_view.rs:1211
 msgid "Ended"
 msgstr "Beendet"
 
-#: apps/gnome/src/reports_view.rs:1238 apps/gnome/src/transactions.rs:2171
+#: apps/gnome/src/reports_view.rs:1247 apps/gnome/src/transactions.rs:2171
 msgid "C_hange…"
 msgstr "Ä_ndern …"
 
-#: apps/gnome/src/reports_view.rs:1301
+#: apps/gnome/src/reports_view.rs:1310
 msgid "Includes {n} pending transaction."
 msgid_plural "Includes {n} pending transactions."
 msgstr[0] "Enthält {n} vorgemerkte Transaktion."
 msgstr[1] "Enthält {n} vorgemerkte Transaktionen."
 
-#: apps/gnome/src/reports_view.rs:1312
+#: apps/gnome/src/reports_view.rs:1321
 msgid ""
 "Transactions in {currencies} are left out: reports show {currency} only."
 msgstr ""
@@ -11367,18 +11379,18 @@ msgstr ""
 "{currency}."
 
 #. A savings group: what came in per period, against what is usual.
-#: apps/gnome/src/reports_view.rs:1441
+#: apps/gnome/src/reports_view.rs:1450
 msgid "Moved In per Period"
 msgstr "Umbuchungen (Eingang) pro Zeitraum"
 
 #. Translators: what a filtered transaction list shows, e.g. "Groceries
 #. · 28 Oct – 27 Nov".
-#: apps/gnome/src/reports_view.rs:1506
+#: apps/gnome/src/reports_view.rs:1515
 msgid "{what} · {period}"
 msgstr "{what} · {period}"
 
 #. Translators: a period's figures in the chart's tooltip.
-#: apps/gnome/src/reports_view.rs:1511
+#: apps/gnome/src/reports_view.rs:1520
 msgid ""
 "{period}\n"
 "Income: {income}\n"
@@ -11391,7 +11403,7 @@ msgstr ""
 "Übrig: {left}"
 
 #. Translators: a period's figure in the chart's tooltip.
-#: apps/gnome/src/reports_view.rs:1532
+#: apps/gnome/src/reports_view.rs:1541
 msgid ""
 "{period}\n"
 "Moved in: {amount}"
@@ -11400,7 +11412,7 @@ msgstr ""
 "Umbuchungen (Eingang): {amount}"
 
 #. Translators: a period's figure in the category trend's tooltip.
-#: apps/gnome/src/reports_view.rs:1545
+#: apps/gnome/src/reports_view.rs:1554
 msgid ""
 "{period}\n"
 "{category}: {amount}"
@@ -11408,81 +11420,81 @@ msgstr ""
 "{period}\n"
 "{category}: {amount}"
 
-#: apps/gnome/src/reports_view.rs:1745 apps/gnome/src/transfers_dialog.rs:146
+#: apps/gnome/src/reports_view.rs:1754 apps/gnome/src/transfers_dialog.rs:146
 msgid "Show Transactions"
 msgstr "Transaktionen anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1816 apps/gnome/src/reports_view.rs:1828
-#: apps/gnome/src/reports_view.rs:1833 apps/gnome/src/reports_view.rs:1840
+#: apps/gnome/src/reports_view.rs:1825 apps/gnome/src/reports_view.rs:1837
+#: apps/gnome/src/reports_view.rs:1842 apps/gnome/src/reports_view.rs:1849
 msgid "Show _Transactions"
 msgstr "_Transaktionen anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1817 apps/gnome/src/reports_view.rs:1834
+#: apps/gnome/src/reports_view.rs:1826 apps/gnome/src/reports_view.rs:1843
 msgid "Show T_rend"
 msgstr "_Verlauf anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1820 apps/gnome/src/reports_view.rs:1832
+#: apps/gnome/src/reports_view.rs:1829 apps/gnome/src/reports_view.rs:1841
 msgid "_Edit Budget…"
 msgstr "Budget _bearbeiten …"
 
-#: apps/gnome/src/reports_view.rs:1822
+#: apps/gnome/src/reports_view.rs:1831
 msgid "Set _Budget…"
 msgstr "_Budget festlegen …"
 
-#: apps/gnome/src/reports_view.rs:1836
+#: apps/gnome/src/reports_view.rs:1845
 msgid "_Remove Budget"
 msgstr "Budget _entfernen"
 
-#: apps/gnome/src/reports_view.rs:1844
+#: apps/gnome/src/reports_view.rs:1853
 msgid "_Still Active"
 msgstr "Noch _aktiv"
 
-#: apps/gnome/src/reports_view.rs:1846
+#: apps/gnome/src/reports_view.rs:1855
 msgid "Has _Ended"
 msgstr "Ist _beendet"
 
-#: apps/gnome/src/reports_view.rs:1851
+#: apps/gnome/src/reports_view.rs:1860
 msgid "Remove _Mark"
 msgstr "_Markierung entfernen"
 
-#: apps/gnome/src/reports_view.rs:1853
+#: apps/gnome/src/reports_view.rs:1862
 msgid "_Not Recurring"
 msgstr "_Nicht regelmäßig"
 
-#: apps/gnome/src/reports_view.rs:1858
+#: apps/gnome/src/reports_view.rs:1867
 msgid "More Options"
 msgstr "Weitere Optionen"
 
-#: apps/gnome/src/reports_view.rs:1924
+#: apps/gnome/src/reports_view.rs:1933
 msgid "All Transactions of This Category"
 msgstr "Alle Transaktionen dieser Kategorie"
 
 #
-#: apps/gnome/src/reports_view.rs:1925
+#: apps/gnome/src/reports_view.rs:1934
 msgid "All of These Transactions"
 msgstr "Alle diese Transaktionen"
 
-#: apps/gnome/src/reports_view.rs:1944
+#: apps/gnome/src/reports_view.rs:1953
 msgid "Set a limit for a category to see how you’re doing."
 msgstr ""
 "Legen Sie eine Grenze für eine Kategorie fest, um zu sehen, wie Sie damit "
 "auskommen."
 
-#: apps/gnome/src/reports_view.rs:1967
+#: apps/gnome/src/reports_view.rs:1976
 msgid "Remove Budget"
 msgstr "Budget entfernen"
 
-#: apps/gnome/src/reports_view.rs:1976
+#: apps/gnome/src/reports_view.rs:1985
 msgid "Remove Budget of {category}"
 msgstr "Budget für {category} entfernen"
 
-#: apps/gnome/src/reports_view.rs:1988
+#: apps/gnome/src/reports_view.rs:1997
 msgid "Edit Budget"
 msgstr "Budget bearbeiten"
 
 #. Translators: the accessible name of a budget's level bar, e.g.
 #. "Budget of Groceries".
-#: apps/gnome/src/reports_view.rs:2000
+#: apps/gnome/src/reports_view.rs:2009
 msgid "Budget of {category}"
 msgstr "Budget für {category}"
 

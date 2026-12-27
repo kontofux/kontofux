@@ -411,6 +411,9 @@ mod imp {
         pub(super) trend_category: Cell<Option<u64>>,
         /// The trend card's choices (category ids in the dropdown's order).
         pub(super) trend_choices: RefCell<Rc<Vec<(u64, String)>>>,
+        /// Whether the dropdown begins with an item that asks to choose one
+        /// (see [`trend_selection`]).
+        pub(super) trend_asks: Cell<bool>,
         /// Set while the view itself changes the dropdown.
         pub(super) trend_syncing: Cell<bool>,
         /// Counts category trend queries; only the newest one's answer is
@@ -479,7 +482,8 @@ mod imp {
                 if imp.trend_syncing.get() {
                     return;
                 }
-                let id = imp.trend_choices.borrow().get(dropdown.selected() as usize).map(|(id, _)| *id);
+                let position = (dropdown.selected() as usize).checked_sub(usize::from(imp.trend_asks.get()));
+                let id = position.and_then(|position| Some(imp.trend_choices.borrow().get(position)?.0));
                 if let Some(id) = id {
                     view.show_trend(id, false);
                 }
@@ -1007,13 +1011,18 @@ impl KontofuxReportsView {
     fn set_trend_choices(&self, choices: Rc<Vec<(u64, String)>>, selected: Option<u64>) {
         let imp = self.imp();
         imp.trend_syncing.set(true);
-        if **imp.trend_choices.borrow() != *choices {
-            let names: Vec<&str> = choices.iter().map(|(_, name)| name.as_str()).collect();
-            imp.trend_dropdown.set_model(Some(&gtk::StringList::new(&names)));
+        let same = **imp.trend_choices.borrow() == *choices;
+        let (asks, position) = trend_selection(&choices, selected, same && imp.trend_asks.get());
+        if !same || asks != imp.trend_asks.get() {
+            // Translators: in place of the category whose spending over time
+            // is shown.
+            let choose = asks.then(|| gettext("Choose a Category"));
+            let names = choose.iter().chain(choices.iter().map(|(_, name)| name)).map(String::as_str);
+            imp.trend_dropdown.set_model(Some(&gtk::StringList::new(&names.collect::<Vec<_>>())));
             imp.trend_choices.replace(Rc::clone(&choices));
+            imp.trend_asks.set(asks);
         }
-        let position = selected.and_then(|id| choices.iter().position(|(choice, _)| *choice == id));
-        imp.trend_dropdown.set_selected(position.map_or(gtk::INVALID_LIST_POSITION, |p| p as u32));
+        imp.trend_dropdown.set_selected(position);
         imp.trend_syncing.set(false);
     }
 
@@ -2098,6 +2107,17 @@ fn amount_suffix(line: &CategoryLine, color: CategoryColor, list: ReportList, se
     suffix
 }
 
+/// Whether the trend card's dropdown begins with an item that asks to choose a
+/// category, and the position of its selected item. A dropdown always has an
+/// item selected: without that one it would name the first category where none
+/// is shown, and choosing that would do nothing. One that `asks` already goes on
+/// so with the same `choices`: its items don't change under the user's hand.
+fn trend_selection(choices: &[(u64, String)], selected: Option<u64>, asks: bool) -> (bool, u32) {
+    let position = selected.and_then(|id| choices.iter().position(|(choice, _)| *choice == id));
+    let asks = !choices.is_empty() && (asks || position.is_none());
+    (asks, position.map_or(0, |position| position as u32 + u32::from(asks)))
+}
+
 #[cfg(test)]
 mod tests {
     use kontofux_core::{Database, Date};
@@ -2110,6 +2130,16 @@ mod tests {
 
     fn trend() -> SharedCategoryTrend {
         Arc::new(Ok(Vec::new()))
+    }
+
+    #[test]
+    fn the_trend_card_never_names_a_category_it_does_not_show() {
+        let choices = [(7, "Food".to_owned()), (3, "Rent".to_owned())];
+        assert_eq!(trend_selection(&choices, Some(3), false), (false, 1));
+        assert_eq!(trend_selection(&choices, None, false), (true, 0));
+        assert_eq!(trend_selection(&choices, Some(4), false), (true, 0), "one that is gone");
+        assert_eq!(trend_selection(&choices, Some(7), true), (true, 1), "the first category, once chosen");
+        assert_eq!(trend_selection(&[], None, true), (false, 0));
     }
 
     #[test]

@@ -202,7 +202,8 @@ struct EntryDialog {
     settings: Settings,
     today: Date,
     original: Option<SecurityEntry>,
-    securities: RefCell<Vec<SecurityChoice>>,
+    /// The security of each item of `security` (see [`offered_securities`]).
+    securities: RefCell<Vec<Option<SecurityChoice>>>,
     security: adw::ComboRow,
     edit_security: gtk::Button,
     kind: adw::ComboRow,
@@ -288,9 +289,11 @@ impl EntryDialog {
         };
 
         let security = plain_text::combo_row(&gettext("Security"));
+        let (securities, chosen) = offered_securities(securities, form.security_id);
         security.set_model(Some(&security_labels(&securities)));
         security.set_enable_search(true);
         security.set_expression(Some(widgets::string_expression()));
+        security.set_selected(chosen);
         let edit_security = gtk::Button::from_icon_name("document-edit-symbolic");
         edit_security.add_css_class("flat");
         edit_security.set_valign(gtk::Align::Center);
@@ -492,7 +495,6 @@ impl EntryDialog {
     }
 
     fn fill(&self, form: &EntryForm) {
-        self.select_security(form.security_id);
         self.date.set_date(form.date.day());
         self.settlement_date.set_date(form.settlement_date.day());
         self.quantity.set_text(&form.quantity);
@@ -524,12 +526,16 @@ impl EntryDialog {
     }
 
     fn selected_security(&self) -> Option<SecurityChoice> {
-        self.securities.borrow().get(self.security.selected() as usize).cloned()
+        self.securities.borrow().get(self.security.selected() as usize).cloned().flatten()
     }
 
-    fn select_security(&self, id: Option<u64>) {
-        let index = id.and_then(|id| self.securities.borrow().iter().position(|security| security.id == id));
-        self.security.set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
+    /// Offers `securities`, with the one with the id `chosen` selected.
+    fn offer_securities(&self, securities: Vec<SecurityChoice>, chosen: Option<u64>) {
+        let (offered, selected) = offered_securities(securities, chosen);
+        let labels = security_labels(&offered);
+        self.securities.replace(offered);
+        self.security.set_model(Some(&labels));
+        self.security.set_selected(selected);
     }
 
     /// Offers the securities as they are now (Edit Security changed or
@@ -541,10 +547,7 @@ impl EntryDialog {
             return;
         };
         let chosen = self.selected_security().map(|security| security.id);
-        let labels = security_labels(&securities);
-        self.securities.replace(securities);
-        self.security.set_model(Some(&labels));
-        self.select_security(chosen);
+        self.offer_securities(securities, chosen);
         self.refresh();
     }
 
@@ -914,8 +917,23 @@ fn security_choices(database: &kontofux_core::Database) -> Vec<SecurityChoice> {
     securities
 }
 
-fn security_labels(securities: &[SecurityChoice]) -> gtk::StringList {
-    let labels: Vec<&str> = securities.iter().map(|security| security.label.as_str()).collect();
+/// The items the entry dialog offers for `securities`, and the position of the
+/// one with the id `chosen`. If that isn't among them, or none is chosen, a
+/// first item without a security asks to choose one: a combo row always has an
+/// item selected, and an entry must not go to whichever security is first.
+fn offered_securities(securities: Vec<SecurityChoice>, chosen: Option<u64>) -> (Vec<Option<SecurityChoice>>, u32) {
+    let position = chosen.and_then(|id| securities.iter().position(|security| security.id == id));
+    let choose = position.is_none().then_some(None);
+    let offered = choose.into_iter().chain(securities.into_iter().map(Some)).collect();
+    (offered, position.unwrap_or(0) as u32)
+}
+
+fn security_labels(securities: &[Option<SecurityChoice>]) -> gtk::StringList {
+    // Translators: in place of the security an entry of a securities account
+    // is for.
+    let choose = gettext("Choose a Security");
+    let labels: Vec<&str> =
+        securities.iter().map(|security| security.as_ref().map_or(&*choose, |security| &security.label)).collect();
     gtk::StringList::new(&labels)
 }
 
@@ -1407,6 +1425,25 @@ fn depot_response_label(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An entry without a security asks for one instead of taking the first.
+    #[test]
+    fn no_security_is_chosen_for_the_user() {
+        let securities = || -> Vec<SecurityChoice> {
+            let choice = |id| SecurityChoice { id, label: format!("{id}"), quantity_kind: QuantityKind::Units };
+            [7, 3, 9].map(choice).into()
+        };
+        let offered = |chosen| {
+            let (offered, selected) = offered_securities(securities(), chosen);
+            let ids: Vec<_> = offered.iter().map(|security| security.as_ref().map(|security| security.id)).collect();
+            (ids, selected)
+        };
+        assert_eq!(offered(Some(3)), (vec![Some(7), Some(3), Some(9)], 1));
+        // None was asked for, or it was removed meanwhile.
+        for chosen in [None, Some(4)] {
+            assert_eq!(offered(chosen), (vec![None, Some(7), Some(3), Some(9)], 0), "{chosen:?}");
+        }
+    }
 
     #[test]
     fn a_securities_account_s_name_answers_as_it_is_written() {
