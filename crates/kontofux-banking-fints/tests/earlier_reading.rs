@@ -161,6 +161,7 @@ fn bring(db: &mut Database, way: Way, format: ImportFormat, entries: Vec<Transac
                         entries,
                         complete: true,
                         pending: kontofux_core::PendingReport::WithBooked,
+                        pending_list_failure: None,
                         unreadable: false,
                     }),
                     holdings: None,

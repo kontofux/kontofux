@@ -2332,7 +2332,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (43). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (44). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2982,7 +2982,7 @@ TAN. `AccountData::pending` (`PendingReport`) says what is known then:
 |---|---|---|
 | `WithBooked` | the statement names them, or says "none" and the bank gives no list; the bank has no list; plugins, files, the demo bank | stay unless the statement names some |
 | `Listed` | the list came, whole | gone |
-| `Unknown` | the list failed, was refused, has gaps, isn't permitted for the account, or isn't asked for any more in this operation | stay |
+| `Unknown` | the list failed, was refused, has gaps, isn't permitted for the account, or isn't asked for: in this operation any more, or for now (below) | stay |
 | `NeedsTan` | the bank wants a TAN for it, so it wasn't asked | stay; said once |
 
 The list never costs anything else: whatever becomes of it, the account's
@@ -2993,6 +2993,25 @@ a TAN if the bank wants one for every login), and no list is asked for again
 in this operation. A PIN refused with it is erased: the accounts not read yet
 fail with that. Where a statement says "none" and the list would need a TAN,
 the statement's word counts (`WithBooked`), and nothing is said.
+
+A list that failed isn't asked for again right away, or a bank that ends the
+dialog over it would cost a second login (perhaps a TAN, or the remembered PIN)
+with every sync. The adapter only reports what happened
+(`AccountData::pending_list_failure`: `Refused`, `ConnectionLost`,
+`DialogEnded`), the app decides (`Database::asks_for_pending_list`) and says so
+in the next requests (`AccountFetch::pending_list`):
+
+| What happened | Not asked again | For |
+|---|---|---|
+| refused or unreadable, the dialog went on | until the next day: it costs one request, and may be over tomorrow | the account |
+| no answer, the connection was lost | until the next day: likely the network's fault | all accounts of the connection |
+| the answer ended the dialog, or the bank refused the PIN with it or the login after it | 7 days: a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+
+The day it is asked again from is a note in the `extras` of the account or the
+connection (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes both. A
+day further away than any pause was written with a wrong clock and doesn't
+count. A sync the user cancelled notes nothing. The user isn't told, as nothing
+they could do would help; the log line says it.
 
 Date range per account (`sync::transaction_range`): first sync = the last
 `FIRST_SYNC_DAYS` (90, incl. today — beyond that many banks want a TAN);

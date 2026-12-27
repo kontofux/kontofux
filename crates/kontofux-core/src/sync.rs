@@ -125,8 +125,8 @@ use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
 use crate::import::duplicates::{self, BookingKey, DuplicateDecision, FileEntries, PossibleCheck, PossibleDuplicate};
 use crate::POSSIBLE_DUPLICATE_DAYS;
 use crate::{
-    AccountType, BankExtras, BookingStatus, Database, Date, DismissedBooking, Money, PendingReport, Timestamp,
-    Transaction, TransactionSource,
+    AccountType, BankExtras, BookingStatus, Database, Date, DismissedBooking, Money, PendingListFailure, PendingReport,
+    Timestamp, Transaction, TransactionSource,
 };
 
 /// References banks put in place of a missing one; never used to recognise
@@ -173,6 +173,8 @@ pub struct SyncedTransactions {
     /// What is known of the pending entries, which a bank may name in a list
     /// of its own.
     pub pending: PendingReport,
+    /// How asking for that list failed, if it did.
+    pub pending_list_failure: Option<PendingListFailure>,
     /// Whether the bank sent entries for the range that couldn't be read or
     /// used. They are missing in `entries`, so none of these is sure to be the
     /// only one that may be a booking from elsewhere.
@@ -496,9 +498,10 @@ impl Database {
         }
 
         let mut synced_to = None;
-        if let Some(SyncedTransactions { from, to, mut entries, complete, pending, unreadable }) =
+        if let Some(SyncedTransactions { from, to, mut entries, complete, pending, pending_list_failure, unreadable }) =
             transactions.filter(|_| !is_depot)
         {
+            self.note_pending_list(account_id, connection_id, pending, pending_list_failure, fetched_on);
             match pending {
                 PendingReport::NeedsTan => {
                     summary.pending_list_needs_tan = self.note(account_id, keys::PENDING_LIST_NEEDS_TAN, true);

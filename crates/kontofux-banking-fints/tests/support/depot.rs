@@ -139,7 +139,14 @@ pub fn november() -> DateRange {
 }
 
 pub fn depot_fetch(account: &AccountRef, holdings: bool, movements: Option<DateRange>) -> AccountFetch {
-    AccountFetch { account: account.clone(), balances: false, transactions: None, holdings, depot_movements: movements }
+    AccountFetch {
+        account: account.clone(),
+        balances: false,
+        transactions: None,
+        holdings,
+        pending_list: true,
+        depot_movements: movements,
+    }
 }
 
 /// Fetches `fetch`, answering the PIN and a TAN for each page a bank that

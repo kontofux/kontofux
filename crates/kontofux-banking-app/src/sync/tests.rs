@@ -304,6 +304,30 @@ fn only_supported_data_is_requested() {
     assert!(plan(&f.db, SyncScope::All, options(), SupportedOperations::default()).is_empty());
 }
 
+/// The app decides whether the bank is asked for its own list of pending
+/// transactions; what became of it decides the next days.
+#[test]
+fn a_list_that_failed_is_left_out_of_the_next_requests() {
+    use kontofux_core::PendingListFailure::{DialogEnded, Refused};
+    let wanted = |f: &Fixture, today| -> Vec<bool> {
+        let plans = plan(&f.db, SyncScope::All, SyncOptions { today, history_from: None }, everything());
+        plans.iter().flat_map(|plan| &plan.accounts).map(|account| account.fetch.pending_list).collect()
+    };
+    for (failure, days, meanwhile) in [(Refused, 1, [false, true, true]), (DialogEnded, 7, [false, false, true])] {
+        let mut f = fixture();
+        assert_eq!(wanted(&f, TODAY), [true; 3]);
+        let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+        let failed =
+            AccountData { pending: PendingReport::Unknown, pending_list_failure: Some(failure), ..data(vec![]) };
+        let results = vec![result_for(&plans[0].accounts[0], Ok(failed))];
+        apply(&mut f.db, batches(&plans[0], results, Timestamp(1_000), TODAY).unwrap());
+
+        assert_eq!(wanted(&f, TODAY), meanwhile, "{failure:?}");
+        assert_eq!(wanted(&f, TODAY.add_days(days - 1)), meanwhile, "{failure:?}");
+        assert_eq!(wanted(&f, TODAY.add_days(days)), [true; 3], "{failure:?}");
+    }
+}
+
 fn link(synced_through: Option<Date>) -> AccountLink {
     AccountLink {
         source_start: None,
@@ -466,6 +490,7 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         read_range: None,
         incomplete: false,
         pending: kontofux_core::PendingReport::WithBooked,
+        pending_list_failure: None,
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,

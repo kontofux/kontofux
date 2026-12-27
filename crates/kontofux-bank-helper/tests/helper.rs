@@ -400,6 +400,7 @@ fn a_fetch_for_an_unknown_login_fails_closed_and_a_malformed_fetch_is_never_sent
         balances: true,
         transactions: Some(DateRange { from: Date::new(2026, 2, 20).unwrap(), to: None }),
         holdings: false,
+        pending_list: false,
         depot_movements: None,
     };
     let depot = AccountFetch {
@@ -407,6 +408,7 @@ fn a_fetch_for_an_unknown_login_fails_closed_and_a_malformed_fetch_is_never_sent
         balances: false,
         transactions: None,
         holdings: true,
+        pending_list: false,
         depot_movements: Some(DateRange { from: Date::new(2026, 2, 20).unwrap(), to: None }),
     };
     let request = fetch(vec![account.clone(), depot]);

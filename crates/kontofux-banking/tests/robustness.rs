@@ -195,6 +195,7 @@ fn account_data() -> AccountData {
         read_range: Some(DateRange { from: DAY, to: None }),
         incomplete: false,
         pending: kontofux_model::PendingReport::Listed,
+        pending_list_failure: None,
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
@@ -429,6 +430,7 @@ fn client_messages() -> Vec<ClientMessage> {
                             balances: true,
                             transactions: Some(DateRange { from: DAY, to: None }),
                             holdings: false,
+                            pending_list: true,
                             depot_movements: None,
                         },
                         AccountFetch {
@@ -436,6 +438,7 @@ fn client_messages() -> Vec<ClientMessage> {
                             balances: false,
                             transactions: None,
                             holdings: true,
+                            pending_list: true,
                             depot_movements: Some(DateRange { from: DAY, to: Some(DAY) }),
                         },
                     ],

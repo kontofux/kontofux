@@ -184,6 +184,7 @@ fn account_data() -> AccountData {
         balances: true,
         transactions: None::<DateRange>,
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     };
     fetch(&mut app, vec![wanted]).remove(0).unwrap()

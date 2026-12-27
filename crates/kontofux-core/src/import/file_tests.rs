@@ -75,6 +75,7 @@ fn sync(db: &mut Database, account: u64, entries: Vec<Transaction>) {
             entries,
             complete: true,
             pending: crate::PendingReport::WithBooked,
+            pending_list_failure: None,
             unreadable: false,
         }),
         holdings: None,

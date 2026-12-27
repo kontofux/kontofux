@@ -205,6 +205,7 @@ fn account_fetch(
             balances: false,
             transactions: None,
             holdings,
+            pending_list: false,
             depot_movements: movements.then(|| depot_movement_range(link, options)),
         });
     }
@@ -218,6 +219,8 @@ fn account_fetch(
             transaction_range(link, oldest_pending, database.reads_bookings_from(link), options)
         }),
         holdings: false,
+        // Not for a while after the bank refused it or ended the dialog.
+        pending_list: transactions && database.asks_for_pending_list(link, options.today),
         depot_movements: None,
     })
 }
@@ -430,6 +433,7 @@ pub fn batches(
                         entries: entries.into_iter().map(to_transaction).collect(),
                         complete: !data.incomplete,
                         pending: data.pending,
+                        pending_list_failure: data.pending_list_failure,
                         unreadable: data.skipped_entries > 0,
                     }),
                     holdings: data.holdings.map(sync_holdings),

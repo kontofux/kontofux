@@ -2575,6 +2575,7 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
             balances: true,
             transactions: None,
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         };
         Request::FetchAccountData {

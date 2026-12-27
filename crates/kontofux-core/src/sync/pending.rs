@@ -26,13 +26,19 @@
 //! A list is fetched after the booked entries and may still name what was
 //! booked the same day ("sämtliche Vormerkposten des Tages", FinTS Messages
 //! C.2.1.1.5): [`leave_out_booked`] takes that out.
+//!
+//! A bank that refuses its list, or ends the dialog over it, likely does so
+//! again: it isn't asked for a while ([`Database::asks_for_pending_list`]).
 
 use std::collections::{BTreeSet, HashMap};
 
 use super::{end_to_end_reference, party, MAX_PENDING_SHIFT_DAYS};
 use crate::extras::keys;
 use crate::fingerprint::FingerprintKey;
-use crate::{BookingStatus, Date, Money, PendingReport, Transaction, TransactionSource};
+use crate::{
+    AccountLink, BankExtras, BookingStatus, Database, Date, Money, PendingListFailure, PendingReport, Transaction,
+    TransactionSource,
+};
 
 /// How many days after its day an entry from the bank's list is kept while no
 /// list comes. Transfers and direct debits are booked within days, and what
@@ -40,6 +46,74 @@ use crate::{BookingStatus, Date, Money, PendingReport, Transaction, TransactionS
 /// about a month; an entry older than that is one whose booking wasn't
 /// recognised, or that never got one.
 pub(super) const MAX_PENDING_DAYS: i64 = 30;
+
+/// After how many days the bank is asked for its list again once that failed. A
+/// refusal costs a request, and may be over tomorrow; a lost connection a second
+/// login, but was likely the network's.
+const PAUSE_DAYS: i64 = 1;
+
+/// The same where the bank ended the dialog over it: each try costs a second
+/// login, perhaps with a TAN, or the remembered PIN, and a bank changes such a
+/// thing with an update of its system, not from day to day.
+const LONG_PAUSE_DAYS: i64 = 7;
+
+/// Whether `extras` say on `today` that the bank isn't asked for its list. A
+/// day later than any pause ends (the clock was wrong then) counts for nothing.
+fn is_paused(extras: &BankExtras, today: Date) -> bool {
+    let until = extras.get(keys::PENDING_LIST_PAUSED_UNTIL);
+    until.is_some_and(|until| today < until && until <= today.add_days(LONG_PAUSE_DAYS))
+}
+
+/// Keeps in `extras` that the bank isn't asked for its list before `until`.
+fn pause(extras: &mut BankExtras, until: Option<Date>) {
+    if extras.get(keys::PENDING_LIST_PAUSED_UNTIL) == until {
+        return;
+    }
+    let mut edited = extras.edit();
+    edited.remove(keys::PENDING_LIST_PAUSED_UNTIL.number());
+    edited.put(keys::PENDING_LIST_PAUSED_UNTIL, until);
+    *extras = edited.build();
+}
+
+impl Database {
+    /// Whether a sync on `today` asks the bank for its own list of pending
+    /// transactions of the account of `link`: not for a while after that failed.
+    ///
+    /// A refusal is about the account. What ended the dialog is about the
+    /// bank: its next answer, for another account of the connection, would do
+    /// the same, one account after the other on each day.
+    pub fn asks_for_pending_list(&self, link: &AccountLink, today: Date) -> bool {
+        let account = self.account(link.account_id).map(|account| &account.extras);
+        let connection = self.bank_connection(link.connection_id).map(|connection| &connection.extras);
+        !account.into_iter().chain(connection).any(|extras| is_paused(extras, today))
+    }
+
+    /// Keeps what became on `today` of asking for that list: until when it
+    /// isn't asked for, or, once it came, that nothing speaks against it.
+    pub(super) fn note_pending_list(
+        &mut self,
+        account_id: u64,
+        connection_id: u64,
+        report: PendingReport,
+        failure: Option<PendingListFailure>,
+        today: Date,
+    ) {
+        let came = report == PendingReport::Listed;
+        let (of_account, of_connection) = match failure {
+            None if came => (Some(None), Some(None)),
+            None => (None, None),
+            Some(PendingListFailure::Refused) => (Some(Some(today.add_days(PAUSE_DAYS))), None),
+            Some(PendingListFailure::ConnectionLost) => (None, Some(Some(today.add_days(PAUSE_DAYS)))),
+            Some(PendingListFailure::DialogEnded) => (None, Some(Some(today.add_days(LONG_PAUSE_DAYS)))),
+        };
+        if let Some((until, account)) = of_account.zip(self.account_mut(account_id)) {
+            pause(&mut account.extras, until);
+        }
+        if let Some((until, connection)) = of_connection.zip(self.bank_connection_mut(connection_id)) {
+            pause(&mut connection.extras, until);
+        }
+    }
+}
 
 /// Which stored pending entries a batch of a bank sync replaces, besides those
 /// a booking of it succeeds.

@@ -20,8 +20,8 @@ use kontofux_model::fints;
 use kontofux_model::sepa;
 use kontofux_model::{
     AccountServices, AccountType, BackendId, BankAccount, BankExtras, BookingStatus, ConnectionKind, Currency, Date,
-    FinTsPinTan, Isin, Money, PayeeVerification, PendingReport, Quantity, SecurityPrice, StandingOrderPeriod,
-    StandingOrderSchedule, TrackedOrder, Wkn,
+    FinTsPinTan, Isin, Money, PayeeVerification, PendingListFailure, PendingReport, Quantity, SecurityPrice,
+    StandingOrderPeriod, StandingOrderSchedule, TrackedOrder, Wkn,
 };
 use serde::{Deserialize, Serialize};
 
@@ -304,6 +304,10 @@ pub struct AccountFetch {
     pub balances: bool,
     /// Fetch the booked and pending transactions in this range.
     pub transactions: Option<DateRange>,
+    /// Ask for the bank's own list of pending transactions with them, where the
+    /// answer names none and the bank gives it without a TAN. The app doesn't
+    /// want it for a while after it failed.
+    pub pending_list: bool,
     /// Fetch the statement of holdings (of a depot).
     pub holdings: bool,
     /// Fetch the movements of securities (of a depot) in this range.
@@ -412,6 +416,10 @@ pub struct AccountData {
     /// What is known of the pending entries: whether those in `transactions`
     /// are all there are. Only with transactions.
     pub pending: PendingReport,
+    /// How asking for the bank's own list of pending transactions failed; the
+    /// transactions are there all the same. Only where it was wanted
+    /// ([`AccountFetch::pending_list`]).
+    pub pending_list_failure: Option<PendingListFailure>,
     /// Entries (and balances) the backend received but couldn't represent
     /// exactly — e.g. an amount with more decimals than its currency has —
     /// and therefore left out.
@@ -1138,7 +1146,8 @@ impl AccountFetchResult {
     /// Whether this is a plausible result for `fetch`: the same account,
     /// only what was asked for, and transactions (depot movements) of the
     /// requested range (or a part of it) together with that range; what is
-    /// known of pending entries only with transactions.
+    /// known of pending entries only with transactions, and of the bank's list
+    /// of them only if it was wanted.
     pub fn answers(&self, fetch: &AccountFetch) -> bool {
         self.account == fetch.account
             && self.outcome.as_ref().map_or(true, |data| {
@@ -1149,9 +1158,17 @@ impl AccountFetchResult {
                     && (fetch.transactions.is_some() || data.statements.is_empty())
                     && match (&fetch.transactions, &data.transactions, &data.read_range) {
                         (Some(asked), Some(_), Some(read)) => read.lies_within(asked),
-                        (_, None, None) => !data.incomplete && data.pending == PendingReport::WithBooked,
+                        (_, None, None) => {
+                            !data.incomplete
+                                && data.pending == PendingReport::WithBooked
+                                && data.pending_list_failure.is_none()
+                        }
                         _ => false,
                     }
+                    && (fetch.pending_list
+                        || (matches!(data.pending, PendingReport::WithBooked | PendingReport::Unknown)
+                            && data.pending_list_failure.is_none()))
+                    && !(data.pending == PendingReport::Listed && data.pending_list_failure.is_some())
                     && (fetch.holdings || data.holdings.is_none())
                     && match (&fetch.depot_movements, &data.depot_movements) {
                         (Some(asked), Some(movements)) => movements.read_range.lies_within(asked),
@@ -1292,6 +1309,7 @@ mod tests {
             balances: false,
             transactions: Some(range(1, Some(20))),
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         };
         let result = |transactions: Option<Vec<RemoteTransaction>>, read_range, incomplete| AccountFetchResult {
@@ -1316,7 +1334,21 @@ mod tests {
             };
             assert!(with(result(Some(vec![]), Some(range(1, None)), false)).answers(&fetch), "{pending:?}");
             assert!(!with(result(None, None, false)).answers(&fetch), "{pending:?} without transactions");
+            let unasked = AccountFetch { pending_list: false, ..fetch.clone() };
+            let read = with(result(Some(vec![]), Some(range(1, None)), false));
+            assert_eq!(read.answers(&unasked), pending == PendingReport::Unknown, "{pending:?}: not asked for");
         }
+        let failed = |mut result: AccountFetchResult, pending| {
+            let data = result.outcome.as_mut().unwrap();
+            (data.pending, data.pending_list_failure) = (pending, Some(PendingListFailure::Refused));
+            result
+        };
+        let read = || result(Some(vec![]), Some(range(1, None)), false);
+        assert!(failed(read(), PendingReport::Unknown).answers(&fetch));
+        assert!(failed(read(), PendingReport::WithBooked).answers(&fetch), "beside a statement that says none");
+        assert!(!failed(read(), PendingReport::Listed).answers(&fetch), "it came");
+        assert!(!failed(read(), PendingReport::Unknown).answers(&AccountFetch { pending_list: false, ..fetch.clone() }));
+        assert!(!failed(result(None, None, false), PendingReport::WithBooked).answers(&fetch));
 
         let balances_only = AccountFetch { transactions: None, balances: true, ..fetch };
         assert!(!result(Some(vec![]), Some(range(1, None)), false).answers(&balances_only), "not asked for");
@@ -1536,6 +1568,7 @@ mod tests {
             balances: false,
             transactions: None,
             holdings: true,
+            pending_list: true,
             depot_movements: None,
         };
         let answers = |data| AccountFetchResult { account: AccountRef::default(), outcome: Ok(data) }.answers(&fetch);
@@ -1571,6 +1604,7 @@ mod tests {
             balances,
             transactions,
             holdings,
+            pending_list: true,
             depot_movements,
         };
         assert!(fetch(false, None, false, None).validate().is_err());
@@ -1586,6 +1620,7 @@ mod tests {
             balances: false,
             transactions: None,
             holdings: true,
+            pending_list: true,
             depot_movements: Some(range(1, Some(20))),
         };
         let result = |holdings: Option<RemoteHoldings>, read: Option<DateRange>| AccountFetchResult {

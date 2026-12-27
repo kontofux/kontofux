@@ -107,6 +107,7 @@ fn imported_response() -> ServiceMessage {
             read_range: None,
             incomplete: false,
             pending: kontofux_core::PendingReport::WithBooked,
+            pending_list_failure: None,
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,

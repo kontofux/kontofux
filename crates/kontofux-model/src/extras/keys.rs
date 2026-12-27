@@ -717,4 +717,9 @@ keys! {
     /// transactions, so synchronizations go without it, and the user was told.
     /// Added by the app only.
     PENDING_LIST_NEEDS_TAN = 247: Flag in [];
+    /// Of an account or a connection: asking the bank for its list of pending
+    /// transactions failed, and it isn't asked again before this day
+    /// (`sync/pending.rs` of `kontofux-core`, which writes and reads it).
+    /// Added by the app only.
+    PENDING_LIST_PAUSED_UNTIL = 248: Date in [];
 }

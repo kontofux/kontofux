@@ -50,7 +50,7 @@ use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::Balances;
 use kontofux_fints_banking::{Account, DialogFate, Error, PendingList, Period, Transactions};
 use kontofux_fints_formats::Format;
-use kontofux_model::{BookingStatus, PendingReport};
+use kontofux_model::{BookingStatus, PendingListFailure, PendingReport};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
@@ -93,14 +93,27 @@ fn fetch_data_and_statements<C: Connector>(
         return Ok(FetchedData { accounts: Vec::new(), statements });
     }
     login.op().emit(Event::Progress(Progress::LoggingIn));
-    let accounts = fetch_all(login, fetch)?;
+    let mut accounts = fetch_all(login, fetch)?;
     let mut statements = Vec::new();
     if !fetch.statements.is_empty() {
         // Listed already for the account data.
         let listed = login.accounts()?;
         statements = documents::fetch_with_sync(login, &listed, &fetch.statements);
     }
+    if login.login_refused_after_list() {
+        note_refused_login(&mut accounts);
+    }
     Ok(FetchedData { accounts, statements })
+}
+
+/// Notes at the account whose list of pending transactions cost the dialog that
+/// the bank then refused the login.
+fn note_refused_login(accounts: &mut [AccountFetchResult]) {
+    let failures =
+        accounts.iter_mut().filter_map(|account| account.outcome.as_mut().ok()?.pending_list_failure.as_mut());
+    for failure in failures.filter(|failure| **failure == PendingListFailure::ConnectionLost) {
+        *failure = PendingListFailure::DialogEnded;
+    }
 }
 
 fn fetch_all<C: Connector>(
@@ -161,7 +174,7 @@ fn fetch_account<C: Connector>(
         }
     }
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
-        add_transactions(login, index, account, range, &mut data, extras)?;
+        add_transactions(login, index, account, (range, wanted.pending_list), &mut data, extras)?;
         if wanted.holdings || wanted.depot_movements.is_some() {
             login.resume_dialog()?;
         }
@@ -284,20 +297,20 @@ fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, 
 /// The transactions of `account` (the `index`th of the request) in
 /// `range`: as far as the bank keeps them, and marked incomplete if they
 /// aren't all it holds. A bank that doesn't offer them for the account
-/// gives none. Pending ones come from its own list where the answer names
-/// none.
+/// gives none. Pending ones come from its own list where the answer names none,
+/// if `wants_list`.
 fn add_transactions<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     index: u32,
     account: &Account,
-    range: DateRange,
+    (range, wants_list): (DateRange, bool),
     data: &mut AccountData,
     extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some(period) = period(range) else {
         return Ok(());
     };
-    let lists = login.asks_for_lists();
+    let lists = wants_list && login.asks_for_lists();
     let (read, incomplete) = match login.session().run(|bank, credentials| match lists {
         true => bank.transactions_with_pending(credentials, account, period),
         false => bank.transactions(credentials, account, period),
@@ -313,11 +326,18 @@ fn add_transactions<C: Connector>(
         },
         Err(failure) => return Err(failure),
     };
-    if let PendingList::Failed(failure) = read.pending_list() {
-        login.list_failed(failure, read.pending_feedback().iter().next().is_some());
-    }
+    data.pending_list_failure = match read.pending_list() {
+        PendingList::Failed(failure) => login.list_failed(failure, came_as_list(&read)),
+        // Refused, and the empty document beside it counts instead.
+        PendingList::InStatement => read.pending_feedback().errors().next().map(|_| PendingListFailure::Refused),
+        _ => None,
+    };
     let mapped = mapping::transactions::transactions(&read, extras);
-    log::info!("account {} of the synchronization: {}", index.saturating_add(1), ReadCounts::of(&read, &mapped));
+    log::info!(
+        "account {} of the synchronization: {}",
+        index.saturating_add(1),
+        ReadCounts::of(&read, &mapped, wants_list)
+    );
     data.skipped_entries = data.skipped_entries.saturating_add(mapped.skipped);
     data.transactions = Some(mapped.entries);
     data.statements = mapped.statements;
@@ -374,7 +394,7 @@ enum PendingDocument {
 }
 
 impl ReadCounts {
-    fn of(read: &Transactions, mapped: &Mapped) -> Self {
+    fn of(read: &Transactions, mapped: &Mapped, wants_list: bool) -> Self {
         let booked = mapped.entries.iter().filter(|entry| entry.status == BookingStatus::Booked).count();
         let documents = read.pending_statements();
         let entries = documents.iter().map(|document| document.entries().len() + document.unreadable().len());
@@ -391,7 +411,7 @@ impl ReadCounts {
             skipped: mapped.skipped,
             format: read.format(),
             document,
-            list: list_text(read),
+            list: list_text(read, wants_list),
         }
     }
 }
@@ -403,10 +423,14 @@ fn came_as_list(read: &Transactions) -> bool {
 }
 
 /// What became of the bank's own list of pending transactions, with its return
-/// codes: never its words, which can name an account.
-fn list_text(read: &Transactions) -> String {
+/// codes: never its words, which can name an account. The app may not have
+/// wanted it (`wants_list`).
+fn list_text(read: &Transactions, wants_list: bool) -> String {
     let count = read.pending_entries().count();
     let mut text = match read.pending_list() {
+        PendingList::NotRequested | PendingList::InStatement if count == 0 && !wants_list => {
+            "not asked for, the bank refused it or ended the dialog over it lately".into()
+        }
         PendingList::Listed => format!("listed {count}"),
         PendingList::Incomplete { .. } if came_as_list(read) => format!("listed {count}, incomplete"),
         PendingList::Incomplete { .. } => "not asked for, the document has gaps".into(),

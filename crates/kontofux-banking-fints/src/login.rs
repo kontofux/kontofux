@@ -22,13 +22,14 @@
 //! and must never cost an account's data: where it ended the dialog
 //! ([`LoginOperation::list_failed`]), the next account is read in a new one,
 //! and no list is asked for any more, as the same answer might end that too. A
-//! PIN the bank refused then is not sent again.
+//! PIN the bank refused then is not sent again. The app gets to know of it, so
+//! that the next syncs don't ask for one either.
 
 use kontofux_banking::types::{AccountRef, ConnectionRef};
 use kontofux_banking::{BankError, BankErrorKind, Event, LeftOut, Operation};
 use kontofux_fints_banking::blocking::Bank;
 use kontofux_fints_banking::{Account, DialogFate, Error, PendingFailure, Remedy};
-use kontofux_model::FinTsPinTan;
+use kontofux_model::{FinTsPinTan, PendingListFailure};
 
 use crate::access::{self, Connector};
 use crate::challenge::{Asking, CheckedPayment, Failure, PayeeNote, Session};
@@ -57,6 +58,8 @@ pub struct LoginOperation<'op, C: Connector> {
     asks_for_lists: bool,
     /// Such a list ended the dialog: the next call needs a new one.
     dialog_lost: bool,
+    /// The bank refused the login after a list had ended the dialog.
+    login_refused: bool,
     /// Why no further account can be served, once a failure ended the
     /// dialog.
     ended: Option<BankError>,
@@ -121,6 +124,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             asking: Asking::Required,
             asks_for_lists: true,
             dialog_lost: false,
+            login_refused: false,
             ended: None,
         })
     }
@@ -179,11 +183,22 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
 
     /// Takes note that the bank's own list of pending transactions failed. The
     /// booked ones are there, but the dialog may be gone, or the PIN refused:
-    /// then no further account has its turn.
-    pub fn list_failed(&mut self, failure: &PendingFailure, answered: bool) {
-        if failure.dialog() == DialogFate::Alive && self.bank.is_logged_in() {
-            return;
+    /// then no further account has its turn. Returns what the app should
+    /// remember: nothing if the user cancelled the operation.
+    pub fn list_failed(&mut self, failure: &PendingFailure, answered: bool) -> Option<PendingListFailure> {
+        let cancelled = self.op.check_cancelled().is_err();
+        let kind = match failure.dialog() {
+            DialogFate::Alive if self.bank.is_logged_in() => PendingListFailure::Refused,
+            DialogFate::Unknown => PendingListFailure::ConnectionLost,
+            _ => PendingListFailure::DialogEnded,
+        };
+        if kind != PendingListFailure::Refused {
+            self.dialog_ended_with_list(failure, answered);
         }
+        (!cancelled).then_some(kind)
+    }
+
+    fn dialog_ended_with_list(&mut self, failure: &PendingFailure, answered: bool) {
         self.asks_for_lists = false;
         let refusal = match failure.remedy() {
             Remedy::AskForPin => Some((BankErrorKind::BadCredentials, "the bank refused the PIN")),
@@ -219,9 +234,16 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         }
         self.log_in().map_err(|failure| {
             let error = BankError::from(failure);
+            self.login_refused = refuses_login(error.kind);
             self.ended = Some(error.clone());
             Failure::Stopped(error)
         })
+    }
+
+    /// Whether the bank refused the login after its list of pending
+    /// transactions had cost the dialog.
+    pub fn login_refused_after_list(&self) -> bool {
+        self.login_refused
     }
 
     /// The login's accounts, with IBAN and BIC where the bank lists its
@@ -337,6 +359,19 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         report.tracked_orders = tracked::report(&self.bank);
         self.op.report_login(report);
     }
+}
+
+/// Whether an error of a login is the bank's answer to it, not the network's or
+/// the user's.
+fn refuses_login(kind: BankErrorKind) -> bool {
+    matches!(
+        kind,
+        BankErrorKind::BadCredentials
+            | BankErrorKind::AccessBlocked
+            | BankErrorKind::LoginDataChanged
+            | BankErrorKind::TanMethodRequired
+            | BankErrorKind::Rejected
+    )
 }
 
 /// Whether `failure` ends the dialog, so that no other account can be

@@ -324,6 +324,7 @@ fn the_1_0_plugin_s_accounts_and_data_arrive_whole() {
         balances: true,
         transactions: Some(DateRange { from: Date::new(2026, 12, 1).unwrap(), to: None }),
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     };
     let fetch = FetchRequest {

@@ -335,3 +335,87 @@ fn a_tan_for_the_list_is_news_once() {
     assert!(news(&mut db, PendingReport::NeedsTan));
     assert_eq!(db.account(account).unwrap().balance, eur(50_000), "the note stays beside what the bank says");
 }
+
+// -- Not asking again right away -------------------------------------------------
+
+/// Two accounts of one connection, and one of another.
+fn three_accounts() -> (Database, [u64; 3]) {
+    let (mut db, first) = setup();
+    let kind = db.bank_connections[0].kind.clone();
+    let other = db.add_bank_connection("Other".into(), kind, BackendId::new("fake").unwrap(), None);
+    let mut add = |connection, backend_ref: &str| {
+        let account = db.add_account("Bank", backend_ref.into(), AccountType::Checking, eur(100));
+        let remote = BankAccount { backend_ref: Some(backend_ref.into()), ..BankAccount::default() };
+        db.link_bank_accounts(connection, &[(remote, LinkDecision::Link(account))]).unwrap();
+        account
+    };
+    let ids = [first, add(CONNECTION, "2"), add(other, "3")];
+    (db, ids)
+}
+
+/// Whether the bank is asked on `today` for the list of each account.
+fn asked(db: &Database, accounts: [u64; 3], today: Date) -> [bool; 3] {
+    accounts.map(|id| db.asks_for_pending_list(db.account_link(id).unwrap(), today))
+}
+
+fn fail(db: &mut Database, account: u64, today: Date, failure: PendingListFailure) {
+    let mut batch = on(account, today, PendingReport::Unknown, vec![]);
+    batch.transactions.as_mut().unwrap().pending_list_failure = Some(failure);
+    db.apply_sync_batch(batch).unwrap();
+}
+
+#[test]
+fn a_list_that_failed_is_not_asked_for_again_for_a_while() {
+    let days = |failure| match failure {
+        PendingListFailure::Refused | PendingListFailure::ConnectionLost => 1,
+        PendingListFailure::DialogEnded => 7,
+    };
+    for failure in [PendingListFailure::Refused, PendingListFailure::ConnectionLost, PendingListFailure::DialogEnded] {
+        let (mut db, accounts) = three_accounts();
+        assert_eq!(asked(&db, accounts, day(1)), [true; 3]);
+
+        fail(&mut db, accounts[0], day(1), failure);
+
+        // A refusal is about the account, the rest about the bank.
+        let other = failure == PendingListFailure::Refused;
+        for later in 0..days(failure) {
+            assert_eq!(asked(&db, accounts, day(1).add_days(later)), [false, other, true], "{failure:?} {later}");
+        }
+        assert_eq!(asked(&db, accounts, day(1).add_days(days(failure))), [true; 3], "{failure:?}");
+        // The clock was ahead when it failed.
+        assert_eq!(asked(&db, accounts, day(1).add_days(-8)), [true; 3], "{failure:?}");
+    }
+}
+
+#[test]
+fn a_list_that_came_ends_the_pause_and_nothing_else_does() {
+    for failure in [PendingListFailure::Refused, PendingListFailure::DialogEnded] {
+        let (mut db, accounts) = three_accounts();
+        fail(&mut db, accounts[0], day(1), failure);
+        for report in [WITH_BOOKED, PendingReport::Unknown, PendingReport::NeedsTan] {
+            sync(&mut db, accounts[0], day(1), report, vec![]);
+            assert!(!asked(&db, accounts, day(1))[0], "{failure:?} {report:?}");
+        }
+        sync(&mut db, accounts[0], day(1), LISTED, vec![]);
+        assert_eq!(asked(&db, accounts, day(1)), [true; 3], "{failure:?}");
+        let noted = |extras: &BankExtras| extras.get(keys::PENDING_LIST_PAUSED_UNTIL).is_some();
+        assert!(!db.accounts().any(|account| noted(&account.extras)));
+        assert!(!db.bank_connections.iter().any(|connection| noted(&connection.extras)));
+    }
+}
+
+/// The balance that comes with the next sync replaces what the bank said with
+/// the last one, not this.
+#[test]
+fn the_pause_survives_the_next_balance_and_a_saved_file() {
+    let (mut db, accounts) = three_accounts();
+    fail(&mut db, accounts[0], day(1), PendingListFailure::Refused);
+    fail(&mut db, accounts[1], day(1), PendingListFailure::DialogEnded);
+    let bytes = crate::schema::encode(&db).unwrap();
+    let mut db = crate::schema::decode(crate::schema::CURRENT_VERSION, &bytes).unwrap();
+    let mut balance = batch(accounts[0], vec![]);
+    balance.transactions = None;
+    db.apply_sync_batch(balance).unwrap();
+    assert!(db.account(accounts[0]).unwrap().extras.get(keys::PENDING_LIST_PAUSED_UNTIL).is_some());
+    assert_eq!(asked(&db, accounts, day(1)), [false, false, true]);
+}

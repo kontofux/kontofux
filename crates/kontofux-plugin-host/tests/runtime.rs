@@ -468,6 +468,7 @@ fn account_data_answers_each_account_in_order() {
         balances: true,
         transactions: transactions.then(|| DateRange { from: Date::new(2026, 12, 1).unwrap(), to: None }),
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     };
     let fetch = FetchRequest {
@@ -504,6 +505,7 @@ fn an_extra_kontofux_can_t_use_is_left_out_and_logged() {
             balances: false,
             transactions: Some(DateRange { from: Date::new(2026, 12, 1).unwrap(), to: None }),
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         }],
         statements: vec![],

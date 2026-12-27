@@ -80,6 +80,7 @@ fn batch(account_id: u64, entries: Vec<Transaction>) -> SyncBatch {
             entries,
             complete: true,
             pending: PendingReport::WithBooked,
+            pending_list_failure: None,
             unreadable: false,
         }),
         holdings: None,
@@ -801,6 +802,7 @@ fn a_sync_records_its_progress_on_the_link_and_the_connection() {
         entries: vec![],
         complete: true,
         pending: PendingReport::WithBooked,
+        pending_list_failure: None,
         unreadable: false,
     });
     db.apply_sync_batch(older).unwrap();
@@ -849,6 +851,7 @@ fn batches_for_vanished_or_unlinked_accounts_change_nothing() {
         entries: vec![],
         complete: true,
         pending: PendingReport::WithBooked,
+        pending_list_failure: None,
         unreadable: false,
     });
     assert_eq!(db.apply_sync_batch(backwards), Err(SyncError::InvalidRange));

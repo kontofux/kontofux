@@ -250,6 +250,7 @@ mod tests {
                     entries: vec![to_transaction(remote("BREF-1", BookingStatus::Booked))],
                     complete: true,
                     pending: kontofux_core::PendingReport::WithBooked,
+                    pending_list_failure: None,
                     unreadable: false,
                 }),
                 holdings: None,

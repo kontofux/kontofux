@@ -68,6 +68,20 @@ pub enum PendingReport {
     NeedsTan,
 }
 
+/// How asking a bank for its own list of pending transactions failed, for not
+/// asking it again right away (see `kontofux_core::sync`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PendingListFailure {
+    /// The bank refused it for the account, or sent something unreadable; the
+    /// dialog went on.
+    Refused,
+    /// No answer came, and the dialog was lost: the bank, or the network.
+    ConnectionLost,
+    /// The bank's answer ended the dialog, or it refused the login with it or
+    /// right after it.
+    DialogEnded,
+}
+
 #[cfg(test)]
 mod tests {
     use super::BookingStatus::{self, Booked, Future, Pending};

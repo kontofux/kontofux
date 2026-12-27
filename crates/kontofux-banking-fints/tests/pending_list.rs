@@ -14,8 +14,8 @@
 mod support;
 
 use kontofux_banking::types::{AccountData, AccountFetch, AccountRef, DateRange, FetchRequest, FetchedData};
-use kontofux_banking::{BankBackend, BankError, BankErrorKind, Event, Prompt, Validate};
-use kontofux_banking_app::sync::{self, ConnectionPlan, PlannedAccount};
+use kontofux_banking::{BankBackend, BankError, BankErrorKind, Event, Prompt, SupportedOperations, Validate};
+use kontofux_banking_app::sync::{self, ConnectionPlan, PlannedAccount, SyncOptions, SyncScope};
 use kontofux_core::extras::keys;
 use kontofux_core::{
     AccountType, BackendId, BankAccount, Currency, Database, LinkDecision, Money, SyncSummary, Timestamp, Transaction,
@@ -27,7 +27,7 @@ use kontofux_fints_testkit::bank::{
     Transaction as Request,
 };
 use kontofux_fints_testkit::fixtures;
-use kontofux_model::{BookingStatus, ConnectionKind, Date, PendingReport};
+use kontofux_model::{BookingStatus, ConnectionKind, Date, PendingListFailure, PendingReport};
 
 use crate::support::app::{answers, connection, App};
 use crate::support::settings;
@@ -69,6 +69,7 @@ fn transactions_of(iban: &str) -> AccountFetch {
         balances: false,
         transactions: Some(range),
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     }
 }
@@ -200,6 +201,8 @@ fn whatever_keeps_the_list_away_the_transactions_are_there_and_nobody_is_asked()
         let [first, _] = app.synced();
         let data = first.unwrap();
         assert_eq!((counts(&data), data.pending, data.incomplete), ((3, 0), report, false), "{what}");
+        let failure = (asked && report == PendingReport::Unknown).then_some(PendingListFailure::Refused);
+        assert_eq!(data.pending_list_failure, failure, "{what}");
         assert_eq!(app.asked_for_lists() > 0, asked, "{what}");
         app.assert_no_tan_was_asked();
         assert_eq!(app.pin_verdicts(), [true], "{what}");
@@ -224,7 +227,11 @@ fn a_list_with_an_unreadable_item_is_not_all() {
 #[test]
 fn a_list_that_ends_the_dialog_costs_no_account_anything() {
     let aborted = ReturnCode::new(9800).unwrap();
-    for fault in [Fault::Refused(aborted), Fault::ConnectionLost(Delivery::Unknown), Fault::Garbage] {
+    for (fault, failure) in [
+        (Fault::Refused(aborted), PendingListFailure::DialogEnded),
+        (Fault::ConnectionLost(Delivery::Unknown), PendingListFailure::ConnectionLost),
+        (Fault::Garbage, PendingListFailure::DialogEnded),
+    ] {
         let document = MockElectronicStatement::new(fixtures::iban(fixtures::IBAN), 1, fixtures::pdf_document(1));
         let mut app = App::new(bank().electronic_statement(document).fault(At::Transaction(VMK), fault));
         let dialogs = app.mock.ledger().dialogs_opened();
@@ -235,6 +242,8 @@ fn a_list_that_ends_the_dialog_costs_no_account_anything() {
             let data = result.outcome.as_ref().unwrap();
             assert_eq!((counts(data), data.pending), ((3, 0), PendingReport::Unknown), "{fault:?}");
         }
+        let failures = fetched.accounts.iter().map(|result| result.outcome.as_ref().unwrap().pending_list_failure);
+        assert_eq!(failures.collect::<Vec<_>>(), [Some(failure), None], "{fault:?}");
         assert_eq!(app.script.stored_statements().len(), 1, "{fault:?}");
         assert_eq!(app.mock.ledger().sent("HKVMK").len(), 1, "not asked for again ({fault:?})");
         assert_eq!(app.mock.ledger().dialogs_opened() - dialogs, 2, "{fault:?}");
@@ -262,7 +271,9 @@ fn a_pin_refused_with_the_list_is_never_sent_again() {
 
         let [first, second] = app.synced();
 
-        assert_eq!(counts(&first.unwrap()), (3, 0), "what was read stays ({code})");
+        let first = first.unwrap();
+        assert_eq!(counts(&first), (3, 0), "what was read stays ({code})");
+        assert_eq!(first.pending_list_failure, Some(PendingListFailure::DialogEnded), "{code}");
         assert_eq!(second.unwrap_err().kind, kind, "{code}");
         assert_eq!(app.pin_verdicts(), [true, false], "so the app forgets a remembered PIN ({code})");
         let ledger = app.mock.ledger();
@@ -283,8 +294,65 @@ fn a_failed_second_login_leaves_what_was_read() {
 
     let [first, second] = app.synced();
 
-    assert_eq!(counts(&first.unwrap()), (3, 0));
+    let first = first.unwrap();
+    assert_eq!((counts(&first), first.pending_list_failure), ((3, 0), Some(PendingListFailure::ConnectionLost)));
     assert_eq!(second.unwrap_err().kind, BankErrorKind::Network);
+
+    // Refused by the bank it counts like a dialog it ended: also where only
+    // the statements needed it.
+    let refused = Fault::Refused(ReturnCode::new(9942).unwrap());
+    for (scenario, statements) in [
+        (bank().fault(second_login, refused), vec![]),
+        (bank().accounts(vec![only(fixtures::IBAN)]).fault(second_login, refused), vec![account(fixtures::IBAN)]),
+    ] {
+        let document = MockElectronicStatement::new(fixtures::iban(fixtures::IBAN), 1, fixtures::pdf_document(1));
+        let mut app = App::new(scenario.electronic_statement(document).fault(At::Transaction(VMK), lost));
+        let fetched = app.sync(statements).unwrap();
+        let first = fetched.accounts[0].outcome.as_ref().unwrap();
+        assert_eq!(first.pending_list_failure, Some(PendingListFailure::DialogEnded));
+        assert_eq!(app.pin_verdicts().last(), Some(&false));
+    }
+}
+
+fn only(iban: &str) -> MockAccount {
+    MockAccount::new(fixtures::iban(iban), fixtures::HOLDER)
+}
+
+/// The app didn't want it: the bank isn't asked, and nothing failed.
+#[test]
+fn a_list_the_app_does_not_want_is_not_asked_for() {
+    let mut app = App::new(bank());
+    let accounts = IBANS.map(|iban| AccountFetch { pending_list: false, ..transactions_of(iban) });
+    let request = FetchRequest { accounts: accounts.into(), movements_without_tan: true, statements: Vec::new() };
+    let fetched = app.run(
+        |script| answers(script, &[fixtures::PIN]),
+        |backend, op| backend.fetch_account_data(op, &connection(), &request),
+    );
+    let fetched = fetched.unwrap();
+    assert!(fetched.answers(&request));
+    for result in fetched.accounts {
+        let data = result.outcome.unwrap();
+        assert_eq!((counts(&data), data.pending), ((3, 0), PendingReport::Unknown));
+        assert_eq!(data.pending_list_failure, None);
+    }
+    assert!(app.mock.ledger().sent("HKVMK").is_empty());
+}
+
+/// Beside an empty pending document the bank's "none" counts, but it did
+/// refuse the list.
+#[test]
+fn a_refusal_beside_an_empty_document_is_remembered_too() {
+    let none = b"\r\n:20:X\r\n:25:00000000/0532013000\r\n:28C:0\r\n:34F:EUR0,\r\n:13D:2601021000+0100\r\n-";
+    let statement = statement(fixtures::IBAN).pending(none.to_vec());
+    let scenario = Scenario::new().accounts(IBANS.map(only).into()).not_offered(Request::StatementCamt);
+    let refused = ReturnCode::new(9210).unwrap();
+    let mut app = App::new(scenario.statement(statement).reject(VMK, refused, "x"));
+    let [first, _] = app.synced();
+    let data = first.unwrap();
+    assert_eq!(
+        (data.pending, data.pending_list_failure),
+        (PendingReport::WithBooked, Some(PendingListFailure::Refused))
+    );
 }
 
 // -- What an account holds ------------------------------------------------------
@@ -346,6 +414,41 @@ fn an_account_keeps_its_pending_transactions_until_the_bank_says_otherwise() {
         sync_into(&mut db, account, empty, day(6));
         assert!(pending(&db).is_empty(), "{what}");
     }
+}
+
+/// A bank that ends the dialog over its list, whichever account it is for: one
+/// second login, then none for a week, and not the next account's instead.
+#[test]
+fn a_bank_that_ends_every_dialog_over_the_list_costs_one_more_login_a_week() {
+    let (mut db, _) = database();
+    let connection_id = db.bank_connections[0].id;
+    let second = db.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
+    let iban = Some(fixtures::SECOND_IBAN.to_owned());
+    let remote = BankAccount { iban, currency: Some(Currency::EUR), ..BankAccount::default() };
+    db.link_bank_accounts(connection_id, &[(remote, LinkDecision::Link(second))]).unwrap();
+    let operations = SupportedOperations { transactions: true, ..SupportedOperations::default() };
+    let mut logins = Vec::new();
+    for today in (6..=20).map(day) {
+        let options = SyncOptions { today, history_from: None };
+        let plan = sync::plan(&db, SyncScope::All, options, operations).remove(0);
+        let kontofux_banking::Request::FetchAccountData { fetch, .. } = plan.request() else { panic!("a fetch") };
+        let ends = Fault::Refused(ReturnCode::new(9800).unwrap());
+        let mut app = App::new(bank().fault(At::Transaction(VMK), ends));
+        let before = app.mock.ledger().dialogs_opened();
+        let fetched = app.run(
+            |script| answers(script, &[fixtures::PIN]),
+            |backend, op| backend.fetch_account_data(op, &connection(), &fetch),
+        );
+        let fetched = fetched.unwrap();
+        assert!(fetched.answers(&fetch) && fetched.accounts.len() == 2);
+        let outcomes = sync::batches(&plan, fetched.accounts, Timestamp(1), today).unwrap();
+        assert!(sync::apply(&mut db, outcomes).iter().all(|report| report.result.is_ok()), "{today:?}");
+        assert_eq!(app.pin_verdicts(), [true], "{today:?}");
+        logins.push((app.mock.ledger().dialogs_opened() - before, app.mock.ledger().sent("HKVMK").len()));
+    }
+    let quiet = [(1, 0); 6];
+    let expected = [&[(2, 1)][..], &quiet, &[(2, 1)], &quiet, &[(2, 1)]].concat();
+    assert_eq!(logins, expected);
 }
 
 /// The list words an item as an MT942 does, the statement its booking as an

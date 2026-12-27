@@ -1627,6 +1627,7 @@ mod tests {
             balances: true,
             transactions: None,
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         };
         let request = Request::FetchAccountData {
@@ -1645,6 +1646,7 @@ mod tests {
             read_range: None,
             incomplete: false,
             pending: kontofux_model::PendingReport::Listed,
+            pending_list_failure: None,
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,

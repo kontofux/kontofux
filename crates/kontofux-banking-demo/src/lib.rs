@@ -421,6 +421,7 @@ pub(crate) mod tests {
             balances: true,
             transactions: Some(range),
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };

@@ -94,6 +94,11 @@ fn list_of(scenario: Scenario) -> String {
 /// All lines about an account that a sync of the mock bank's first account
 /// logs, and how many pending transactions it brought.
 fn logged(scenario: Scenario) -> (Vec<String>, usize) {
+    logged_with(scenario, true)
+}
+
+/// [`logged`], and whether the app wants the bank's own list.
+fn logged_with(scenario: Scenario, pending_list: bool) -> (Vec<String>, usize) {
     // Set by the first test; the others find it set.
     let _ = log::set_logger(&Capture);
     log::set_max_level(LevelFilter::Info);
@@ -101,8 +106,14 @@ fn logged(scenario: Scenario) -> (Vec<String>, usize) {
     LINES.take();
     let account = AccountRef { iban: Some(fixtures::IBAN.to_owned()), ..AccountRef::default() };
     let range = DateRange { from: Date::new(2026, 1, 1).unwrap(), to: None };
-    let wanted =
-        AccountFetch { account, balances: false, transactions: Some(range), holdings: false, depot_movements: None };
+    let wanted = AccountFetch {
+        account,
+        balances: false,
+        transactions: Some(range),
+        holdings: false,
+        pending_list,
+        depot_movements: None,
+    };
     let fetch = FetchRequest { accounts: vec![wanted], movements_without_tan: false, statements: Vec::new() };
     let fetched = app.run(
         |script| answers(script, &[fixtures::PIN]),
@@ -176,6 +187,12 @@ fn what_became_of_the_banks_own_list_is_said_with_its_codes() {
     assert_eq!(list_of(bank().fault(At::Transaction(VMK), lost)), "failed, connection lost");
     let ended = list_of(bank().fault(At::Transaction(VMK), Fault::Refused(ReturnCode::new(9800).unwrap())));
     assert!(ended.starts_with("failed, dialog ended (codes ") && ended.contains("9800"), "{ended}");
+
+    let lately = "not asked for, the bank refused it or ended the dialog over it lately";
+    for scenario in [bank(), camt(&["BOOK"], Some(&[]))] {
+        let (lines, _) = logged_with(scenario, false);
+        assert!(lines.last().unwrap().ends_with(&format!("(HKVMK): {lately}")), "{lines:?}");
+    }
 
     let empty = camt(&["BOOK"], Some(&[])).reject(VMK, ReturnCode::new(9210).unwrap(), SAID);
     let empty = list_of(empty);
