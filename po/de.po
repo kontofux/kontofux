@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 14:23+0100\n"
+"POT-Creation-Date: 2026-12-27 14:24+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -759,7 +759,7 @@ msgstr "Import-_Verlauf"
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:846 apps/gnome/src/payment_dialog.rs:655
+#: apps/gnome/resources/window.ui:846 apps/gnome/src/payment_dialog.rs:661
 #: apps/gnome/src/payment_orders_view.rs:128
 #: apps/gnome/src/payment_orders_view.rs:161 apps/gnome/src/unlock_page.rs:573
 msgid "_Payment Orders"
@@ -1006,7 +1006,7 @@ msgid "Add Transaction"
 msgstr "Transaktion hinzufügen"
 
 #: crates/kontofux-app/src/add_button.rs:58
-#: apps/gnome/src/payment_dialog.rs:213 apps/gnome/src/payment_dialog.rs:374
+#: apps/gnome/src/payment_dialog.rs:213 apps/gnome/src/payment_dialog.rs:380
 msgid "New Transfer"
 msgstr "Neue Überweisung"
 
@@ -1100,7 +1100,7 @@ msgstr ""
 #: apps/gnome/src/depot_dialogs.rs:865 apps/gnome/src/depot_dialogs.rs:953
 #: apps/gnome/src/depot_dialogs.rs:1250 apps/gnome/src/depot_dialogs.rs:1392
 #: apps/gnome/src/import_dialog.rs:340 apps/gnome/src/import_history.rs:103
-#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:506
+#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:512
 #: apps/gnome/src/payment_orders_view.rs:493
 #: crates/kontofux-app/src/plugins_page.rs:553
 #: crates/kontofux-app/src/plugins_page.rs:572
@@ -1504,7 +1504,7 @@ msgstr "Geben Sie das Passwort ein, mit dem diese Sicherung angelegt wurde."
 #: crates/kontofux-app/src/backups.rs:293 apps/gnome/src/bank_prompts.rs:229
 #: apps/gnome/src/held_orders.rs:269 apps/gnome/src/import_columns.rs:108
 #: apps/gnome/src/import_dialog.rs:527 apps/gnome/src/import_dialog.rs:551
-#: apps/gnome/src/payment_dialog.rs:304
+#: apps/gnome/src/payment_dialog.rs:310
 msgid "_Continue"
 msgstr "_Weiter"
 
@@ -3064,7 +3064,7 @@ msgid "Another bank operation is still running."
 msgstr "Ein anderer Bankvorgang läuft noch."
 
 #: crates/kontofux-app/src/bank_service.rs:183
-#: apps/gnome/src/payment_dialog.rs:547
+#: apps/gnome/src/payment_dialog.rs:553
 msgid "Unlock your database first."
 msgstr "Entsperren Sie zuerst Ihre Datenbank."
 
@@ -3106,7 +3106,7 @@ msgid "The operation was cancelled."
 msgstr "Der Vorgang wurde abgebrochen."
 
 #: crates/kontofux-app/src/bank_service.rs:197
-#: apps/gnome/src/payment_dialog.rs:545
+#: apps/gnome/src/payment_dialog.rs:551
 msgid "The order could not be stored, so it was not sent."
 msgstr ""
 "Der Auftrag konnte nicht gespeichert werden und wurde daher nicht gesendet."
@@ -7789,7 +7789,7 @@ msgstr "„{original}“ wird als „{sent}“ gesendet"
 msgid "Review"
 msgstr "Überprüfen"
 
-#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:225
+#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:241
 #: apps/gnome/src/payment_orders_view.rs:383
 msgid "From Account"
 msgstr "Von Konto"
@@ -8224,32 +8224,37 @@ msgstr ""
 "verknüpft sind. Fügen Sie zuerst eine Bankverbindung hinzu und verknüpfen "
 "Sie Ihr Konto."
 
-#: apps/gnome/src/payment_dialog.rs:283
+#. Translators: in place of the account a transfer is sent from.
+#: apps/gnome/src/payment_dialog.rs:239
+msgid "Choose an Account"
+msgstr "Konto auswählen"
+
+#: apps/gnome/src/payment_dialog.rs:288
 msgid "Instant Transfer"
 msgstr "Echtzeitüberweisung"
 
-#: apps/gnome/src/payment_dialog.rs:284
+#: apps/gnome/src/payment_dialog.rs:289
 msgid "Arrives within seconds; your bank may charge a fee"
 msgstr ""
 "Kommt innerhalb von Sekunden an; Ihre Bank kann dafür eine Gebühr verlangen"
 
-#: apps/gnome/src/payment_dialog.rs:285
+#: apps/gnome/src/payment_dialog.rs:290
 msgid "Execute On (Optional)"
 msgstr "Ausführen am (optional)"
 
-#: apps/gnome/src/payment_dialog.rs:285
+#: apps/gnome/src/payment_dialog.rs:290
 msgid "As Soon as Possible"
 msgstr "So bald wie möglich"
 
-#: apps/gnome/src/payment_dialog.rs:426
+#: apps/gnome/src/payment_dialog.rs:432
 msgid "Transfer Not Possible"
 msgstr "Überweisung nicht möglich"
 
-#: apps/gnome/src/payment_dialog.rs:494
+#: apps/gnome/src/payment_dialog.rs:500
 msgid "Send a Similar Payment Again?"
 msgstr "Ähnliche Zahlung erneut senden?"
 
-#: apps/gnome/src/payment_dialog.rs:496
+#: apps/gnome/src/payment_dialog.rs:502
 msgid ""
 "You already sent a payment of the same amount to this IBAN from this "
 "account. If its outcome is unknown, check your account first: sending it "
@@ -8259,27 +8264,27 @@ msgstr ""
 "diese IBAN gesendet. Ist ihr Ergebnis unbekannt, prüfen Sie zuerst Ihr "
 "Konto: Erneutes Senden kann doppelt zahlen."
 
-#: apps/gnome/src/payment_dialog.rs:507
+#: apps/gnome/src/payment_dialog.rs:513
 msgid "_Review Anyway"
 msgstr "Trotzdem _prüfen"
 
-#: apps/gnome/src/payment_dialog.rs:541
+#: apps/gnome/src/payment_dialog.rs:547
 msgid "The order doesn't match what you reviewed, so it was not sent."
 msgstr ""
 "Der Auftrag entspricht nicht dem, was Sie geprüft haben, und wurde daher "
 "nicht gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:555
+#: apps/gnome/src/payment_dialog.rs:561
 msgid "Your database could not be saved, so nothing was sent to the bank."
 msgstr ""
 "Ihre Datenbank konnte nicht gespeichert werden, daher wurde nichts an die "
 "Bank gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:676
+#: apps/gnome/src/payment_dialog.rs:682
 msgid "_Done"
 msgstr "_Fertig"
 
-#: apps/gnome/src/payment_dialog.rs:706
+#: apps/gnome/src/payment_dialog.rs:712
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"
 

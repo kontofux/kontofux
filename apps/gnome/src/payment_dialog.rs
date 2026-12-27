@@ -219,26 +219,29 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
     });
 }
 
-/// "From Account", offering `accounts` with the one `requested` selected; none
-/// if it isn't offered, or none was requested.
-fn sender_row(accounts: &[(u64, String, Option<String>)], requested: Option<u64>) -> adw::ComboRow {
-    let row = plain_text::combo_row(&gettext("From Account"));
-    let labels: Vec<IbanText> = accounts
+/// "From Account", offering `accounts` with the one `requested` selected, and
+/// the account behind each of its items. If that one isn't offered, or none
+/// was requested, a first item without an account asks to choose one: a combo
+/// row always has an item selected.
+fn sender_row(accounts: &[(u64, String, Option<String>)], requested: Option<u64>) -> (adw::ComboRow, Vec<Option<u64>>) {
+    let mut senders: Vec<Option<u64>> = accounts.iter().map(|(id, _, _)| Some(*id)).collect();
+    let mut labels: Vec<IbanText> = accounts
         .iter()
         .map(|(_, name, iban)| {
             let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
             IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
         })
         .collect();
+    let requested = requested.and_then(|id| senders.iter().position(|sender| *sender == Some(id)));
+    if requested.is_none() {
+        senders.insert(0, None);
+        // Translators: in place of the account a transfer is sent from.
+        labels.insert(0, IbanText::plain(gettext("Choose an Account")));
+    }
+    let row = plain_text::combo_row(&gettext("From Account"));
     iban_text::fill_combo(&row, labels);
-    let index = requested.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id));
-    row.set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
-    row
-}
-
-/// The account of `accounts` selected in `row` (see [`sender_row`]).
-fn account_at(accounts: &[(u64, String, Option<String>)], row: &adw::ComboRow) -> Option<u64> {
-    accounts.get(row.selected() as usize).map(|(id, _, _)| *id)
+    row.set_selected(requested.unwrap_or(0) as u32);
+    (row, senders)
 }
 
 struct TransferDialog {
@@ -249,6 +252,8 @@ struct TransferDialog {
     capabilities: Capabilities,
     accounts: Vec<(u64, String, Option<String>)>,
     account: adw::ComboRow,
+    /// The account of each item of `account` (see [`sender_row`]).
+    senders: Vec<Option<u64>>,
     instant: adw::SwitchRow,
     /// A later execution date, where the bank offers one.
     execute_on: Rc<DateRow>,
@@ -278,8 +283,8 @@ impl TransferDialog {
         account_id: Option<u64>,
         recipient: Option<RecipientSource>,
     ) {
-        let account = sender_row(&accounts, account_id);
-        let sender = account_at(&accounts, &account);
+        let (account, senders) = sender_row(&accounts, account_id);
+        let sender = senders.get(account.selected() as usize).copied().flatten();
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
         instant.set_subtitle(&gettext("Arrives within seconds; your bank may charge a fee"));
         let execute_on = DateRow::new(&gettext("Execute On (Optional)"), None, &gettext("As Soon as Possible"), true);
@@ -297,6 +302,7 @@ impl TransferDialog {
             navigation: frame.navigation.clone(),
             capabilities,
             account,
+            senders,
             instant,
             execute_on,
             fields: PayeeFields::new(app, PayeeValues::default(), sender),
@@ -375,7 +381,7 @@ impl TransferDialog {
     }
 
     fn selected_account(&self) -> Option<u64> {
-        account_at(&self.accounts, &self.account)
+        self.senders.get(self.account.selected() as usize).copied().flatten()
     }
 
     /// Checks the form, then lets the backend prepare the transfer as it
@@ -756,14 +762,13 @@ mod tests {
         crate::display_test::with_gtk(|| {
             let accounts = [(3, "Giro".to_owned(), None), (5, "Savings".to_owned(), None)];
             for (requested, selected) in [(Some(3), Some(3)), (Some(5), Some(5)), (Some(9), None), (None, None)] {
-                let row = sender_row(&accounts, requested);
-                assert_eq!(account_at(&accounts, &row), selected, "{requested:?}");
-                assert_eq!(row.selected_item().is_some(), selected.is_some(), "{requested:?}");
+                let (row, senders) = sender_row(&accounts, requested);
+                assert_eq!(senders[row.selected() as usize], selected, "{requested:?}");
+                assert_eq!(row.model().map(|items| items.n_items() as usize), Some(senders.len()));
+                // The user can choose every account, in the same order.
+                let offered: Vec<u64> = senders.into_iter().flatten().collect();
+                assert_eq!(offered, [3, 5], "{requested:?}");
             }
-            // The user can still choose one.
-            let row = sender_row(&accounts, None);
-            row.set_selected(1);
-            assert_eq!(account_at(&accounts, &row), Some(5));
         });
     }
 
