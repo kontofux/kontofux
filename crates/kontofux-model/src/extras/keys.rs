@@ -703,4 +703,9 @@ keys! {
     /// an account has cards in several names (an import file's card holder
     /// column, a card service's data; no FinTS bank says it).
     CARD_HOLDER = 244: Text in [Transaction];
+    /// Of a transaction: how a bank connection reports the booking its
+    /// account has from another source, so that the entry is recognised
+    /// when it is read again (`sync/also_reported.rs` of `kontofux-core`,
+    /// which writes and reads it). Never shown. Added by the app only.
+    ALSO_REPORTED_AS = 245: Text(MAX_NOTE) in [];
 }

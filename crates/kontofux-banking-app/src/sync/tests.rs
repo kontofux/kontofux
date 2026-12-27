@@ -372,32 +372,42 @@ fn older_history_can_be_requested() {
     assert_eq!(transaction_range(&link(Some(day(5, 15))), None, None, newer).from, day(5, 5));
 }
 
-/// One source per account: a link that took its account over asks from
-/// its overlap on, and never for the days its syncs leave out.
+/// One source per account: every sync of a link that took its account over
+/// reads all the days it compares with the account's bookings, and never
+/// earlier ones; after that, never days before its first one.
 #[test]
-fn a_switched_link_asks_from_its_overlap_and_never_earlier() {
+fn a_switched_link_reads_all_the_days_it_compares_and_never_earlier() {
     let switched = |synced_through| AccountLink { source_start: Some(day(5, 10)), ..link(synced_through) };
-    let overlap = Some(day(4, 30));
-    let range = |link: &AccountLink, pending, keeps, options| transaction_range(link, pending, keeps, options).from;
-    assert_eq!(range(&switched(None), None, overlap, options()), day(4, 30), "ten days before");
-    assert_eq!(range(&switched(Some(day(5, 15))), None, overlap, options()), day(5, 5), "as ever");
+    let compared = Some(day(4, 24));
+    let range = |link: &AccountLink, pending, reads, options| transaction_range(link, pending, reads, options).from;
+    assert_eq!(range(&switched(None), None, compared, options()), day(4, 24));
+    assert_eq!(range(&switched(Some(day(5, 15))), None, compared, options()), day(4, 24), "not from the 5th on");
     let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
-    assert_eq!(range(&switched(None), Some(day(4, 1)), overlap, older), day(4, 30));
+    assert_eq!(range(&switched(None), Some(day(4, 1)), compared, older), day(4, 24));
     // Past the overlap: from its first day on.
     assert_eq!(range(&switched(Some(day(5, 20))), None, Some(day(5, 10)), older), day(5, 10));
+    assert_eq!(range(&switched(Some(day(5, 25))), None, Some(day(5, 10)), options()), day(5, 15), "as ever");
     let backfill = AccountLink { backfill_due: true, ..switched(Some(day(5, 20))) };
     assert_eq!(range(&backfill, None, Some(day(5, 10)), options()), day(5, 10));
     // A first day chosen long ago: from its overlap on, not just the last
     // ninety days.
-    let long_ago = AccountLink { source_start: Some(day(1, 15)), ..link(None) };
-    assert_eq!(range(&long_ago, None, Some(day(1, 5)), options()), day(1, 5));
+    let long_ago = |synced_through| AccountLink { source_start: Some(day(1, 15)), ..link(synced_through) };
+    let before_newyear = Date::new(2025, 12, 30).unwrap();
+    assert_eq!(range(&long_ago(None), None, Some(before_newyear), options()), before_newyear);
+    // Where an old pending entry keeps the comparison going, it asks for no
+    // more than a first sync, which needs no TAN.
+    assert_eq!(range(&long_ago(Some(day(5, 15))), None, Some(day(1, 1)), options()), day(2, 20));
+    // Compared days just beyond that don't make the sync need one either.
+    let ninety_days = AccountLink { source_start: Some(day(3, 5)), ..link(None) };
+    assert_eq!(range(&ninety_days, None, Some(day(2, 17)), options()), day(2, 20));
     // A first day chosen after today (a clock set back) still gives a range.
     let ahead = AccountLink { source_start: Some(day(12, 1)), ..link(None) };
     let today = DateRange { from: TODAY, to: Some(TODAY) };
-    assert_eq!(transaction_range(&ahead, None, Some(day(11, 21)), options()), today);
+    assert_eq!(transaction_range(&ahead, None, Some(day(11, 15)), options()), today);
 }
 
-/// The plan takes the days a switched link keeps from the database.
+/// The plan takes the days a switched link reads from the database: the
+/// ten it compares, and six before them.
 #[test]
 fn the_plan_asks_a_switched_account_from_its_overlap_on() {
     let mut f = fixture();
@@ -409,7 +419,7 @@ fn the_plan_asks_a_switched_account_from_its_overlap_on() {
     let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
 
     let fetch = &plans[0].accounts[0].fetch;
-    assert_eq!(fetch.transactions.map(|range| range.from), Some(day(4, 30)));
+    assert_eq!(fetch.transactions.map(|range| range.from), Some(day(4, 24)));
 }
 
 #[test]

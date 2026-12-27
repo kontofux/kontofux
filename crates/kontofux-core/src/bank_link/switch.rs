@@ -25,13 +25,22 @@
 use std::fmt;
 
 use super::LinkDecision;
-use crate::{AccountLink, AccountType, BankAccount, Database, Date, LinkError, TrackedStatus, TransactionSource};
+use crate::{
+    AccountLink, AccountType, BankAccount, Database, Date, LinkError, TrackedStatus, TransactionSource,
+    POSSIBLE_DUPLICATE_DAYS,
+};
 
 /// How many days before a new source's first day its bookings are
 /// compared with the account's bookings from the earlier source (banks
 /// book late and backdate card payments), and how many days after that
 /// day the comparison lasts.
 pub const SOURCE_OVERLAP_DAYS: i64 = 10;
+
+/// How many days before those the syncs of a new source read as well: a
+/// booking is compared with others up to [`POSSIBLE_DUPLICATE_DAYS`] away,
+/// and is only sure to be one of them if the days as far around that one
+/// were read too. The entries of these days are never stored.
+const SOURCE_OVERLAP_MARGIN_DAYS: i64 = 2 * POSSIBLE_DUPLICATE_DAYS;
 
 /// From which day on a switched account's bookings come from its new
 /// source.
@@ -98,6 +107,16 @@ impl Database {
     pub fn keeps_bookings_from(&self, link: &AccountLink) -> Option<Date> {
         let start = link.source_start?;
         Some(if self.in_source_overlap(link) { start.add_days(-SOURCE_OVERLAP_DAYS) } else { start })
+    }
+
+    /// The first day `link`'s syncs read, if it took its account over from
+    /// another source: while [`Self::in_source_overlap`], every sync reads
+    /// all the days compared with the account's bookings again, and
+    /// [`SOURCE_OVERLAP_MARGIN_DAYS`] before them; after that, never the
+    /// days before its first one.
+    pub fn reads_bookings_from(&self, link: &AccountLink) -> Option<Date> {
+        let first = self.keeps_bookings_from(link)?;
+        Some(if self.in_source_overlap(link) { first.add_days(-SOURCE_OVERLAP_MARGIN_DAYS) } else { first })
     }
 
     /// The booking date of the latest booked transaction of the account

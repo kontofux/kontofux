@@ -56,6 +56,12 @@ A release's section is also its release notes on GitHub.
   Overview no longer count pending transactions: they aren't in the balance
   yet, so every earlier day was off by their sum. In the list below, they are
   part of **Still Being Booked**.
+- After switching an account to another connection, transactions Kontofux had
+  left out because the account has them from the earlier connection came in
+  again with later synchronizations, marked as possible duplicates or, for the
+  day of the switch, unmarked. They stay away now, also when you delete the
+  transaction they were recognised as. Copies that are there already stay:
+  delete the one you don't want.
 
 ## [0.0.8] - 2026-12-27
 

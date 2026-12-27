@@ -27,6 +27,13 @@
 //! entry's user data (`crate::sync`). A new pending entry with such a
 //! booking near it is marked: until it is booked, it may be that one twice.
 //!
+//! That a match needs those days is why the syncs read more of them before
+//! the overlap than they keep (`Database::reads_bookings_from`), and why the
+//! copy of a booking of the last days before a sync is stored and marked. A
+//! match is noted on the booking, and the entry recognised by that from then
+//! on (`super::also_reported`): judged again, it could turn out otherwise
+//! once more is read.
+//!
 //! Where no booking of another source in or near the overlap is left over,
 //! none can be a duplicate: entries are stored unmarked (an earlier source
 //! that never fetched anything, or one whose every booking an entry is).

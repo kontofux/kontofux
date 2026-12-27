@@ -87,8 +87,12 @@
 //   the new link's syncs leave out what is dated before the days the two
 //   overlap, and match the booked entries of those days that the rules
 //   above don't recognise against the account's bookings from other
-//   sources, one to one by amount and date (`overlap`).
+//   sources, one to one by amount and date (`overlap`). What such an entry
+//   was taken for is noted on the booking (`also_reported`), so that it is
+//   recognised in every later sync, whatever its range and whatever other
+//   entries come.
 
+mod also_reported;
 mod complete;
 mod earlier;
 mod overlap;
@@ -250,7 +254,8 @@ pub struct SyncSummary {
     /// ([`Database::keeps_bookings_from`]).
     pub left_out_before_source: usize,
     /// On the first sync of a link that took its account over: what it left
-    /// out, to be said once.
+    /// out, to be said once; nothing if that is only of the days it reads
+    /// to compare them ([`Database::reads_bookings_from`]).
     pub switch_left_out: Option<SwitchLeftOut>,
     /// Of the new entries, those of the days just before this connection
     /// took the account over that may be bookings the account has from its
@@ -385,6 +390,7 @@ impl Database {
         // An earlier source's days (see `overlap`), as the link stood
         // before this batch.
         let keeps_from = self.keeps_bookings_from(link);
+        let reads_from = self.reads_bookings_from(link);
         let overlap_start = link.source_start.filter(|_| self.in_source_overlap(link));
         let first_after_switch = link.source_start.is_some() && link.synced_through.is_none();
         let latest_elsewhere = overlap_start.and_then(|_| self.latest_booking_elsewhere(account_id, connection_id));
@@ -453,7 +459,10 @@ impl Database {
                     entries.into_iter().partition(|entry| entry.booking_date >= first);
                 entries = kept;
                 summary.left_out_before_source = out.len();
-                if first_after_switch && !out.is_empty() {
+                // If they are only of the days read to compare, nobody asked
+                // for them.
+                let older = out.iter().any(|tx| reads_from.is_some_and(|reads| tx.booking_date < reads));
+                if first_after_switch && older {
                     let source = TransactionSource::BankSync { connection_id };
                     let known = out.iter().filter(|tx| self.has_booking_near(account_id, source, tx)).count();
                     summary.switch_left_out = Some(SwitchLeftOut { first_day: first, known, other: out.len() - known });
@@ -716,6 +725,10 @@ impl Database {
             if entry != Entry::New {
                 outcome.duplicates += 1;
                 if let Entry::Is { index, text_lost } = entry {
+                    // By a key that may be unique only among these entries.
+                    if new_source.is_some() {
+                        self.note_also_reported(index, &tx);
+                    }
                     let completed = completed(&self.transactions[index], &tx, own_iban, text_lost);
                     outcome.completed += usize::from(completed.is_some());
                     if let Some(completed) = completed {
@@ -845,12 +858,13 @@ impl Database {
         }
         // A held entry that succeeds a pending entry is its booking; any
         // other is the booking the account has from its earlier source.
-        let unused: HashSet<u64> = self.transactions[first_held..first_held + held_count]
-            .iter()
-            .zip(held_taken.iter().zip(&held_dropped))
-            .filter(|(_, (taken, dropped))| !**taken || **dropped)
-            .map(|(tx, _)| tx.id)
-            .collect();
+        let left_out: Vec<usize> = (0..held_count).filter(|&i| !held_taken[i] || held_dropped[i]).collect();
+        let mut unused: HashSet<u64> = HashSet::with_capacity(left_out.len());
+        for i in left_out {
+            let entry = Arc::clone(&self.transactions[first_held + i]);
+            self.note_also_reported(held_for[i], &entry);
+            unused.insert(entry.id);
+        }
         outcome.inserted += held_count - unused.len();
         outcome.duplicates += unused.len();
         replaced_ids.extend(unused);
@@ -931,6 +945,15 @@ impl Database {
         }
     }
 
+    /// Notes on the stored booking at `index` of another source how the
+    /// bank connection of `entry`, which was taken for it, reports it
+    /// ([`also_reported`]).
+    fn note_also_reported(&mut self, index: usize, entry: &Transaction) {
+        if let Some(noted) = also_reported::noted(&self.transactions[index], entry) {
+            self.transactions.replace(index, noted);
+        }
+    }
+
     /// Notes on the stored transactions at `indices` that an import brought
     /// in that a bank sync has reported them as well
     /// ([`crate::ImportedIn::reported_by_bank`]).
@@ -982,7 +1005,7 @@ impl Database {
             bank_ref: tx.provenance.bank_ref.clone(),
             fingerprint: tx.provenance.fingerprint,
             source: tx.provenance.source,
-            cross_keys: cross_key_texts(tx),
+            cross_keys: cross_key_texts(tx).into_iter().chain(also_reported::deleted_note(tx)).collect(),
         });
         let of_account = || self.dismissed_bookings.iter().enumerate().filter(|(_, d)| d.account_id == account_id);
         if of_account().count() > MAX_DISMISSED_PER_ACCOUNT {

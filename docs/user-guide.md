@@ -977,7 +977,10 @@ way. Bookings up to the switch stay as the earlier connection fetched them;
 the new one adds those from then on. Around the switch both may report the
 same booking: Kontofux leaves out what it recognises and marks the rest as
 **Possible duplicate** (see [Importing transactions from files](#importing-transactions-from-files)),
-and the synchronization's summary says how many. If the earlier connection
+and the synchronization's summary says how many. What both booked in the
+last three days before the first synchronization is always marked, as another
+payment of the same amount may still follow: if it is there twice, delete one
+of the two. If the earlier connection
 never fetched the account's transactions, you choose the first day the new
 one adds bookings for. Older history can't be fetched through the new
 connection later, so the earlier connection's days never come in twice. A

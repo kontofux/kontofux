@@ -350,7 +350,8 @@ pub struct DismissedBooking {
     pub source: TransactionSource,
     /// What identifies it across sources besides its date and amount (see
     /// `crate::sync`): end-to-end reference, purpose text, counterparty
-    /// IBAN, mandate.
+    /// IBAN, mandate; and how another source reports it, if an entry of
+    /// that one was taken for it (`crate::sync::also_reported`).
     pub cross_keys: Vec<String>,
 }
 

@@ -416,7 +416,8 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
 - Values are the bank's, unchanged: only text too long for its key is cut.
   They are shown, as plain text; nothing recognises, categorises or computes
   with them. The `LEARNED_…` and `ORDER_PAYEE_…` keys are the app's own
-  additions and never come from a bank.
+  additions and never come from a bank, nor does its note
+  `ALSO_REPORTED_AS`, which isn't shown (§9, "One source per account").
 - `BankExtras` sits behind an `Arc`: copying an object copies none of it.
   `Debug` prints keys and shapes, never a value.
 - Costs, measured with 149,400 generated transactions (release build): one
@@ -1384,9 +1385,11 @@ beyond the fields"). The rules:
   currencies, decimals), not what a key may hold: a limit on the length of a
   text or a list is the helper protocol's (§9) and may change.
 - What identifies, categorises or sums up objects stays a field: it must
-  not be missing unnoticed because a build doesn't know a key. (The note
-  `READ_EARLIER_THROUGH` on an account is no exception: without it, bookings
-  stored by 0.0.1 and 0.0.2 could come in twice, none could get lost.)
+  not be missing unnoticed because a build doesn't know a key. (The notes
+  `READ_EARLIER_THROUGH` on an account and `ALSO_REPORTED_AS` on a
+  transaction are no exceptions: without them, bookings stored by 0.0.1 and
+  0.0.2, or left out after a switch of the account's source, could come in
+  twice, none could get lost.)
 
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
 (securities accounts) version 2, 0.0.4 (the address book, `BankExtras`)
@@ -2986,7 +2989,9 @@ vanished meanwhile):
   can delete is better than silently merging two real bookings. Known
   limit: the same booking from two sources with different references and
   texts, no common end-to-end reference and no unique counterparty
-  identifier still comes in twice.
+  identifier still comes in twice. After a switch of the account's source,
+  more is compared, and what was decided is noted (§9, "One source per
+  account"): a pass between the entry's own keys and these.
 - **Balances**: the bank's booked balance (in the account's currency, not
   older than the stored `balance_date`) becomes the balance with its date
   (fetch day if undated or dated after the fetch day; a stored date after
@@ -3117,7 +3122,12 @@ Its syncs (`Database::apply_sync_batch`,
   `source_start + 10`, and as long as pending entries it brought in dated
   before `source_start` wait for their bookings), `source_start` itself
   after that, so an older range asked for later never brings the earlier
-  source's days in twice; `sync::transaction_range` never asks for them;
+  source's days in twice. `sync::transaction_range` asks for no more than
+  `Database::reads_bookings_from`: during the overlap six days more (twice the
+  3 days bookings are compared over), which only serve to compare and are
+  left out without a word. Every sync during the overlap reads all of these
+  days again (within the first sync's 90), so no booking in it is ever
+  at the lower edge of what was read;
 - in the overlap (`source_start − 10` to 3 days past `source_start` or the
   account's latest booking of other sources, whichever is later), take a booked
   entry the usual rules (with the cross-source keys) don't recognise as the
@@ -3134,7 +3144,22 @@ Its syncs (`Database::apply_sync_batch`,
   (`SyncSummary::possible_duplicates`), unless no booking of another
   source is left over near the overlap (then none can be one), it is dated
   from `source_start` on with no such booking near it, or it succeeds a
-  pending entry of the earlier source (that one hadn't booked it);
+  pending entry of the earlier source (that one hadn't booked it). At the
+  upper edge, a copy of a booking of the last 3 days before a sync is stored
+  and marked for good: another payment of that amount may still come, and
+  what is stored is never taken away later;
+- note on the booking a left out entry was taken for how this connection
+  reports it (`sync/also_reported.rs`: connection, day, fingerprint, bank
+  reference; `ALSO_REPORTED_AS` in its `extras`, one per booking), also where
+  a cross-source key recognised it. Every later sync recognises the entry by
+  that as it recognises its own bookings, before the cross-source keys and
+  the comparison above: whether an entry is the only one of its amount, or
+  its key is unique, changes with what else a sync reads, and once decided it
+  must not come back, nor may another entry be taken for that booking. The
+  booking learns nothing from it. A deleted booking keeps the note with its
+  cross-source keys, so the other source's copy stays away too. An account
+  0.0.8 left entries out of has no notes; during the overlap the next sync
+  judges those days anew and adds them, and marks set before stay;
 - from `source_start` on, take entries as for any link; pending entries of
   the earlier source in the range are replaced by the existing rules, and
   the user's edits move to their successor.
