@@ -463,8 +463,8 @@ the only mutators; they validate everything and keep these invariants:
   balance and balance date are the valuation's. `total_balances` counts a
   depot with its valuation (else its balance); `balance_history` adds each
   depot's snapshot totals per period (the newest on or before the period's
-  end, carried forward) and nothing before its first one: the chart jumps
-  once rather than invent a history.
+  end, carried forward) and leaves it out before its first one (see "Past
+  balances").
 - **Manual depots.** A manual snapshot holds the prices the user entered;
   its quantities are what the depot's counted entries (by trade date) add up
   to on its day, re-derived whenever the entries change; a held security
@@ -584,6 +584,104 @@ the only mutators; they validate everything and keep these invariants:
   to no other entry, the reference account first). A pending entry's
   booked successor takes over its links and rejections; deleting a
   transaction drops them.
+
+### Past balances
+
+Only today's balance is stored. A past one is today's less what was booked
+since, which is right only if every booking since is there, once. So Kontofux
+shows a past balance only where it can know it, says in a few words why it
+doesn't elsewhere, and estimates nothing: a wrong number is worse than none.
+One rule decides it (`known_balance.rs`, `Database::balance_traces`: one
+`BalanceTrace` per account with `since`, `reason` and the balance at the end
+of any day), for everything that shows one: the balance history of the Overview
+and the balances per day of the transactions list (`balance_history.rs`), the
+change of a period (`reports/change.rs`) and the line so far of the forecast.
+
+**Kept by hand** (no booking and no dated balance came from a bank or a
+file): every change is an entry, so the balance is known from the first entry
+on, and before it, too, if it started at zero. An account with nothing but a
+balance is known today.
+
+**Kept by a bank or by files:**
+
+1. The balance is the one the bank or a file named, of its day
+   (`balance_date`). Without a day nothing is known.
+2. Traced back from it are the booked bookings the bank or files brought in up
+   to that day, in the account's currency, on the account they came from (also
+   if the user moved them). Pending entries and bookings dated after the day
+   aren't in it. Entries made by hand aren't traced: the next balance from the
+   bank replaces what they changed.
+3. The trace is compared with the balances the bank stated in its statements
+   (`BALANCES` of the `StatementRecord`s: only opening and closing booked ones,
+   kinds 1 and 2, of their own `DAY`, in the account's currency), the newest
+   first. One agrees if it is the traced balance at the end of its day or of
+   the day before (MT940 and camt date an opening balance differently). It
+   proves everything since.
+4. The first one that reliably disagrees ends the walk: the balance is known
+   since the last one that agreed, else since the balance's own day. What
+   agrees further back proves nothing about the days between.
+5. A balance never disagrees reliably that is of the day the bank made it
+   (`PREPARED_AT`, or its `AS_OF`), or that is right after some of its day's
+   bookings: more was booked later that day. (MT940 doesn't say when it was
+   made.)
+6. Before the oldest one that agreed (or without any) nobody confirms the
+   trace. It counts as known back to the first booking, or to the first day the
+   first sync read (`FIRST_SYNC_DAYS` before the last one, less if the bank
+   says it keeps less; not for a credit card with bookings, as many banks send
+   only its last bill), but not beyond
+   - the days two sources both have bookings of, if two bookings there may be
+     one (the same amount, at most `POSSIBLE_DUPLICATE_DAYS` apart or one on
+     the other's value date),
+   - an open mark of a possible duplicate,
+   - a booking in another currency, as nobody knows what it changed.
+
+Two kinds of entries may be in the balance or not, and nothing stored tells:
+bookings the bank dates after the day it was last read (on a Saturday it books
+on Monday's date and names Monday's balance), and entries made by hand on or
+after the balance's day (made after the last sync they changed the balance,
+made before it they were replaced). Both ways are compared with the stated
+balances; if none confirms one, the past isn't known until the next balance
+comes. Without a bank link only a new file replaces the balance, so entries
+made after its newest booking are in it.
+
+A securities account is known from its first statement with a total on
+(in today's currency), each until the next.
+
+Known limits: without stated balances nothing shows that a booking is missing
+(deleted, or a gap between two files) or was edited; the past before it is off
+by the difference. The same goes for an entry made by hand on a linked account
+with a day before the last sync's, until the next sync, and for a changed day
+between two stated balances that agree.
+
+Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
+2026):
+
+| | Account | Known since | Why not before |
+|---|---|---|---|
+| 1 | Bookings since January 2024, the bank's balances agree | 5 January 2024, the first booking | no earlier transactions |
+| 2 | The same from a file and from the bank, every booking twice (traced back it would run far below zero) | the last booking there twice, 5 December; with a stated balance of the 17th that agrees and one of 28 September that doesn't: 17 December | possible duplicates |
+| | Imported again, each booking once | 5 January 2024 | no earlier transactions |
+| 3 | A file up to October, the bank from September on: twice only in between | the last day both have, 5 October | possible duplicates |
+| 4 | Linked, first booking on 10 October | 29 September, the first day read; with a stated opening balance of 1 August: that day | no earlier transactions |
+| 5 | A loan of −150,000.00 with 90 days; a credit card with bookings since 2 December | 29 September; 2 December | no earlier transactions |
+| 6 | From a file without a balance | never | no date of the balance |
+| | Its balance of 31 May, newer bookings from a later file | its first booking; the days with newer bookings have no balance per day | no earlier transactions |
+| 7 | By hand, 100.00 when created, first entry on 3 November | 3 November | no earlier transactions |
+| | By hand from 0.00 | always | |
+| 8 | A card payment of 10 December that came on the 14th; closing balances of 12 December (without it) and 23 December | 23 December (on the safe side) | the bank's balance |
+| 9 | A real booking of 5 April deleted or edited; closing balance of 30 April, opening one of 31 March | 30 April; without those balances: the first booking (a known limit) | the bank's balance |
+| 10 | A file's booking in USD on a EUR account on 5 April | 5 April | another currency |
+| 11 | An entry of −70.00 made by hand today on a linked account | today; with a stated balance of 17 December: as without it | the next sync tells |
+| 12 | Read on Saturday, a booking dated Monday | today; with a stated balance that tells: as without it | the next sync tells |
+| 13 | A closing balance read at noon, more booked in the afternoon | not affected; it confirms if it agrees | |
+
+A history of several accounts (`BalanceHistory`) sums those known at a point,
+counts the others in `BalancePoint::missing` and names them with the reason
+in `left_out`. An account is missing only before some day, so neighbouring
+points with the same count are of the same accounts; where the count changes,
+an account joins and the sum jumps by its balance, which is no gain: the chart
+doesn't connect these points. The balances per day need all accounts of the
+selection but the securities accounts, in one currency.
 
 ### Categorisation
 
@@ -833,8 +931,9 @@ count on today), then:
   balance plus the payments due by then dropping below zero on any day
   (money coming in later isn't spendable before it arrives), never
   negative. Fewer than three complete periods: payments due
-  only; an overdue salary: no projection. Daily balances so far are traced
-  back from now, like `balance_history`.
+  only; an overdue salary: no projection. Daily balances so far are those of
+  "Past balances" plus the pending entries up to the day, from the first day
+  all of these accounts are known on.
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the
@@ -845,10 +944,12 @@ count on today), then:
   up to its last day, less what the trades between the two statements cost,
   by the cut the statements show; splits applied) and the rest
   (`still_booking`: pending entries, trades paid but not in the holdings
-  yet). The change counts booked transactions only, like `balance_history`
-  beside it (an account's balance is the booked one), while the report counts
-  pending ones: what is pending is a part of the rest, with the opposite
-  sign. Income, spending and the money moved are the period's report,
+  yet). The change of an account is that of its balance history beside it
+  (`BalanceTrace::change`, booked transactions only); where that isn't known
+  before the period, neither is the change (`GapReason::Balance`), but for an
+  account kept by hand, whose entries are all its changes. The report counts
+  pending entries, too: what is pending is a part of the rest, with the
+  opposite sign, as are entries made by hand on an account of a bank. Income, spending and the money moved are the period's report,
   unchanged; the money moved includes what the selection's securities
   accounts got from outside it (`Analysis::depot_flows`, also counted by
   the report). Nothing is estimated and no partial sum is shown: a part that

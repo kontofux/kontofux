@@ -61,7 +61,8 @@ pub const OVERLAP_DAYS: i64 = 10;
 /// (transactions, or a depot's movements). Many banks ask for a TAN for
 /// transactions older than 90 days (PSD2), so this stays within that;
 /// older ones can be requested explicitly ([`SyncOptions::history_from`]).
-pub const FIRST_SYNC_DAYS: i64 = 90;
+/// Kept in core: how far back a balance is known counts on it.
+pub const FIRST_SYNC_DAYS: i64 = kontofux_core::FIRST_SYNC_DAYS;
 
 /// Which accounts to sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

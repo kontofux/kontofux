@@ -41,6 +41,7 @@ mod error;
 mod fingerprint;
 mod fs_atomic;
 mod import;
+mod known_balance;
 mod leftovers;
 mod login_pin;
 mod model;
@@ -100,6 +101,7 @@ pub use import::{
     PossibleDuplicate, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN,
     MAX_IMPORT_FILE_NAME_LEN, POSSIBLE_DUPLICATE_DAYS,
 };
+pub use known_balance::{BalanceTrace, KnownSince, UnknownBalance, FIRST_SYNC_DAYS};
 pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
