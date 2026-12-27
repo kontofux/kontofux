@@ -440,6 +440,29 @@ fn a_proxy_that_doesn_t_listen_gives_none() {
     }
 }
 
+/// A proxy that runs but never says it is ready is waited for only so long,
+/// then stopped, and its directory is gone.
+#[test]
+fn a_proxy_that_never_gets_ready_is_given_up() {
+    let scratch = ScratchDir::new("silent");
+    let dir = scratch.0.join("proxy");
+    std::fs::create_dir(&dir).unwrap();
+    let command = Command { program: "/usr/bin/sleep".into(), args: vec!["60".into()], environment: Vec::new() };
+    let mut proxy = AccessibilityProxy::spawn(&command, dir.clone()).unwrap();
+    let pid = libc::pid_t::try_from(proxy.process.id()).unwrap();
+    let started = std::time::Instant::now();
+    let ready = proxy.wait_ready();
+    let waited = started.elapsed();
+    assert!(ready.is_err_and(|why| why.contains("didn't listen")));
+    // Generous above: a busy machine may be slow, but not as slow as the
+    // stand-in, which would end the wait by ending itself.
+    assert!(waited >= ACCESSIBILITY_PROXY_READY / 2 && waited < ACCESSIBILITY_PROXY_READY * 10, "{waited:?}");
+    assert!(proxy.is_running(), "it is stopped by dropping it, not by waiting");
+    drop(proxy);
+    assert!(!is_alive(pid));
+    assert!(!dir.exists(), "its directory is removed");
+}
+
 /// The real proxy's program, if it can run here in bubblewrap; else `None`
 /// (or a failure, if required).
 fn real_proxy_program() -> Option<PathBuf> {

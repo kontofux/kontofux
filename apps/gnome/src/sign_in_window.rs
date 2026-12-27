@@ -115,9 +115,16 @@ async fn start_proxy(bus: PathBuf) -> Option<AccessibilityProxy> {
     // Spawned here, on the main thread, which lives as long as the app:
     // the proxy's `--die-with-parent` is tied to the spawning thread (see
     // `AccessibilityProxy::spawn`); only the waiting is done elsewhere.
-    let mut proxy = AccessibilityProxy::spawn(&command, dir)
+    let proxy = AccessibilityProxy::spawn(&command, dir)
         .inspect_err(|why| log::warn!("The sign-in window's accessibility proxy failed ({why}): it opens without it"))
         .ok()?;
+    once_ready(proxy).await
+}
+
+/// The proxy once it listens; `None` (logged) if it doesn't in time.
+/// Dropping the future (a sign-in cancelled meanwhile) stops the proxy too:
+/// the waiting thread then drops it once its wait is over.
+async fn once_ready(mut proxy: AccessibilityProxy) -> Option<AccessibilityProxy> {
     let waited = gio::spawn_blocking(move || {
         let ready = proxy.wait_ready();
         (proxy, ready)
@@ -286,4 +293,34 @@ fn private_dir() -> Result<PathBuf, String> {
         }
     }
     Ok(private)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kontofux_sandbox::login_window::Command;
+    use std::future::Future;
+    use std::time::{Duration, Instant};
+
+    /// A sign-in cancelled while its proxy is waited for leaves neither the
+    /// proxy nor its directory behind.
+    #[test]
+    fn a_cancelled_wait_stops_the_proxy() {
+        let dir = std::env::temp_dir().join(format!("kontofux-cancelled-proxy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // Runs, but never says it is ready.
+        let command = Command { program: "/usr/bin/sleep".into(), args: vec!["60".into()], environment: Vec::new() };
+        let proxy = AccessibilityProxy::spawn(&command, dir.clone()).unwrap();
+        let mut waiting = Box::pin(once_ready(proxy));
+        let polled = waiting.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(polled.is_pending(), "it waits");
+        drop(waiting);
+        // Dropping the proxy kills its process, waits for it and then
+        // removes the directory.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while dir.exists() {
+            assert!(Instant::now() < deadline, "the proxy outlived the cancelled sign-in");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
