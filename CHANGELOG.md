@@ -96,6 +96,11 @@ A release's section is also its release notes on GitHub.
 - A position of a securities account that only your bank keeps up to date has
   no warning sign any more just because the bank didn't send its older
   purchases. Real differences keep it.
+- The forecast, **Coming Up** and the warning about a low balance wait for a
+  late regular payment for at most 15 days. A yearly one was counted as still
+  due for half a year, also when it had long been paid in another way. In
+  **Fixed Costs and Subscriptions** it is then listed as "expected …, not
+  booked".
 
 ## [0.0.8] - 2026-12-27
 

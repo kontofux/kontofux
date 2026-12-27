@@ -822,8 +822,9 @@ count on today), then:
   checking, credit card and cash accounts: booked balances plus pending
   entries (those dated after the period's end are only listed, `ahead`), the
   payments of reliable series (active, confidence ≥ 60) still
-  due by the period's end (a booked one moved its series' next date, so
-  nothing counts twice; the salary of salary periods and transfers among
+  due by the period's end, a late one for at most `MAX_LATE_DAYS` (15) after
+  its day, while its series' status keeps going by the cadence (a booked one
+  moved its series' next date, so nothing counts twice; the salary of salary periods and transfers among
   these accounts left out), and everyday money out (net, without reliable
   series, salaries and money moved to or from savings) of the periods
   `reports/usual.rs` picks, scaled to the days left: median expected,

@@ -68,7 +68,7 @@ pub use model::{
 pub use periods::{Month, NextSalary, Period, PeriodStart, MAX_PERIODS};
 pub use recurring::{
     AmountKind, PriceChange, ProposalError, RecurringProposal, RecurringReport, RecurringSeries, SeriesStatus,
-    MIN_FORECAST_CONFIDENCE,
+    MAX_LATE_DAYS, MIN_FORECAST_CONFIDENCE,
 };
 pub use rules::{suggest_rule, Assignment, AssignmentSource, Categoriser};
 pub use salary::{

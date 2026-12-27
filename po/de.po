@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 16:26+0100\n"
+"POT-Creation-Date: 2026-12-27 16:34+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -2149,7 +2149,7 @@ msgid "Batch Booking"
 msgstr "Sammelbuchung"
 
 #: crates/kontofux-app/src/bank_details.rs:409
-#: crates/kontofux-app/src/report_text.rs:994
+#: crates/kontofux-app/src/report_text.rs:996
 #: apps/gnome/src/reports_view.rs:1212
 msgid "{n} payment"
 msgid_plural "{n} payments"
@@ -4662,7 +4662,7 @@ msgstr "Transaktionen kategorisieren"
 
 #: crates/kontofux-app/src/categorise_dialog.rs:23
 #: crates/kontofux-app/src/report_text.rs:468
-#: crates/kontofux-app/src/report_text.rs:1245
+#: crates/kontofux-app/src/report_text.rs:1247
 #: apps/gnome/src/transactions.rs:1018 crates/kontofux-app/src/window.rs:26
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
@@ -4671,7 +4671,7 @@ msgstr[1] "{n} Transaktionen"
 
 #. Translators: {date} the newest transaction's date.
 #: crates/kontofux-app/src/categorise_dialog.rs:26
-#: crates/kontofux-app/src/report_text.rs:1248
+#: crates/kontofux-app/src/report_text.rs:1250
 msgid "latest {date}"
 msgstr "zuletzt am {date}"
 
@@ -4726,7 +4726,7 @@ msgid "Current choice"
 msgstr "Aktuelle Wahl"
 
 #: crates/kontofux-app/src/category_picker.rs:51
-#: crates/kontofux-app/src/report_text.rs:1196
+#: crates/kontofux-app/src/report_text.rs:1198
 #: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2098
 msgid "Without category"
 msgstr "Ohne Kategorie"
@@ -8180,7 +8180,7 @@ msgid "late, {day}"
 msgstr "überfällig, {day}"
 
 #: crates/kontofux-app/src/overview.rs:715
-#: crates/kontofux-app/src/report_text.rs:991
+#: crates/kontofux-app/src/report_text.rs:993
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
@@ -10395,7 +10395,7 @@ msgstr ""
 #. Translators: an amount and a period, e.g. "1.200,00 € (28 Oct – 27
 #. Nov)".
 #: crates/kontofux-app/src/report_text.rs:549
-#: crates/kontofux-app/src/report_text.rs:1107
+#: crates/kontofux-app/src/report_text.rs:1109
 msgid "{amount} ({period})"
 msgstr "{amount} ({period})"
 
@@ -10589,105 +10589,106 @@ msgid "amount varies"
 msgstr "Betrag schwankt"
 
 #: crates/kontofux-app/src/report_text.rs:807
-#: crates/kontofux-app/src/report_text.rs:840
+#: crates/kontofux-app/src/report_text.rs:842
 msgid "marked by you"
 msgstr "von Ihnen markiert"
 
 #. Translators: {date} e.g. "3 Dec".
-#: crates/kontofux-app/src/report_text.rs:811
+#: crates/kontofux-app/src/report_text.rs:812
 msgid "next {date}"
 msgstr "nächste am {date}"
 
-#: crates/kontofux-app/src/report_text.rs:814
+#. Translators: {date} e.g. "3 Nov".
+#: crates/kontofux-app/src/report_text.rs:816
 msgid "expected {date}, not booked"
 msgstr "erwartet am {date}, nicht gebucht"
 
 #. Translators: {date} e.g. "3 Aug".
-#: crates/kontofux-app/src/report_text.rs:817
+#: crates/kontofux-app/src/report_text.rs:819
 msgid "last {date}"
 msgstr "zuletzt am {date}"
 
-#: crates/kontofux-app/src/report_text.rs:840
+#: crates/kontofux-app/src/report_text.rs:842
 msgid "found automatically"
 msgstr "automatisch erkannt"
 
 #. Translators: the amount before a price change, e.g. "was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:852
+#: crates/kontofux-app/src/report_text.rs:854
 msgid "was {amount}"
 msgstr "vorher {amount}"
 
 #. Translators: a price change read out by a screen reader, e.g.
 #. "2,00 € less, was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:862
+#: crates/kontofux-app/src/report_text.rs:864
 msgid "{amount} less, {was}"
 msgstr "{amount} weniger, {was}"
 
 #. Translators: e.g. "2,00 € more, was 9,99 €".
-#: crates/kontofux-app/src/report_text.rs:865
+#: crates/kontofux-app/src/report_text.rs:867
 msgid "{amount} more, {was}"
 msgstr "{amount} mehr, {was}"
 
-#: crates/kontofux-app/src/report_text.rs:891
+#: crates/kontofux-app/src/report_text.rs:893
 msgid "About {amount} per month in fixed costs and subscriptions."
 msgstr "Etwa {amount} pro Monat an Fixkosten und Abos."
 
-#: crates/kontofux-app/src/report_text.rs:898
+#: crates/kontofux-app/src/report_text.rs:900
 msgid "Regular savings: about {amount} per month."
 msgstr "Regelmäßiges Sparen: etwa {amount} pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:905
+#: crates/kontofux-app/src/report_text.rs:907
 msgid "Regular income: about {amount} per month."
 msgstr "Regelmäßige Einnahmen: etwa {amount} pro Monat."
 
-#: crates/kontofux-app/src/report_text.rs:938
+#: crates/kontofux-app/src/report_text.rs:940
 msgid "Your salary is late, so the end of this period can’t be forecast yet."
 msgstr ""
 "Ihr Gehalt ist spät dran, daher lässt sich das Ende dieses Zeitraums noch "
 "nicht vorhersagen."
 
-#: crates/kontofux-app/src/report_text.rs:940
+#: crates/kontofux-app/src/report_text.rs:942
 msgid "The forecast continues once it arrives."
 msgstr "Die Prognose geht weiter, sobald es eingeht."
 
 #. Translators: {least} a number, e.g. 3.
-#: crates/kontofux-app/src/report_text.rs:946
+#: crates/kontofux-app/src/report_text.rs:948
 msgid "A forecast needs at least {least} complete periods of history."
 msgstr ""
 "Eine Prognose braucht mindestens {least} vollständige Zeiträume Verlauf."
 
-#: crates/kontofux-app/src/report_text.rs:949
+#: crates/kontofux-app/src/report_text.rs:951
 msgid "Until then, only payments that are still due are shown."
 msgstr "Bis dahin werden nur noch fällige Zahlungen angezeigt."
 
 #. Translators: {amount} e.g. "412,00 €".
-#: crates/kontofux-app/src/report_text.rs:955
+#: crates/kontofux-app/src/report_text.rs:957
 msgid "Expected before your next salary: {amount}"
 msgstr "Erwartet vor Ihrem nächsten Gehalt: {amount}"
 
-#: crates/kontofux-app/src/report_text.rs:957
+#: crates/kontofux-app/src/report_text.rs:959
 msgid "Expected at the end of the period: {amount}"
 msgstr "Erwartet am Ende des Zeitraums: {amount}"
 
 #. Translators: {low} and {high} are amounts.
-#: crates/kontofux-app/src/report_text.rs:961
+#: crates/kontofux-app/src/report_text.rs:963
 msgid "Likely between {low} and {high}"
 msgstr "Wahrscheinlich zwischen {low} und {high}"
 
-#: crates/kontofux-app/src/report_text.rs:967
+#: crates/kontofux-app/src/report_text.rs:969
 msgid "Nothing is left to spend per day after the payments still due."
 msgstr ""
 "Nach den noch fälligen Zahlungen bleibt pro Tag nichts zum Ausgeben übrig."
 
 #. Translators: {amount} e.g. "23 €".
-#: crates/kontofux-app/src/report_text.rs:970
+#: crates/kontofux-app/src/report_text.rs:972
 msgid "About {amount} per day until your salary"
 msgstr "Etwa {amount} pro Tag bis zu Ihrem Gehalt"
 
-#: crates/kontofux-app/src/report_text.rs:973
+#: crates/kontofux-app/src/report_text.rs:975
 msgid "About {amount} per day until the end of the period"
 msgstr "Etwa {amount} pro Tag bis zum Ende des Zeitraums"
 
-#: crates/kontofux-app/src/report_text.rs:978
+#: crates/kontofux-app/src/report_text.rs:980
 msgid ""
 "From your regular payments and everyday spending in the last {n} period."
 msgid_plural ""
@@ -10699,48 +10700,48 @@ msgstr[1] ""
 "Aus Ihren regelmäßigen Zahlungen und den Alltagsausgaben in den letzten {n} "
 "Zeiträumen."
 
-#: crates/kontofux-app/src/report_text.rs:1001
+#: crates/kontofux-app/src/report_text.rs:1003
 msgid "{amount} in {n} payment"
 msgid_plural "{amount} in {n} payments"
 msgstr[0] "{amount} in {n} Zahlung"
 msgstr[1] "{amount} in {n} Zahlungen"
 
 #. Translators: {amount} e.g. "250,00 €" of regular income.
-#: crates/kontofux-app/src/report_text.rs:1008
+#: crates/kontofux-app/src/report_text.rs:1010
 msgid "{amount} coming in"
 msgstr "{amount} gehen ein"
 
-#: crates/kontofux-app/src/report_text.rs:1014
+#: crates/kontofux-app/src/report_text.rs:1016
 msgid "{n} dated after this period"
 msgid_plural "{n} dated after this period"
 msgstr[0] "{n} mit Datum nach diesem Zeitraum"
 msgstr[1] "{n} mit Datum nach diesem Zeitraum"
 
 #. Translators: an entry the bank booked with a date after this period.
-#: crates/kontofux-app/src/report_text.rs:1026
+#: crates/kontofux-app/src/report_text.rs:1028
 msgid "after this period, already in the balance"
 msgstr "nach diesem Zeitraum, schon im Kontostand"
 
-#: crates/kontofux-app/src/report_text.rs:1028
+#: crates/kontofux-app/src/report_text.rs:1030
 msgid "after this period, not counted yet"
 msgstr "nach diesem Zeitraum, noch nicht gezählt"
 
 #. Translators: {date} e.g. "3 Nov".
-#: crates/kontofux-app/src/report_text.rs:1038
+#: crates/kontofux-app/src/report_text.rs:1040
 msgid "expected {date}, late"
 msgstr "erwartet am {date}, verspätet"
 
 #. Translators: {amount} the balance today.
-#: crates/kontofux-app/src/report_text.rs:1049
+#: crates/kontofux-app/src/report_text.rs:1051
 msgid "Balance today {amount}."
 msgstr "Kontostand heute {amount}."
 
-#: crates/kontofux-app/src/report_text.rs:1055
+#: crates/kontofux-app/src/report_text.rs:1057
 msgid "Expected {expected} on {date}, likely between {low} and {high}."
 msgstr ""
 "Erwartet {expected} am {date}, wahrscheinlich zwischen {low} und {high}."
 
-#: crates/kontofux-app/src/report_text.rs:1065
+#: crates/kontofux-app/src/report_text.rs:1067
 msgid "{n} payment still due."
 msgid_plural "{n} payments still due."
 msgstr[0] "{n} Zahlung noch fällig."
@@ -10749,7 +10750,7 @@ msgstr[1] "{n} Zahlungen noch fällig."
 #. Translators: the category trend chart for screen readers. {name} is
 #. a category, {n} a number of periods, {start} and {end} days,
 #. {highest} and {lowest} amounts with their period.
-#: crates/kontofux-app/src/report_text.rs:1114
+#: crates/kontofux-app/src/report_text.rs:1116
 msgid ""
 "{name} in {n} periods from {start} to {end}. Highest: {highest}. Lowest: "
 "{lowest}."
@@ -10758,16 +10759,16 @@ msgstr ""
 "niedrigsten: {lowest}."
 
 #. Translators: {amount} e.g. "312,00 €", {n} a number from 3 on.
-#: crates/kontofux-app/src/report_text.rs:1134
+#: crates/kontofux-app/src/report_text.rs:1136
 msgid "Average {amount} per period (last {n} periods)"
 msgstr "Durchschnittlich {amount} pro Zeitraum (letzte {n} Zeiträume)"
 
-#: crates/kontofux-app/src/report_text.rs:1137
+#: crates/kontofux-app/src/report_text.rs:1139
 msgid "An average shows after {least} complete periods."
 msgstr "Ein Durchschnitt erscheint nach {least} vollständigen Zeiträumen."
 
 #. Translators: {amount} e.g. "400,00 €".
-#: crates/kontofux-app/src/report_text.rs:1142
+#: crates/kontofux-app/src/report_text.rs:1144
 #: apps/gnome/src/reports_view.rs:1551
 msgid "Budget {amount}"
 msgstr "Budget {amount}"
@@ -10775,31 +10776,31 @@ msgstr "Budget {amount}"
 #
 #. Translators: a transfer between the user's accounts, {account}
 #. its other account's name.
-#: crates/kontofux-app/src/report_text.rs:1166
+#: crates/kontofux-app/src/report_text.rs:1168
 msgid "To “{account}”"
 msgstr "An „{account}“"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1167
+#: crates/kontofux-app/src/report_text.rs:1169
 msgid "From “{account}”"
 msgstr "Von „{account}“"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1168
+#: crates/kontofux-app/src/report_text.rs:1170
 msgid "To your other account"
 msgstr "An Ihr anderes Konto"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1169
+#: crates/kontofux-app/src/report_text.rs:1171
 msgid "From your other account"
 msgstr "Von Ihrem anderen Konto"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1177
+#: crates/kontofux-app/src/report_text.rs:1179
 msgid "A transfer between your accounts, found by its IBAN"
 msgstr "Eine Umbuchung zwischen Ihren Konten, an der IBAN erkannt"
 
-#: crates/kontofux-app/src/report_text.rs:1178
+#: crates/kontofux-app/src/report_text.rs:1180
 msgid ""
 "A transfer between your accounts, matched with its booking on the other one"
 msgstr ""
@@ -10807,11 +10808,11 @@ msgstr ""
 "Konto abgeglichen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1179
+#: crates/kontofux-app/src/report_text.rs:1181
 msgid "A transfer between your accounts, marked by you"
 msgstr "Eine Umbuchung zwischen Ihren Konten, von Ihnen markiert"
 
-#: crates/kontofux-app/src/report_text.rs:1181
+#: crates/kontofux-app/src/report_text.rs:1183
 msgid ""
 "Money moved to or from a securities account, linked to a purchase or sale"
 msgstr ""
@@ -10819,37 +10820,37 @@ msgstr ""
 
 #
 #. Translators: money back (refunds, returns) in spending categories.
-#: crates/kontofux-app/src/report_text.rs:1198
+#: crates/kontofux-app/src/report_text.rs:1200
 msgid "Refunded Spending"
 msgstr "Erstattete Ausgaben"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1199
+#: crates/kontofux-app/src/report_text.rs:1201
 msgid "From Savings and Investments"
 msgstr "Aus Sparen & Anlegen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1200
+#: crates/kontofux-app/src/report_text.rs:1202
 msgid "To Savings and Investments"
 msgstr "In Sparen & Anlegen"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1201
+#: crates/kontofux-app/src/report_text.rs:1203
 msgid "From Your Other Accounts"
 msgstr "Von Ihren anderen Konten"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1202
+#: crates/kontofux-app/src/report_text.rs:1204
 msgid "To Your Other Accounts"
 msgstr "An Ihre anderen Konten"
 
 #. Translators: the other account of a transfer the user marked
 #. when Kontofux doesn't know which account it is.
-#: crates/kontofux-app/src/report_text.rs:1206
+#: crates/kontofux-app/src/report_text.rs:1208
 msgid "Unknown Account"
 msgstr "Unbekanntes Konto"
 
-#: crates/kontofux-app/src/report_text.rs:1219
+#: crates/kontofux-app/src/report_text.rs:1221
 msgid ""
 "Moved: {in} in, {out} out (savings, your other accounts and categories that "
 "count as neither income nor spending)."
@@ -10857,7 +10858,7 @@ msgstr ""
 "Umbuchungen: {in} Eingang, {out} Ausgang (Sparen & Anlegen, Ihre anderen "
 "Konten und Kategorien, die weder als Einnahmen noch als Ausgaben zählen)."
 
-#: crates/kontofux-app/src/report_text.rs:1227
+#: crates/kontofux-app/src/report_text.rs:1229
 msgid ""
 "{refunds} refunded is taken off the spending of its categories; what is more "
 "than was spent there is income."
@@ -10866,12 +10867,12 @@ msgstr ""
 "was dort mehr ist als ausgegeben wurde, zählt als Einnahme."
 
 #
-#: crates/kontofux-app/src/report_text.rs:1239
+#: crates/kontofux-app/src/report_text.rs:1241
 msgid "Named like an account holder"
 msgstr "Heißt wie ein Kontoinhaber"
 
 #
-#: crates/kontofux-app/src/report_text.rs:1240
+#: crates/kontofux-app/src/report_text.rs:1242
 msgid "Its text says it is a transfer"
 msgstr "Laut Text eine Umbuchung"
 

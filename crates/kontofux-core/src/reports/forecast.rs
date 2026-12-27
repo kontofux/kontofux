@@ -28,8 +28,10 @@
 //   `Analysis`). Those dated later are listed (`Forecast::ahead`) but not
 //   counted: the money is still there when the period ends.
 // - Still due: the next payments of reliable recurring series (active,
-//   confidence at least 60) up to the period's end. A payment already
-//   booked moved the series' next date past it, so it isn't counted
+//   confidence at least 60) up to the period's end, a late one for at most
+//   `MAX_LATE_DAYS` after its day (a yearly series stays active for half a
+//   year, but its payment isn't expected any day all that time). A payment
+//   already booked moved the series' next date past it, so it isn't counted
 //   twice. In salary periods the salary itself starts the next period and
 //   is left out; transfers between two of these accounts don't change
 //   their total and are left out too.
@@ -53,7 +55,7 @@ use super::aggregate::money;
 use super::aggregate::Filter;
 use super::analysis::{Analysis, Counterpart, Row, NONE};
 use super::model::{Cadence, Direction, PeriodMode, SeriesKey};
-use super::recurring::MIN_FORECAST_CONFIDENCE;
+use super::recurring::{missed, MIN_FORECAST_CONFIDENCE};
 use super::scope::ReportScope;
 use super::stats::{div_round, quantile};
 use super::usual::typical;
@@ -333,7 +335,8 @@ impl Analysis {
         account != NONE && accounts.spendable[account as usize]
     }
 
-    /// The payments of projected series due by `end`, by date.
+    /// The payments of projected series due by `end`, by date, without
+    /// those too late to be waited for.
     fn due_payments(&self, accounts: &Accounts, end: Date) -> Result<Vec<DuePayment>, MoneyError> {
         let mut due = Vec::new();
         for (index, detected) in self.recurring.iter().enumerate() {
@@ -353,14 +356,16 @@ impl Analysis {
                 if date > end {
                     break;
                 }
-                due.push(DuePayment {
-                    date,
-                    amount,
-                    name: series.name.clone(),
-                    category: series.category,
-                    cadence: series.cadence,
-                    key: series.key.clone(),
-                });
+                if !missed(date, self.today) {
+                    due.push(DuePayment {
+                        date,
+                        amount,
+                        name: series.name.clone(),
+                        category: series.category,
+                        cadence: series.cadence,
+                        key: series.key.clone(),
+                    });
+                }
                 date = detected.next_after(date);
             }
         }

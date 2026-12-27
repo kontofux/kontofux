@@ -313,8 +313,8 @@ in salary periods), with a likely range, and about how much you can spend
 per day until then. It starts from today's balance (pending transactions
 included), takes off the regular payments still due before the period ends
 (listed under **Still Due**: a payment already booked, also one your bank
-shows ahead of its date, isn't counted again), and the everyday spending of
-the periods that make what is usual: the usual amount gives the expected
+shows ahead of its date, isn't counted again, and a late one is waited for up
+to 15 days), and the everyday spending of the periods that make what is usual: the usual amount gives the expected
 balance, cheaper and more expensive periods the range. Entries your bank
 already dates after the end of the period are listed there too, but belong
 to the next period: "after this period, already in the balance" when booked,
@@ -371,8 +371,9 @@ after a recent price change the difference, "+1,00 € · was 9,99 €": red whe
 a fixed cost became dearer, green when it became cheaper) and about how much
 they add up to per month. Savings plans, money moved regularly to savings or
 into a securities account, are no fixed costs: they are listed under
-**Regular Savings**. Regular income, payments that may have ended (the next
-one is late) and ended ones are grouped below. A payment's menu shows its transactions,
+**Regular Savings**. A payment more than 15 days late is listed as "expected
+…, not booked" and no longer counts in the forecast. Regular income,
+payments that may have ended (the next one is late) and ended ones are grouped below. A payment's menu shows its transactions,
 changes it (**Change…**), or tells Kontofux that it **Has Ended** or is **Not
 Recurring** (both can be undone; an ended one can be marked **Still Active**
 again, and a new payment brings it back by itself). The forecast relies only

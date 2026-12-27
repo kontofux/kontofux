@@ -22,7 +22,7 @@
 
 use super::*;
 use crate::reports::salary::add_months;
-use crate::reports::{PayDay, Shift};
+use crate::reports::{ManualRecurring, PayDay, PayeeKey, SeriesStatus, Shift};
 use crate::BookingStatus;
 use crate::{Database, Transaction};
 
@@ -438,6 +438,60 @@ fn a_subscription_past_its_grace_window_is_not_due_and_one_within_it_is() {
     assert!(late.due.iter().any(|p| p.name == "Fitness Club" && p.date == date(2026, 10, 5)), "{:#?}", late.due);
     let gone = forecast(&database, date(2026, 10, 21), ReportScope::All);
     assert!(gone.due.iter().all(|p| p.name != "Fitness Club"), "{:#?}", gone.due);
+}
+
+#[test]
+fn a_late_yearly_payment_is_waited_for_fifteen_days_not_half_a_year() {
+    // 100 € on the account; an insurance of 480 € by the same mandate each
+    // 25 November, not paid this year.
+    let mut database = database(10_000);
+    for year in [2024, 2025] {
+        push(
+            &mut database,
+            Transaction {
+                creditor_id: Some("DE98ZZZ09999999999".to_string()),
+                mandate_reference: Some("KFZ-4711".to_string()),
+                ..tx("HUK-COBURG", -48_000, date(year, 11, 25))
+            },
+        );
+    }
+    let on = |today: Date| {
+        let analysis = Analysis::build(&database, today);
+        let series = analysis.recurring(ReportScope::All).unwrap().series;
+        assert_eq!((series.len(), series[0].status), (1, SeriesStatus::Active), "{today:?}");
+        (analysis.forecast(ReportScope::All).unwrap().unwrap(), series[0].is_missed(today))
+    };
+
+    let (late, missed) = on(date(2026, 12, 10));
+    assert!(!missed, "the 15th day");
+    assert_eq!((late.due.len(), late.due_out), (1, eur(48_000)));
+    let shortfall = late.shortfall().unwrap();
+    // Late payments show from tomorrow.
+    assert_eq!((shortfall.amount, shortfall.date), (eur(38_000), date(2026, 12, 11)));
+
+    // On the 16th day, on the 20th and until the series may have ended: in
+    // no figure and no warning, but still a yearly payment.
+    for today in [date(2026, 12, 11), date(2026, 12, 15), date(2027, 5, 26)] {
+        let (forecast, missed) = on(today);
+        assert!(missed, "{today:?}");
+        assert_eq!((forecast.due.len(), forecast.due_out), (0, eur(0)), "{today:?}");
+        assert_eq!(forecast.shortfall(), None, "{today:?}");
+    }
+}
+
+#[test]
+fn a_quarterly_payment_marked_by_hand_is_waited_for_as_long() {
+    let mut database = database(100_000);
+    push(&mut database, tx("Rundfunkbeitrag", -5_508, date(2026, 6, 1)));
+    let key =
+        SeriesKey { payee: PayeeKey::Name("rundfunkbeitrag".into()), direction: Direction::Out, amount: eur(5_508) };
+    let marked = ManualRecurring { key, cadence: Cadence::Quarterly, next: Some(date(2026, 9, 1)), transaction: 1 };
+    database.set_manual_recurring(None, marked).unwrap();
+    let due = |today: Date| -> Vec<Date> {
+        forecast(&database, today, ReportScope::All).due.iter().map(|payment| payment.date).collect()
+    };
+    assert_eq!(due(date(2026, 9, 16)), [date(2026, 9, 1)], "15 days late");
+    assert_eq!(due(date(2026, 9, 17)), []);
 }
 
 #[test]

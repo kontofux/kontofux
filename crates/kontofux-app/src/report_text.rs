@@ -807,10 +807,12 @@ pub fn series_subtitle(series: &RecurringSeries, category: Option<&str>, today: 
         parts.push(gettext("marked by you"));
     }
     parts.push(match series.status {
-        // Translators: {date} e.g. "3 Dec".
-        SeriesStatus::Active => gettext("next {date}").replace("{date}", &day_text(series.next_date, today)),
-        // Translators: {date} e.g. "3 Nov".
-        SeriesStatus::PossiblyEnded => {
+        SeriesStatus::Active if !series.is_missed(today) => {
+            // Translators: {date} e.g. "3 Dec".
+            gettext("next {date}").replace("{date}", &day_text(series.next_date, today))
+        }
+        SeriesStatus::Active | SeriesStatus::PossiblyEnded => {
+            // Translators: {date} e.g. "3 Nov".
             gettext("expected {date}, not booked").replace("{date}", &day_text(series.next_date, today))
         }
         // Translators: {date} e.g. "3 Aug".
@@ -1816,6 +1818,10 @@ mod tests {
         assert_eq!(series_subtitle(&varying, None, today), "Monthly · amount varies · next 3 Dec");
         let late = series(SeriesStatus::PossiblyEnded, AmountKind::Fixed);
         assert_eq!(series_subtitle(&late, None, date(2027, 1, 2)), "Monthly · expected 3 Dec 2026, not booked");
+        // Active for half a year, but not "next" on a day long past.
+        let yearly = RecurringSeries { cadence: Cadence::Yearly, ..active };
+        assert_eq!(series_subtitle(&yearly, None, date(2026, 12, 18)), "Yearly · next 3 Dec", "15 days late");
+        assert_eq!(series_subtitle(&yearly, None, date(2026, 12, 19)), "Yearly · expected 3 Dec, not booked");
         let ended = series(SeriesStatus::Ended, AmountKind::Fixed);
         assert_eq!(series_subtitle(&ended, None, today), "Monthly · last 3 Nov");
         assert_eq!(cadence_text(Cadence::Quarterly), "Every 3 months");
