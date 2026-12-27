@@ -1142,6 +1142,7 @@ mod tests {
 
         let stock = figures(STOCK_ISIN);
         assert_eq!(stock.ledger.realised_gain().unwrap(), Some(eur(10_034)));
+        assert_eq!(database.position_realised(DEPOT, &stock, 0).0, crate::depot::Realised::Known(eur(10_034)));
         assert_eq!(stock.ledger.taxes_withheld().unwrap(), eur(STOCK_SALE_TAXES));
         assert_eq!(stock.ledger.quantity().unwrap(), Decimal::from_integer(12).unwrap());
         assert_eq!(stock.cost_basis.cost, Some(eur(54_294)), "12/20 of 904,90");

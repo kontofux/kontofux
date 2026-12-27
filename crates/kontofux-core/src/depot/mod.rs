@@ -45,6 +45,7 @@
 pub mod calc;
 mod cash;
 pub mod change;
+mod confirmed;
 mod kind;
 mod ledger;
 pub mod merge;
@@ -64,6 +65,7 @@ pub use cash::{
     DepotPaymentSuggestion, PaymentDirection, MAX_PAYMENT_CANDIDATES, MAX_PAYMENT_SUGGESTIONS, MAX_REJECTED_PAYMENTS,
     PAYMENT_WINDOW_DAYS, PICKER_WINDOW_DAYS,
 };
+pub use confirmed::Realised;
 pub use kind::guess_kind;
 pub use model::{
     DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
@@ -318,7 +320,9 @@ pub enum TakenBy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionFigures {
     pub security_id: u64,
-    /// The FIFO bookkeeping of its entries: lots, sales, realised gains.
+    /// The FIFO bookkeeping of its entries: lots, sales, realised gains. A
+    /// sale whose purchases the entries may lack, going by the bank's
+    /// statements, has no cost and no gain (see [`confirmed`]).
     pub ledger: calc::PositionLedger,
     /// How the entries compare with the newest statement of the bank, if
     /// the newest snapshot is one.
@@ -328,6 +332,23 @@ pub struct PositionFigures {
     pub value: Option<Money>,
     /// Value minus cost basis, where both are known.
     pub unrealised: Option<calc::Gain>,
+    /// The user has neither made an entry for it nor left one of the bank's
+    /// out: only the bank keeps it up to date.
+    pub only_from_bank: bool,
+}
+
+impl PositionFigures {
+    /// Whether the difference between the entries and the bank's quantity
+    /// needs the user's attention. A bank sends the movements of the last
+    /// months only, so entries that are all from it explaining less than it
+    /// holds is how it should be; holding more than it does isn't.
+    pub fn needs_attention(&self) -> bool {
+        match self.quantity_match {
+            None | Some(calc::QuantityMatch::Equal) => false,
+            Some(calc::QuantityMatch::Fewer { .. }) => !self.only_from_bank,
+            Some(calc::QuantityMatch::More { .. } | calc::QuantityMatch::NotListed { .. }) => true,
+        }
+    }
 }
 
 /// An entry as the user describes it, for [`Database::add_security_entry`]
@@ -795,7 +816,7 @@ impl Database {
     ) -> Result<PositionFigures, CalcError> {
         let entries: Vec<&SecurityEntry> =
             self.security_entries(account_id).filter(|entry| entry.security_id == security_id).collect();
-        let ledger = calc::fifo(entries.iter().copied(), security_id, currency)?;
+        let mut ledger = calc::fifo(entries.iter().copied(), security_id, currency)?;
         let quantity_kind = self.security(security_id).map_or(QuantityKind::Units, |security| security.quantity_kind);
         let snapshots = self.depot_snapshots(account_id);
         let statement = self.position_statement(account_id, security_id);
@@ -840,7 +861,11 @@ impl Database {
             (Some(value), Some(cost)) => calc::unrealised_gain(value, cost)?,
             _ => None,
         };
-        Ok(PositionFigures { security_id, ledger, quantity_match, cost_basis, value, unrealised })
+        if ledger.disposals.iter().any(|disposal| disposal.sale) {
+            confirmed::Record::of(self, account_id, security_id).clear_unconfirmed(&mut ledger.disposals);
+        }
+        let only_from_bank = confirmed::only_from_bank(entries.iter().copied());
+        Ok(PositionFigures { security_id, ledger, quantity_match, cost_basis, value, unrealised, only_from_bank })
     }
 
     /// The account with `id` if it is a depot.

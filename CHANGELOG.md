@@ -85,6 +85,18 @@ A release's section is also its release notes on GitHub.
   any more once an account was synchronized for ten days after the switch:
   look at what goes before you remove an older import of such an account.)
 
+- What a sale of securities earned is shown as "—" where Kontofux doesn't
+  know all purchases before it. Banks send the purchases of the last months
+  only, so the gain of a sale from an older savings plan was computed from the
+  wrong ones (for example +50 € instead of +710 €). Positions whose purchases
+  are all known keep their figure, and unrealised gains don't change.
+- **Realised** in this year no longer says 0,00 € where your bank didn't send
+  whether there were sales, but "—". A line below says how many positions the
+  sum leaves out.
+- A position of a securities account that only your bank keeps up to date has
+  no warning sign any more just because the bank didn't send its older
+  purchases. Real differences keep it.
+
 ## [0.0.8] - 2026-12-27
 
 This version converts your database to a new format (version 5) the first

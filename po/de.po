@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 16:08+0100\n"
+"POT-Creation-Date: 2026-12-27 16:26+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -94,8 +94,8 @@ msgid "Balance Date"
 msgstr "Datum des Kontostands"
 
 #: apps/gnome/resources/account-dialog.ui:120
-#: apps/gnome/src/depot_dialogs.rs:366 apps/gnome/src/holdings_view.rs:1598
-#: apps/gnome/src/holdings_view.rs:1600
+#: apps/gnome/src/depot_dialogs.rs:366 apps/gnome/src/holdings_view.rs:1600
+#: apps/gnome/src/holdings_view.rs:1602
 msgid "From the Bank"
 msgstr "Von der Bank"
 
@@ -5092,8 +5092,8 @@ msgid "Security"
 msgstr "Wertpapier"
 
 #: apps/gnome/src/depot_dialogs.rs:295 apps/gnome/src/depot_dialogs.rs:296
-#: apps/gnome/src/depot_dialogs.rs:1111 apps/gnome/src/holdings_view.rs:1663
-#: apps/gnome/src/holdings_view.rs:1664
+#: apps/gnome/src/depot_dialogs.rs:1111 apps/gnome/src/holdings_view.rs:1665
+#: apps/gnome/src/holdings_view.rs:1666
 msgid "Edit Security"
 msgstr "Wertpapier bearbeiten"
 
@@ -5238,7 +5238,7 @@ msgid ""
 msgstr "Für Anleihen: Die Menge ist ein Geldbetrag und der Kurs in Prozent."
 
 #: apps/gnome/src/depot_dialogs.rs:1065 apps/gnome/src/holdings_view.rs:365
-#: apps/gnome/src/holdings_view.rs:366 apps/gnome/src/holdings_view.rs:1506
+#: apps/gnome/src/holdings_view.rs:366 apps/gnome/src/holdings_view.rs:1508
 msgid "Security Type"
 msgstr "Wertpapierart"
 
@@ -5859,11 +5859,11 @@ msgstr "{field}: Der Kurs darf nicht unter null liegen."
 msgid "Enter at least one price."
 msgstr "Geben Sie mindestens einen Kurs ein."
 
-#: apps/gnome/src/depot_overview.rs:82 apps/gnome/src/holdings_view.rs:1515
+#: apps/gnome/src/depot_overview.rs:82 apps/gnome/src/holdings_view.rs:1517
 msgid "Value"
 msgstr "Wert"
 
-#: apps/gnome/src/depot_overview.rs:96 apps/gnome/src/holdings_view.rs:1516
+#: apps/gnome/src/depot_overview.rs:96 apps/gnome/src/holdings_view.rs:1518
 msgid "Gain"
 msgstr "Gewinn"
 
@@ -5967,17 +5967,17 @@ msgstr[1] ""
 
 #. Translators: a securities account's value in the sidebar, e.g.
 #. "24.512,30 € · prices from 2 Dec".
-#: crates/kontofux-app/src/depot_rows.rs:201
+#: crates/kontofux-app/src/depot_rows.rs:203
 msgid "{value} · prices from {day}"
 msgstr "{value} · Kurse vom {day}"
 
 #. Translators: a position's gain read out by a screen reader, e.g.
 #. "gain 1.902,40 € (11,7 %)".
-#: crates/kontofux-app/src/depot_rows.rs:324
+#: crates/kontofux-app/src/depot_rows.rs:326
 msgid "gain {amount} ({percent})"
 msgstr "Gewinn {amount} ({percent})"
 
-#: crates/kontofux-app/src/depot_rows.rs:325
+#: crates/kontofux-app/src/depot_rows.rs:327
 #: crates/kontofux-app/src/overview.rs:393
 #: crates/kontofux-app/src/overview.rs:615
 msgid "gain {amount}"
@@ -5985,154 +5985,173 @@ msgstr "Gewinn {amount}"
 
 #. Translators: a position's loss read out by a screen reader, e.g.
 #. "loss 20,00 € (3,1 %)".
-#: crates/kontofux-app/src/depot_rows.rs:328
+#: crates/kontofux-app/src/depot_rows.rs:330
 msgid "loss {amount} ({percent})"
 msgstr "Verlust {amount} ({percent})"
 
-#: crates/kontofux-app/src/depot_rows.rs:329
+#: crates/kontofux-app/src/depot_rows.rs:331
 #: crates/kontofux-app/src/overview.rs:396
 #: crates/kontofux-app/src/overview.rs:611
 msgid "loss {amount}"
 msgstr "Verlust {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:358
+#: crates/kontofux-app/src/depot_rows.rs:360
 msgid "Stocks"
 msgstr "Aktien"
 
-#: crates/kontofux-app/src/depot_rows.rs:359
+#: crates/kontofux-app/src/depot_rows.rs:361
 msgid "ETFs"
 msgstr "ETFs"
 
-#: crates/kontofux-app/src/depot_rows.rs:360
+#: crates/kontofux-app/src/depot_rows.rs:362
 msgid "Funds"
 msgstr "Fonds"
 
-#: crates/kontofux-app/src/depot_rows.rs:361
+#: crates/kontofux-app/src/depot_rows.rs:363
 msgid "Bonds"
 msgstr "Anleihen"
 
-#: crates/kontofux-app/src/depot_rows.rs:362
+#: crates/kontofux-app/src/depot_rows.rs:364
 msgid "Certificates"
 msgstr "Zertifikate"
 
-#: crates/kontofux-app/src/depot_rows.rs:363
+#: crates/kontofux-app/src/depot_rows.rs:365
 msgid "Warrants"
 msgstr "Optionsscheine"
 
-#: crates/kontofux-app/src/depot_rows.rs:364
+#: crates/kontofux-app/src/depot_rows.rs:366
 msgid "ETCs and ETNs"
 msgstr "ETCs und ETNs"
 
-#: crates/kontofux-app/src/depot_rows.rs:365
+#: crates/kontofux-app/src/depot_rows.rs:367
 msgid "Other Securities"
 msgstr "Sonstige Wertpapiere"
 
-#: crates/kontofux-app/src/depot_rows.rs:366
+#: crates/kontofux-app/src/depot_rows.rs:368
 msgid "Type Unknown"
 msgstr "Art unbekannt"
 
 #. Translators: a position's price is older than the statement, e.g.
 #. "price from 2 Dec".
-#: crates/kontofux-app/src/depot_rows.rs:628
+#: crates/kontofux-app/src/depot_rows.rs:609
 msgid "price from {day}"
 msgstr "Kurs vom {day}"
 
-#: crates/kontofux-app/src/depot_rows.rs:639
+#: crates/kontofux-app/src/depot_rows.rs:620
+#: crates/kontofux-app/src/depot_rows.rs:624
 msgid "Realised {amount}"
 msgstr "Realisiert {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:647
-#: crates/kontofux-app/src/depot_rows.rs:1284
+#: crates/kontofux-app/src/depot_rows.rs:631
+#: crates/kontofux-app/src/depot_rows.rs:1281
 msgid "cost unknown"
 msgstr "Einstand unbekannt"
 
 #
-#: crates/kontofux-app/src/depot_rows.rs:652
-#: crates/kontofux-app/src/depot_rows.rs:1425
+#: crates/kontofux-app/src/depot_rows.rs:636
+#: crates/kontofux-app/src/depot_rows.rs:1426
 msgid "The figures of this position can’t be computed."
 msgstr "Die Zahlen dieser Position lassen sich nicht berechnen."
 
-#: crates/kontofux-app/src/depot_rows.rs:654
+#: crates/kontofux-app/src/depot_rows.rs:638
 msgid "Your entries don’t match the quantity your bank reports."
 msgstr "Ihre Buchungen passen nicht zum Bestand, den Ihre Bank meldet."
 
 #. Translators: read out by a screen reader, e.g. "value 18.204,11 €".
-#: crates/kontofux-app/src/depot_rows.rs:663
-#: crates/kontofux-app/src/depot_rows.rs:846
+#: crates/kontofux-app/src/depot_rows.rs:647
+#: crates/kontofux-app/src/depot_rows.rs:831
 #: crates/kontofux-app/src/overview.rs:803
 msgid "value {amount}"
 msgstr "Wert {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:670
+#: crates/kontofux-app/src/depot_rows.rs:654
 msgid "realised {gain}"
 msgstr "realisierter {gain}"
 
-#: crates/kontofux-app/src/depot_rows.rs:676
+#: crates/kontofux-app/src/depot_rows.rs:656
+msgid "realised gain unknown"
+msgstr "realisierter Gewinn unbekannt"
+
+#: crates/kontofux-app/src/depot_rows.rs:661
 msgid "closed"
 msgstr "geschlossen"
 
-#: crates/kontofux-app/src/depot_rows.rs:692
+#: crates/kontofux-app/src/depot_rows.rs:677
 msgid "Closed Positions ({n})"
 msgstr "Geschlossene Positionen ({n})"
 
 #. Translators: a securities account's prices are old, e.g. "prices from 2 Dec".
-#: crates/kontofux-app/src/depot_rows.rs:844
+#: crates/kontofux-app/src/depot_rows.rs:829
 msgid "prices from {day}"
 msgstr "Kurse vom {day}"
 
 #. Translators: a note about one of several securities accounts,
 #. e.g. "Broker: Your bank asks for a TAN each time …".
-#: crates/kontofux-app/src/depot_rows.rs:860
+#: crates/kontofux-app/src/depot_rows.rs:845
 msgid "{account}: {note}"
 msgstr "{account}: {note}"
 
 #. Translators: a day and a time of day, e.g. "9 December 2026, 17:30".
-#: crates/kontofux-app/src/depot_rows.rs:983
+#: crates/kontofux-app/src/depot_rows.rs:973
 msgid "{day}, {time}"
 msgstr "{day}, {time} Uhr"
 
-#: crates/kontofux-app/src/depot_rows.rs:993
+#: crates/kontofux-app/src/depot_rows.rs:983
 msgid "No prices yet"
 msgstr "Noch keine Kurse"
 
 #. Translators: {when} is a day and maybe a time, e.g. "9 December 2026, 17:30".
-#: crates/kontofux-app/src/depot_rows.rs:998
+#: crates/kontofux-app/src/depot_rows.rs:988
 msgid "Prices as of {when} · from your bank"
 msgstr "Kurse vom {when} · von Ihrer Bank"
 
 #. Translators: {when} is a day, e.g. "9 December 2026".
-#: crates/kontofux-app/src/depot_rows.rs:1000
+#: crates/kontofux-app/src/depot_rows.rs:990
 msgid "Prices as of {when} · entered by you"
 msgstr "Kurse vom {when} · von Ihnen erfasst"
 
-#: crates/kontofux-app/src/depot_rows.rs:1013
+#: crates/kontofux-app/src/depot_rows.rs:1003
 msgid "The prices are {n} day old."
 msgid_plural "The prices are {n} days old."
 msgstr[0] "Die Kurse sind {n} Tag alt."
 msgstr[1] "Die Kurse sind {n} Tage alt."
 
-#: crates/kontofux-app/src/depot_rows.rs:1040
+#: crates/kontofux-app/src/depot_rows.rs:1030
 #: crates/kontofux-app/src/overview.rs:391
 msgid "unknown"
 msgstr "unbekannt"
 
-#: crates/kontofux-app/src/depot_rows.rs:1072
+#: crates/kontofux-app/src/depot_rows.rs:1064
 msgid "Without {n} position whose gain isn’t known."
 msgid_plural "Without {n} positions whose gain isn’t known."
 msgstr[0] "Ohne {n} Position, deren Gewinn nicht bekannt ist."
 msgstr[1] "Ohne {n} Positionen, deren Gewinn nicht bekannt ist."
 
+#: crates/kontofux-app/src/depot_rows.rs:1068
+msgid ""
+"Realised gains without {n} position: not all of its purchases and sales are "
+"known."
+msgid_plural ""
+"Realised gains without {n} positions: not all of their purchases and sales "
+"are known."
+msgstr[0] ""
+"Realisierte Gewinne ohne {n} Position: Nicht alle ihre Käufe und Verkäufe "
+"sind bekannt."
+msgstr[1] ""
+"Realisierte Gewinne ohne {n} Positionen: Nicht alle ihre Käufe und Verkäufe "
+"sind bekannt."
+
 #. Translators: {year} is the current year, e.g. "Realised in 2026".
-#: crates/kontofux-app/src/depot_rows.rs:1083
+#: crates/kontofux-app/src/depot_rows.rs:1080
 msgid "Realised in {year}"
 msgstr "Realisiert {year}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1092
+#: crates/kontofux-app/src/depot_rows.rs:1089
 msgid ""
 "Your bank doesn’t provide statements of this securities account to Kontofux."
 msgstr "Ihre Bank stellt Kontofux keine Aufstellungen dieses Depots bereit."
 
-#: crates/kontofux-app/src/depot_rows.rs:1103
+#: crates/kontofux-app/src/depot_rows.rs:1100
 msgid ""
 "Your bank asks for a TAN each time for this account’s holdings, so "
 "Synchronize All Accounts leaves it out. Synchronize it on its own from its "
@@ -6142,7 +6161,7 @@ msgstr ""
 "lässt „Alle Konten synchronisieren“ es aus. Synchronisieren Sie es einzeln "
 "über sein Menü."
 
-#: crates/kontofux-app/src/depot_rows.rs:1110
+#: crates/kontofux-app/src/depot_rows.rs:1107
 msgid ""
 "Your bank asks for a TAN each time for this account’s movements, so "
 "Synchronize All Accounts leaves them out. Synchronize it on its own from its "
@@ -6153,101 +6172,101 @@ msgstr ""
 "einzeln über sein Menü."
 
 #. Translators: the Movements list shows one security's only.
-#: crates/kontofux-app/src/depot_rows.rs:1234
+#: crates/kontofux-app/src/depot_rows.rs:1231
 msgid "Only “{name}”"
 msgstr "Nur „{name}“"
 
 #. Translators: the Movements list shows one security's of one of
 #. several securities accounts only, e.g. "Only “World ETF” in “Broker”".
-#: crates/kontofux-app/src/depot_rows.rs:1237
+#: crates/kontofux-app/src/depot_rows.rs:1234
 msgid "Only “{name}” in “{account}”"
 msgstr "Nur „{name}“ in „{account}“"
 
 #. Translators: a purchase of securities, e.g. "Buy 1,2345 × 121,50 €".
-#: crates/kontofux-app/src/depot_rows.rs:1275
+#: crates/kontofux-app/src/depot_rows.rs:1272
 msgid "Buy {holding}"
 msgstr "Kauf {holding}"
 
 #. Translators: a sale of securities, e.g. "Sell 12 × 130,00 €".
-#: crates/kontofux-app/src/depot_rows.rs:1277
+#: crates/kontofux-app/src/depot_rows.rs:1274
 msgid "Sell {holding}"
 msgstr "Verkauf {holding}"
 
 #. Translators: securities received without a purchase, e.g. "Transfer In 10".
-#: crates/kontofux-app/src/depot_rows.rs:1280
+#: crates/kontofux-app/src/depot_rows.rs:1277
 msgid "Transfer In {quantity}"
 msgstr "Einlieferung {quantity}"
 
 #. Translators: what securities received cost originally, e.g. "cost 1.200,00 €".
-#: crates/kontofux-app/src/depot_rows.rs:1283
+#: crates/kontofux-app/src/depot_rows.rs:1280
 msgid "cost {amount}"
 msgstr "Einstand {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1290
+#: crates/kontofux-app/src/depot_rows.rs:1287
 msgid "Transfer Out {quantity}"
 msgstr "Auslieferung {quantity}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1294
+#: crates/kontofux-app/src/depot_rows.rs:1291
 msgid "Split {old}:{new}"
 msgstr "Split {old}:{new}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1306
+#: crates/kontofux-app/src/depot_rows.rs:1303
 msgid "from your bank"
 msgstr "von Ihrer Bank"
 
-#: crates/kontofux-app/src/depot_rows.rs:1307
+#: crates/kontofux-app/src/depot_rows.rs:1304
 msgid "entered by you"
 msgstr "von Ihnen erfasst"
 
-#: crates/kontofux-app/src/depot_rows.rs:1326
+#: crates/kontofux-app/src/depot_rows.rs:1323
 msgid "Not counted"
 msgstr "Nicht gezählt"
 
-#: crates/kontofux-app/src/depot_rows.rs:1327
+#: crates/kontofux-app/src/depot_rows.rs:1324
 msgid "Reversed by the bank"
 msgstr "Von der Bank storniert"
 
-#: crates/kontofux-app/src/depot_rows.rs:1341
+#: crates/kontofux-app/src/depot_rows.rs:1338
 msgid "Linked to its payment"
 msgstr "Mit seiner Zahlung verknüpft"
 
 #. Translators: {day} is a date, e.g. "9 December 2026".
-#: crates/kontofux-app/src/depot_rows.rs:1410
+#: crates/kontofux-app/src/depot_rows.rs:1411
 msgid "Price as of {day}"
 msgstr "Kurs vom {day}"
 
 #. Translators: a position's cost basis and its average price,
 #. e.g. "Cost 16.301,71 € · average 107,0094 €".
-#: crates/kontofux-app/src/depot_rows.rs:1443
+#: crates/kontofux-app/src/depot_rows.rs:1445
 msgid "Cost {cost} · average {average}"
 msgstr "Einstand {cost} · Durchschnitt {average}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1446
+#: crates/kontofux-app/src/depot_rows.rs:1448
 msgid "Cost {cost}"
 msgstr "Einstand {cost}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1449
+#: crates/kontofux-app/src/depot_rows.rs:1451
 msgid "Cost unknown"
 msgstr "Einstand unbekannt"
 
-#: crates/kontofux-app/src/depot_rows.rs:1452
+#: crates/kontofux-app/src/depot_rows.rs:1454
 msgid "Cost basis from your entries"
 msgstr "Einstand aus Ihren Buchungen"
 
-#: crates/kontofux-app/src/depot_rows.rs:1453
+#: crates/kontofux-app/src/depot_rows.rs:1455
 msgid "Cost basis from your bank’s average purchase price"
 msgstr "Einstand aus dem durchschnittlichen Kaufkurs Ihrer Bank"
 
 #. Translators: {quantity} is e.g. "10" or "2.000 €".
-#: crates/kontofux-app/src/depot_rows.rs:1460
+#: crates/kontofux-app/src/depot_rows.rs:1462
 msgid "Unknown: the cost of {quantity} isn’t known."
 msgstr "Unbekannt: Der Einstand von {quantity} ist nicht bekannt."
 
-#: crates/kontofux-app/src/depot_rows.rs:1463
+#: crates/kontofux-app/src/depot_rows.rs:1465
 msgid "Unknown: neither your entries nor your bank give the cost."
 msgstr "Unbekannt: Weder Ihre Buchungen noch Ihre Bank nennen den Einstand."
 
-#: crates/kontofux-app/src/depot_rows.rs:1472
+#: crates/kontofux-app/src/depot_rows.rs:1479
 msgid ""
 "Your bank’s average purchase price: {price} (not used: your entries explain "
 "the whole position)"
@@ -6256,29 +6275,53 @@ msgstr ""
 "Buchungen erklären die ganze Position)"
 
 #. Translators: e.g. "Realised +305,50 € (2026: +305,50 €)".
-#: crates/kontofux-app/src/depot_rows.rs:1489
+#: crates/kontofux-app/src/depot_rows.rs:1492
 msgid "Realised {total} ({year}: {this_year})"
 msgstr "Realisiert {total} ({year}: {this_year})"
 
-#: crates/kontofux-app/src/depot_rows.rs:1492
+#: crates/kontofux-app/src/depot_rows.rs:1495
 msgid "Realised {total}"
 msgstr "Realisiert {total}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1499
+#: crates/kontofux-app/src/depot_rows.rs:1502
 msgid "Taxes withheld {amount}"
 msgstr "Einbehaltene Steuern {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1510
+#: crates/kontofux-app/src/depot_rows.rs:1512
+msgid ""
+"The gain of a sale isn’t known: its amount, an earlier purchase or its cost "
+"is missing."
+msgstr ""
+"Der Gewinn eines Verkaufs ist nicht bekannt: Sein Betrag, ein früherer Kauf "
+"oder dessen Einstand fehlt."
+
+#: crates/kontofux-app/src/depot_rows.rs:1516
 msgid "Sales without known taxes count with what was paid out after taxes."
 msgstr ""
 "Verkäufe ohne bekannte Steuern zählen mit dem Betrag, der nach Steuern "
 "ausgezahlt wurde."
 
-#: crates/kontofux-app/src/depot_rows.rs:1515
+#: crates/kontofux-app/src/depot_rows.rs:1522
 msgid "Dividends received {amount}"
 msgstr "Erhaltene Dividenden {amount}"
 
-#: crates/kontofux-app/src/depot_rows.rs:1545
+#: crates/kontofux-app/src/depot_rows.rs:1557
+msgid ""
+"Your bank didn’t send all purchases of this position. They are only needed "
+"for realised gains."
+msgstr ""
+"Ihre Bank hat nicht alle Käufe dieser Position gesendet. Sie werden nur für "
+"realisierte Gewinne gebraucht."
+
+#: crates/kontofux-app/src/depot_rows.rs:1559
+msgid ""
+"Your bank didn’t send all purchases of this position. With them, Kontofux "
+"can work out its gain."
+msgstr ""
+"Ihre Bank hat nicht alle Käufe dieser Position gesendet. Mit ihnen kann "
+"Kontofux ihren Gewinn berechnen."
+
+#: crates/kontofux-app/src/depot_rows.rs:1572
 msgid ""
 "Your entries explain {entries} of the {bank} your bank reports. Older "
 "purchases, a transfer or a split may be missing."
@@ -6287,11 +6330,11 @@ msgstr ""
 "Vielleicht fehlen ältere Käufe, eine Einlieferung oder ein Split."
 
 #. Translators: e.g. "A 1:4 split would explain the difference."
-#: crates/kontofux-app/src/depot_rows.rs:1551
+#: crates/kontofux-app/src/depot_rows.rs:1578
 msgid "A {old}:{new} split would explain the difference."
 msgstr "Ein Split {old}:{new} würde den Unterschied erklären."
 
-#: crates/kontofux-app/src/depot_rows.rs:1561
+#: crates/kontofux-app/src/depot_rows.rs:1588
 msgid ""
 "Your entries hold {surplus} more than your bank reports: a sale or transfer "
 "out may be missing."
@@ -6299,7 +6342,7 @@ msgstr ""
 "Ihre Buchungen enthalten {surplus} mehr, als Ihre Bank meldet: Vielleicht "
 "fehlt ein Verkauf oder eine Auslieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1567
+#: crates/kontofux-app/src/depot_rows.rs:1594
 msgid ""
 "Your bank no longer lists this position, but your entries still hold "
 "{entries}: a sale or transfer out may be missing."
@@ -6307,11 +6350,11 @@ msgstr ""
 "Ihre Bank führt diese Position nicht mehr, Ihre Buchungen enthalten aber "
 "noch {entries}: Vielleicht fehlt ein Verkauf oder eine Auslieferung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1576
+#: crates/kontofux-app/src/depot_rows.rs:1603
 msgid "Gains before taxes; not a tax statement."
 msgstr "Gewinne vor Steuern; keine Steuerbescheinigung."
 
-#: crates/kontofux-app/src/depot_rows.rs:1584
+#: crates/kontofux-app/src/depot_rows.rs:1611
 msgid "Show All {n} Purchase and Sale"
 msgid_plural "Show All {n} Purchases and Sales"
 msgstr[0] "Alle {n} Käufe und Verkäufe zeigen"
@@ -6491,11 +6534,11 @@ msgstr "Kurse _aktualisieren …"
 msgid "Get _Older Movements From Bank…"
 msgstr "Ä_ltere Bewegungen von der Bank abrufen …"
 
-#: apps/gnome/src/holdings_view.rs:1529
+#: apps/gnome/src/holdings_view.rs:1531
 msgid "Value chart"
 msgstr "Wertdiagramm"
 
-#: apps/gnome/src/holdings_view.rs:1541
+#: apps/gnome/src/holdings_view.rs:1543
 msgid ""
 "The value’s development shows here once there are prices from at least two "
 "weeks."
@@ -6503,19 +6546,19 @@ msgstr ""
 "Die Entwicklung des Werts erscheint hier, sobald es Kurse aus mindestens "
 "zwei Wochen gibt."
 
-#: apps/gnome/src/holdings_view.rs:1576
+#: apps/gnome/src/holdings_view.rs:1578
 msgid "_Review Entry"
 msgstr "Buchung _prüfen"
 
-#: apps/gnome/src/holdings_view.rs:1606 apps/gnome/src/holdings_view.rs:1624
+#: apps/gnome/src/holdings_view.rs:1608 apps/gnome/src/holdings_view.rs:1626
 msgid "Purchases and Sales"
 msgstr "Käufe und Verkäufe"
 
-#: apps/gnome/src/holdings_view.rs:1615 apps/gnome/src/holdings_view.rs:1619
+#: apps/gnome/src/holdings_view.rs:1617 apps/gnome/src/holdings_view.rs:1621
 msgid "Add Entry"
 msgstr "Buchung hinzufügen"
 
-#: apps/gnome/src/holdings_view.rs:1627
+#: apps/gnome/src/holdings_view.rs:1629
 msgid ""
 "No purchases or sales yet. Add them to have Kontofux compute the cost and "
 "gains of this position itself."
@@ -6523,7 +6566,7 @@ msgstr ""
 "Noch keine Käufe oder Verkäufe. Fügen Sie sie hinzu, damit Kontofux Einstand "
 "und Gewinne dieser Position selbst berechnet."
 
-#: apps/gnome/src/holdings_view.rs:1645 apps/gnome/src/overview.rs:686
+#: apps/gnome/src/holdings_view.rs:1647 apps/gnome/src/overview.rs:686
 msgid "Value Development"
 msgstr "Wertentwicklung"
 

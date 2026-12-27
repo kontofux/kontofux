@@ -435,7 +435,21 @@ withheld, the dividends attributed to it, and its purchases and sales. A
 figure Kontofux can't know is shown as "—", never estimated; for example
 the gain of securities transferred in without a known cost. When your
 entries don't explain the quantity your bank reports, the detail says by
-how much, and a warning sign marks the position in the list. Gains are
+how much, and a warning sign marks the position in the list.
+
+You don't have to enter anything for an account your bank keeps up to date.
+Its value is right, and so is the unrealised gain if your bank reports an
+average purchase price. What a sale earned is only known if all purchases
+before it are: most banks send the purchases of the last months only, so for
+a position you have had for longer, **Realised** shows "—" until you add the
+older ones (see "Purchases, sales and prices"). The same goes for **Realised**
+of this year while your bank's data doesn't show whether there were sales; a
+line below the figures says how many positions are missing in it. The detail of
+such a position says that purchases are missing, without a warning sign:
+nothing is wrong. The sign stays for real differences, for example when your
+own entries don't add up to what the bank reports, or a sale is missing.
+
+Gains are
 shown before taxes: Kontofux doesn't compute taxes, and its figures are no
 tax statement. Gains are shown in green and losses in red, each with its
 sign.

@@ -795,7 +795,7 @@ pub fn depot_lines(database: &Database, depots: &[u64], today: Date, settings: S
         .filter_map(|&depot| {
             let account = database.account(depot)?;
             let rows = depot_rows::position_rows(database, depot, today.year());
-            let summary = depot_rows::depot_summary(database, depot, &rows);
+            let summary = depot_rows::depot_summary(database, depot, &rows, today.year());
             let value =
                 summary.value.map_or_else(|| UNKNOWN.to_string(), |value| depot_rows::money_text(value, settings));
             let gain = depot_rows::unrealised_text(&summary, settings);

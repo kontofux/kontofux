@@ -514,6 +514,25 @@ the only mutators; they validate everything and keep these invariants:
   statement's value is that of the entries the statement counts (settled or
   traded by its day, as the quantity matched), so a purchase or sale after
   its day doesn't show as a gain or loss.
+- **What is known of the gains realised** (`depot/confirmed.rs`). A bank
+  sends the movements of about three months, so the lots of an older position
+  lack its first purchases and would give a sale the cost of later ones. A
+  sale keeps its cost and gain (`Disposal`) only if the first bank statement
+  that counts it agrees with the entries (they add up to its quantity), or
+  the last one before it and any later one do (a statement may count a trade
+  on another day), or, while none counts it yet, the newest one agrees.
+  Without a statement of the bank the entries count unless all of them are
+  the bank's. `Database::position_realised` gives the total and a year's:
+  `NoSales` for a year only if the newest statement agrees, or the entries
+  explain the change since the last statement before the year and the
+  quantity never fell without one; `Unknown` also where the entries hold more
+  than the bank (a sale is missing). `Database::securities_gone` counts what
+  the year's statements listed and no entry or newer statement tells about.
+  The bank's average price gives the cost of what is held, never that of a
+  sale: banks average differently. The sums in the header add what is known
+  and say how many positions they lack. `PositionFigures::needs_attention`
+  decides about the warning sign: entries that are all the bank's and explain
+  less than it holds are how it should be.
 - **Bank data** (`depot/merge.rs`; see §9 "Sync and duplicate detection").
   `apply_sync_batch` turns a statement of holdings into a bank snapshot (the
   bank's total, else the sum of the position values if all are known and

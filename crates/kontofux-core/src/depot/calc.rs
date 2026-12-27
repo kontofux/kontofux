@@ -126,8 +126,9 @@ pub struct Disposal {
     pub quantity: Decimal,
     /// Whether it was a sale (else a transfer out).
     pub sale: bool,
-    /// The cost of the lots used; `None` if any part of it is unknown or
-    /// it went beyond the holdings.
+    /// The cost of the lots used; `None` if any part of it is unknown, it
+    /// went beyond the holdings or the entries may lack what it sold
+    /// (`Database::depot_position` compares them with the bank's statements).
     pub cost: Option<Money>,
     /// A sale's proceeds before taxes; `None` for a transfer out or an
     /// unknown settlement amount.

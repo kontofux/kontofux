@@ -33,7 +33,9 @@ use std::collections::BTreeMap;
 
 use crate::i18n::{gettext, ngettext};
 use kontofux_core::depot::calc::{self, CostSource, Gain, QuantityMatch};
-use kontofux_core::depot::{EntryKind, EntrySource, EntryState, SecurityEntry, SecurityKind, SnapshotSource};
+use kontofux_core::depot::{
+    EntryKind, EntrySource, EntryState, PositionFigures, Realised, SecurityEntry, SecurityKind, SnapshotSource,
+};
 use kontofux_core::extras::keys;
 use kontofux_core::{
     AccountServices, AccountType, Availability, Currency, Database, Date, Decimal, Money, PriceUnit, Quantity,
@@ -371,15 +373,6 @@ pub fn kind_label(kind: SecurityKind) -> String {
 // Positions
 // ---------------------------------------------------------------------------
 
-/// A position's realised gain in one year.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum YearGain {
-    NoSales,
-    Known(Money),
-    /// A sale's gain isn't known.
-    Unknown,
-}
-
 /// One security of a depot, as its row shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionRow {
@@ -398,15 +391,16 @@ pub struct PositionRow {
     pub(crate) value: Option<Money>,
     pub(crate) gain: Option<Gain>,
     pub(crate) cost_known: bool,
-    /// The entries don't explain the bank's quantity (D.5).
+    /// The entries don't explain the bank's quantity (D.5), and that isn't
+    /// just the bank not sending what is from before it was set up.
     pub(crate) mismatch: bool,
     /// Nothing held any more.
     pub closed: bool,
     /// Its figures can't be computed (absurd amounts only).
     pub uncomputable: bool,
-    /// The realised gain of every sale, if known and any.
-    pub(crate) realised: Option<Money>,
-    pub(crate) realised_this_year: YearGain,
+    /// The realised gain of every sale.
+    pub(crate) realised: Realised,
+    pub(crate) realised_this_year: Realised,
 }
 
 impl PositionRow {
@@ -431,8 +425,8 @@ impl PositionRow {
             mismatch: false,
             closed: false,
             uncomputable: false,
-            realised: None,
-            realised_this_year: YearGain::NoSales,
+            realised: Realised::Unknown,
+            realised_this_year: Realised::Unknown,
         })
     }
 }
@@ -476,21 +470,8 @@ pub fn position_rows(database: &Database, account_id: u64, year: i32) -> Vec<Pos
             row.value = figures.value;
             row.gain = figures.unrealised.filter(|_| !row.closed);
             row.cost_known = figures.cost_basis.source != CostSource::Unknown;
-            row.mismatch = figures.quantity_match.is_some_and(|matched| matched != QuantityMatch::Equal);
-            row.realised = figures
-                .ledger
-                .realised_gain()
-                .ok()
-                .flatten()
-                .filter(|_| figures.ledger.disposals.iter().any(|disposal| disposal.sale));
-            row.realised_this_year = match figures.ledger.realised_gain_by_year() {
-                Ok(years) => match years.get(&year) {
-                    None => YearGain::NoSales,
-                    Some(Some(gain)) => YearGain::Known(*gain),
-                    Some(None) => YearGain::Unknown,
-                },
-                Err(_) => YearGain::Unknown,
-            };
+            row.mismatch = figures.needs_attention();
+            (row.realised, row.realised_this_year) = database.position_realised(account_id, &figures, year);
             Some(row)
         })
         .collect()
@@ -635,11 +616,14 @@ pub fn position_texts(
     let (gain, development) = if row.closed {
         match row.realised {
             // Translators: what a sold position earned, e.g. "Realised +305,50 €".
-            Some(gain) => (
+            Realised::Known(gain) => (
                 gettext("Realised {amount}").replace("{amount}", &signed_money_text(gain, settings)),
                 Development::gain(gain),
             ),
-            None => (String::new(), Development::Same),
+            Realised::Unknown if !row.uncomputable => {
+                (gettext("Realised {amount}").replace("{amount}", UNKNOWN), Development::Same)
+            }
+            Realised::Unknown | Realised::NoSales => (String::new(), Development::Same),
         }
     } else {
         match &row.gain {
@@ -662,13 +646,14 @@ pub fn position_texts(
         // Translators: read out by a screen reader, e.g. "value 18.204,11 €".
         spoken.push(gettext("value {amount}").replace("{amount}", &value));
     }
-    match (&row.gain, row.closed) {
-        (Some(gain), false) => spoken.push(gain_words(gain, settings)),
+    match (&row.gain, row.realised) {
+        (Some(gain), _) if !row.closed => spoken.push(gain_words(gain, settings)),
         // Translators: a sold position's result read out by a screen reader,
         // e.g. "realised gain 305,50 €".
-        (_, true) if row.realised.is_some() => spoken.extend(
-            row.realised.map(|gain| gettext("realised {gain}").replace("{gain}", &realised_words(gain, settings))),
-        ),
+        (_, Realised::Known(gain)) if row.closed => {
+            spoken.push(gettext("realised {gain}").replace("{gain}", &realised_words(gain, settings)));
+        }
+        (_, Realised::Unknown) if row.closed && !gain.is_empty() => spoken.push(gettext("realised gain unknown")),
         _ if !gain.is_empty() => spoken.push(gain.clone()),
         _ => {}
     }
@@ -720,7 +705,7 @@ pub struct DepotPage {
 pub fn depot_page(database: &Database, account_id: u64, today: Date) -> Option<DepotPage> {
     let account = database.account(account_id)?;
     let rows = position_rows(database, account_id, today.year());
-    let summary = depot_summary(database, account_id, &rows);
+    let summary = depot_summary(database, account_id, &rows, today.year());
     let link = database.account_link(account_id);
     let services = link.and_then(|link| link.services);
     let held = rows.iter().any(|row| !row.closed && !row.uncomputable);
@@ -882,14 +867,16 @@ pub struct DepotSummary {
     pub(crate) unrealised_left_out: usize,
     /// The realised gain this year of the positions whose gain is known.
     pub(crate) realised_this_year: Option<Money>,
-    /// Positions with a sale this year whose gain isn't known.
+    /// Positions with a sale this year whose gain isn't known, or that may
+    /// have had one the entries lack; also those the depot no longer has.
     pub(crate) realised_left_out: usize,
     /// The realised gains don't add up (other currencies, an overflow).
     pub(crate) realised_unknown: bool,
 }
 
-/// The header figures of the depot `account_id` with the positions `rows`.
-pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow]) -> DepotSummary {
+/// The header figures of the depot `account_id` with the positions `rows`;
+/// `year` is the current one, as for [`position_rows`].
+pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow], year: i32) -> DepotSummary {
     let valuation = database.depot_valuation(account_id);
     // A new depot, holding nothing and without a statement yet, is worth
     // nothing (not "unknown", which would make every sum unknown too).
@@ -898,11 +885,13 @@ pub fn depot_summary(database: &Database, account_id: u64, rows: &[PositionRow])
         && database.depot_snapshots(account_id).is_empty()
         && database.security_entries(account_id).next().is_none();
     let nothing = database.account(account_id).map(|account| Money::zero(account.currency())).filter(|_| empty);
+    let gains = summary_of_rows(rows.iter());
     DepotSummary {
         value: valuation.and_then(|valuation| valuation.total).or(nothing),
         prices: valuation.map(|valuation| (valuation.as_of, valuation.as_of_minutes, valuation.source)),
         incomplete: valuation.is_some_and(|valuation| valuation.incomplete),
-        ..summary_of_rows(rows.iter())
+        realised_left_out: gains.realised_left_out + database.securities_gone(account_id, year),
+        ..gains
     }
 }
 
@@ -914,6 +903,7 @@ pub fn combined_summary(pages: &[DepotPage]) -> DepotSummary {
         value: sum_money(pages.iter().map(|page| page.summary.value)),
         prices: None,
         incomplete: pages.iter().any(|page| page.summary.incomplete),
+        realised_left_out: pages.iter().map(|page| page.summary.realised_left_out).sum(),
         ..summary_of_rows(pages.iter().flat_map(|page| &page.rows))
     }
 }
@@ -928,10 +918,10 @@ fn summary_of_rows<'a>(rows: impl Iterator<Item = &'a PositionRow> + Clone) -> D
     let mut realised_left_out = 0;
     for row in rows {
         match row.realised_this_year {
-            YearGain::NoSales => {}
-            YearGain::Unknown => realised_left_out += 1,
-            YearGain::Known(_) if realised_unknown => {}
-            YearGain::Known(gain) => match realised.map_or(Ok(gain), |sum| sum.checked_add(gain)) {
+            Realised::NoSales => {}
+            Realised::Unknown => realised_left_out += 1,
+            Realised::Known(_) if realised_unknown => {}
+            Realised::Known(gain) => match realised.map_or(Ok(gain), |sum| sum.checked_add(gain)) {
                 Ok(sum) => realised = Some(sum),
                 Err(_) => {
                     realised = None;
@@ -1047,8 +1037,8 @@ pub(crate) fn realised_words(gain: Money, settings: Settings) -> String {
     gain_words(&Gain { amount: gain, percent: None }, settings)
 }
 
-/// "+305,50 €" or "—" (no sales this year count as nothing realised),
-/// like [`unrealised_text`].
+/// "+305,50 €", nothing where it is known that there were no sales this
+/// year, or "—", like [`unrealised_text`].
 pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Settings) -> GainTexts {
     match summary.realised_this_year {
         Some(gain) => GainTexts {
@@ -1064,17 +1054,24 @@ pub fn realised_text(summary: &DepotSummary, currency: Currency, settings: Setti
     }
 }
 
-/// Why some positions are left out of the header's gains, if any are.
+/// Which positions the header's gains leave out, if any: a line for each of
+/// the two gains.
 pub fn left_out_text(summary: &DepotSummary) -> Option<String> {
-    let left_out = summary.unrealised_left_out.max(summary.realised_left_out);
-    (left_out > 0).then(|| {
+    let line = |left_out: usize, text: fn(u32) -> String| {
+        (left_out > 0).then(|| text(u32::try_from(left_out).unwrap_or(u32::MAX)).replace("{n}", &left_out.to_string()))
+    };
+    let unrealised = line(summary.unrealised_left_out, |n| {
+        ngettext("Without {n} position whose gain isn’t known.", "Without {n} positions whose gain isn’t known.", n)
+    });
+    let realised = line(summary.realised_left_out, |n| {
         ngettext(
-            "Without {n} position whose gain isn’t known.",
-            "Without {n} positions whose gain isn’t known.",
-            u32::try_from(left_out).unwrap_or(u32::MAX),
+            "Realised gains without {n} position: not all of its purchases and sales are known.",
+            "Realised gains without {n} positions: not all of their purchases and sales are known.",
+            n,
         )
-        .replace("{n}", &left_out.to_string())
-    })
+    });
+    let lines: Vec<String> = unrealised.into_iter().chain(realised).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The heading of what was realised this year: "Realised in 2026".
@@ -1363,13 +1360,17 @@ pub struct PositionDetail {
     pub cost_source: String,
     /// The mismatch banner's text (D.5).
     pub mismatch: Option<String>,
+    /// Whether the banner has a warning sign: not where only the bank keeps
+    /// the position up to date and nothing is wrong.
+    pub mismatch_warning: bool,
     /// "Your bank's average purchase price: … (not used: …)".
     pub bank_unused: Option<String>,
     /// "Realised +305,50 € (2026: +305,50 €) · Taxes withheld 50,00 €".
     pub realised: Option<String>,
     pub realised_development: Development,
-    /// Some sales count after taxes withheld.
-    pub after_taxes: Option<String>,
+    /// Why what it realised isn't known, or that some sales count after
+    /// taxes withheld.
+    pub realised_note: Option<String>,
     pub dividends: Option<String>,
     /// What else the bank says about the position and the security.
     pub bank: Vec<DetailTexts>,
@@ -1424,10 +1425,11 @@ pub fn position_detail(
             cost: String::new(),
             cost_source: gettext("The figures of this position can’t be computed."),
             mismatch: None,
+            mismatch_warning: false,
             bank_unused: None,
             realised: None,
             realised_development: Development::Same,
-            after_taxes: None,
+            realised_note: None,
             dividends: None,
             bank,
         });
@@ -1465,7 +1467,12 @@ pub fn position_detail(
         }
     };
     let kind = security.quantity_kind;
-    let mismatch = figures.quantity_match.and_then(|matched| mismatch_text(matched, kind, settings));
+    let mismatch_warning = figures.needs_attention();
+    let mismatch = if mismatch_warning {
+        figures.quantity_match.and_then(|matched| mismatch_text(matched, kind, settings))
+    } else {
+        older_purchases_text(&figures, row.closed)
+    };
     let bank_unused = figures.cost_basis.bank_unused.map(|bank| {
         let average = row.quantity.and_then(|quantity| calc::average_price(bank, quantity));
         let figure = average.map_or_else(|| money_text(bank, settings), |price| price_text(&price, settings));
@@ -1473,17 +1480,13 @@ pub fn position_detail(
             .replace("{price}", &figure)
     });
 
-    let sales = figures.ledger.disposals.iter().filter(|disposal| disposal.sale).count();
-    let (realised, realised_development) = if sales == 0 {
-        (None, Development::Same)
-    } else {
-        let total = figures.ledger.realised_gain().ok().flatten();
-        let total_text = total.map_or_else(|| UNKNOWN.to_string(), |gain| signed_money_text(gain, settings));
-        let this_year = match row.realised_this_year {
-            YearGain::NoSales => None,
-            YearGain::Known(gain) => Some(signed_money_text(gain, settings)),
-            YearGain::Unknown => Some(UNKNOWN.to_string()),
-        };
+    let figure = |realised: Realised| match realised {
+        Realised::NoSales => None,
+        Realised::Known(gain) => Some(signed_money_text(gain, settings)),
+        Realised::Unknown => Some(UNKNOWN.to_string()),
+    };
+    let (realised, realised_development) = if let Some(total_text) = figure(row.realised) {
+        let this_year = figure(row.realised_this_year);
         let mut text = match this_year {
             // Translators: e.g. "Realised +305,50 € (2026: +305,50 €)".
             Some(this_year) => gettext("Realised {total} ({year}: {this_year})")
@@ -1500,14 +1503,18 @@ pub fn position_detail(
                 );
             }
         }
-        (Some(text), Development::gain_of(total))
+        (Some(text), Development::gain_of(known_gain(row.realised)))
+    } else {
+        (None, Development::Same)
     };
-    let after_taxes = figures
-        .ledger
-        .disposals
-        .iter()
-        .any(calc::Disposal::proceeds_after_taxes)
-        .then(|| gettext("Sales without known taxes count with what was paid out after taxes."));
+    let mut sales = figures.ledger.disposals.iter().filter(|disposal| disposal.sale);
+    let realised_note = if sales.clone().any(|sale| sale.gain.is_none()) {
+        Some(gettext("The gain of a sale isn’t known: its amount, an earlier purchase or its cost is missing."))
+    } else {
+        sales
+            .any(calc::Disposal::proceeds_after_taxes)
+            .then(|| gettext("Sales without known taxes count with what was paid out after taxes."))
+    };
     let dividends = database
         .depot_dividends(account_id, security_id)
         .ok()
@@ -1524,12 +1531,32 @@ pub fn position_detail(
         cost,
         cost_source,
         mismatch,
+        mismatch_warning,
         bank_unused,
         realised,
         realised_development,
-        after_taxes,
+        realised_note,
         dividends,
         bank,
+    })
+}
+
+fn known_gain(realised: Realised) -> Option<Money> {
+    match realised {
+        Realised::Known(gain) => Some(gain),
+        Realised::NoSales | Realised::Unknown => None,
+    }
+}
+
+/// What the banner says of a position that only its bank keeps up to date
+/// and whose entries explain less than it holds, which is nothing wrong;
+/// `None` if they explain it.
+fn older_purchases_text(figures: &PositionFigures, closed: bool) -> Option<String> {
+    let QuantityMatch::Fewer { .. } = figures.quantity_match? else { return None };
+    Some(if closed || figures.cost_basis.source != CostSource::Unknown {
+        gettext("Your bank didn’t send all purchases of this position. They are only needed for realised gains.")
+    } else {
+        gettext("Your bank didn’t send all purchases of this position. With them, Kontofux can work out its gain.")
     })
 }
 
