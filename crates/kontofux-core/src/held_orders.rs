@@ -126,9 +126,11 @@ pub enum HeldOutcome {
     Done,
     /// The bank answered with an error.
     Failed,
-    /// The bank asked for a TAN, and the user skipped it: no failure.
+    /// The list needs a TAN; a sync leaves it out without asking. No
+    /// failure.
     NeedsTan,
-    /// The user declined to enter the PIN: no failure.
+    /// The user skipped the TAN or the PIN; not asked again until the list is
+    /// fetched by hand. No failure.
     Declined,
     /// The bank doesn't offer the list for this account.
     NotOffered,

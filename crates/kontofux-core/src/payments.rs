@@ -586,15 +586,23 @@ impl PaymentOrder {
         }
     }
 
+    /// Whether the order was given to a login rather than for an account
+    /// ([`PaymentOrderKind::Other`]), also when that login's connection is
+    /// gone.
+    pub fn is_for_login(&self) -> bool {
+        matches!(self.kind, PaymentOrderKind::Other(_))
+    }
+
     /// Whether the order names no account: only one without a payment may.
     pub fn is_without_account(&self) -> bool {
-        self.account_id == NO_ACCOUNT && matches!(self.kind, PaymentOrderKind::Other(_))
+        self.account_id == NO_ACCOUNT && self.is_for_login()
     }
 
     /// Whether removing the account `account_id` removes the order: not one
-    /// given to a login, which stays without the account.
+    /// given to a login, which stays without the account (also when its
+    /// connection was removed before).
     pub(crate) fn goes_with_account(&self, account_id: u64) -> bool {
-        self.account_id == account_id && self.login_connection().is_none()
+        self.account_id == account_id && !self.is_for_login()
     }
 
     /// The bookings the payments of a collective order were matched with.
@@ -899,10 +907,8 @@ impl Database {
         if *order.state() != PaymentOrderState::Validated {
             return Err(PaymentOrderError::NotValidated);
         }
-        let connection = order.login_connection();
-        if connection.is_some_and(|id| self.bank_connection(id).is_none())
-            || (order.is_without_account() && connection.is_none())
-        {
+        let connection = order.login_connection().and_then(|id| self.bank_connection(id));
+        if order.is_for_login() && connection.is_none() {
             return Err(PaymentOrderError::UnknownConnection);
         }
         if !order.is_without_account() && self.account(order.account_id).is_none() {

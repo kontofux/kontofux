@@ -86,7 +86,10 @@ pub fn target(database: &Database, account_id: u64) -> Result<PaymentTarget, Tar
 /// Where `order` goes: through its account's link ([`target`]), or, given
 /// to a login rather than for an account, through that login's connection.
 pub fn order_target(database: &Database, order: &PaymentOrder) -> Result<PaymentTarget, TargetError> {
-    let Some(connection_id) = order.login_connection() else { return target(database, order.account_id()) };
+    if !order.is_for_login() {
+        return target(database, order.account_id());
+    }
+    let connection_id = order.login_connection().ok_or(TargetError::NotLinked)?;
     let connection = database.bank_connection(connection_id).ok_or(TargetError::NotLinked)?;
     // The bank account is named only if the order has one of this login.
     let link = database.account_link(order.account_id()).filter(|link| link.connection_id == connection_id);

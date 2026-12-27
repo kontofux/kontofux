@@ -529,4 +529,11 @@ fn an_order_for_a_login_goes_through_its_connection() {
     assert_eq!(order_target(&db, &through(other + 1, 1)), Err(TargetError::NotLinked));
     let transfer = validated(PaymentOrderKind::Transfer);
     assert_eq!(order_target(&db, &transfer), super::target(&db, 1));
+
+    // Its connection was removed: not through its account's instead.
+    let mut kind = kontofux_core::test_support::unsent_order_kinds(connection).pop().unwrap();
+    let PaymentOrderKind::Other(order) = &mut kind else { panic!("{kind:?}") };
+    order.connection_id = None;
+    let orphan = validated(PaymentOrderKind::Transfer).with_kind_for_tests(kind, 1);
+    assert_eq!(order_target(&db, &orphan), Err(TargetError::NotLinked));
 }

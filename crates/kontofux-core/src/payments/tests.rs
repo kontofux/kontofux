@@ -1022,6 +1022,8 @@ fn only_an_order_for_an_existing_login_goes_without_an_account() {
     let without_account = PaymentOrder { account_id: 0, ..checked(&draft()) };
     assert_eq!(db.add_payment_order(without_account, NOW), Err(PaymentOrderError::UnknownAccount(0)));
     assert_eq!(db.add_payment_order(login_order(None), NOW), Err(PaymentOrderError::UnknownConnection));
+    let with_account = PaymentOrder { account_id: 1, ..login_order(None) };
+    assert_eq!(db.add_payment_order(with_account, NOW), Err(PaymentOrderError::UnknownConnection));
     assert_eq!(db.add_payment_order(login_order(Some(bank + 1)), NOW), Err(PaymentOrderError::UnknownConnection));
     let id = db.add_payment_order(login_order(Some(bank)), NOW).unwrap();
     assert_eq!(db.payment_order(id).unwrap().login_connection(), Some(bank));
@@ -1045,6 +1047,22 @@ fn a_logins_orders_stay_without_their_account_and_connection() {
 
     db.remove_bank_connection(bank).unwrap();
     assert_eq!(db.payment_order(id).unwrap().login_connection(), None);
+    assert!(db.consistency_report().is_clean(), "{}", db.consistency_report());
+}
+
+/// The other way round: the connection goes first, then the account.
+#[test]
+fn a_logins_orders_stay_when_their_connection_goes_first() {
+    let mut db = database();
+    let bank = connection(&mut db);
+    let id = db.add_payment_order(PaymentOrder { account_id: 1, ..login_order(Some(bank)) }, NOW).unwrap();
+    db.remove_bank_connection(bank).unwrap();
+    assert_eq!(db.account_deletion(1).unwrap().payment_orders, 0);
+
+    assert!(db.remove_account(1));
+
+    let order = db.payment_order(id).expect("the record of what was ordered");
+    assert_eq!((order.account_id(), order.login_connection()), (0, None));
     assert!(db.consistency_report().is_clean(), "{}", db.consistency_report());
 }
 
