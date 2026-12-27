@@ -216,6 +216,17 @@ fn sources_one_after_the_other_are_no_doubt() {
     assert_eq!(near(-3, None), since(day(11, 5), UnknownBalance::Duplicates));
     assert_eq!(near(-4, None), since(date(2024, 1, 5), UnknownBalance::NoHistory));
     assert_eq!(near(-4, Some(day(11, 5))), since(day(11, 5), UnknownBalance::Duplicates));
+
+    // Where one may be twice, more of the days both have may be, up to the
+    // last one.
+    let more = Example::new(0, Some(TODAY)).linked(TODAY).booked(BANK, &bank).booked(CSV, &file);
+    let more = more.booked(CSV, &[(day(11, 4), 100_000), (day(11, 20), -1_234)]);
+    assert_eq!(more.known(), since(day(11, 20), UnknownBalance::Duplicates));
+    // The same amount on the last day of one and the first of the other: no
+    // day has both.
+    let seam = Example::new(0, Some(TODAY)).linked(TODAY);
+    let seam = seam.booked(CSV, &[(day(8, 1), 5), (day(10, 4), 100_000)]).booked(BANK, &bank);
+    assert_eq!(seam.known(), since(day(8, 1), UnknownBalance::NoHistory));
 }
 
 /// Marks of possible duplicates count until the user decides, but not those
@@ -293,6 +304,9 @@ fn a_file_without_a_balance_leaves_the_past_unknown() {
     let older = Example::new(300_000, Some(day(5, 31))).booked(CSV, &bookings);
     assert_eq!(older.known(), since(day(5, 5), UnknownBalance::NoHistory));
     assert_eq!(older.at(day(5, 31)), Some(300_000));
+    // Nor does a balance of those days say anything about the past.
+    let older = older.stated(None, &[(CLOSING, day(6, 30), 1)]);
+    assert_eq!(older.known(), since(day(5, 5), UnknownBalance::NoHistory));
     let trace = older.trace();
     assert!(trace.is_settled(day(5, 31)) && trace.is_settled(day(6, 4)) && !trace.is_settled(day(6, 5)));
 }
@@ -390,6 +404,13 @@ fn the_banks_balance_replaces_entries_made_by_hand() {
     replaced.database.account_mut(replaced.id).unwrap().balance = eur(500_000);
     assert_eq!(replaced.known(), since(day(9, 29), UnknownBalance::NoHistory));
     assert_eq!(replaced.at(day(11, 20)), Some(400_000));
+
+    // Also one of today, if the sync after it brought a booking.
+    let synced_since = Example::new(500_000, Some(TODAY)).linked(TODAY).booked(BANK, &bookings[..1]);
+    let mut synced_since = synced_since.entered(TODAY, -7_000).booked(BANK, &bookings[1..]);
+    synced_since.database.account_mut(synced_since.id).unwrap().balance = eur(500_000);
+    assert_eq!(synced_since.known(), since(day(9, 29), UnknownBalance::NoHistory));
+    assert_eq!(synced_since.at(TODAY), Some(500_000));
 
     // Made today, after or before the sync: nothing tells.
     let undecided = linked().entered(TODAY, -7_000);
