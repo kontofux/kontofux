@@ -3855,7 +3855,12 @@ report (pain.002). `challenge/payee_report.rs` reads it, in the helper's
 sandbox and within the library's `Limits`. It is a match only if every status
 the report has (document, block, payment) is `RCVC`, it lists at most one
 payment, the end-to-end reference and payee IBAN it names are the order's, and
-it was read without any deviation. The library's `PayeeReport` isn't used: it
+it was read without any deviation. The library's reader keeps one of a repeated
+element without saying so; therefore the raw document is searched before a match
+counts, and one that repeats a status, its group or what names the payment, or
+has a status with any other text, is no result. What stays invisible: a result
+the bank sends inline *beside* a report is dropped by the library, so the report
+alone decides. The library's `PayeeReport` isn't used: it
 leaves out statuses that aren't results of a payee check ("pending",
 "rejected"), so a contradiction could become a match. No match, a close match
 and "not possible" count as soon as one status says so. Everything else

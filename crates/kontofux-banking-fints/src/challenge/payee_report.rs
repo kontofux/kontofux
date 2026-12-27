@@ -22,6 +22,9 @@
 //!   The library's own summary (`PayeeReport`) leaves out statuses that aren't
 //!   results of a payee check, such as "pending" or "rejected", and so could
 //!   turn a contradiction into a match;
+//! - the reader keeps one of an element that must not repeat, and ignores a
+//!   status where it expects none, without a word. So before a match counts,
+//!   the document itself is searched ([`not_plainly_a_match`]);
 //! - a mismatch, a close match or "not possible" counts as soon as one status
 //!   says so: it only makes the user look closer. "Completed with mismatches"
 //!   for the order as a whole doesn't say which of them it is.
@@ -36,6 +39,13 @@ use kontofux_model::PayeeVerification;
 
 /// The end-to-end reference of a payment sent without one.
 const NO_REFERENCE: &str = "NOTPROVIDED";
+
+/// The elements with a status.
+const STATUSES: [&str; 3] = ["GrpSts", "PmtInfSts", "TxSts"];
+
+/// The elements a report about one payment has at most once, besides
+/// [`STATUSES`]: what holds a status, and what tells whose payment it is.
+const ONCE: [&str; 4] = ["OrgnlGrpInfAndSts", "OrgnlEndToEndId", "OrgnlTxRef", "CdtrAcct"];
 
 /// The payment the bank was asked to check, as it was sent.
 #[derive(Clone, PartialEq, Eq)]
@@ -74,6 +84,9 @@ pub(super) enum Unclear {
     /// The statuses contradict each other, or aren't results of a check: the
     /// codes known.
     Statuses(Vec<&'static str>),
+    /// It reads as a match, but this element is there more than once, or is a
+    /// status that isn't plainly one.
+    Ambiguous(&'static str),
     /// It says "match", but deviates from the format in these ways.
     Deviations(Vec<DiagnosticKind>),
 }
@@ -86,6 +99,7 @@ impl fmt::Display for Unclear {
             Self::SeveralPayments => f.write_str("the report is about several payments"),
             Self::AnotherPayment => f.write_str("the report is about another payment"),
             Self::Statuses(codes) => write!(f, "the report's statuses give no clear result: {codes:?}"),
+            Self::Ambiguous(element) => write!(f, "the report repeats {element}, or hides a status in it"),
             Self::Deviations(kinds) => write!(f, "the report was not read without deviations: {kinds:?}"),
         }
     }
@@ -99,7 +113,38 @@ impl fmt::Display for Unclear {
 /// Why it gives no result (see the module documentation).
 pub(super) fn read(document: &[u8], payment: &CheckedPayment) -> Result<(PayeeVerification, String), Unclear> {
     let read = pain002::read(document, &Limits::default()).map_err(Unclear::Unreadable)?;
-    result(&read, payment)
+    let found = result(&read, payment)?;
+    match not_plainly_a_match(document) {
+        Some(element) if found.0 == PayeeVerification::Match => Err(Unclear::Ambiguous(element)),
+        _ => Ok(found),
+    }
+}
+
+/// The first element for which `document`, a report that reads as a match,
+/// isn't plainly one: it occurs more than once, or is a status with another
+/// text than that of a match.
+///
+/// A search of the bytes, not a second reader: a start tag is `<`, a name
+/// (with or without a namespace prefix) and what ends it, whatever the
+/// document's encoding (the reader takes only those that extend ASCII). It
+/// also finds tags in comments and the like: that only makes a match unclear,
+/// never the other way round.
+fn not_plainly_a_match(document: &[u8]) -> Option<&'static str> {
+    let mut seen = Vec::new();
+    for tag in document.split(|&byte| byte == b'<').skip(1) {
+        let name_end = tag.iter().position(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'));
+        let name = &tag[..name_end.unwrap_or(tag.len())];
+        let local = name.rsplit(|&byte| byte == b':').next().unwrap_or(name);
+        let Some(element) = STATUSES.into_iter().chain(ONCE).find(|element| element.as_bytes() == local) else {
+            continue;
+        };
+        let text = tag.iter().position(|&byte| byte == b'>').map_or(&[][..], |end| tag[end + 1..].trim_ascii());
+        if seen.contains(&element) || (STATUSES.contains(&element) && text != Status::PayeeMatch.code().as_bytes()) {
+            return Some(element);
+        }
+        seen.push(element);
+    }
+    None
 }
 
 fn result(read: &Read<StatusReport>, payment: &CheckedPayment) -> Result<(PayeeVerification, String), Unclear> {
@@ -327,6 +372,105 @@ mod tests {
         ] {
             assert!(matches!(found(&body), Err(Unclear::Deviations(_))), "{body}");
         }
+    }
+
+    /// Regression: the reader keeps one of them, so that "no match" beside
+    /// "match" could read as a match.
+    #[test]
+    fn a_repeated_status_is_never_a_match() {
+        let status = |element: &str, code: &str| format!("<{element}>{code}</{element}>");
+        for other in ["RVNM", "RVMC", "RVNA", "PDNG", "RCVC"] {
+            for (first, second) in [("RCVC", other), (other, "RCVC")] {
+                let twice = |element: &str| status(element, first) + &status(element, second);
+                let groups = [first, second].map(group).concat();
+                let texts = [
+                    ("OrgnlGrpInfAndSts", groups.clone()),
+                    ("OrgnlGrpInfAndSts", groups + &block("RCVC", &ours("RCVC"))),
+                    ("GrpSts", group("RCVC").replace(&status("GrpSts", "RCVC"), &twice("GrpSts"))),
+                    ("PmtInfSts", block("RCVC", "").replace(&status("PmtInfSts", "RCVC"), &twice("PmtInfSts"))),
+                    ("TxSts", block("", &ours("RCVC")).replace(&status("TxSts", "RCVC"), &twice("TxSts"))),
+                ];
+                for (element, body) in texts {
+                    let result = found(&body);
+                    assert_ne!(
+                        result.as_ref().ok().map(|(result, _)| result),
+                        Some(&PayeeVerification::Match),
+                        "{body}"
+                    );
+                    if (first, second) == ("RCVC", "RCVC") {
+                        assert!(matches!(result, Err(Unclear::Ambiguous(_))), "{element}: {result:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_namespace_prefix_changes_nothing() {
+        let prefixed = |body: &str| {
+            let text = document(V10, body).replace("xmlns=", "xmlns:p=");
+            let text = text.replace("</", "\u{1}").replace("<?", "\u{2}").replace('<', "<p:");
+            text.replace('\u{1}', "</p:").replace('\u{2}', "<?")
+        };
+        let read = |text: &str| super::read(text.as_bytes(), &payment()).map(|(result, _)| result);
+        let once = prefixed(&(group("RCVC") + &block("RCVC", &ours("RCVC"))));
+        assert_eq!(read(&once), Ok(PayeeVerification::Match), "{once}");
+        for element in ["GrpSts", "PmtInfSts", "TxSts"] {
+            let status = format!("<p:{element}>RCVC</p:{element}>");
+            let other = format!("<p:{element}\n>RVNM</p:{element}>");
+            let hidden = once.replace(&status, &(status.clone() + &other));
+            assert_ne!(hidden, once);
+            assert_eq!(read(&hidden), Err(Unclear::Ambiguous(element)), "{hidden}");
+        }
+        let groups = prefixed(&(group("RVNM") + &group("RCVC")));
+        assert_eq!(read(&groups), Err(Unclear::Ambiguous("GrpSts")));
+    }
+
+    /// What the reader takes for "no status here" may still be one.
+    #[test]
+    fn a_status_the_reader_passes_over_is_no_match() {
+        let good = group("RCVC") + &block("", &ours(""));
+        assert_eq!(verified(&good), Some(PayeeVerification::Match));
+        let in_listed = |xml: &str| good.replace("<OrgnlTxRef>", &format!("{xml}<OrgnlTxRef>"));
+        for body in [
+            in_listed("<TxSts/>"),
+            in_listed("<TxSts><Cd>RVNM</Cd></TxSts>"),
+            in_listed("<StsRsnInf><TxSts>RVNM</TxSts></StsRsnInf>"),
+            in_listed("<StsRsnInf><Orgtr><PmtInfSts>RVNM</PmtInfSts></Orgtr></StsRsnInf>"),
+        ] {
+            assert!(matches!(found(&body), Err(Unclear::Ambiguous(_))), "{body}");
+        }
+    }
+
+    #[test]
+    fn whose_payment_it_is_must_be_said_once() {
+        let good = block("", &ours("RCVC"));
+        let account = |iban: &str| format!("<CdtrAcct><Id><IBAN>{iban}</IBAN></Id></CdtrAcct>");
+        for (element, once, other) in [
+            ("OrgnlEndToEndId", "<OrgnlEndToEndId>KFX-1</OrgnlEndToEndId>", "<OrgnlEndToEndId>KFX-2</OrgnlEndToEndId>"),
+            ("CdtrAcct", account(IBAN).as_str(), account(OTHER_IBAN).as_str()),
+            ("OrgnlTxRef", "</OrgnlTxRef>", "<OrgnlTxRef/>"),
+        ] {
+            let body = good.replace(once, &format!("{once}{other}"));
+            assert_ne!(body, good);
+            assert_eq!(found(&body), Err(Unclear::Ambiguous(element)), "{body}");
+        }
+    }
+
+    /// Nothing in a comment or a CDATA section is a status, and nothing there
+    /// makes a match; at worst it hides one.
+    #[test]
+    fn comments_and_cdata_never_make_a_match() {
+        let comment = "<!--<GrpSts>RCVC</GrpSts>-->";
+        assert_eq!(verified(comment), None);
+        assert_eq!(verified(&(comment.to_owned() + &block("", &ours("RVNM")))), Some(PayeeVerification::NoMatch));
+        assert_eq!(found(&(comment.to_owned() + &group("RCVC"))), Err(Unclear::Ambiguous("GrpSts")));
+        let cdata = group("RCVC").replace(">RCVC<", "><![CDATA[RCVC]]><");
+        assert_eq!(found(&cdata), Err(Unclear::Ambiguous("GrpSts")));
+        // Counting the statuses of payments elsewhere is no status.
+        let counted = "<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVNM</DtldSts></NbOfTxsPerSts>";
+        let body = group("RCVC").replace("</OrgnlGrpInfAndSts>", &format!("{counted}</OrgnlGrpInfAndSts>"));
+        assert_eq!(verified(&body), Some(PayeeVerification::Match), "{body}");
     }
 
     #[test]
