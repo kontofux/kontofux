@@ -155,7 +155,8 @@ mod tests {
             let button_row = crate::plain_text::action_row("Opens a page", "");
             button_row.set_activatable(true);
             // With a single choice it is nothing to click on.
-            let choices = adw::ComboRow::builder().model(&gtk::StringList::new(&["a", "b"])).build();
+            let choices = crate::plain_text::combo_row("Account");
+            choices.set_model(Some(&gtk::StringList::new(&["a", "b"])));
             let widgets: Vec<gtk::Widget> = vec![
                 gtk::Button::with_label("Continue").upcast(),
                 gtk::MenuButton::new().upcast(),
@@ -171,11 +172,11 @@ mod tests {
                 gtk::PasswordEntry::new().upcast(),
                 gtk::SearchEntry::new().upcast(),
                 gtk::TextView::new().upcast(),
-                adw::EntryRow::builder().title("Name").build().upcast(),
-                adw::PasswordEntryRow::builder().title("PIN").build().upcast(),
-                adw::SpinRow::with_range(1.0, 9.0, 1.0).upcast(),
+                crate::plain_text::entry_row("Name").upcast(),
+                crate::plain_text::password_entry_row("PIN").upcast(),
+                crate::plain_text::spin_row("Days", 1.0, 9.0, 1.0).upcast(),
                 choices.upcast(),
-                adw::SwitchRow::builder().title("Instant").build().upcast(),
+                crate::plain_text::switch_row("Instant").upcast(),
                 button_row.upcast(),
             ];
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -200,7 +201,7 @@ mod tests {
             let window = adw::ApplicationWindow::builder().content(&behind).build();
             let rules = kontofux_app::date_row::DateRules::new("Date");
             let date = crate::date_row::DateRow::new("Execute On", rules, "");
-            let (name, group) = (adw::EntryRow::builder().title("Name").build(), adw::PreferencesGroup::new());
+            let (name, group) = (crate::plain_text::entry_row("Name"), adw::PreferencesGroup::new());
             group.add(&name);
             date.add_to(&group);
             let page = adw::NavigationPage::new(&form(&group).0, "Transfer");
