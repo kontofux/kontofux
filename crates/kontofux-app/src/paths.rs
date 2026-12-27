@@ -256,9 +256,13 @@ mod tests {
             std::fs::create_dir(root.join(name)).unwrap();
         }
         std::fs::write(root.join("stray.kfxplugin"), b"not a directory").unwrap();
-        let elsewhere = TempDir::new("elsewhere");
+        // Kept until the end: the link's target exists.
         #[cfg(unix)]
-        std::os::unix::fs::symlink(elsewhere.path(), root.join("Linked")).unwrap();
+        let _elsewhere = {
+            let elsewhere = TempDir::new("elsewhere");
+            std::os::unix::fs::symlink(elsewhere.path(), root.join("Linked")).unwrap();
+            elsewhere
+        };
         let dirs = AppDirs::new(base("data"), None, base("helper"))
             .with_plugins(Some(base("host")), Some(base("system-plugins")))
             .with_plugin_extensions(Some(root.path().to_path_buf()));
