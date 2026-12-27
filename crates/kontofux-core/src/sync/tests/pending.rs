@@ -180,7 +180,6 @@ fn without_the_list_an_entry_goes_after_a_month() {
     }
 }
 
-/// The rule itself, for what the flows above don't reach.
 /// A clock that is a year ahead for one sync: a list that comes then keeps
 /// what it names, also what is older than a month by that clock. Without one
 /// the rest goes, the next list brings it back, and what the user added to an
@@ -205,6 +204,7 @@ fn a_clock_that_was_ahead_loses_no_pending_entry_for_good() {
     assert_eq!(find(&db, "Garage")[0].comment.as_deref(), Some("mine"));
 }
 
+/// The rule itself, for what the flows above don't reach.
 #[test]
 fn what_a_batch_replaces() {
     let source = TransactionSource::BankSync { connection_id: CONNECTION };
