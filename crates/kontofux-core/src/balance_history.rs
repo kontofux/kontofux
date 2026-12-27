@@ -5,14 +5,17 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! The balance of some accounts over time, for the chart: each account's past
-//! is from [`crate::known_balance`], and one isn't in it before it is known.
+//! The balance of some accounts over time: per period for the chart, per day
+//! for the list of transactions. Both take each account's past from
+//! [`crate::known_balance`] and show nothing for one before it is known.
 
 use std::collections::BTreeMap;
 
 use crate::database::{period_key, period_start};
 use crate::known_balance::{BalanceTrace, KnownSince, UnknownBalance};
-use crate::{BalancePeriod, BalancePoint, Currency, Database, Date, Money, MoneyError, MAX_BALANCE_POINTS};
+use crate::{
+    AccountType, BalancePeriod, BalancePoint, Currency, Database, Date, Money, MoneyError, MAX_BALANCE_POINTS,
+};
 
 /// The balance of some accounts over time; see [`Database::balance_history`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +94,59 @@ impl Database {
         }
         history.left_out.sort_by_key(|left_out| std::cmp::Reverse(left_out.since.unwrap_or(Date::MAX)));
         Ok(history)
+    }
+
+    /// The balance of the given accounts (`None`: all) at the end of each
+    /// day with booked transactions of them, oldest first, for the days it
+    /// is known: of all of them that aren't securities accounts (whose value
+    /// between two statements isn't known), and only if they share a
+    /// currency. A day whose bookings aren't all in the balance yet has none,
+    /// nor one whose sum is too large.
+    pub fn balances_per_day(&self, account_ids: Option<&[u64]>, today: Date) -> Vec<(Date, Money)> {
+        let cash: Vec<u64> = self
+            .accounts()
+            .filter(|account| account.account_type != AccountType::Depot)
+            .map(|account| account.id)
+            .filter(|id| account_ids.is_none_or(|ids| ids.contains(id)))
+            .collect();
+        let traces = self.balance_traces(Some(&cash), today);
+        let Some(currency) = traces.first().map(|trace| trace.currency) else { return Vec::new() };
+        if traces.iter().any(|trace| trace.currency != currency) {
+            return Vec::new();
+        }
+        let mut days: Vec<Date> = Vec::new();
+        for tx in self.transactions.iter().filter(|tx| tx.status.is_booked() && cash.contains(&tx.account_id)) {
+            if days.last() != Some(&tx.booking_date) {
+                days.push(tx.booking_date);
+            }
+        }
+        days.sort_unstable();
+        days.dedup();
+        // All accounts' changes in one order, so that each day costs only its
+        // own.
+        let mut changes: Vec<(Date, i128)> = Vec::new();
+        for trace in &traces {
+            let mut before = trace.opening();
+            for &(day, balance) in trace.ends() {
+                changes.push((day, balance - before));
+                before = balance;
+            }
+        }
+        changes.sort_unstable_by_key(|(day, _)| *day);
+        let mut changes = changes.into_iter().peekable();
+        let mut balance: i128 = traces.iter().map(BalanceTrace::opening).sum();
+        let mut balances = Vec::with_capacity(days.len());
+        for day in days {
+            while let Some((_, change)) = changes.next_if(|(changed, _)| *changed <= day) {
+                balance += change;
+            }
+            if let Ok(balance) = Money::from_minor_i128(balance, currency) {
+                if traces.iter().all(|trace| trace.is_settled(day)) {
+                    balances.push((day, balance));
+                }
+            }
+        }
+        balances
     }
 }
 

@@ -555,6 +555,32 @@ impl Row {
     }
 }
 
+/// What a day's heading shows besides the date.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DayHeading {
+    /// The balance at the end of the day, "1.234,56 €"; `None` where it
+    /// isn't known (`Database::balances_per_day`).
+    pub balance: Option<String>,
+    /// The heading for screen readers: "15 April 2026, balance 1.234,56 €".
+    pub spoken: String,
+}
+
+impl DayHeading {
+    /// The heading of the day written as `date` with this `balance`: of all
+    /// accounts shown, whatever a search or filter leaves of its rows.
+    pub fn of(date: &str, balance: Option<Money>, settings: Settings) -> Self {
+        let balance = balance.map(|balance| amount_text(balance, settings));
+        let spoken = match &balance {
+            // Translators: a day's heading in the transactions list, for
+            // screen readers: {date} e.g. "15 April 2026", {amount} the
+            // balance at the end of that day.
+            Some(amount) => gettext("{date}, balance {amount}").replace("{date}", date).replace("{amount}", amount),
+            None => date.to_owned(),
+        };
+        DayHeading { balance, spoken }
+    }
+}
+
 /// In which order the list shows days and months.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
@@ -1381,6 +1407,18 @@ mod tests {
         database.add_rule(rule).unwrap();
         let after = Analysis::build(&database, today);
         assert_eq!(analysis_changes(&database, &before, &after), [rewe].into());
+    }
+
+    #[test]
+    fn a_day_s_heading_says_its_balance_where_it_is_known() {
+        let settings = Settings::default();
+        let of = |minor: Option<i64>| {
+            DayHeading::of("15 April 2026", minor.map(|minor| Money::from_minor(minor, Currency::EUR)), settings)
+        };
+        let known = of(Some(-123_456));
+        assert_eq!(known.balance.as_deref(), Some("-1.234,56 €"));
+        assert_eq!(known.spoken, "15 April 2026, balance -1.234,56 €");
+        assert_eq!(of(None), DayHeading { balance: None, spoken: "15 April 2026".into() });
     }
 
     #[test]

@@ -15,6 +15,11 @@ A release's section is also its release notes on GitHub.
   below the recipient. Payment Orders shows the same few words instead of
   a sentence. While Kontofux waits for your bank to confirm the arrival,
   it says so.
+- The transactions list shows the **balance at the end of each day** at the
+  right of the day's date, as discreet as the date: of the selected account, or
+  of all accounts of a group or of All Accounts together. A search or a filter
+  doesn't change it. Days whose balance can't be known have none; the note
+  below **Financial Development** on the Overview says why.
 - **Correct and Try Again** after a new transfer that was cancelled, refused
   or not sent brings back the form with what you typed, for example to
   correct the payee's name. The corrected transfer is reviewed, checked by

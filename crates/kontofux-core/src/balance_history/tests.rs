@@ -170,6 +170,7 @@ fn a_sum_too_large_is_an_error() {
         by_hand(&mut database, eur(0), &[(day(5, 6), i64::MAX)]);
     }
     assert_eq!(database.balance_history(None, BalancePeriod::Month, TODAY), Err(MoneyError::Overflow));
+    assert_eq!(database.balances_per_day(None, TODAY), []);
 }
 
 #[test]
@@ -258,6 +259,66 @@ fn an_account_with_only_a_balance_counts_today() {
     assert_eq!(left_out(&months), [(savings, Some(TODAY), UnknownBalance::NoHistory)]);
 }
 
+fn per_day(database: &Database, account_ids: Option<&[u64]>) -> Vec<(Date, i64)> {
+    database.balances_per_day(account_ids, TODAY).into_iter().map(|(day, balance)| (day, balance.minor())).collect()
+}
+
+#[test]
+fn a_day_has_the_balance_at_its_end() {
+    let mut database = Database::default();
+    let id = by_hand(&mut database, eur(5_000), &[(day(5, 6), -200), (day(5, 1), 1_000), (day(5, 6), 300)]);
+    assert_eq!(per_day(&database, Some(&[id])), [(day(5, 1), 6_000), (day(5, 6), 6_100)]);
+    // Pending entries don't count, and a day with only those has none.
+    for booking_date in [day(5, 6), day(5, 8)] {
+        let status = BookingStatus::Pending;
+        let tx = Transaction { status, booking_date, amount: eur(-9_999), ..Transaction::default() };
+        database.add_transaction(id, tx).unwrap();
+    }
+    assert_eq!(per_day(&database, Some(&[id])), [(day(5, 1), 6_000), (day(5, 6), 6_100)]);
+}
+
+#[test]
+fn accounts_together_have_one_only_where_all_are_known_in_one_currency() {
+    let mut database = Database::default();
+    let giro = by_hand(&mut database, eur(0), &[(day(1, 5), 200_000), (day(4, 5), 1_000)]);
+    let card = from_file(&mut database, eur(-8_000), &[(day(3, 10), -5_000), (day(4, 5), -3_000)]);
+    let securities = depot(&mut database, &[(day(4, 20), eur(3_000_000))]);
+    let expected = [(day(3, 10), 195_000), (day(4, 5), 193_000)];
+    assert_eq!(per_day(&database, Some(&[giro, card])), expected);
+    assert_eq!(per_day(&database, None), expected, "without the securities account, whose list has no entries");
+    assert_eq!(per_day(&database, Some(&[securities])), []);
+    by_hand(&mut database, usd(0), &[]);
+    assert_eq!(per_day(&database, None), [], "two currencies");
+    assert_eq!(per_day(&database, Some(&[giro])), [(day(1, 5), 200_000), (day(4, 5), 201_000)]);
+}
+
+#[test]
+fn days_the_balance_doesnt_have_yet_have_none() {
+    let mut database = Database::default();
+    let id = from_file(&mut database, eur(5_000), &[(day(5, 5), 1_000), (day(6, 5), 700)]);
+    database.account_mut(id).unwrap().balance_date = Some(day(5, 31));
+    assert_eq!(per_day(&database, None), [(day(5, 5), 5_000)]);
+}
+
+/// The chart by day and the list agree on every day the list has.
+#[test]
+fn the_list_and_the_chart_say_the_same() {
+    let demo = Database::seeded(DEMO_DAY);
+    let generated = big_database(BigDatabase { accounts: 3, years: 2, per_month: 10 });
+    for (database, today) in [(&demo, DEMO_DAY), (&generated, YEARS_END)] {
+        for account in database.accounts().filter(|account| account.account_type != AccountType::Depot) {
+            let ids = [account.id];
+            let days = database.balances_per_day(Some(&ids), today);
+            let chart = database.balance_history(Some(&ids), BalancePeriod::Day, today).unwrap();
+            let chart: BTreeMap<Date, Money> = chart.points.iter().map(|p| (p.period_start, p.balance)).collect();
+            assert!(!days.is_empty() || account.balance.is_zero() || chart.len() <= 1, "{}", account.name);
+            for (day, balance) in days {
+                assert_eq!(chart.get(&day), Some(&balance), "{} on {day:?}", account.name);
+            }
+        }
+    }
+}
+
 /// How long the balances of a long history take. Run in a release build:
 /// `cargo test --release -p kontofux-core balances_of_a_huge_history -- --ignored --nocapture`.
 #[test]
@@ -265,7 +326,16 @@ fn an_account_with_only_a_balance_counts_today() {
 fn the_balances_of_a_huge_history_are_quick() {
     let one = big_database(BigDatabase { accounts: 1, years: 15, per_month: 560 });
     let many = big_database(BigDatabase { accounts: 10, years: 15, per_month: 56 });
-    for (name, database) in [("one account", one), ("ten accounts", many)] {
+    // Every booking also from a file: compared in pairs.
+    let mut doubled = big_database(BigDatabase { accounts: 1, years: 15, per_month: 280 });
+    let copies: Vec<Transaction> = doubled.transactions.iter().cloned().collect();
+    for mut copy in copies {
+        copy.id = doubled.next_transaction_id();
+        doubled.mark_transaction_ids_used(copy.id);
+        copy.provenance.source = TransactionSource::FileImport(ImportFormat::Csv);
+        doubled.transactions.push(copy);
+    }
+    for (name, database) in [("one account", one), ("ten accounts", many), ("doubled", doubled)] {
         let count = database.transactions.len();
         let time = |what: &str, work: &dyn Fn() -> usize| {
             let mut taken: Vec<_> = (0..20)
@@ -279,6 +349,7 @@ fn the_balances_of_a_huge_history_are_quick() {
             println!("{name}, {count} transactions, {what}: {:?} (worst {:?})", taken[10], taken[19]);
             assert!(taken[10].as_millis() < 100, "{what}: {taken:?}");
         };
+        time("per day", &|| database.balances_per_day(None, YEARS_END).len());
         let chart = || database.overview_figures(None, BalancePeriod::Day, YEARS_END).history.unwrap().points.len();
         time("overview by day", &chart);
     }

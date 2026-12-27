@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 17:38+0100\n"
+"POT-Creation-Date: 2026-12-27 17:48+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -292,7 +292,7 @@ msgstr "Kategorie im Verlauf"
 #: apps/gnome/resources/reports-view.ui:895
 #: apps/gnome/resources/transaction-dialog.ui:118
 #: apps/gnome/src/budget_dialog.rs:62 apps/gnome/src/rule_dialog.rs:261
-#: apps/gnome/src/transactions.rs:2109
+#: apps/gnome/src/transactions.rs:2172
 msgid "Category"
 msgstr "Kategorie"
 
@@ -913,8 +913,8 @@ msgid "The value comes from the holdings and their prices."
 msgstr "Der Wert ergibt sich aus den Beständen und ihren Kursen."
 
 #: crates/kontofux-app/src/account_groups.rs:70
-#: apps/gnome/src/categories_dialog.rs:463 apps/gnome/src/window.rs:1402
-#: apps/gnome/src/window.rs:1684
+#: apps/gnome/src/categories_dialog.rs:463 apps/gnome/src/window.rs:1415
+#: apps/gnome/src/window.rs:1698
 msgid "“{name}” deleted"
 msgstr "„{name}“ gelöscht"
 
@@ -987,7 +987,7 @@ msgid "_Allow Deleted Transactions Again…"
 msgstr "Gelöschte Transaktionen wieder _zulassen …"
 
 #: apps/gnome/src/accounts.rs:737 apps/gnome/src/categories_dialog.rs:126
-#: apps/gnome/src/transactions.rs:152 apps/gnome/src/transactions.rs:1304
+#: apps/gnome/src/transactions.rs:153 apps/gnome/src/transactions.rs:1345
 msgid "_Delete…"
 msgstr "_Löschen …"
 
@@ -1112,9 +1112,9 @@ msgstr ""
 #: crates/kontofux-app/src/save_copy.rs:29 crates/kontofux-app/src/saver.rs:405
 #: crates/kontofux-app/src/sign_in_window.rs:281
 #: apps/gnome/src/transfers_dialog.rs:481
-#: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1267
-#: apps/gnome/src/window.rs:1465 apps/gnome/src/window.rs:1660
-#: apps/gnome/src/window.rs:1717 apps/gnome/src/window.rs:1872
+#: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1280
+#: apps/gnome/src/window.rs:1479 apps/gnome/src/window.rs:1674
+#: apps/gnome/src/window.rs:1731 apps/gnome/src/window.rs:1886
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
@@ -1446,7 +1446,7 @@ msgstr "Sie kann danach nicht wiederhergestellt werden."
 #: crates/kontofux-app/src/backups.rs:250
 #: crates/kontofux-app/src/backups.rs:279
 #: apps/gnome/src/categories_dialog.rs:450 apps/gnome/src/depot_dialogs.rs:866
-#: apps/gnome/src/window.rs:1466 apps/gnome/src/window.rs:1661
+#: apps/gnome/src/window.rs:1480 apps/gnome/src/window.rs:1675
 msgid "_Delete"
 msgstr "_Löschen"
 
@@ -1579,7 +1579,7 @@ msgid_plural "Backup restored; {n} of its documents are missing"
 msgstr[0] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlt"
 msgstr[1] "Sicherung wiederhergestellt; {n} ihrer Dokumente fehlen"
 
-#: crates/kontofux-app/src/backups.rs:411 apps/gnome/src/window.rs:1519
+#: crates/kontofux-app/src/backups.rs:411 apps/gnome/src/window.rs:1533
 msgid "_Undo"
 msgstr "_Rückgängig"
 
@@ -4663,7 +4663,7 @@ msgstr "Transaktionen kategorisieren"
 #: crates/kontofux-app/src/categorise_dialog.rs:23
 #: crates/kontofux-app/src/report_text.rs:468
 #: crates/kontofux-app/src/report_text.rs:1247
-#: apps/gnome/src/transactions.rs:1018 crates/kontofux-app/src/window.rs:26
+#: apps/gnome/src/transactions.rs:1058 crates/kontofux-app/src/window.rs:26
 msgid "{n} transaction"
 msgid_plural "{n} transactions"
 msgstr[0] "{n} Transaktion"
@@ -4727,7 +4727,7 @@ msgstr "Aktuelle Wahl"
 
 #: crates/kontofux-app/src/category_picker.rs:51
 #: crates/kontofux-app/src/report_text.rs:1198
-#: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2098
+#: apps/gnome/src/reports_view.rs:1707 apps/gnome/src/transactions.rs:2161
 msgid "Without category"
 msgstr "Ohne Kategorie"
 
@@ -6516,7 +6516,7 @@ msgstr "Nach _Gewinn"
 msgid "Sort Positions"
 msgstr "Positionen sortieren"
 
-#: apps/gnome/src/holdings_view.rs:409 apps/gnome/src/transactions.rs:863
+#: apps/gnome/src/holdings_view.rs:409 apps/gnome/src/transactions.rs:892
 msgid "Show _All"
 msgstr "_Alle anzeigen"
 
@@ -10102,7 +10102,7 @@ msgstr ""
 msgid "_Mark"
 msgstr "_Markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:158 apps/gnome/src/transactions.rs:2148
+#: apps/gnome/src/recurring_dialog.rs:158 apps/gnome/src/transactions.rs:2211
 msgid "Recurring Payment"
 msgstr "Regelmäßige Zahlung"
 
@@ -11258,7 +11258,7 @@ msgstr "Möglicherweise beendet"
 msgid "Ended"
 msgstr "Beendet"
 
-#: apps/gnome/src/reports_view.rs:1238 apps/gnome/src/transactions.rs:2107
+#: apps/gnome/src/reports_view.rs:1238 apps/gnome/src/transactions.rs:2170
 msgid "C_hange…"
 msgstr "Ä_ndern …"
 
@@ -12587,7 +12587,7 @@ msgid "Yes"
 msgstr "Ja"
 
 #: crates/kontofux-app/src/transaction_details.rs:349
-#: apps/gnome/src/transactions.rs:2117 apps/gnome/src/transactions.rs:2140
+#: apps/gnome/src/transactions.rs:2180 apps/gnome/src/transactions.rs:2203
 msgid "No"
 msgstr "Nein"
 
@@ -12691,7 +12691,7 @@ msgid "A transfer between your accounts"
 msgstr "Eine Umbuchung zwischen Ihren Konten"
 
 #: crates/kontofux-app/src/transaction_rows.rs:395
-#: apps/gnome/src/transactions.rs:1553 apps/gnome/src/transactions.rs:1555
+#: apps/gnome/src/transactions.rs:1609 apps/gnome/src/transactions.rs:1611
 msgid "Unreviewed"
 msgstr "Ungeprüft"
 
@@ -12710,56 +12710,63 @@ msgctxt "transaction status"
 msgid "Future"
 msgstr "Terminiert"
 
+#. Translators: a day's heading in the transactions list, for
+#. screen readers: {date} e.g. "15 April 2026", {amount} the
+#. balance at the end of that day.
+#: crates/kontofux-app/src/transaction_rows.rs:577
+msgid "{date}, balance {amount}"
+msgstr "{date}, Kontostand {amount}"
+
 #
-#: apps/gnome/src/transactions.rs:135
+#: apps/gnome/src/transactions.rs:136
 msgid "Mark as _Transfer Between My Accounts"
 msgstr "Als U_mbuchung zwischen meinen Konten markieren"
 
 #
-#: apps/gnome/src/transactions.rs:136
+#: apps/gnome/src/transactions.rs:137
 msgid "Mark as _Not a Transfer"
 msgstr "Als k_eine Umbuchung markieren"
 
-#: apps/gnome/src/transactions.rs:144
+#: apps/gnome/src/transactions.rs:145
 msgid "Mark as _Reviewed"
 msgstr "Als _geprüft markieren"
 
-#: apps/gnome/src/transactions.rs:145 apps/gnome/src/transactions.rs:1297
+#: apps/gnome/src/transactions.rs:146 apps/gnome/src/transactions.rs:1338
 msgid "Mark as _Unreviewed"
 msgstr "Als _ungeprüft markieren"
 
-#: apps/gnome/src/transactions.rs:146 apps/gnome/src/transactions.rs:1596
+#: apps/gnome/src/transactions.rs:147 apps/gnome/src/transactions.rs:1652
 msgid "Change _Category…"
 msgstr "_Kategorie ändern …"
 
-#: apps/gnome/src/transactions.rs:147 apps/gnome/src/transactions.rs:1298
-#: apps/gnome/src/transactions.rs:1597
+#: apps/gnome/src/transactions.rs:148 apps/gnome/src/transactions.rs:1339
+#: apps/gnome/src/transactions.rs:1653
 msgid "_Mark as Recurring…"
 msgstr "Als _regelmäßig markieren …"
 
-#: apps/gnome/src/transactions.rs:150
+#: apps/gnome/src/transactions.rs:151
 msgid "_Edit This Transaction…"
 msgstr "Diese Transaktion _bearbeiten …"
 
-#: apps/gnome/src/transactions.rs:156
+#: apps/gnome/src/transactions.rs:157
 msgid "{n} Selected Transaction"
 msgid_plural "{n} Selected Transactions"
 msgstr[0] "{n} ausgewählte Transaktion"
 msgstr[1] "{n} ausgewählte Transaktionen"
 
-#: apps/gnome/src/transactions.rs:856
+#: apps/gnome/src/transactions.rs:885
 msgid "Search counterparty, purpose, IBAN, amount…"
 msgstr "Gegenpartei, Verwendungszweck, IBAN, Betrag suchen …"
 
-#: apps/gnome/src/transactions.rs:1023
+#: apps/gnome/src/transactions.rs:1063
 msgid "{selection} · {count}"
 msgstr "{selection} · {count}"
 
-#: apps/gnome/src/transactions.rs:1073
+#: apps/gnome/src/transactions.rs:1114
 msgid "No Transactions"
 msgstr "Keine Transaktionen"
 
-#: apps/gnome/src/transactions.rs:1075
+#: apps/gnome/src/transactions.rs:1116
 msgid ""
 "Add one with the + button, import a statement file or synchronize with your "
 "bank."
@@ -12767,150 +12774,154 @@ msgstr ""
 "Fügen Sie eine mit der Schaltfläche + hinzu, importieren Sie eine "
 "Kontoauszugsdatei oder synchronisieren Sie mit Ihrer Bank."
 
-#: apps/gnome/src/transactions.rs:1078
+#: apps/gnome/src/transactions.rs:1119
 msgid "No Matching Transactions"
 msgstr "Keine passenden Transaktionen"
 
-#: apps/gnome/src/transactions.rs:1079
+#: apps/gnome/src/transactions.rs:1120
 msgid "Try a different search or filter."
 msgstr "Versuchen Sie eine andere Suche oder einen anderen Filter."
 
-#: apps/gnome/src/transactions.rs:1149 apps/gnome/src/transactions.rs:1152
+#: apps/gnome/src/transactions.rs:1190 apps/gnome/src/transactions.rs:1193
 msgid "Search Transactions"
 msgstr "Transaktionen suchen"
 
-#: apps/gnome/src/transactions.rs:1157
+#: apps/gnome/src/transactions.rs:1198
 msgid "Only _Unreviewed"
 msgstr "Nur _ungeprüfte"
 
-#: apps/gnome/src/transactions.rs:1158
+#: apps/gnome/src/transactions.rs:1199
 msgid "Only _Pending"
 msgstr "Nur _vorgemerkte"
 
-#: apps/gnome/src/transactions.rs:1160
+#: apps/gnome/src/transactions.rs:1201
 msgid "_Newest First"
 msgstr "_Neueste zuerst"
 
-#: apps/gnome/src/transactions.rs:1161
+#: apps/gnome/src/transactions.rs:1202
 msgid "_Oldest First"
 msgstr "Ä_lteste zuerst"
 
-#: apps/gnome/src/transactions.rs:1167 apps/gnome/src/transactions.rs:1171
+#: apps/gnome/src/transactions.rs:1208 apps/gnome/src/transactions.rs:1212
 msgid "Filter and Order"
 msgstr "Filtern und sortieren"
 
-#: apps/gnome/src/transactions.rs:1173
+#: apps/gnome/src/transactions.rs:1214
 msgid "_Collapse All"
 msgstr "Alle _einklappen"
 
-#: apps/gnome/src/transactions.rs:1183
+#: apps/gnome/src/transactions.rs:1224
 msgid "_Expand All"
 msgstr "Alle _ausklappen"
 
-#: apps/gnome/src/transactions.rs:1195 apps/gnome/src/transactions.rs:1199
+#: apps/gnome/src/transactions.rs:1236 apps/gnome/src/transactions.rs:1240
 msgid "Select Transactions"
 msgstr "Transaktionen auswählen"
 
-#: apps/gnome/src/transactions.rs:1285
+#: apps/gnome/src/transactions.rs:1326
 msgid "Mark _Reviewed"
 msgstr "Als _geprüft markieren"
 
-#: apps/gnome/src/transactions.rs:1291
+#: apps/gnome/src/transactions.rs:1332
 msgid "C_ategory…"
 msgstr "_Kategorie …"
 
-#: apps/gnome/src/transactions.rs:1302
+#: apps/gnome/src/transactions.rs:1343
 msgid "Select _All"
 msgstr "_Alle auswählen"
 
-#: apps/gnome/src/transactions.rs:1308 apps/gnome/src/transactions.rs:1311
+#: apps/gnome/src/transactions.rs:1349 apps/gnome/src/transactions.rs:1352
 msgid "More Actions"
 msgstr "Weitere Aktionen"
 
-#: apps/gnome/src/transactions.rs:1342
+#: apps/gnome/src/transactions.rs:1383
 msgid "Nothing selected"
 msgstr "Nichts ausgewählt"
 
-#: apps/gnome/src/transactions.rs:1344
+#: apps/gnome/src/transactions.rs:1385
 msgid "{n} selected"
 msgid_plural "{n} selected"
 msgstr[0] "{n} ausgewählt"
 msgstr[1] "{n} ausgewählt"
 
-#: apps/gnome/src/transactions.rs:1592
+#: apps/gnome/src/transactions.rs:1584
+msgid "Balance at the end of this day"
+msgstr "Kontostand am Ende dieses Tages"
+
+#: apps/gnome/src/transactions.rs:1648
 msgid "_Reviewed"
 msgstr "_Geprüft"
 
-#: apps/gnome/src/transactions.rs:1595
+#: apps/gnome/src/transactions.rs:1651
 msgid "_Edit Transaction…"
 msgstr "Transaktion _bearbeiten …"
 
 #
-#: apps/gnome/src/transactions.rs:1598
+#: apps/gnome/src/transactions.rs:1654
 msgid "_Transfer Between My Accounts"
 msgstr "_Umbuchung zwischen meinen Konten"
 
-#: apps/gnome/src/transactions.rs:1599
+#: apps/gnome/src/transactions.rs:1655
 msgid "_Delete Transaction"
 msgstr "Transaktion _löschen"
 
-#: apps/gnome/src/transactions.rs:1605
+#: apps/gnome/src/transactions.rs:1661
 msgid "Transaction Actions"
 msgstr "Transaktionsaktionen"
 
-#: apps/gnome/src/transactions.rs:1865
+#: apps/gnome/src/transactions.rs:1924
 msgid "Add Payee to _Address Book…"
 msgstr "Zahlungspartner ins _Adressbuch aufnehmen …"
 
 #. Translators: a category chosen by Kontofux, e.g. "Groceries
 #. (automatic)".
-#: apps/gnome/src/transactions.rs:2103
+#: apps/gnome/src/transactions.rs:2166
 msgid "{category} (automatic)"
 msgstr "{category} (automatisch)"
 
 #
-#: apps/gnome/src/transactions.rs:2126
+#: apps/gnome/src/transactions.rs:2189
 msgid "_Not a Transfer"
 msgstr "_Keine Umbuchung"
 
 #
-#: apps/gnome/src/transactions.rs:2126
+#: apps/gnome/src/transactions.rs:2189
 msgid "Not a Transfer Between My Accounts"
 msgstr "Keine Umbuchung zwischen meinen Konten"
 
 #
-#: apps/gnome/src/transactions.rs:2128
+#: apps/gnome/src/transactions.rs:2191
 msgid "Mark as _Transfer"
 msgstr "Als _Umbuchung markieren"
 
 #
-#: apps/gnome/src/transactions.rs:2128
+#: apps/gnome/src/transactions.rs:2191
 msgid "Mark as Transfer Between My Accounts"
 msgstr "Als Umbuchung zwischen meinen Konten markieren"
 
 #
-#: apps/gnome/src/transactions.rs:2133
+#: apps/gnome/src/transactions.rs:2196
 msgid "Transfer Between Your Accounts"
 msgstr "Umbuchung zwischen Ihren Konten"
 
-#: apps/gnome/src/transactions.rs:2142
+#: apps/gnome/src/transactions.rs:2205
 msgid "Ed_it…"
 msgstr "Be_arbeiten …"
 
-#: apps/gnome/src/transactions.rs:2142
+#: apps/gnome/src/transactions.rs:2205
 msgid "Edit Recurring Payment…"
 msgstr "Regelmäßige Zahlung bearbeiten …"
 
-#: apps/gnome/src/transactions.rs:2144
+#: apps/gnome/src/transactions.rs:2207
 msgid "_Mark…"
 msgstr "_Markieren …"
 
-#: apps/gnome/src/transactions.rs:2144
+#: apps/gnome/src/transactions.rs:2207
 msgid "Mark as Recurring…"
 msgstr "Als regelmäßig markieren …"
 
 #. Translators: shows the next {n} rows of a list.
-#: apps/gnome/src/transactions.rs:2214
+#: apps/gnome/src/transactions.rs:2277
 msgid "Show {n} More"
 msgid_plural "Show {n} More"
 msgstr[0] "{n} weiteren anzeigen"
@@ -13253,45 +13264,45 @@ msgstr "Gutes Passwort"
 msgid "Strong password"
 msgstr "Starkes Passwort"
 
-#: apps/gnome/src/window.rs:1266
+#: apps/gnome/src/window.rs:1279
 msgid "Change Type?"
 msgstr "Typ ändern?"
 
-#: apps/gnome/src/window.rs:1268
+#: apps/gnome/src/window.rs:1281
 msgid "C_hange Type"
 msgstr "Typ ä_ndern"
 
-#: apps/gnome/src/window.rs:1400
+#: apps/gnome/src/window.rs:1413
 msgid "Transaction deleted"
 msgstr "Transaktion gelöscht"
 
-#: apps/gnome/src/window.rs:1422
+#: apps/gnome/src/window.rs:1435
 msgid "The selected transactions are already marked as reviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1424
+#: apps/gnome/src/window.rs:1437
 msgid "The selected transactions are already marked as unreviewed"
 msgstr "Die ausgewählten Transaktionen sind bereits als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1435
+#: apps/gnome/src/window.rs:1449
 msgid "{n} transaction marked as reviewed"
 msgid_plural "{n} transactions marked as reviewed"
 msgstr[0] "{n} Transaktion als geprüft markiert"
 msgstr[1] "{n} Transaktionen als geprüft markiert"
 
-#: apps/gnome/src/window.rs:1437
+#: apps/gnome/src/window.rs:1451
 msgid "{n} transaction marked as unreviewed"
 msgid_plural "{n} transactions marked as unreviewed"
 msgstr[0] "{n} Transaktion als ungeprüft markiert"
 msgstr[1] "{n} Transaktionen als ungeprüft markiert"
 
-#: apps/gnome/src/window.rs:1457
+#: apps/gnome/src/window.rs:1471
 msgid "Delete {n} Transaction?"
 msgid_plural "Delete {n} Transactions?"
 msgstr[0] "{n} Transaktion löschen?"
 msgstr[1] "{n} Transaktionen löschen?"
 
-#: apps/gnome/src/window.rs:1461
+#: apps/gnome/src/window.rs:1475
 msgid ""
 "Bookings from your bank don’t come back with the next synchronization. You "
 "can undo this right afterwards."
@@ -13299,21 +13310,21 @@ msgstr ""
 "Buchungen Ihrer Bank kommen mit der nächsten Synchronisierung nicht zurück. "
 "Sie können das direkt danach rückgängig machen."
 
-#: apps/gnome/src/window.rs:1477
+#: apps/gnome/src/window.rs:1491
 msgid "{n} transaction deleted"
 msgid_plural "{n} transactions deleted"
 msgstr[0] "{n} Transaktion gelöscht"
 msgstr[1] "{n} Transaktionen gelöscht"
 
-#: apps/gnome/src/window.rs:1528
+#: apps/gnome/src/window.rs:1542
 msgid "Can't undo: other changes were made since"
 msgstr "Rückgängig nicht möglich: Seitdem wurde anderes geändert"
 
-#: apps/gnome/src/window.rs:1659
+#: apps/gnome/src/window.rs:1673
 msgid "Delete Account?"
 msgstr "Konto löschen?"
 
-#: apps/gnome/src/window.rs:1709
+#: apps/gnome/src/window.rs:1723
 msgid ""
 "Kontofux keeps {n} transaction you deleted from “{name}” from being imported "
 "again from your bank or a statement file. If you allow it again, the next "
@@ -13345,15 +13356,15 @@ msgstr[1] ""
 "Kontofux merkt sich bis zu {max} gelöschte Transaktionen pro Konto; darüber "
 "hinaus werden die ältesten vergessen."
 
-#: apps/gnome/src/window.rs:1716
+#: apps/gnome/src/window.rs:1730
 msgid "Allow Deleted Transactions Again?"
 msgstr "Gelöschte Transaktionen wieder zulassen?"
 
-#: apps/gnome/src/window.rs:1718
+#: apps/gnome/src/window.rs:1732
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: apps/gnome/src/window.rs:1814
+#: apps/gnome/src/window.rs:1828
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -13364,7 +13375,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: apps/gnome/src/window.rs:1818
+#: apps/gnome/src/window.rs:1832
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -13372,29 +13383,29 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: apps/gnome/src/window.rs:1821
+#: apps/gnome/src/window.rs:1835
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: apps/gnome/src/window.rs:1822
+#: apps/gnome/src/window.rs:1836
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: apps/gnome/src/window.rs:1823
+#: apps/gnome/src/window.rs:1837
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: apps/gnome/src/window.rs:1869
+#: apps/gnome/src/window.rs:1883
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: apps/gnome/src/window.rs:1871
+#: apps/gnome/src/window.rs:1885
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: apps/gnome/src/window.rs:1873
+#: apps/gnome/src/window.rs:1887
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 

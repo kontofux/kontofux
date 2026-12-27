@@ -244,6 +244,9 @@ mod imp {
         /// Whether the Overview's figures must catch up before it is next
         /// shown.
         pub(crate) overview_dirty: Cell<bool>,
+        /// The balances per day of the Transactions tab are of an earlier
+        /// state or selection.
+        pub(crate) day_balances_dirty: Cell<bool>,
         /// Whether that update should scroll to the top (a different
         /// account selection).
         pub(crate) transactions_scroll_to_top: Cell<bool>,
@@ -330,6 +333,7 @@ mod imp {
             });
             obj.connect_current_breakpoint_notify(|win| win.update_adaptive_chrome());
             self.overview_dirty.set(true);
+            self.day_balances_dirty.set(true);
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
             let _ = self.transactions_view.set(view);
@@ -820,6 +824,7 @@ impl KontofuxWindow {
             return;
         }
         if views.overview {
+            self.imp().day_balances_dirty.set(true);
             self.refresh_overview();
         }
         if views.transactions {
@@ -846,6 +851,7 @@ impl KontofuxWindow {
         let imp = self.imp();
         self.update_add_button();
         self.refresh_overview();
+        imp.day_balances_dirty.set(true);
         imp.transactions_pending.replace(Pending::reload());
         imp.transactions_scroll_to_top.set(true);
         self.apply_drill_down();
@@ -1028,6 +1034,10 @@ impl KontofuxWindow {
             analysis: analysis.as_ref(),
             settings: app.settings(),
         };
+        if imp.day_balances_dirty.take() {
+            let balances = database.balances_per_day(account_ids.as_deref(), kontofux_app::dates::today());
+            self.transactions_view().set_balances(balances);
+        }
         let catch_up = imp.transactions_pending.borrow_mut().take();
         self.transactions_view().catch_up(catch_up, &source, imp.transactions_scroll_to_top.replace(false));
     }
@@ -1141,6 +1151,7 @@ impl KontofuxWindow {
         imp.selected_filter.set(AccountFilter::All);
         self.transactions_view().clear();
         imp.transactions_pending.replace(Pending::reload());
+        imp.day_balances_dirty.set(true);
         imp.overview_dirty.set(true);
         self.holdings_view().clear();
         imp.holdings_dirty.set(true);

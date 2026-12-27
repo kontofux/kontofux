@@ -1809,7 +1809,13 @@ slot for the transfer icon), the amount with "Pending" under it, and the menu
 button, followed by the row's own arrow; payee and purpose take the rest.
 (A second suffix would go *before* the first, and one of its natural width
 would move everything on its left.) The headings' texts start where the
-payees do, and a month's chevron is in the arrows' column. Widths are given
+payees do, and a month's chevron is in the arrows' column. A day's heading
+ends with the balance at the end of that day, where the amounts end, in the
+date's style and never red. The balances are kept beside the rows
+(`State::balances`, from `Database::balances_per_day`): one new booking changes
+those of many days, but only the headings on screen are filled in again. They
+are computed once per change of the ledger or the selection
+(`day_balances_dirty`), not for a search, a filter, a mark or a category. Widths are given
 to the labels in characters, so they follow the font and text scaling; no
 row is measured for them and no `GtkSizeGroup` ties recycled rows together.
 The amount column fits the widest amount of the loaded accounts, which is

@@ -220,6 +220,15 @@ Development** gives the reason:
 - **The next synchronization or import will tell**: whether an entry made by
   hand, or one your bank dates ahead, is in the balance already.
 
+In the **Transactions** tab, the line with a day's date shows on its right the
+balance at the end of that day, after all its transactions. It is the balance
+of what is selected in the sidebar, whatever you search or filter. For a group
+or All Accounts it is there on the days on which all their accounts are known,
+if they share a currency; securities accounts don't count, as their value
+between two statements isn't known. Pending transactions aren't in it, and a
+day with nothing else has none. Where a day has no balance, the note below
+**Financial Development** says why.
+
 The change of the balance on the Overview is "—" with the same reason if the
 balance from before the period isn't known. In accounts you keep by hand,
 the balance is known from the first entry on.
