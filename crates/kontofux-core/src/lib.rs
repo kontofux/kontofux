@@ -98,7 +98,9 @@ pub use database::{
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use fs_atomic::write_new_private_file;
-pub use held_orders::{HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, ReadHeldOrders, MAX_HELD_ORDERS};
+pub use held_orders::{
+    HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, HeldStored, ReadHeldOrders, MAX_HELD_ORDERS,
+};
 pub use import::{
     displayable_file_name, DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch,
     ImportCounts, ImportOutcome, ImportPart, ImportRecord, ImportRemoval, ImportSummary, ParsedStatement,

@@ -9,7 +9,9 @@ use super::*;
 use crate::extras::keys;
 use crate::{
     AccountType, Availability, BackendId, BankAccount, BankExtras, ConnectionKind, Currency, FinTsPinTan, HeldPayment,
-    LinkDecision, ListedSuspension, Money, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension,
+    HeldStandingOrder, HeldTransfer, LinkDecision, ListedSuspension, Money, PaymentDraft, PaymentOrder,
+    PaymentOrderEvent, PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules, StandingOrderPeriod,
+    StandingOrderSchedule, StandingOrderSuspension,
 };
 
 fn day(day: u32) -> Date {
@@ -138,7 +140,7 @@ struct Setup {
 }
 
 fn read(items: HeldItems) -> ReadHeldOrders {
-    ReadHeldOrders { items, at: Timestamp(1_780_000_000), day: day(29), complete: true, left_out: 0 }
+    ReadHeldOrders { items, at: Timestamp(1_780_000_000), day: day(29), cut_short: false, left_out: 0 }
 }
 
 fn setup() -> Setup {
@@ -162,8 +164,11 @@ fn setup() -> Setup {
     let decisions = [(remote(GIRO), LinkDecision::Link(giro)), (remote(SECOND), LinkDecision::Link(second))];
     db.link_bank_accounts(first, &decisions).unwrap();
     for account in [giro, second] {
-        assert!(db.store_held_orders(account, read(HeldItems::StandingOrders(vec![standing_order(None)]))));
-        assert!(db.store_held_orders(account, read(HeldItems::ScheduledTransfers(vec![transfer()]))));
+        for items in
+            [HeldItems::StandingOrders(vec![standing_order(None)]), HeldItems::ScheduledTransfers(vec![transfer()])]
+        {
+            assert_eq!(db.store_held_orders(account, read(items)), HeldStored::Stored);
+        }
         let link = db.account_links.iter_mut().find(|link| link.account_id == account).unwrap();
         let mut extras = BankExtras::builder();
         extras.text(keys::PRODUCT_NAME, "Giro");
@@ -203,7 +208,9 @@ fn a_list_never_read_is_not_an_empty_one() {
 fn an_empty_list_that_may_lack_orders_is_not_known_empty() {
     let Setup { mut db, giro, .. } = setup();
     let empty = || read(HeldItems::ScheduledTransfers(vec![]));
-    db.store_held_orders(giro, ReadHeldOrders { complete: false, ..empty() });
+    db.held_orders.clear();
+    db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    db.store_held_orders(giro, ReadHeldOrders { cut_short: true, ..empty() });
     assert!(!db.held_scheduled_transfers(giro).is_known_empty(), "the bank may hold more");
 
     db.store_held_orders(giro, ReadHeldOrders { left_out: 1, ..empty() });
@@ -275,11 +282,92 @@ fn failed_attempts_count_once_a_day_and_keep_the_list() {
     assert_eq!(attempt(13, HeldOutcome::Done), 0);
 }
 
+/// Orders left out don't stop the bank's current list from counting: one
+/// odd order would otherwise freeze the list for good.
+#[test]
+fn a_list_with_orders_left_out_replaces_a_complete_one() {
+    let Setup { mut db, giro, .. } = setup();
+    let orders = vec![standing_order(None); 2];
+    let stored = db.store_held_orders(giro, ReadHeldOrders { left_out: 1, ..read(HeldItems::StandingOrders(orders)) });
+    assert_eq!(stored, HeldStored::Stored);
+    let HeldList::Read { orders: [_, _], complete: false, outdated: false, .. } = db.held_standing_orders(giro) else {
+        panic!("the new list")
+    };
+    assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 1);
+}
+
+/// The bank still executes the orders a list cut short doesn't name: they
+/// must not seem to be gone.
+#[test]
+fn a_list_cut_short_never_replaces_a_complete_one() {
+    let Setup { mut db, giro, .. } = setup();
+    let cut = |count, seconds| ReadHeldOrders {
+        cut_short: true,
+        at: Timestamp(seconds),
+        ..read(HeldItems::StandingOrders(vec![standing_order(None); count]))
+    };
+    for (count, left_out) in [(0, 0), (3, 0), (3, 2)] {
+        let stored = db.store_held_orders(giro, ReadHeldOrders { left_out, ..cut(count, 1_790_000_000) });
+        assert_eq!(stored, HeldStored::LastKept);
+        let HeldList::Read { orders: [_], complete: true, outdated: true, at: Timestamp(1_780_000_000) } =
+            db.held_standing_orders(giro)
+        else {
+            panic!("the last list stays, with its time")
+        };
+        assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 0);
+    }
+    let failed = HeldAttempt { day: day(29), outcome: HeldOutcome::Failed };
+    assert_eq!(db.held_orders_attempt(giro, HeldKind::StandingOrders), (Some(failed), 1));
+
+    // In place of none, and of one that wasn't complete either.
+    db.held_orders.clear();
+    for count in [3, 2] {
+        assert_eq!(db.store_held_orders(giro, cut(count, 1_790_000_000)), HeldStored::Stored);
+        let HeldList::Read { orders, complete: false, outdated: false, .. } = db.held_standing_orders(giro) else {
+            panic!("the new list")
+        };
+        assert_eq!(orders.len(), count);
+    }
+    // A complete one again.
+    db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    assert!(db.held_standing_orders(giro).is_known_empty());
+}
+
+#[test]
+fn a_sync_stops_asking_for_a_list_that_keeps_failing_or_wants_a_tan() {
+    let Setup { mut db, giro, .. } = setup();
+    let kind = HeldKind::StandingOrders;
+    let asks = |db: &Database, on| db.asks_for_held_orders(giro, kind, day(on));
+    let attempt =
+        |db: &mut Database, on, outcome| db.record_held_attempt(giro, kind, HeldAttempt { day: day(on), outcome });
+    for on in [1, 2] {
+        attempt(&mut db, on, HeldOutcome::Failed);
+        assert_eq!([on, on + 1].map(|on| asks(&db, on)), [false, true], "not again on day {on}");
+    }
+    attempt(&mut db, 3, HeldOutcome::Failed);
+    assert_eq!([3, 4, 9, 10].map(|on| asks(&db, on)), [false, false, false, true]);
+    assert!(asks(&db, 2), "the clock was ahead when it failed");
+    assert!(db.asks_for_held_orders(giro, HeldKind::ScheduledTransfers, day(3)), "the other list");
+    attempt(&mut db, 10, HeldOutcome::Failed);
+    assert_eq!([10, 16, 17].map(|on| asks(&db, on)), [false, false, true], "a week each time");
+
+    db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    assert!(asks(&db, 29), "fetched by hand");
+    for outcome in [HeldOutcome::NeedsTan, HeldOutcome::NotOffered] {
+        attempt(&mut db, 29, outcome);
+        assert!(asks(&db, 29), "{outcome:?}: told without asking the bank");
+    }
+    attempt(&mut db, 1, HeldOutcome::Declined);
+    assert!(!asks(&db, 29), "however long ago");
+    db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    assert!(asks(&db, 29));
+}
+
 #[test]
 fn an_account_without_a_bank_has_no_list() {
     let Setup { mut db, .. } = setup();
     let cash = db.add_account("Bank", "Cash".to_string(), AccountType::Cash, Money::zero(Currency::EUR));
-    assert!(!db.store_held_orders(cash, read(HeldItems::StandingOrders(vec![]))));
+    assert_eq!(db.store_held_orders(cash, read(HeldItems::StandingOrders(vec![]))), HeldStored::NotLinked);
     let attempt = HeldAttempt { day: day(1), outcome: HeldOutcome::Failed };
     db.record_held_attempt(cash, HeldKind::StandingOrders, attempt);
     assert_eq!(db.held_orders_attempt(cash, HeldKind::StandingOrders), (None, 0));
@@ -358,6 +446,116 @@ fn a_restored_backups_lists_are_outdated() {
         assert!(matches!(db.held_standing_orders(account), HeldList::Read { outdated: true, .. }));
         assert!(matches!(db.held_scheduled_transfers(account), HeldList::Read { outdated: true, .. }));
     }
+}
+
+const SENT_AT: Timestamp = Timestamp(1_780_000_100);
+
+/// Orders of each kind that may change a list, and one that doesn't.
+fn orders_by_list() -> Vec<(PaymentOrderKind, Option<HeldKind>)> {
+    let ListedStandingOrder { payment: paid, schedule, .. } = standing_order(None);
+    let held = HeldStandingOrder { backend_ref: "STO-1".into(), payment: paid, schedule: schedule.clone() };
+    let transfer = HeldTransfer { backend_ref: "CSE-1".into(), payment: payment(), execution_date: day(20) };
+    let change =
+        PaymentOrderKind::StandingOrderChange { held: held.clone(), schedule: schedule.clone(), effective: None };
+    let suspension = PaymentOrderKind::StandingOrderSuspension {
+        held: held.clone(),
+        suspension: StandingOrderSuspension::Executions(1),
+    };
+    let (standing, scheduled) = (Some(HeldKind::StandingOrders), Some(HeldKind::ScheduledTransfers));
+    vec![
+        (PaymentOrderKind::StandingOrder(schedule), standing),
+        (change, standing),
+        (suspension, standing),
+        (PaymentOrderKind::StandingOrderDeletion { held, effective: None }, standing),
+        // The sample order has a date.
+        (PaymentOrderKind::Transfer, scheduled),
+        (PaymentOrderKind::InternalTransfer, scheduled),
+        (PaymentOrderKind::ScheduledTransferChange { held: transfer.clone() }, scheduled),
+        (PaymentOrderKind::ScheduledTransferDeletion { held: transfer }, scheduled),
+        (PaymentOrderKind::InstantTransfer, None),
+    ]
+}
+
+/// The lists that are outdated, by account and kind.
+fn outdated(db: &Database) -> Vec<(u64, HeldKind)> {
+    db.held_orders.iter().filter(|held| held.outdated).map(HeldOrders::key).collect()
+}
+
+/// Reads every list again.
+fn refresh(db: &mut Database) {
+    for held in &mut db.held_orders {
+        held.outdated = false;
+    }
+}
+
+/// The one change that stores an order as being sent marks its list: a
+/// crash after it never leaves the old list looking right.
+#[test]
+fn an_order_being_sent_outdates_the_list_it_may_change() {
+    for (kind, changes) in orders_by_list() {
+        let Setup { mut db, giro, .. } = setup();
+        let ready = vec![PaymentOrderEvent { at: SENT_AT, state: PaymentOrderState::Validated }];
+        let mut order = PaymentOrder::sample(0, kind.clone(), None, ready);
+        order.set_account_for_tests(giro);
+        order.set_matched_for_tests(None);
+        let expected: Vec<_> = changes.map(|list| (giro, list)).into_iter().collect();
+
+        let id = db.add_payment_order(order.clone(), SENT_AT).unwrap();
+        assert_eq!(outdated(&db), expected, "sending {kind:?}");
+
+        let mut doubt = db.clone();
+        refresh(&mut doubt);
+        doubt.record_payment_in_doubt(id, SENT_AT).unwrap();
+        assert_eq!(outdated(&doubt), expected, "in doubt {kind:?}");
+        refresh(&mut doubt);
+        assert_eq!(doubt.confirm_payment_accepted(id, SENT_AT), Ok(true));
+        assert_eq!(outdated(&doubt), expected, "accepted after all {kind:?}");
+        refresh(&mut doubt);
+        assert_eq!(doubt.confirm_payment_accepted(id, SENT_AT), Ok(false));
+        assert_eq!(outdated(&doubt), [], "nothing new {kind:?}");
+
+        // What else may have outdated the list isn't kept: it stays marked.
+        let refused = PaymentOutcome {
+            state: PaymentOrderState::Rejected { reason: None },
+            payee_verification: None,
+            payee_warning_accepted: false,
+            instant_status: None,
+            extras: BankExtras::default(),
+        };
+        db.record_payment_outcome(id, refused, SENT_AT).unwrap();
+        assert_eq!(outdated(&db), expected, "refused {kind:?}");
+    }
+}
+
+#[test]
+fn an_order_that_is_not_stored_outdates_nothing() {
+    let Setup { mut db, giro, .. } = setup();
+    let entered = vec![PaymentOrderEvent { at: SENT_AT, state: PaymentOrderState::Draft }];
+    let mut draft = PaymentOrder::sample(0, PaymentOrderKind::Transfer, None, entered);
+    draft.set_account_for_tests(giro);
+    assert!(db.add_payment_order(draft, SENT_AT).is_err());
+    assert_eq!(outdated(&db), []);
+}
+
+/// A transfer without a date is executed at once: the bank never lists it.
+#[test]
+fn a_transfer_without_a_date_outdates_nothing() {
+    let Setup { mut db, giro, .. } = setup();
+    let draft = PaymentDraft {
+        account_id: giro,
+        kind: PaymentOrderKind::Transfer,
+        payee_name: "Erika Mustermann".into(),
+        payee_iban: GIRO.into(),
+        payee_bic: None,
+        amount: eur(100),
+        purpose: "Miete".into(),
+        end_to_end_reference: None,
+        requested_execution_date: None,
+    };
+    let rules = PaymentRules { today: day(29), instant_transfers: false, dated_transfers: false };
+    let order = PaymentOrder::validate_draft(&draft, rules, || "KFX1".into(), SENT_AT).unwrap();
+    db.add_payment_order(order, SENT_AT).unwrap();
+    assert_eq!(outdated(&db), []);
 }
 
 #[test]

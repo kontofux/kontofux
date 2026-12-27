@@ -35,6 +35,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::database::Database;
+use crate::held_orders::HeldKind;
 use crate::model::{
     Date, HeldPayment, InstantStatus, PayeeVerification, PaymentOrderEvent, PaymentOrderKind, PaymentOrderState,
     StandingOrderSchedule, Timestamp,
@@ -530,6 +531,27 @@ impl PaymentOrder {
         }
     }
 
+    /// The list of orders the account's bank holds that the order may
+    /// change, once it is sent.
+    fn changes_held_orders(&self) -> Option<HeldKind> {
+        match &self.kind {
+            PaymentOrderKind::StandingOrder(_)
+            | PaymentOrderKind::StandingOrderChange { .. }
+            | PaymentOrderKind::StandingOrderSuspension { .. }
+            | PaymentOrderKind::StandingOrderDeletion { .. } => Some(HeldKind::StandingOrders),
+            PaymentOrderKind::ScheduledTransferChange { .. } | PaymentOrderKind::ScheduledTransferDeletion { .. } => {
+                Some(HeldKind::ScheduledTransfers)
+            }
+            PaymentOrderKind::Transfer | PaymentOrderKind::InternalTransfer => {
+                self.requested_execution_date.map(|_| HeldKind::ScheduledTransfers)
+            }
+            PaymentOrderKind::InstantTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => None,
+        }
+    }
+
     /// Whether the order is a single transfer (not a standing order, not a
     /// change of an order the bank holds, not several transfers).
     pub fn is_transfer(&self) -> bool {
@@ -929,7 +951,19 @@ impl Database {
         }
         let id = order.id;
         self.payment_orders.push(order);
+        self.outdate_lists_changed_by(id);
         Ok(id)
+    }
+
+    /// Marks the list of held orders outdated that the order `id` may have
+    /// changed. Nothing takes that back when the bank refuses the order: what
+    /// else made the list outdated isn't kept, and the next one read is right
+    /// either way.
+    fn outdate_lists_changed_by(&mut self, id: u64) {
+        let changed = self.payment_order(id).and_then(|order| Some((order.account_id, order.changes_held_orders()?)));
+        if let Some((account_id, kind)) = changed {
+            self.outdate_held_orders(account_id, kind);
+        }
     }
 
     fn payment_order_mut(&mut self, id: u64) -> Result<&mut PaymentOrder, PaymentOrderError> {
@@ -981,6 +1015,7 @@ impl Database {
             return Ok(false);
         }
         order.transition(PaymentOrderState::Accepted, at)?;
+        self.outdate_lists_changed_by(id);
         Ok(true)
     }
 
@@ -994,7 +1029,9 @@ impl Database {
                 to: PaymentOrderState::Unknown,
             });
         }
-        order.transition(PaymentOrderState::Unknown, at)
+        order.transition(PaymentOrderState::Unknown, at)?;
+        self.outdate_lists_changed_by(id);
+        Ok(())
     }
 
     /// The transfer that transaction `transaction_id` booked, if it was sent

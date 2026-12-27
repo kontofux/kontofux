@@ -38,9 +38,10 @@ use crate::sync::ReadFrom;
 use crate::BookingStatus;
 use crate::{
     Account, AccountGroup, AccountType, Availability, BackendId, BankAccount, BankExtras, CardPayment, Category,
-    Currency, Database, Date, Decimal, HeldItems, Isin, LinkDecision, ListedStandingOrder, Money, PayeeVerification,
-    PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules,
-    PriceUnit, Quantity, QuantityKind, ReadHeldOrders, Repayment, SecurityPrice, Timestamp, Transaction,
+    Currency, Database, Date, Decimal, HeldItems, HeldStored, Isin, LinkDecision, ListedStandingOrder, Money,
+    PayeeVerification, PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState,
+    PaymentOutcome, PaymentRules, PriceUnit, Quantity, QuantityKind, ReadHeldOrders, Repayment, SecurityPrice,
+    Timestamp, Transaction,
 };
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
@@ -814,9 +815,9 @@ pub(crate) fn seed_held_orders(database: &mut Database, today: Date) {
     };
     for items in [HeldItems::StandingOrders(vec![rent]), HeldItems::ScheduledTransfers(Vec::new())] {
         let at = Timestamp(today.day_number() * 86_400);
-        let read = ReadHeldOrders { items, at, day: today, complete: true, left_out: 0 };
+        let read = ReadHeldOrders { items, at, day: today, cut_short: false, left_out: 0 };
         let stored = database.store_held_orders(MAIN_ACCOUNT, read);
-        debug_assert!(stored, "the main account is linked");
+        debug_assert_eq!(stored, HeldStored::Stored, "the main account is linked");
     }
 }
 

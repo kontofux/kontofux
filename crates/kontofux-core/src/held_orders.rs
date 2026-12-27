@@ -13,6 +13,15 @@
 //! know. The lists are therefore read only through [`HeldList`], which
 //! tells them apart; the fields are private.
 //!
+//! What a sync or the user reads replaces the last list
+//! ([`Database::store_held_orders`]), unless it was cut short: then orders
+//! are missing that nobody can name, so it never takes the place of a
+//! complete one. Whatever else goes wrong leaves the last list as it is,
+//! and is kept as an attempt, by which a sync decides whether to ask again
+//! ([`Database::asks_for_held_orders`]). An order that may change a list
+//! marks it outdated in the change that stores the order as being sent; the
+//! list itself is never changed by guess.
+//!
 //! A list belongs to the link between an account and its bank: it goes with
 //! that link (`Database::end_links`), whichever way that ends. A backup's
 //! lists may be old, so a restore marks them outdated
@@ -29,6 +38,13 @@ use crate::{Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
 
 /// The most orders kept of one list; the bank's others are counted.
 pub const MAX_HELD_ORDERS: usize = 1_000;
+
+/// On how many days reading a list may fail before a sync stops asking for
+/// it, for [`PAUSE_DAYS`].
+const MAX_FAILED_DAYS: u8 = 3;
+
+/// How long after the last failure a sync asks again.
+const PAUSE_DAYS: i64 = 7;
 
 /// The last list of one kind of orders an account's bank holds. At most one
 /// per account and kind, sorted by both.
@@ -124,13 +140,15 @@ pub struct HeldAttempt {
 pub enum HeldOutcome {
     /// The bank listed its orders, or said that it holds none.
     Done,
-    /// The bank answered with an error.
+    /// The bank answered with an error, or with a list cut short that
+    /// couldn't take the place of the last one.
     Failed,
     /// The list needs a TAN; a sync leaves it out without asking. No
     /// failure.
     NeedsTan,
-    /// The user skipped the TAN or the PIN; not asked again until the list is
-    /// fetched by hand. No failure.
+    /// The bank asked for a TAN it hadn't announced and a sync gave it up,
+    /// or the user skipped the TAN or the PIN; not asked again until the list
+    /// is fetched by hand, as every time would send a TAN. No failure.
     Declined,
     /// The bank doesn't offer the list for this account.
     NotOffered,
@@ -166,9 +184,23 @@ pub struct ReadHeldOrders {
     pub at: Timestamp,
     /// The local day of `at`.
     pub day: Date,
-    pub complete: bool,
-    /// How many of the bank's orders couldn't be read.
+    /// The bank's list ends early: it holds others nobody can name.
+    pub cut_short: bool,
+    /// How many of the orders that came were left out: unreadable, or too
+    /// many.
     pub left_out: u32,
+}
+
+/// What became of a list that was read ([`Database::store_held_orders`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldStored {
+    /// It is the account's list now.
+    Stored,
+    /// It was cut short, and the last one, a complete one, stays: marked as
+    /// outdated.
+    LastKept,
+    /// The account has no link to a bank: nothing is kept.
+    NotLinked,
 }
 
 impl HeldOrders {
@@ -281,21 +313,47 @@ impl Database {
 
     /// Keeps the list the account's bank gave, in place of the last one of
     /// its kind: at most [`MAX_HELD_ORDERS`], without the backend's
-    /// references. Whether it was kept: not for an account without a link to
-    /// a bank.
-    pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> bool {
-        let ReadHeldOrders { mut items, at, day, complete, left_out } = read;
+    /// references.
+    ///
+    /// Orders left out are counted: the list is still what the bank holds
+    /// now. One cut short only takes the place of none or of one that isn't
+    /// complete either: orders would seem to be gone that the bank still
+    /// executes.
+    pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> HeldStored {
+        let ReadHeldOrders { mut items, at, day, cut_short, left_out } = read;
         let Some(held) = self.held_orders_mut(account_id, items.kind()) else {
-            return false;
+            return HeldStored::NotLinked;
         };
+        if cut_short && held.complete {
+            held.outdated = true;
+            held.record(HeldAttempt { day, outcome: HeldOutcome::Failed });
+            return HeldStored::LastKept;
+        }
         let cut = u32::try_from(items.limit()).unwrap_or(u32::MAX);
         held.left_out = left_out.saturating_add(cut);
-        held.complete = complete && held.left_out == 0;
+        held.complete = !cut_short && held.left_out == 0;
         held.items = items;
         held.fetched_at = Some(at);
         held.outdated = false;
         held.record(HeldAttempt { day, outcome: HeldOutcome::Done });
-        true
+        HeldStored::Stored
+    }
+
+    /// Whether a sync on `today` asks the account's bank for the list: not
+    /// after a TAN for it was given up, until it is fetched by hand; not
+    /// again on a day it failed, so that a list over which the whole sync
+    /// breaks down can't cost the next one its data too; and for a week not
+    /// after it failed on several days.
+    pub fn asks_for_held_orders(&self, account_id: u64, kind: HeldKind, today: Date) -> bool {
+        match self.held_orders_attempt(account_id, kind) {
+            (Some(HeldAttempt { outcome: HeldOutcome::Declined, .. }), _) => false,
+            (Some(HeldAttempt { day, outcome: HeldOutcome::Failed }), failed_days) => {
+                let pause = if failed_days >= MAX_FAILED_DAYS { PAUSE_DAYS } else { 1 };
+                // Asks also if the clock was wrong and the attempt lies ahead.
+                !(0..pause).contains(&(today.day_number() - day.day_number()))
+            }
+            _ => true,
+        }
     }
 
     /// Keeps that a list was to be read and wasn't; the last list stays.
