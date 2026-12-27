@@ -103,7 +103,7 @@ const MAX_NOTES: usize = 3;
 /// Below the chart in `currency`: a line per account it leaves out before
 /// some day, and why, e.g. "Without “Depot” before 9 December 2026: no earlier
 /// statement of its holdings.", those hiding most first; at most
-/// [`MAX_NOTES`], then how many more there are.
+/// three, then how many more there are.
 pub fn left_out_notes(history: &BalanceHistory, currency: Currency, names: &dyn Fn(u64) -> String) -> Vec<String> {
     let left_out: Vec<_> = history.left_out.iter().filter(|left_out| left_out.currency == currency).collect();
     // One more line would say as much as naming it.

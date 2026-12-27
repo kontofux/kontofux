@@ -335,7 +335,12 @@ fn trace_kept(
         }
     }
     let Some((line, evidence, until, entered)) = found else {
-        return BalanceTrace::only_now(account, account.balance, KnownSince::Day(today), UnknownBalance::Undecided);
+        let known = KnownSince::Day(today);
+        return BalanceTrace {
+            // It may or may not have those either.
+            until: anchors.later.iter().chain(&anchors.ahead).map(|booking| booking.day).min(),
+            ..BalanceTrace::only_now(account, account.balance, known, UnknownBalance::Undecided)
+        };
     };
 
     let (since, reason) = known_since(account, &entries, &line, &evidence, link, balance_day);

@@ -440,6 +440,8 @@ fn bookings_dated_after_the_last_read_wait_for_a_balance_that_tells() {
     let bookings = [(day(12, 1), 100_000), (day(12, 28), -9_000)];
     let example = |balance| Example::new(balance, Some(saturday)).linked(saturday).booked(BANK, &bookings);
     assert_eq!(example(491_000).known(), since(TODAY, UnknownBalance::Undecided));
+    let undecided = example(491_000).trace();
+    assert!(undecided.is_settled(TODAY) && !undecided.is_settled(day(12, 28)), "Monday's may be without its booking");
     let opening = [(OPENING, day(12, 16), 500_000)];
     // The balance has it (named for Monday), or hasn't.
     for (balance, on_monday) in [(491_000, Some(491_000)), (500_000, None)] {

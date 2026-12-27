@@ -206,7 +206,8 @@ Development** gives the reason:
 
 - **No earlier transactions** (or statements of a securities account's
   holdings): the history starts there. **Fetch Older Transactions…** or a file
-  from your bank reaches further back.
+  from your bank reaches further back. An account that has only a balance you
+  typed in, and no transaction, is known today only.
 - **Transactions may be there twice**: transactions from two sources (your
   bank and a file, say) overlap, or are marked as possible duplicates. Delete
   what is there twice. If it is a lot, the clean way is to delete the account's
