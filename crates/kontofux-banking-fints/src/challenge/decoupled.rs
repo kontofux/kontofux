@@ -25,7 +25,7 @@
 
 use std::time::{Duration, Instant};
 
-use kontofux_banking::{Approval, DecoupledPrompt, Interrupted, WaitEnd};
+use kontofux_banking::{Approval, DecoupledPrompt, Interrupted, PayeeCheck, WaitEnd};
 use kontofux_fints_banking::blocking::{Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::protocol::Error as CoreError;
@@ -44,9 +44,11 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
     let mut approval: Option<Approval<'_>> = None;
     // The user asked for a check that found no approval.
     let mut retry = false;
+    // The bank tells it once; it stays shown when the user is asked again.
+    let mut payee_check: Option<PayeeCheck> = None;
     loop {
         if let Some(check) = challenge.prompt().payee() {
-            session.note_payee(check);
+            payee_check = Some(payee::with_notice(session.note_payee(check), check));
         }
         let prompt = challenge.prompt();
         if prompt.polls_left() == Some(0) {
@@ -58,10 +60,12 @@ pub(super) fn approve<T: Transport, S: Store, O: Request + Call>(
         let earliest = Instant::now() + super::bounded_wait(prompt.wait());
         let open = match approval.as_mut() {
             Some(open) => open,
-            None => match op.await_approval(decoupled_prompt(prompt, retry, session.skippable())) {
-                Ok(opened) => approval.insert(opened),
-                Err(declined) => return session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
-            },
+            None => {
+                match op.await_approval(decoupled_prompt(prompt, retry, session.skippable(), payee_check.clone())) {
+                    Ok(opened) => approval.insert(opened),
+                    Err(declined) => return session.give_up(challenge.cancel(), declined == Interrupted::Cancelled),
+                }
+            }
         };
         match wait(open, earliest, automatic) {
             Ok(WaitEnd::Elapsed) => {}
@@ -108,14 +112,20 @@ fn wait(approval: &mut Approval<'_>, earliest: Instant, automatic: bool) -> Resu
 }
 
 /// The app's prompt for the bank's approval request `prompt`; `skippable`
-/// if the user may skip it.
-fn decoupled_prompt(prompt: &kontofux_fints_banking::DecoupledPrompt, retry: bool, skippable: bool) -> DecoupledPrompt {
+/// if the user may skip it, `payee_check` what the bank found about the payee
+/// of the order.
+fn decoupled_prompt(
+    prompt: &kontofux_fints_banking::DecoupledPrompt,
+    retry: bool,
+    skippable: bool,
+    payee_check: Option<PayeeCheck>,
+) -> DecoupledPrompt {
     DecoupledPrompt {
         text: registration::scrub(prompt.text()).into_owned(),
         polls_left: prompt.polls_left(),
         automatic: prompt.automatic_polling_allowed(),
         retry,
-        payee_check: prompt.payee().and_then(payee::shown_check),
+        payee_check,
         skippable,
     }
 }

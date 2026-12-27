@@ -202,23 +202,25 @@ pub struct DecoupledPrompt {
 /// and the bank's own words about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayeeCheck {
-    /// What the bank found; `None` if it reported no result of its own.
+    /// What the bank found; `None` if it answered the check but no result
+    /// could be read: neither a match nor a problem it found.
     pub result: Option<PayeeVerification>,
     /// The bank's text about the result (e.g. why the check wasn't
     /// possible), if any. Plain text.
     pub detail: String,
 }
 
-/// The bank's Verification of Payee found a problem with a payment's payee
-/// (the name doesn't match the account holder, nearly matches, or couldn't
-/// be checked) and the payment goes ahead only if the user insists:
-/// [`Answer::Approved`] sends it anyway — the risk of paying the wrong
-/// person is then the user's — [`Answer::Cancel`] stops it before it is
-/// authorized.
+/// The bank wants the result of its Verification of Payee confirmed before
+/// the order is authorized: [`Answer::Approved`] goes on, [`Answer::Cancel`]
+/// stops it.
 ///
-/// The UI must make "cancel" the safe, easy choice: no default answer, the
-/// approving choice styled destructive, and a plain warning that the money
-/// may reach someone else and can't be recalled.
+/// For anything but a verified match ([`Self::is_warning`]: the name doesn't
+/// match the account holder, nearly matches, couldn't be checked, wasn't
+/// confirmed, or the result couldn't be read) going on means sending it
+/// anyway, and the risk of paying the wrong person is the user's. The UI must
+/// make "cancel" the safe, easy choice then: no default answer, the approving
+/// choice styled destructive, and a plain warning that the money may reach
+/// someone else and can't be recalled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayeeVerificationPrompt {
     /// The bank's notice about authorising despite the result, exactly as
@@ -228,6 +230,14 @@ pub struct PayeeVerificationPrompt {
     /// The check's result for the payee. With a close match the bank may
     /// name the account holder.
     pub check: PayeeCheck,
+}
+
+impl PayeeVerificationPrompt {
+    /// Whether the user is warned: always, unless the bank verified that the
+    /// name matches.
+    pub fn is_warning(&self) -> bool {
+        self.check.result != Some(PayeeVerification::Match)
+    }
 }
 
 /// Something the user must answer before the operation can continue.
@@ -249,7 +259,7 @@ pub enum Answer {
     Secret(Secret),
     /// For [`Prompt::Credential`]: the bundle, never empty.
     Credential(Secret),
-    /// For [`Prompt::PayeeVerification`]: send anyway. For
+    /// For [`Prompt::PayeeVerification`]: go on (send anyway). For
     /// [`Prompt::OpenLink`]: the page was opened.
     Approved,
     /// For [`Prompt::Decoupled`]: the user says they approved; ask the bank

@@ -62,8 +62,8 @@ use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, delivery_of, no_sender_text, offers_save, payee_result_text, result_status,
-    result_texts, similar_order_line, unavailable_reason, OrderSummary, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, delivery_of, no_sender_text, offers_save, result_status, result_texts,
+    similar_order_line, unavailable_reason, OrderSummary, PayeeResult, PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
@@ -580,10 +580,9 @@ pub(crate) async fn send_order(
     match recorded {
         Some(Ok(outcome)) => SendResult::Recorded {
             instant_status: InstantTransferStatus::of(&kind, &outcome.state, outcome.instant_status),
+            payee: PayeeResult::of_outcome(&outcome),
             state: outcome.state,
             outcome: reported,
-            payee_verification: outcome.payee_verification,
-            payee_warning_accepted: outcome.payee_warning_accepted,
         },
         other => {
             if let Some(Err(e)) = other {
@@ -592,8 +591,7 @@ pub(crate) async fn send_order(
             SendResult::Recorded {
                 state: PaymentOrderState::Unknown,
                 outcome: None,
-                payee_verification: None,
-                payee_warning_accepted: false,
+                payee: PayeeResult::default(),
                 instant_status: None,
             }
         }
@@ -648,13 +646,13 @@ pub(crate) fn result_page(
     description.set_selectable(true);
     description.set_justify(gtk::Justification::Center);
     body.append(&description);
-    if let SendResult::Recorded { payee_verification, payee_warning_accepted, state, .. } = result {
-        if let Some(text) = payee_result_text(payee_verification.as_ref(), *payee_warning_accepted) {
+    if let SendResult::Recorded { payee, state, .. } = result {
+        if let Some(text) = payee.text() {
             let label = gtk::Label::new(Some(&text));
             label.set_use_markup(false);
             label.set_wrap(true);
             label.set_justify(gtk::Justification::Center);
-            label.add_css_class(if *payee_warning_accepted { "warning" } else { "dim-label" });
+            label.add_css_class(if payee.stands_out() { "warning" } else { "dim-label" });
             body.append(&label);
         }
         if *state == PaymentOrderState::Unknown || blocked_by_unsettled_orders(result) {
@@ -752,6 +750,7 @@ fn is_new_payee(app: &KontofuxApplication, iban: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use kontofux_app::payment_dialog::PaymentSubject;
+    use kontofux_core::PayeeVerification;
 
     use super::*;
 
@@ -789,8 +788,7 @@ mod tests {
                 let result = SendResult::Recorded {
                     state: PaymentOrderState::Accepted,
                     outcome: None,
-                    payee_verification: None,
-                    payee_warning_accepted: false,
+                    payee: PayeeResult::default(),
                     instant_status: status,
                 };
                 let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None);
@@ -801,6 +799,33 @@ mod tests {
                     Some(value) => assert_eq!(texts[below..][..2], ["Instant Transfer Status", value], "{texts:?}"),
                     None => assert!(texts[below].starts_with("Your bank accepted"), "{texts:?}"),
                 }
+            }
+        });
+    }
+
+    /// What the bank's payee check found, or that it couldn't be read, is on
+    /// the result page.
+    #[test]
+    fn the_result_page_says_what_came_of_the_payee_check() {
+        crate::display_test::with_gtk(|| {
+            for (verification, unreadable, expected, class) in [
+                (Some(PayeeVerification::Match), false, "The payee name matched the account.", "dim-label"),
+                (None, true, "Your bank checked the payee name, but Kontofux couldn't read the result.", "warning"),
+            ] {
+                let summary =
+                    OrderSummary {
+                        amount: "12,34 €".into(), payee: "Erika".into(), subject: PaymentSubject::Transfer
+                    };
+                let result = SendResult::Recorded {
+                    state: PaymentOrderState::Accepted,
+                    outcome: None,
+                    payee: PayeeResult { verification, confirmed: false, unreadable },
+                    instant_status: None,
+                };
+                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None);
+                let labels = crate::display_test::labels(page.upcast_ref());
+                let label = labels.iter().find(|label| label.text() == expected).expect("the check is shown");
+                assert!(label.has_css_class(class), "{expected}");
             }
         });
     }

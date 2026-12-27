@@ -25,7 +25,7 @@ use kontofux_fints_banking::{Account, Error, Remedy};
 use kontofux_model::FinTsPinTan;
 
 use crate::access::{self, Connector};
-use crate::challenge::{Asking, Failure, PayeeNote, Session};
+use crate::challenge::{Asking, CheckedPayment, Failure, PayeeNote, Session};
 use crate::credentials::Pins;
 use crate::errors::bank_error;
 use crate::services;
@@ -246,6 +246,12 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
     /// user decided.
     pub fn payee(&self) -> &PayeeNote {
         &self.payee
+    }
+
+    /// The order about to be sent pays `payment`: what the bank's payee check
+    /// must be about.
+    pub fn checks_payee_of(&mut self, payment: CheckedPayment) {
+        self.payee.payment = Some(payment);
     }
 
     /// Ends the operation, whatever its outcome: ends the dialog (best

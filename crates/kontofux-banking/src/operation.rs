@@ -522,7 +522,7 @@ impl Operation {
     }
 
     /// Tells the user what the bank's payee check found and asks whether to
-    /// send anyway. `Ok` only if the user explicitly chose to.
+    /// go on. `Ok` only if the user explicitly chose to.
     pub fn confirm_payee(&self, prompt: PayeeVerificationPrompt) -> Result<(), Interrupted> {
         self.ask(Prompt::PayeeVerification(prompt)).map(|_| ())
     }

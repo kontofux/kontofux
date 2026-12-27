@@ -19,7 +19,9 @@
 
 use kontofux_banking::hhd::FlickerCode;
 use kontofux_banking::plugin::PluginLink;
-use kontofux_banking::{ConnectionRef, DecoupledPrompt, OrderRequest, PaymentKind, Request, TanChallenge};
+use kontofux_banking::{
+    ConnectionRef, DecoupledPrompt, OrderRequest, PayeeVerificationPrompt, PaymentKind, Request, TanChallenge,
+};
 use kontofux_core::{
     ConnectionKind, Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
 };
@@ -367,8 +369,15 @@ pub fn payee_finding(result: Option<&PayeeVerification>) -> String {
         Some(PayeeVerification::NoDeviationReported) => {
             gettext("Your bank reported no deviation of the payee name, but did not confirm it.")
         }
-        None => gettext("Your bank checked the payee name."),
+        None => gettext("Your bank checked the payee name, but Kontofux couldn't read the result."),
     }
+}
+
+/// Whether what the payee check found has to stand out: everything but a
+/// match and "no deviation reported", which is no match, but no sign of a
+/// problem either. A result that couldn't be read is one the user must notice.
+pub fn payee_finding_stands_out(result: Option<&PayeeVerification>) -> bool {
+    !matches!(result, Some(PayeeVerification::Match | PayeeVerification::NoDeviationReported))
 }
 
 /// The heading, instructions and (for an order) the warning of a
@@ -401,9 +410,27 @@ pub fn decoupled_texts(prompt: &DecoupledPrompt, sends_order: bool) -> (String, 
     (gettext("Approve in Your Banking App"), instructions, warning)
 }
 
-/// The heading and explanation of a payee warning, by what the bank found.
-pub fn payee_warning_texts(result: Option<&PayeeVerification>) -> (String, String) {
-    let (heading, finding) = match result {
+/// The dialog in which the user confirms the result of the bank's payee
+/// check, or cancels the payment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PayeeDialog {
+    pub heading: String,
+    pub body: String,
+    /// The label of the response that goes on, with its mnemonic.
+    pub go_on: String,
+    /// Going on is a deliberate choice against a warning: styled as
+    /// destructive.
+    pub warns: bool,
+}
+
+/// The dialog for `prompt`, by what the bank found: a warning, except for a
+/// verified match the bank only wants confirmed.
+pub fn payee_dialog(prompt: &PayeeVerificationPrompt) -> PayeeDialog {
+    let (heading, finding) = match &prompt.check.result {
+        Some(PayeeVerification::Match) => (
+            gettext("Payee Name Matches"),
+            gettext("The name you entered matches the account holder. Your bank asks you to confirm this before the payment goes on."),
+        ),
         Some(PayeeVerification::NoMatch) => (
             gettext("Payee Name Does Not Match"),
             gettext("The name you entered does not match the holder of the account with this IBAN."),
@@ -420,16 +447,24 @@ pub fn payee_warning_texts(result: Option<&PayeeVerification>) -> (String, Strin
             gettext("Payee Name Not Confirmed"),
             gettext("Your bank reported no deviation of the payee name, but did not confirm that it matches."),
         ),
-        Some(PayeeVerification::Match) => (
-            gettext("Confirm the Payee"),
-            gettext("The name you entered matches the account holder, but your bank asks you to confirm it."),
+        None => (
+            gettext("Result of Payee Check Unknown"),
+            gettext("Your bank checked the payee name, but Kontofux couldn't read the result. The name may match the account or not."),
         ),
-        None => (gettext("Check the Payee"), gettext("Your bank's check of the payee name found a problem.")),
     };
-    let warning = gettext(
-        "If you send the payment anyway, the money may go to someone you didn't intend, and you may not get it back. Your bank no longer bears this risk.",
-    );
-    (heading, format!("{finding}\n\n{warning}"))
+    if !prompt.is_warning() {
+        return PayeeDialog { heading, body: finding, go_on: gettext("_Continue"), warns: false };
+    }
+    let warning = match &prompt.check.result {
+        // Nobody knows of a problem: who bears the risk isn't known either.
+        None => gettext(
+            "Check the name and the IBAN again before you send the payment. If they don't belong together, the money may go to someone you didn't intend, and you may not get it back.",
+        ),
+        Some(_) => gettext(
+            "If you send the payment anyway, the money may go to someone you didn't intend, and you may not get it back. Your bank no longer bears this risk.",
+        ),
+    };
+    PayeeDialog { heading, body: format!("{finding}\n\n{warning}"), go_on: gettext("_Send Anyway"), warns: true }
 }
 
 #[cfg(test)]
@@ -596,20 +631,65 @@ mod tests {
         }
     }
 
+    fn dialog_for(result: Option<PayeeVerification>) -> PayeeDialog {
+        payee_dialog(&PayeeVerificationPrompt {
+            bank_message: String::new(),
+            check: kontofux_banking::PayeeCheck { result, detail: String::new() },
+        })
+    }
+
     #[test]
-    fn every_payee_finding_has_its_own_heading_and_the_risk_is_always_explained() {
+    fn everything_but_a_match_is_a_warning_that_explains_the_risk() {
         let results = [
-            Some(PayeeVerification::NoMatch),
-            Some(PayeeVerification::CloseMatch { suggested_name: None }),
-            Some(PayeeVerification::NotPossible),
-            Some(PayeeVerification::NoDeviationReported),
-            Some(PayeeVerification::Match),
-            None,
+            (Some(PayeeVerification::NoMatch), "Payee Name Does Not Match"),
+            (Some(PayeeVerification::CloseMatch { suggested_name: None }), "Payee Name Almost Matches"),
+            (Some(PayeeVerification::NotPossible), "Payee Could Not Be Checked"),
+            (Some(PayeeVerification::NoDeviationReported), "Payee Name Not Confirmed"),
+            (None, "Result of Payee Check Unknown"),
         ];
-        let texts: Vec<(String, String)> = results.iter().map(|r| payee_warning_texts(r.as_ref())).collect();
-        for (index, (heading, body)) in texts.iter().enumerate() {
-            assert!(!texts[..index].iter().any(|(other, _)| other == heading), "{heading}");
-            assert!(body.contains("may go to someone"), "{body}");
+        for (result, heading) in results {
+            let dialog = dialog_for(result);
+            assert_eq!((dialog.heading.as_str(), dialog.go_on.as_str()), (heading, "_Send Anyway"));
+            assert!(dialog.warns && dialog.body.contains("may go to someone"), "{dialog:?}");
+        }
+    }
+
+    /// Regression: a match the bank wanted confirmed was shown with the
+    /// warning and the red button of a mismatch.
+    #[test]
+    fn a_match_the_bank_wants_confirmed_is_no_warning() {
+        let dialog = dialog_for(Some(PayeeVerification::Match));
+        assert_eq!((dialog.heading.as_str(), dialog.go_on.as_str()), ("Payee Name Matches", "_Continue"));
+        assert!(!dialog.warns);
+        for word in ["anyway", "risk", "may go to someone"] {
+            assert!(!dialog.body.contains(word), "{word}: {}", dialog.body);
+        }
+    }
+
+    /// Regression: a result Kontofux couldn't read was shown as "found a
+    /// problem", or not at all.
+    #[test]
+    fn a_result_that_can_t_be_read_is_said_to_be_just_that() {
+        let texts = [dialog_for(None).body, payee_finding(None)];
+        for text in texts {
+            assert!(text.contains("couldn't read the result"), "{text}");
+            for word in ["problem", "does not match", "no longer bears"] {
+                assert!(!text.contains(word), "{word}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_finding_the_user_must_notice_stands_out_beside_a_tan() {
+        for (result, stands_out) in [
+            (Some(PayeeVerification::Match), false),
+            (Some(PayeeVerification::NoDeviationReported), false),
+            (Some(PayeeVerification::CloseMatch { suggested_name: None }), true),
+            (Some(PayeeVerification::NoMatch), true),
+            (Some(PayeeVerification::NotPossible), true),
+            (None, true),
+        ] {
+            assert_eq!(payee_finding_stands_out(result.as_ref()), stands_out, "{result:?}");
         }
     }
 

@@ -25,8 +25,8 @@
 // Closing a dialog (Escape) cancels the question, which cancels the
 // operation — except for a plain message with a single button, where it
 // just acknowledges it. Dangerous confirmations, decoupled approvals and the
-// bank's payee warning never have a default response, so Enter can't
-// approve them by accident.
+// result of the bank's payee check never have a default response, so Enter
+// can't approve them by accident.
 //
 // A decoupled approval stays open while the backend asks the bank whether
 // the user approved; the backend closes it once the bank has the approval.
@@ -67,8 +67,8 @@ use crate::plain_text;
 use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
 use kontofux_app::bank_prompts::{
-    decoupled_texts, link_texts, manual_entry_items, order_rows, payee_finding, payee_warning_texts, secret_texts,
-    skip_hint, tan_instructions, tan_medium_text, OrderContext, PinContext, RememberOffer,
+    decoupled_texts, link_texts, manual_entry_items, order_rows, payee_dialog, payee_finding, payee_finding_stands_out,
+    secret_texts, skip_hint, tan_instructions, tan_medium_text, OrderContext, PinContext, RememberOffer,
 };
 
 /// Response id of declining; also the close response of most dialogs.
@@ -76,7 +76,7 @@ const CANCEL: &str = "cancel";
 const CONTINUE: &str = "continue";
 const CHECK_NOW: &str = "check-now";
 const SKIP: &str = "skip";
-const SEND_ANYWAY: &str = "send-anyway";
+const GO_ON: &str = "go-on";
 
 /// A boxed list of read-only rows (title, value), values plain text.
 fn detail_list(rows: &[(String, String)]) -> gtk::ListBox {
@@ -480,7 +480,12 @@ fn payee_check_section(check: &PayeeCheck) -> gtk::Box {
     heading.add_css_class("caption-heading");
     heading.set_xalign(0.0);
     section.append(&heading);
-    section.append(&text_label(&payee_finding(check.result.as_ref())));
+    let finding = payee_finding(check.result.as_ref());
+    if payee_finding_stands_out(check.result.as_ref()) {
+        section.append(&notice(&finding));
+    } else {
+        section.append(&text_label(&finding));
+    }
     if !check.detail.trim().is_empty() {
         let detail = text_label(&check.detail);
         detail.add_css_class("dim-label");
@@ -542,9 +547,10 @@ async fn ask_decoupled(
     }
 }
 
-/// The bank's Verification of Payee objected: only an explicit "Send
-/// Anyway" continues. Cancelling is the safe choice and closing the dialog
-/// means cancelling; nothing is the default.
+/// The bank wants the result of its Verification of Payee confirmed: only an
+/// explicit "Send Anyway" goes on, or "Continue" for a verified match.
+/// Cancelling is the safe choice and closing the dialog means cancelling;
+/// nothing is the default.
 async fn ask_payee(
     parent: &gtk::Widget,
     prompt: &PayeeVerificationPrompt,
@@ -552,8 +558,8 @@ async fn ask_payee(
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     let result = prompt.check.result.as_ref();
-    let (heading, body) = payee_warning_texts(result);
-    let dialog = alert(&heading, &body);
+    let texts = payee_dialog(prompt);
+    let dialog = alert(&texts.heading, &texts.body);
     let details = gtk::Box::new(gtk::Orientation::Vertical, 12);
     if let Some(order) = order {
         // The name the user entered next to the account holder's, with the
@@ -588,13 +594,15 @@ async fn ask_payee(
         dialog.set_extra_child(Some(&details));
     }
     dialog.add_response(CANCEL, &gettext("_Cancel Payment"));
-    dialog.add_response(SEND_ANYWAY, &gettext("_Send Anyway"));
-    dialog.set_response_appearance(SEND_ANYWAY, adw::ResponseAppearance::Destructive);
+    dialog.add_response(GO_ON, &texts.go_on);
+    let appearance =
+        if texts.warns { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested };
+    dialog.set_response_appearance(GO_ON, appearance);
     dialog.set_default_response(None);
     dialog.set_close_response(CANCEL);
     register(dialog.upcast_ref());
 
-    if dialog.choose_future(parent).await == SEND_ANYWAY {
+    if dialog.choose_future(parent).await == GO_ON {
         Answer::Approved
     } else {
         Answer::Cancel

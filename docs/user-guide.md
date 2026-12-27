@@ -1205,7 +1205,11 @@ Differently**. Nothing is sent until you press **Send Transfer** (or the
 button of the order), and exactly what you reviewed is sent. If your bank's
 Verification of Payee reports that the name doesn't match the account, you
 decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
-wrong payee to you.
+wrong payee to you. Some banks also ask you to confirm a name that matches:
+then the dialog says **Payee Name Matches**, and **Continue** goes on. If
+Kontofux can't read the result your bank sent, it says so before you
+authorize the payment and afterwards: the name may match or not, so check
+name and IBAN again.
 
 Log out or shut down only once the order is done: until its outcome is
 saved, also while it waits for your TAN or approval, your desktop names

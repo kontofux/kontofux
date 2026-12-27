@@ -498,6 +498,9 @@ keys! {
     PAYMENT_STATUS = 162: Number in [Order];
     /// What the bank said about the result of the payee check.
     PAYEE_CHECK_TEXT = 163: Text in [Order];
+    /// The bank answered the payee check, but Kontofux could read no result:
+    /// neither a match nor a problem the bank found.
+    PAYEE_CHECK_UNREADABLE = 164: Flag in [Order];
 
     // Further values of payments, rare ones.
 

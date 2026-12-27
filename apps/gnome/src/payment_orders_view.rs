@@ -44,7 +44,7 @@ use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::instant_status::InstantTransferStatus;
-use kontofux_app::payment_dialog::payee_result_text;
+use kontofux_app::payment_dialog::PayeeResult;
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::kind_label;
@@ -404,7 +404,7 @@ impl View {
             detail.add_css_class("property");
             row.add_row(&detail);
         }
-        if let Some(text) = payee_result_text(order.payee_verification(), order.payee_warning_accepted()) {
+        if let Some(text) = PayeeResult::of_order(order).text() {
             let said = order.extras().text(keys::PAYEE_CHECK_TEXT).map(str::to_owned);
             row.add_row(&detail_row(&DetailTexts::new(gettext("Payee Check"), &text).with_note(said), &[]));
         }

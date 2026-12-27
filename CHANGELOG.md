@@ -26,6 +26,16 @@ A release's section is also its release notes on GitHub.
 
 ### Fixed
 
+- The payee check of banks that send its result only in a separate report
+  (e.g. Volksbanken, Raiffeisenbanken and Commerzbank) is now read. Kontofux
+  said "found a problem" even when the name matched, and didn't show the
+  account holder's name when it almost matched.
+- A payee name that matches but that your bank wants confirmed is no longer
+  shown as a warning with "Send Anyway", nor as "You chose to send it anyway"
+  afterwards, also for earlier transfers in Payment Orders.
+- If Kontofux can't read the result of the payee check, it says so when you
+  confirm the transfer and on the last page, instead of leaving it out. A
+  payee name that doesn't match stands out in the TAN and approval dialogs.
 - **New Transfer** (Ctrl+T) starts from the selected account instead of
   always the first one. If you can't send money from it, no account is
   filled in and you choose one.

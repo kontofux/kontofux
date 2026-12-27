@@ -2171,7 +2171,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (36). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (42). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2412,9 +2412,9 @@ kinds the backend presents.
   instead of asking again.
 - **`Prompt::PayeeVerification`** (Verification of Payee before an order):
   the bank's result (match, close match with the account holder's name, no
-  match, not possible, no deviation reported) and its notice verbatim (a
-  structured notice turned into plain text in the adapter). A pending check
-  is polled, never shown. See "Payments".
+  match, not possible, no deviation reported, or none that could be read) and
+  its notice verbatim (a structured notice turned into plain text in the
+  adapter). A pending check is polled, never shown. See "Payments".
 - **Bank messages.** `Event::BankMessage { subject, text }` for every
   message the bank sends its user (HIKIM, untrusted plain text); the app
   keeps them (deduplicated, at most 8) and shows them in one dialog after
@@ -3818,11 +3818,37 @@ of its orders are not settled yet.
 **Verification of Payee.** The adapter asks `Prompt::PayeeVerification`
 with the bank's result and its notice verbatim; a pending check is polled,
 never shown; a result that needs no confirmation is shown in the TAN or
-approval dialog. The dialog: heading by result, the bank's message, the
-account holder's name for a close match, a warning that the money may go to
-someone else and can't be recalled, "Cancel Payment" and a destructive
-"Send Anyway", no default response, Escape cancels. The result is stored on
-the order.
+approval dialog.
+
+Some banks give the result of a single transfer only in a payment status
+report (pain.002). `challenge/payee_report.rs` reads it, in the helper's
+sandbox and within the library's `Limits`. It is a match only if every status
+the report has (document, block, payment) is `RCVC`, it lists at most one
+payment, the end-to-end reference and payee IBAN it names are the order's, and
+it was read without any deviation. The library's `PayeeReport` isn't used: it
+leaves out statuses that aren't results of a payee check ("pending",
+"rejected"), so a contradiction could become a match. No match, a close match
+and "not possible" count as soon as one status says so. Everything else
+(unreadable, several payments, another payment, `RVCM` without saying which
+mismatch) is no result: `PayeeCheck::result` is `None` and the helper logs why,
+naming nothing of the payment.
+
+No result is never left out: the payee, TAN and approval dialogs and the result
+page say that Kontofux couldn't read it, in warning style. As the stored
+`PayeeVerification` has no value for it, the order keeps none and the key
+`PAYEE_CHECK_UNREADABLE` in its `extras` (an order of 0.0.8 or older that was
+confirmed without a result had an unreadable one, too).
+
+The dialog (`bank_prompts::payee_dialog`): heading by result, the bank's
+message, the account holder's name for a close match, a warning that the money
+may go to someone else, "Cancel Payment" and a destructive "Send Anyway". Only
+a verified match the bank wants confirmed all the same
+(`PayeeVerificationPrompt::is_warning` is false) has no warning and a plain
+"Continue"; "no deviation reported" is no verified match. No default response
+in either, Escape cancels. Beside a TAN or an approval, everything but a match
+and "no deviation reported" is in warning style. The result is stored on the
+order, and that the user sent it anyway only if there was a warning
+(`ClientSession` records it from the user's own answer).
 
 ### Data mapping
 
@@ -3886,8 +3912,8 @@ the order.
   available, at a market price without a source. The messages of one statement
   (pages with the same number) are one.
 - An accepted order's identification, the bank's processing reference and the
-  exact state of an instant payment, and the bank's words about the payee check
-  (`orders/mod.rs`); of a document (`documents.rs`) its id, the day it was made,
+  exact state of an instant payment, the bank's words about the payee check, and
+  whether its result couldn't be read (`orders/mod.rs`); of a document (`documents.rs`) its id, the day it was made,
   the names, IBAN and BIC on it, its file name (only a text, never a path), the
   notes on the closing of the account, on terms, and the advertisement. The
   receipt code isn't kept: it is valid for one answer of the bank.
