@@ -581,12 +581,12 @@ Not wiped, by design or out of reach (residual):
   memory: the window exits after each sign-in, and the plugin's state keeps
   the cookies (encrypted in the database).
 - In an account service's plugin (the open-banking.io plugin), copies of
-  its credentials outside its wiped buffers: the decoded private key's DER
-  bytes inside the copied open-banking-io code (`load_private_key`), the
-  API key in the plugin kit's HTTP client (a default header) and in each
-  request the plugin host sends, and JSON parsing's own buffers. The plugin
-  runs in its own process for one operation, which returns its memory to
-  the kernel; the key itself lives in p256's wiped `SecretKey`.
+  its credentials outside the buffers it wipes: the plugin's own code, in
+  its own repository (kontofux/kontofux-plugins), decodes the private key,
+  the plugin kit's HTTP client holds the API key (a default header), and so
+  do each request the plugin host sends and JSON parsing's own buffers.
+  Kontofux can't wipe a plugin's memory; the plugin runs in its own process
+  for one operation, which returns all of it to the kernel.
 - Swap: memory isn't locked (`mlock`); use encrypted swap.
 - A secret that fails to decode half-way (a malformed frame) is dropped by
   the decoder without wiping.
