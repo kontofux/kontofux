@@ -737,6 +737,117 @@ fn bookings_dated_after_the_last_read_wait_for_a_balance_that_tells() {
     assert_eq!(late.known().1, Some(UnknownBalance::NoHistory));
 }
 
+/// The day the bank dates its balance itself, also one still to come.
+fn dated(mut example: Example, date: Date) -> Example {
+    let mut extras = BankExtras::builder();
+    extras.put(keys::BALANCE_AT, Moment { date, time: None });
+    example.database.account_mut(example.id).unwrap().extras = extras.build();
+    example
+}
+
+/// An opening balance of a day with bookings proves nothing alone, but where
+/// it refutes one of two readings and fits the other, that one is right.
+#[test]
+fn an_opening_balance_that_refutes_one_reading_tells_the_other() {
+    let saturday = day(12, 26);
+    let first = (day(12, 1), 100_000);
+    let example = |balance, first| {
+        let bookings = [first, (day(12, 28), -9_000)];
+        Example::new(balance, Some(saturday)).linked(saturday).booked(BANK, &bookings)
+    };
+    let opening = |example: Example, minor| example.stated(Some(saturday), &[(OPENING, day(12, 1), minor)]);
+    let undecided = since(TODAY, UnknownBalance::Undecided);
+
+    let with_it = opening(example(491_000, first), 400_000);
+    assert_eq!((with_it.at(saturday), with_it.trace().is_settled(day(12, 28))), (Some(500_000), true));
+    let without_it = opening(example(500_000, first), 400_000);
+    assert_eq!((without_it.at(saturday), without_it.trace().is_settled(day(12, 28))), (Some(500_000), false));
+
+    // Without any, the day the bank gives its balance tells that it has it;
+    // an earlier one doesn't tell that it hasn't.
+    assert_eq!(dated(example(491_000, first), day(12, 28)).at(saturday), Some(500_000));
+    for date in [saturday, day(12, 27)] {
+        assert_eq!(dated(example(491_000, first), date).known(), undecided, "{date:?}");
+    }
+    assert_eq!(example(491_000, first).known(), undecided);
+    // Nor beside an entry made by hand, which may be in it or not, too.
+    let entered = dated(example(491_000, first), day(12, 28)).entered(TODAY, -100);
+    assert_eq!(entered.known(), undecided);
+    // Balances speak first: here one of Friday says it hasn't it.
+    let friday = dated(example(500_000, first), day(12, 28));
+    let friday = friday.stated(Some(saturday), &[(CLOSING, day(12, 25), 500_000)]);
+    assert_eq!((friday.at(saturday), friday.trace().is_settled(day(12, 28))), (Some(500_000), false));
+
+    // A booking of the same amount as Monday's on its day: it fits both.
+    let equal = opening(example(491_000, (day(12, 1), -9_000)), 500_000);
+    assert_eq!(equal.known(), undecided);
+    // One that fits neither tells nothing.
+    assert_eq!(opening(example(491_000, first), 1).known(), undecided);
+
+    // An entry made by hand today, made after the last sync.
+    let bookings = [(day(11, 5), 100_000), (day(12, 5), 100_000)];
+    let linked = Example::new(500_000, Some(TODAY)).linked(TODAY).booked(BANK, &bookings);
+    let entered = linked.entered(TODAY, -7_000).stated(Some(TODAY), &[(OPENING, day(12, 5), 400_000)]);
+    assert_eq!(entered.known(), since(day(9, 29), UnknownBalance::NoHistory));
+    assert_eq!((entered.at(day(12, 26)), entered.at(TODAY)), (Some(500_000), Some(493_000)));
+}
+
+/// What a usual account shows on a Sunday after the bank booked on Monday's
+/// date, by what the bank's statements name.
+#[test]
+fn a_sunday_with_a_booking_dated_monday() {
+    // 5,000.00 on Sunday, 4,910.00 with Monday's.
+    let bookings = [
+        (day(11, 5), 300_000),
+        (day(12, 10), -20_000),
+        (day(12, 17), -30_000),
+        (day(12, 23), -10_000),
+        (day(12, 23), -5_000),
+    ];
+    let sunday = |balance: i64| {
+        let example = Example::new(balance, Some(TODAY)).linked(TODAY).booked(BANK, &bookings);
+        example.booked(BANK, &[(day(12, 28), -9_000)])
+    };
+    let normal = |example: &Example, case: &str| {
+        assert_eq!(example.known(), since(day(9, 29), UnknownBalance::NoHistory), "{case}");
+        let days = [day(12, 9), day(12, 17), day(12, 23), TODAY].map(|day| example.at(day).unwrap());
+        assert_eq!(days, [565_000, 515_000, 500_000, 500_000], "{case}");
+    };
+    // The bank's balance has Monday's booking, or hasn't.
+    for balance in [491_000, 500_000] {
+        // Synchronized daily for weeks: closing balances made after their day.
+        let mut daily = sunday(balance);
+        for (closing, minor) in [(day(12, 24), 500_000), (day(12, 23), 500_000), (day(12, 17), 515_000)] {
+            daily = daily.stated(Some(closing.add_days(1)), &[(CLOSING, closing, minor)]);
+        }
+        normal(&daily, "daily");
+        // One sync so far: its opening balance is of a day with a booking.
+        for opening in [515_000, 545_000] {
+            let once = sunday(balance).stated(Some(TODAY), &[(OPENING, day(12, 17), opening)]);
+            normal(&once, "once");
+        }
+        // MT940 doesn't say when: each read at noon, before more was booked.
+        let mut read_at_noon = sunday(balance);
+        let closing = |day: Date, minor| {
+            let statement = Example::new(0, None).stated(None, &[(CLOSING, day, minor)]);
+            crate::BankStatement { day: Some(day), extras: statement.database.statement_records[0].extras.clone() }
+        };
+        for (read, minor) in [(day(12, 17), 545_000), (day(12, 23), 505_000)] {
+            read_at_noon.database.record_statements(read_at_noon.id, vec![closing(read, minor)], read);
+        }
+        let read_at_noon = read_at_noon.stated(None, &[(OPENING, day(12, 17), 545_000)]);
+        normal(&read_at_noon, "at noon");
+    }
+    // No balance but its own, dated Monday.
+    normal(&dated(sunday(491_000), day(12, 28)), "dated Monday");
+    // Dated Sunday, nothing tells, and nothing is claimed.
+    for balance in [491_000, 500_000] {
+        let example = dated(sunday(balance), TODAY);
+        assert_eq!(example.known(), since(TODAY, UnknownBalance::Undecided));
+        assert_eq!((example.at(TODAY), example.at(day(12, 26))), (Some(balance), None));
+    }
+}
+
 /// Example 13: balances read during the day.
 #[test]
 fn a_balance_of_the_day_it_was_made_confirms_but_never_contradicts() {
@@ -773,6 +884,40 @@ fn a_balance_of_the_day_it_was_made_confirms_but_never_contradicts() {
     assert_eq!(quiet.stated(Some(day(12, 9)), &[(CLOSING, day(12, 9), 470_000)]).known(), fully);
     let confirmed = marked.stated(Some(day(12, 11)), &[(CLOSING, day(12, 10), 496_000)]);
     assert_eq!(confirmed.known(), fully);
+}
+
+/// A closing balance of a moment within its day, from a bank that doesn't say
+/// when, is cleared by an older one that agrees, and only by that.
+#[test]
+fn an_unclear_balance_counts_against_the_trace_until_an_older_one_agrees() {
+    // 500,000 until the 9th, 470,000 on the 10th at noon, 466,000 after it.
+    let bookings = [(day(11, 5), 100_000), (day(12, 10), -30_000), (day(12, 10), -4_000), (day(12, 15), -1_000)];
+    let example = || {
+        let example = Example::new(465_000, Some(TODAY)).booked(BANK, &bookings);
+        example.stated(None, &[(CLOSING, day(12, 10), 470_000)])
+    };
+    let fully = since(day(11, 5), UnknownBalance::NoHistory);
+    let cut = since(TODAY, UnknownBalance::Disagrees);
+    assert_eq!(example().known(), cut);
+    let agrees = [(CLOSING, day(12, 5), 500_000)];
+    assert_eq!(example().stated(None, &agrees).known(), fully);
+    // One that contradicts before that: known since what agreed after noon.
+    let contradicts = [(CLOSING, day(12, 7), 1)];
+    let newer = [(CLOSING, day(12, 12), 466_000)];
+    let both = example().stated(None, &contradicts).stated(None, &agrees);
+    assert_eq!(both.known(), cut);
+    let both = example().stated(None, &contradicts).stated(None, &agrees).stated(None, &newer);
+    assert_eq!(both.known(), since(day(12, 12), UnknownBalance::Disagrees));
+    // An opening balance that only fits clears nothing.
+    let fits = example().stated(Some(TODAY), &[(OPENING, day(11, 5), 400_000)]);
+    assert_eq!(fits.known(), cut);
+
+    // Rent of the same amount every month, December's missing: the balances of
+    // the 1st look like those before the rent.
+    let rent = [(day(10, 1), -100_000), (day(11, 1), -100_000)];
+    let missing = Example::new(500_000, Some(TODAY)).booked(BANK, &rent);
+    let missing = missing.stated(None, &[(CLOSING, day(11, 1), 600_000)]);
+    assert_eq!(missing.stated(None, &[(CLOSING, day(10, 1), 700_000)]).known(), cut);
 }
 
 /// Either meaning of a balance's day, and the other kinds of balances.

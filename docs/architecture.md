@@ -656,12 +656,17 @@ files keep is never assumed.
    (`Verdict`): a closing balance made after its day (MT940 doesn't say when)
    is the one at the end of its day; an opening one, which banks date by the
    start or the end of a day, and one made during its day count only if the
-   trace has no booking on that day. Where such a one may be right, it says
-   nothing, neither way.
-5. Two kinds of balances that don't fit are no contradiction. One of a moment
-   within a day (after some of its bookings), if another closing balance of
-   that day agrees with its end. And one that a later statement overrules:
-   banks book some payments days later with an earlier date, and the balances
+   trace has no booking on that day. An opening balance that is the one at the
+   start or the end of a day with bookings `Fits`: it proves nothing alone, but
+   helps to tell two readings apart (below).
+5. Some balances that don't fit are no contradiction. One of a moment within a
+   day (at its start or after some of its bookings), if another closing balance
+   of that day agrees with its end. Without that last word a closing one is
+   `Unclear`, as MT940 doesn't say when it was made: it counts as a
+   contradiction unless an older balance agrees, as then all bookings since that
+   day add up to today's balance. (Read now, such a balance notes that it was
+   read on its own day, `sync/statements.rs`; only stored ones may lack that.)
+   And one that a later statement overrules: banks book some payments days later with an earlier date, and the balances
    made meanwhile lack them for good. It doesn't count if a balance of the same
    or an older day, in a statement made on a later day, agrees with the trace
    and the trace has no booking on its day: then all bookings since that day add
@@ -693,12 +698,21 @@ files keep is never assumed.
 
 Two kinds of entries may be in the balance or not, and nothing stored tells:
 bookings the bank dates after the day it was last read (on a Saturday it books
-on Monday's date and names Monday's balance; that the balance is the bank's of
-Saturday doesn't tell, only one of an earlier day does), and entries made by hand on or
+on Monday's date and names Monday's balance), and entries made by hand on or
 after the balance's day (made after the last sync they changed the balance,
-made before it they were replaced). Both ways are compared with the stated
-balances; if none confirms one, the past isn't known until the next balance
-comes. Without a bank link only a new file replaces the balance, so entries
+made before it they were replaced). Each reading is traced back and compared
+with the stated balances (`choose`). Right is
+
+- the one a balance agrees with. That the balance is the bank's of Saturday
+  doesn't tell whether it has Monday's booking, only one of an earlier day does;
+- else the only one that the balances of earlier days support (the newest of
+  them that says anything agrees or `Fits`) while they refute all others;
+- else, without such entries made by hand, the one with the bookings dated
+  ahead if the bank dates its own balance (`BALANCE_AT`, not cut to the day of
+  the sync) on or after the last of them. An earlier date doesn't say that they
+  aren't in it: some banks date the balance today and include them.
+
+If nothing tells, the past isn't known until the next balance comes. Without a bank link only a new file replaces the balance, so entries
 made after its newest booking are in it.
 
 A securities account is known from its first statement with a total on
@@ -733,9 +747,9 @@ Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
 | 9 | A real booking of 5 April deleted or edited; closing balance of 30 April, opening one of 31 March | 30 April; without those balances: the first booking (a known limit) | the bank's balance |
 | 10 | A file's booking in USD on a EUR account on 5 April | 5 April | another currency |
 | 11 | An entry of −70.00 made by hand today on a linked account | today; with a stated balance of 17 December: as without it | the next sync tells |
-| 12 | Read on Saturday, a booking dated Monday | today; with a stated balance that tells: as without it | the next sync tells |
+| 12 | Read on Saturday, a booking dated Monday | as without it, if a stated balance of an earlier day tells or the bank dates its balance Monday; else today | the next sync tells |
 | | Rent on the 1st of each month, December's twice; a stated opening balance of 25 November disagrees, one of 1 October equals the trace after that day's rent | today | the bank's balance |
-| 13 | A closing balance read at noon, more booked in the afternoon | not affected | |
+| 13 | A closing balance read at noon, more booked in the afternoon | not affected, if the bank says when it was made, the day's last word is there or an older balance agrees; else the balance's own day | the bank's balance |
 
 A history of several accounts (`BalanceHistory`) sums those known at a point,
 counts the others in `BalancePoint::missing` and names them with the reason

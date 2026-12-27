@@ -405,30 +405,12 @@ fn trace_kept(account: &Account, entries: &Entries, origin: Origin<'_>, today: D
     let anchors = Anchors::of(entries, origin.link, balance_day);
     let stated = stated_balances(origin.records, account.currency());
     let now = i128::from(account.balance.minor());
-    let mut found = None;
-    let choices = anchors.choices();
-    let certain = choices.len() == 1;
-    for (with_ahead, with_doubtful) in choices {
-        let by_hand = || anchors.by_hand.iter().chain(anchors.doubtful.iter().filter(|_| with_doubtful)).copied();
-        let of_bank = || anchors.settled.iter().chain(anchors.ahead.iter().filter(|_| with_ahead)).copied();
-        let not_in_it = anchors.later.iter().chain(anchors.ahead.iter().filter(|_| !with_ahead));
-        let until = not_in_it.map(|booking| booking.day).min();
-        let entered: i128 = by_hand().map(|booking| i128::from(booking.minor)).sum();
-        // What the bank's own balance is, without what was entered since.
-        let line = Line::new(now - entered, of_bank());
-        let evidence = line.compare(&stated, until);
-        // That the balance is what the bank says for its day doesn't tell
-        // whether it has what is dated ahead: only an older one does.
-        let tells = match with_ahead || anchors.ahead.is_empty() {
-            true => evidence.agreed.is_some(),
-            false => evidence.agreed.is_some_and(|agreed| agreed < balance_day),
-        };
-        if certain || tells {
-            found = Some((line, evidence, until, by_hand().collect::<Vec<_>>()));
-            break;
-        }
-    }
-    let Some((line, evidence, until, entered)) = found else {
+    let readings: Vec<Reading<'_>> =
+        anchors.choices().into_iter().map(|choice| Reading::of(&anchors, choice, now, &stated, balance_day)).collect();
+    // The bank dates its own balance, also of a day still to come; what
+    // Kontofux keeps as its day is at most that of the sync.
+    let dated = account.extras.get(keys::BALANCE_AT).map(|moment| moment.date);
+    let Some(chosen) = choose(&readings, &anchors, balance_day, dated) else {
         let known = KnownSince::Day(today);
         return BalanceTrace {
             // It may or may not have those either.
@@ -436,19 +418,86 @@ fn trace_kept(account: &Account, entries: &Entries, origin: Origin<'_>, today: D
             ..BalanceTrace::only_now(account, account.balance, known, UnknownBalance::Undecided)
         };
     };
+    let Reading { line, evidence, until, entered, .. } = &readings[chosen];
 
-    let (since, reason) = known_since(account, entries, &line, &evidence, origin, balance_day);
+    let (since, reason) = known_since(account, entries, line, evidence, origin, balance_day);
     let since = KnownSince::Day(since.min(today));
-    let shown = match entered.is_empty() {
-        true => line,
-        false => Line::new(now, line.bookings.iter().copied().chain(entered)),
-    };
+    let shown = Line::new(now, line.bookings.iter().chain(entered).copied());
     BalanceTrace {
-        until,
+        until: *until,
         opening: shown.opening(),
         ends: shown.ends(),
         ..BalanceTrace::only_now(account, account.balance, since, reason)
     }
+}
+
+/// One way to read which entries the balance has (see [`Anchors::choices`]).
+struct Reading<'a> {
+    /// With the bookings dated ahead.
+    with_ahead: bool,
+    /// The bank's bookings traced back from its own balance: without what was
+    /// entered by hand since.
+    line: Line<'a>,
+    evidence: Evidence,
+    /// The first booking the balance doesn't have.
+    until: Option<Date>,
+    /// The entries made by hand it has.
+    entered: Vec<&'a Booking>,
+}
+
+impl<'a> Reading<'a> {
+    fn of(
+        anchors: &Anchors<'a>,
+        (with_ahead, with_doubtful): (bool, bool),
+        now: i128,
+        stated: &[Stated],
+        balance_day: Date,
+    ) -> Self {
+        let of_bank = anchors.settled.iter().chain(anchors.ahead.iter().filter(|_| with_ahead)).copied();
+        let not_in_it = anchors.later.iter().chain(anchors.ahead.iter().filter(|_| !with_ahead));
+        let until = not_in_it.map(|booking| booking.day).min();
+        let doubtful = anchors.doubtful.iter().filter(|_| with_doubtful);
+        let entered: Vec<&Booking> = anchors.by_hand.iter().chain(doubtful).copied().collect();
+        let sum: i128 = entered.iter().map(|booking| i128::from(booking.minor)).sum();
+        let line = Line::new(now - sum, of_bank);
+        let evidence = line.compare(stated, until, balance_day);
+        Reading { with_ahead, line, evidence, until, entered }
+    }
+}
+
+/// The index of the right one of `readings`, if that can be told:
+///
+/// - there is only one;
+/// - a stated balance agrees with it. That the balance is what the bank says
+///   for its day doesn't tell whether it has what is dated ahead: only a
+///   balance of an earlier day does;
+/// - it is the only one the balances of earlier days support while they
+///   refute every other: one of them must be right;
+/// - the bank dates its balance (`dated`) on or after the last of the bookings
+///   dated ahead: it has them. (A date before says nothing: some banks date
+///   the balance today and include them.)
+fn choose(readings: &[Reading<'_>], anchors: &Anchors<'_>, balance_day: Date, dated: Option<Date>) -> Option<usize> {
+    if readings.len() == 1 {
+        return Some(0);
+    }
+    let told = readings.iter().position(|reading| {
+        let agreed = reading.evidence.agreed;
+        match reading.with_ahead || anchors.ahead.is_empty() {
+            true => agreed.is_some(),
+            false => agreed.is_some_and(|agreed| agreed < balance_day),
+        }
+    });
+    let only_supported = || {
+        let supported = readings.iter().position(|reading| reading.evidence.supported == Some(true))?;
+        let refuted = readings.iter().filter(|reading| reading.evidence.supported == Some(false)).count();
+        (refuted + 1 == readings.len()).then_some(supported)
+    };
+    let by_date = || {
+        let last = anchors.ahead.iter().map(|booking| booking.day).max()?;
+        let has_them = anchors.doubtful.is_empty() && dated.is_some_and(|dated| dated >= last);
+        readings.iter().position(|reading| has_them && reading.with_ahead)
+    };
+    told.or_else(only_supported).or_else(by_date)
 }
 
 /// Since when the trace `line` is known, given what the stated balances say
@@ -587,6 +636,10 @@ struct Evidence {
     agreed: Option<Date>,
     /// An older one reliably says otherwise.
     contradicted: bool,
+    /// What the newest balance of a day before the account's own says that
+    /// says anything: whether it fits (also where that proves nothing), or
+    /// contradicts.
+    supported: Option<bool>,
 }
 
 /// The balance traced back over some bookings.
@@ -646,28 +699,40 @@ impl<'a> Line<'a> {
     /// Walks back over the `stated` balances (the newest first) to the first
     /// one that contradicts the trace. Those from `until` on, the day of the
     /// first booking the trace doesn't have, say nothing about it.
-    fn compare(&self, stated: &[Stated], until: Option<Date>) -> Evidence {
+    fn compare(&self, stated: &[Stated], until: Option<Date>, balance_day: Date) -> Evidence {
         let known = until.map_or(0, |until| stated.partition_point(|balance| balance.day >= until));
         let stated = &stated[known..];
         let verdicts = self.verdicts(stated);
         let overruled = overruled_until(stated, &verdicts);
         let mut evidence = Evidence::default();
+        // One that is unclear counts as a contradiction unless an older one
+        // agrees: then all bookings since that day add up.
+        let mut unclear = false;
         for ((balance, verdict), overruled) in stated.iter().zip(verdicts).zip(overruled) {
+            // Later booked with an earlier date?
+            let outdated = || balance.prepared.is_some_and(|made| overruled.is_some_and(|later| later > made));
+            let says = match verdict {
+                Verdict::Agrees { .. } | Verdict::Fits => Some(true),
+                Verdict::Contradicts if !outdated() => Some(false),
+                Verdict::Contradicts | Verdict::Unclear | Verdict::SaysNothing => None,
+            };
+            if balance.day < balance_day {
+                evidence.supported = evidence.supported.or(says);
+            }
             match verdict {
                 Verdict::Agrees { .. } => {
                     evidence.agreed = Some(evidence.agreed.map_or(balance.day, |agreed| agreed.min(balance.day)));
+                    unclear = false;
                 }
-                Verdict::SaysNothing => {}
-                // Later booked with an earlier date?
-                Verdict::Contradicts => {
-                    let outdated = balance.prepared.is_some_and(|made| overruled.is_some_and(|later| later > made));
-                    if !outdated {
-                        evidence.contradicted = true;
-                        break;
-                    }
+                Verdict::Unclear => unclear = true,
+                Verdict::Contradicts if says.is_some() => {
+                    evidence.contradicted = true;
+                    break;
                 }
+                Verdict::Contradicts | Verdict::Fits | Verdict::SaysNothing => {}
             }
         }
+        evidence.contradicted |= unclear;
         evidence
     }
 
@@ -688,15 +753,17 @@ impl<'a> Line<'a> {
                 }
                 // More may have been booked that day after it was made.
                 let unfinished = balance.made.is_some_and(|made| made <= day);
-                // The start or the end of the day?
-                let ambiguous = !balance.closing && (minor == start || minor == end);
                 // Banks list the bookings of a day either way round.
                 let within = || {
                     let mut after = (before..through).map(|count| self.after(count));
                     after.any(|after| after == minor || start + (end - after) == minor)
                 };
-                if unfinished || ambiguous || (last_word && within()) {
+                if !balance.closing && (minor == start || minor == end) {
+                    Verdict::Fits
+                } else if unfinished || (last_word && within()) {
                     Verdict::SaysNothing
+                } else if balance.closing && within() {
+                    Verdict::Unclear
                 } else {
                     Verdict::Contradicts
                 }
@@ -715,8 +782,15 @@ enum Verdict {
         quiet: bool,
     },
     Contradicts,
-    /// It may be right, but proves nothing: it may be of another moment of
-    /// its day.
+    /// An opening balance of a day with bookings that is the one at its start
+    /// or its end: banks mean either, and with equal payments every month it
+    /// can be by chance. It proves nothing alone.
+    Fits,
+    /// A closing balance of a moment within its day, whose last word isn't
+    /// there: made at noon (MT940 doesn't say when), or something is wrong.
+    Unclear,
+    /// It may be right, but tells nothing: more came after it was made, or
+    /// another one has the last word of its day.
     SaysNothing,
 }
 
