@@ -112,6 +112,8 @@ fn sync_all_leaves_out_plugin_connections() {
     assert_eq!(alone, [(plugin, vec![f.cash])]);
     let account = planned_ids(&plan(&f.db, SyncScope::Account(f.cash), options(), everything()));
     assert_eq!(account, [(plugin, vec![f.cash])]);
+    let fetch = &plan(&f.db, SyncScope::Account(f.cash), options(), everything())[0].accounts[0].fetch;
+    assert_eq!(fetch.transactions.unwrap().to, Some(TODAY), "a plugin gets the end it always got");
 }
 
 fn planned_ids(plans: &[ConnectionPlan]) -> Vec<(u64, Vec<u64>)> {
@@ -241,7 +243,8 @@ fn the_request_identifies_login_and_accounts() {
     assert_eq!(giro.account.iban.as_deref(), Some("DE02120300000000202051"));
     assert_eq!(giro.account.bank_code.as_deref(), Some("12030000"));
     assert!(giro.balances);
-    assert_eq!(giro.transactions, Some(DateRange { from: day(2, 20), to: Some(TODAY) }));
+    let open = DateRange { from: day(2, 20), to: None };
+    assert_eq!(giro.transactions, Some(open), "until the bank's today, which may be the user's tomorrow");
     use kontofux_banking::Validate;
     assert!(plans[0].request().validate().is_ok());
 }
@@ -626,6 +629,29 @@ fn a_shortened_range_is_what_counts_as_synced_and_is_noted() {
     assert_eq!(outcome.notes, SyncNotes { kept_since: Some(day(3, 1)), ..SyncNotes::default() });
     let transactions = outcome.result.as_ref().unwrap().transactions.as_ref().unwrap();
     assert_eq!((transactions.from, transactions.to, transactions.complete), (day(3, 1), TODAY, true));
+}
+
+/// West of Germany, or where a bank dates an entry on its next business day:
+/// it is stored, and the days synced end today all the same.
+#[test]
+fn an_entry_dated_after_today_is_kept_and_read_again() {
+    let mut f = fixture();
+    let tomorrow = TODAY.add_days(1);
+    let entries = || {
+        [BookingStatus::Booked, BookingStatus::Pending, BookingStatus::Future]
+            .map(|status| RemoteTransaction { booking_date: tomorrow, ..remote(&format!("{status:?}"), -1, status) })
+            .to_vec()
+    };
+    for (new, again) in [(3, 0), (0, 2)] {
+        let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+        assert!(plans[0].accounts[0].fetch.transactions.unwrap().from <= TODAY);
+        let results = vec![result_for(&plans[0].accounts[0], Ok(data(entries())))];
+        let reports = apply(&mut f.db, batches(&plans[0], results, Timestamp(1), TODAY).unwrap());
+        let summary = reports[0].result.as_ref().unwrap();
+        assert_eq!((summary.new_transactions, summary.updated_pending), (new, again), "{summary:?}");
+        assert_eq!(f.db.transactions.len(), 3);
+        assert_eq!(f.db.account_link(f.giro).unwrap().synced_through, Some(TODAY));
+    }
 }
 
 /// Entries the bank sent that couldn't be used: the read is complete, but

@@ -3018,7 +3018,12 @@ Date range per account (`sync::transaction_range`): first sync = the last
 later syncs start `OVERLAP_DAYS` (10) before the link's `synced_through`,
 and reach back to the oldest stored provisional entry (within the
 first-sync range) so it gets replaced; "Fetch Older Transactions…" lowers
-the start to a chosen day. Every range ends today (local date). Where
+the start to a chosen day. The end is left open for a bank, and the days count
+as synced until today (local date): west of Germany, today is the bank's
+yesterday in the evening, and an answer for a range that ends in its past lacks
+its latest entries and says nothing about pending ones. What a bank dates
+after today is stored like any entry and read again with the next sync. Plugins
+get today as the end. Where
 `AccountLink::backfill_due` is set (an update keeps more of what banks say),
 the range starts no later than a first sync's, so the stored transactions of
 those 90 days are completed without the user doing anything, and without a TAN

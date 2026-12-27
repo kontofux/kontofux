@@ -216,7 +216,12 @@ fn account_fetch(
         balances,
         transactions: transactions.then(|| {
             let oldest_pending = database.oldest_synced_pending(link.account_id);
-            transaction_range(link, oldest_pending, database.reads_bookings_from(link), options)
+            let range = transaction_range(link, oldest_pending, database.reads_bookings_from(link), options);
+            // A bank's today may be the user's tomorrow: an end the bank takes
+            // for past leaves out its latest entries, and what is pending. A
+            // plugin gets the end it always got.
+            let ends_open = connection.kind.plugin().is_none();
+            DateRange { to: range.to.filter(|_| !ends_open), ..range }
         }),
         holdings: false,
         // Not for a while after the bank refused it or ended the dialog.

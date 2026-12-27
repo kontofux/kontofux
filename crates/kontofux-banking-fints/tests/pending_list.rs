@@ -155,6 +155,31 @@ fn the_banks_own_list_brings_the_pending_transactions() {
     app.assert_no_tan_was_asked();
 }
 
+/// Only a range that ends in the bank's past says nothing about what is pending
+/// now. The app leaves the end open: its today can be the bank's yesterday.
+#[test]
+fn a_list_counts_where_the_range_reaches_the_banks_today() {
+    // A day off either way, so that midnight changes nothing.
+    let today = support::app::today();
+    for (to, report) in [
+        (None, PendingReport::Listed),
+        (Some(today.add_days(1)), PendingReport::Listed),
+        (Some(today.add_days(-1)), PendingReport::Unknown),
+    ] {
+        let mut app = App::new(bank());
+        let range = DateRange { from: day(1), to };
+        let wanted = AccountFetch { transactions: Some(range), ..transactions_of(fixtures::IBAN) };
+        let request = FetchRequest { accounts: vec![wanted], movements_without_tan: false, statements: Vec::new() };
+        let fetched = app.run(
+            |script| answers(script, &[fixtures::PIN]),
+            |backend, op| backend.fetch_account_data(op, &connection(), &request),
+        );
+        let fetched = fetched.unwrap();
+        assert!(fetched.answers(&request));
+        assert_eq!(fetched.accounts[0].outcome.as_ref().unwrap().pending, report, "{to:?}");
+    }
+}
+
 #[test]
 fn a_list_without_items_says_that_there_are_none() {
     let mut app = App::new(Scenario::new().not_offered(Request::StatementCamt).statement(statement(fixtures::IBAN)));

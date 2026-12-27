@@ -61,6 +61,9 @@ A release's section is also its release notes on GitHub.
 
 ### Fixed
 
+- West of Germany, an evening's synchronization no longer misses what the bank
+  has already dated on its next day, nor drops pending transactions because of
+  that.
 - Pending transactions that a bank sends in the list of pending ones but
   doesn't mark as pending are shown. Kontofux left them out without a word.
 - The payee check of banks that send its result only in a separate report
