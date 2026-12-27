@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 18:48+0100\n"
+"POT-Creation-Date: 2026-12-27 19:02+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -3926,10 +3926,10 @@ msgstr "{summary}, {statements}"
 #. accounts. Said once per account.
 #: crates/kontofux-app/src/bank_sync.rs:450
 msgid ""
-"Pending transactions of {accounts} are left out: the bank asks for a TAN for "
-"them."
+"Pending transactions of {accounts} may be missing: the bank asks for a TAN "
+"for them."
 msgstr ""
-"Vorgemerkte Transaktionen von {accounts} werden ausgelassen: Die Bank "
+"Vorgemerkte Transaktionen von {accounts} fehlen möglicherweise: Die Bank "
 "verlangt dafür eine TAN."
 
 #. Translators: {accounts} are the names of one or more accounts.

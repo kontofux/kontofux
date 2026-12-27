@@ -447,7 +447,7 @@ impl SyncReport {
             names_text(&self.pending_lists_need_tan, |names| {
                 // Translators: {accounts} are the names of one or more
                 // accounts. Said once per account.
-                gettext("Pending transactions of {accounts} are left out: the bank asks for a TAN for them.")
+                gettext("Pending transactions of {accounts} may be missing: the bank asks for a TAN for them.")
                     .replace("{accounts}", names)
             }),
             (self.statements_left_at_bank > 0)
@@ -919,7 +919,7 @@ mod tests {
         report.add_account("Giro".into(), &account, Counterpart::Bank);
         report.add_account("Savings".into(), &ok(0), Counterpart::Bank);
         assert!(report.failures.is_empty() && report.notices.is_empty());
-        let left_out = "Pending transactions of Giro are left out: the bank asks for a TAN for them.";
+        let left_out = "Pending transactions of Giro may be missing: the bank asks for a TAN for them.";
         assert_eq!(report.summary(), format!("2 new transactions, 2 accounts updated. {left_out}"));
     }
 
