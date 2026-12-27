@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-//! The line a sync logs per account on what the bank sent of its
-//! transactions: it tells "no pending document" from "an empty one", and
-//! says nothing about whose account it is or what was paid. A file of its
+//! The lines a sync logs per account on what the bank sent of its transactions
+//! and offers: they tell "no pending document" from "an empty one" and what
+//! became of the bank's own list, and say nothing about whose account it is or
+//! what was paid. A file of its
 //! own: a process has one logger.
 
 mod support;
@@ -16,7 +17,11 @@ use std::cell::RefCell;
 
 use kontofux_banking::types::{AccountFetch, AccountRef, DateRange, FetchRequest};
 use kontofux_banking::BankBackend;
-use kontofux_fints_testkit::bank::{MockStatement, Scenario, Transaction};
+use kontofux_fints_banking::transport::Delivery;
+use kontofux_fints_banking::{ReturnCode, SegmentId};
+use kontofux_fints_testkit::bank::{
+    At, Fault, MockAccount, MockPendingItems, MockStatement, Reshape, Sca, Scenario, Transaction,
+};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::Date;
 use log::{Level, LevelFilter, Log, Metadata, Record};
@@ -73,9 +78,22 @@ fn camt(booked: &[&str], pending: Option<&[&str]>) -> Scenario {
     })
 }
 
-/// The lines about the transactions of an account that a sync of the mock
+/// The line about the transactions of an account that a sync of the mock
 /// bank's first account logs, and how many pending transactions it brought.
 fn synced(scenario: Scenario) -> (Vec<String>, usize) {
+    let (lines, pending) = logged(scenario);
+    (lines.into_iter().filter(|line| line.starts_with(START)).collect(), pending)
+}
+
+/// What became of the bank's own list, as the line says it.
+fn list_of(scenario: Scenario) -> String {
+    let (lines, _) = synced(scenario);
+    lines[0].split_once("own list of them (HKVMK): ").expect(&lines[0]).1.to_owned()
+}
+
+/// All lines about an account that a sync of the mock bank's first account
+/// logs, and how many pending transactions it brought.
+fn logged(scenario: Scenario) -> (Vec<String>, usize) {
     // Set by the first test; the others find it set.
     let _ = log::set_logger(&Capture);
     log::set_max_level(LevelFilter::Info);
@@ -94,7 +112,9 @@ fn synced(scenario: Scenario) -> (Vec<String>, usize) {
     let pending = data.transactions.unwrap().iter().filter(|entry| !entry.status.is_booked()).count();
     let lines = LINES.take();
     for (_, _, line) in &lines {
-        for personal in [fixtures::IBAN, fixtures::HOLDER, fixtures::USER, "532013000", "Geheim", "47", "4711"] {
+        for personal in
+            [fixtures::IBAN, fixtures::HOLDER, fixtures::USER, "532013000", "Geheim", "47", "4711", "35", SAID]
+        {
             assert!(!line.contains(personal), "{personal} in {line:?}");
         }
     }
@@ -106,17 +126,60 @@ fn synced(scenario: Scenario) -> (Vec<String>, usize) {
 }
 
 const START: &str = "account 1 of the synchronization: read";
-const NOT_ASKED: &str = "separate request for them (HKVMK) offered: yes";
+/// What the bank says with a refusal: its words name accounts.
+const SAID: &str = "Konto von Max Mustermann";
+const VMK: Transaction = Transaction::PendingTransactions;
+
+/// A list of the items of the fixtures: two.
+fn items() -> MockPendingItems {
+    MockPendingItems::new(fixtures::iban(fixtures::IBAN), vec![fixtures::pending_items_document()])
+}
 
 #[test]
 fn no_pending_document_is_told_from_an_empty_one() {
     let head = format!("{START} 2 booked and 0 pending transactions");
     let format =
         "(0 entries for information only, 0 left out), format camt.052.001.08; document of pending transactions";
-    let (none, _) = synced(camt(&["BOOK", "BOOK"], None));
-    assert_eq!(none, [format!("{head} {format}: none sent; {NOT_ASKED}")]);
-    let (empty, _) = synced(camt(&["BOOK", "BOOK"], Some(&[])));
-    assert_eq!(empty, [format!("{head} {format}: sent, but empty; {NOT_ASKED}")]);
+    let bank = |pending| camt(&["BOOK", "BOOK"], pending).not_offered(VMK);
+    let (none, _) = synced(bank(None));
+    assert_eq!(none, [format!("{head} {format}: none sent; the bank's own list of them (HKVMK): not offered")]);
+    let (empty, _) = synced(bank(Some(&[])));
+    let not_given = "the bank's own list of them (HKVMK): not given, the empty document counts";
+    assert_eq!(empty, [format!("{head} {format}: sent, but empty; {not_given}")]);
+}
+
+#[test]
+fn what_became_of_the_banks_own_list_is_said_with_its_codes() {
+    let bank = || camt(&["BOOK"], None).pending_items(items());
+    let (lines, pending) = synced(bank());
+    assert_eq!(pending, 2);
+    assert!(lines[0].contains("read 1 booked and 2 pending transactions"), "{lines:?}");
+    let listed = "transactions: none sent, or empty; the bank's own list of them (HKVMK): listed 2 (codes 0010 0020)";
+    assert!(lines[0].ends_with(listed), "{lines:?}");
+
+    let none = list_of(camt(&["BOOK"], None));
+    assert!(none.starts_with("listed 0 (codes ") && none.contains("3010"), "{none}");
+    let gap = b"\r\n:20:X\r\n:25:00000000/0532013000\r\n:28C:0\r\n:34F:EURD1,\r\n:13D:2601021000+0100\r\n\
+        :61:260103D35,00NTRFNONREF\r\n:61:260103DX,YZNTRFNONREF\r\n-";
+    let gap = MockPendingItems::new(fixtures::iban(fixtures::IBAN), vec![gap.to_vec()]);
+    assert_eq!(list_of(camt(&["BOOK"], None).pending_items(gap)), "listed 1, incomplete (codes 0010 0020)");
+    assert_eq!(list_of(bank().not_offered(VMK)), "not offered");
+    let account = MockAccount::new(fixtures::iban(fixtures::IBAN), fixtures::HOLDER).forbid(VMK);
+    assert_eq!(list_of(bank().accounts(vec![account])), "not permitted for this account");
+    assert_eq!(list_of(bank().sca(VMK, Sca::Required)), "needs a TAN, left out");
+    let after_all = list_of(bank().sca(VMK, Sca::Required).hipins_without_tan(VMK));
+    assert!(after_all.starts_with("needs a TAN, left out (codes ") && after_all.contains("9075"), "{after_all}");
+
+    let refused = list_of(bank().reject(VMK, ReturnCode::new(9210).unwrap(), SAID));
+    assert!(refused.starts_with("failed (codes ") && refused.contains("9210"), "{refused}");
+    let lost = Fault::ConnectionLost(Delivery::Unknown);
+    assert_eq!(list_of(bank().fault(At::Transaction(VMK), lost)), "failed, connection lost");
+    let ended = list_of(bank().fault(At::Transaction(VMK), Fault::Refused(ReturnCode::new(9800).unwrap())));
+    assert!(ended.starts_with("failed, dialog ended (codes ") && ended.contains("9800"), "{ended}");
+
+    let empty = camt(&["BOOK"], Some(&[])).reject(VMK, ReturnCode::new(9210).unwrap(), SAID);
+    let empty = list_of(empty);
+    assert!(empty.starts_with("not given, the empty document counts (codes ") && empty.contains("9210"), "{empty}");
 }
 
 #[test]
@@ -149,8 +212,30 @@ fn an_mt940_answer_says_its_format() {
     assert!(lines[0].contains("format MT940; document of pending transactions: none sent"), "{lines:?}");
 }
 
+/// Also of orders the library doesn't know, from the bank's parameters and the
+/// account's.
 #[test]
-fn a_bank_without_a_request_of_its_own_for_pending_transactions_is_named() {
-    let (lines, _) = synced(camt(&["BOOK"], None).not_offered(Transaction::PendingTransactions));
-    assert!(lines[0].ends_with("(HKVMK) offered: no"), "{lines:?}");
+fn the_orders_the_bank_offers_for_the_account_are_named() {
+    let orders = |scenario| {
+        let (lines, _) = logged(scenario);
+        let line = lines.into_iter().find(|line| !line.starts_with(START)).unwrap();
+        line.strip_prefix("account 1 of the synchronization: orders of the bank: ").unwrap().to_owned()
+    };
+    let none = "HKCUB not offered; HKCUM not offered; HKPOF not offered";
+    assert_eq!(orders(camt(&["BOOK"], None)), format!("HKVMK without a TAN; {none}"));
+    assert_eq!(orders(camt(&["BOOK"], None).sca(VMK, Sca::Required)), format!("HKVMK with a TAN; {none}"));
+    assert_eq!(orders(camt(&["BOOK"], None).not_offered(VMK)), format!("HKVMK not offered; {none}"));
+
+    let offers = || Reshape::Bytes {
+        segment: SegmentId::from_static("HIPINS"),
+        find: b"HKSAL".to_vec(),
+        replace: b"HKCUB:N:HKCUM:J:HKSAL".to_vec(),
+    };
+    // With the first message the bank sends its parameters.
+    let bank = || camt(&["BOOK"], None).reshape(At::Message(1), [offers()]);
+    let not_for_it = "HKCUB without a TAN, but not for this account; HKCUM with a TAN, but not for this account";
+    assert_eq!(orders(bank()), format!("HKVMK without a TAN; {not_for_it}; HKPOF not offered"));
+    let not_said = "HKCUB without a TAN, not said if for this account; HKCUM with a TAN, not said if for this account";
+    let undecided = orders(bank().upd_lists_all(false));
+    assert!(undecided.contains(not_said), "{undecided}");
 }

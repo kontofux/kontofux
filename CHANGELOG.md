@@ -33,9 +33,9 @@ A release's section is also its release notes on GitHub.
 
 - Where your bank names the sum of an account's pending transactions but
   Kontofux got none of them, **Edit Account** says so. If pending transactions
-  your bank's app shows are missing in Kontofux, a line in the log tells what
-  the bank sent, without personal data (see "Pending transactions are
-  missing" in the user guide).
+  your bank's app shows are missing in Kontofux, two lines in the log tell what
+  the bank sent and offers, without personal data (see "Pending transactions
+  are missing" in the user guide).
 
 ### Changed
 

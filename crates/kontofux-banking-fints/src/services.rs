@@ -29,7 +29,8 @@
 
 use kontofux_banking::types::{AccountServicesReport, LoginReport};
 use kontofux_fints_banking::{
-    Account, Availability as Offer, Capabilities, SegmentId, Service, StandingOrderChanges, StatementFormat, TanNeed,
+    Account, Availability as Offer, Capabilities, Permission, SegmentId, Service, StandingOrderChanges,
+    StatementFormat, TanNeed,
 };
 use kontofux_model::{AccountServices, Availability, LeadDays, StandingOrderChangeRules};
 
@@ -92,14 +93,34 @@ pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
     capabilities.segment_tan_need(DEPOT_TRANSACTIONS) == TanNeed::Required
 }
 
-/// The request segment of pending transactions alone ("Vormerkposten
-/// anfordern"): with the others they come along with the booked ones.
-const PENDING_TRANSACTIONS: SegmentId = SegmentId::from_static("HKVMK");
+/// The orders [`noted_orders`] names, by their request segments: the bank's own
+/// list of pending transactions (HKVMK), the accounts it takes internal
+/// transfers to (HKCUB) and such a transfer (HKCUM), and the messages in its
+/// mailbox (HKPOF). All but the first are none the library implements.
+const NOTED_ORDERS: [&str; 4] = ["HKVMK", "HKCUB", "HKCUM", "HKPOF"];
 
-/// Whether the bank's parameters name a request of its own for pending
-/// transactions: they say of every request whether it needs a TAN.
-pub fn lists_pending_request(capabilities: &Capabilities<'_>) -> bool {
-    capabilities.segment_tan_need(PENDING_TRANSACTIONS) != TanNeed::Unknown
+/// Which of [`NOTED_ORDERS`] the bank's parameters offer, whether they want a
+/// TAN for them, and what the user's say of `account`; for the log.
+///
+/// The parameters list every order the bank takes with PIN and TAN, with
+/// whether it needs a TAN (`HIPINS`): also those the library doesn't know, in
+/// whatever version.
+pub fn noted_orders(capabilities: &Capabilities<'_>, account: &Account) -> String {
+    let noted = NOTED_ORDERS.map(|order| {
+        let segment = SegmentId::from_static(order);
+        let tan = match capabilities.segment_tan_need(segment) {
+            TanNeed::Required => "with a TAN",
+            TanNeed::NotRequired => "without a TAN",
+            _ => return format!("{order} not offered"),
+        };
+        let permission = match account.permission(segment) {
+            Permission::Permitted => "",
+            Permission::NotPermitted => ", but not for this account",
+            _ => ", not said if for this account",
+        };
+        format!("{order} {tan}{permission}")
+    });
+    noted.join("; ")
 }
 
 /// The request segments of electronic statements: as PDF documents, which

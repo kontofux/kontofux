@@ -520,20 +520,42 @@ and hands them to the app, which logs them under their original targets
 (e.g. `kontofux_banking::service`, `bank_trace`).
 
 When a bank's own app shows pending transactions that Kontofux doesn't,
-one line per account and synchronization says what the bank sent (`info`,
+two lines per account and synchronization say what the bank sent (`info`,
 `kontofux_banking_fints::read`; how a user switches it on is in the
 [user guide](user-guide.md#pending-transactions-are-missing)):
 
 ```text
-account 1 of the synchronization: read 41 booked and 0 pending transactions
+account 1 of the synchronization: orders of the bank: HKVMK without a TAN;
+HKCUB not offered; HKCUM with a TAN, but not for this account; HKPOF not offered
+account 1 of the synchronization: read 41 booked and 3 pending transactions
 (0 entries for information only, 0 left out), format camt.052.001.08;
-document of pending transactions: none sent; separate request for them
-(HKVMK) offered: no
+document of pending transactions: none sent, or empty; the bank's own list of
+them (HKVMK): listed 3 (codes 0010 0020)
 ```
 
-It holds numbers only, no names, amounts or account numbers, so it can be
-posted in an issue; keep it that way. "None sent" means the bank left the
+They hold numbers, format names, segment names and the bank's return codes, no
+names, amounts, account numbers or words of the bank, so they can be posted in
+an issue; keep it that way. "None sent" means the bank left the
 document out of its answer (it may, FinTS makes it optional), "sent, but
-empty" that it has none to announce. Entries "for information only" in that
-document are ones the bank didn't mark as pending. The bank trace can't tell
-these cases apart: it hides the document whether there is one or not.
+empty" that it has none to announce; where the bank's own list came, the line
+doesn't tell the two apart. Entries "for information only" are ones the bank
+marked as that. The bank trace can't tell these cases apart: it hides the
+document whether there is one or not.
+
+What the line says of the bank's own list, which is asked for where the
+document names none:
+
+| Text | Meaning |
+|---|---|
+| `listed 3` | the bank gave it; `, incomplete`: some items couldn't be read or are missing |
+| `not asked for, the bank named them with the booked ones` | nothing else to ask |
+| `not given, the empty document counts` | the bank says "none" and keeps the list back (a TAN, no permission, or a refusal, then with its codes) |
+| `not offered`, `not permitted for this account` | by the bank's or the user's parameters |
+| `needs a TAN, left out` | by the bank's parameters, or because it said so before |
+| `failed`, `failed, dialog ended`, `failed, connection lost` | refused, unreadable or lost; the codes are the bank's |
+| `not asked for after one that ended the dialog` | an earlier account's list failed that way in this synchronization |
+
+The orders are HKVMK (this list), HKCUB and HKCUM (internal transfers: the
+accounts they may go to, and the transfer) and HKPOF (the bank's mailbox);
+Kontofux uses the first one only. "With a TAN" is what the bank's parameters
+say; the bank may waive it.

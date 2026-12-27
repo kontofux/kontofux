@@ -1006,20 +1006,38 @@ so; an account with transactions is never changed.
 ### Pending transactions are missing
 
 Banks decide whether they send pending transactions over FinTS, and some
-show them only in their own app: Kontofux can't show what it doesn't get. If
-your bank's app shows some and Kontofux doesn't, you can look at what the bank
-sent. Quit Kontofux, start it from a terminal with
+show them only in their own app: Kontofux can't show what it doesn't get. Some
+send them together with the booked ones, some only in a list of their own.
+Kontofux asks for that list with every synchronization if your bank offers it
+for the account, but never if your bank wants a TAN for it: then the pending
+transactions are left out, and the summary says so the first time.
+
+If the list can't be fetched one day, the pending transactions you have stay
+until the next one comes. One that is neither booked nor on a list disappears
+30 days after its date, unless you added a category, a comment or a document
+to it. Some banks list only the transactions of the day: then one from
+yesterday can disappear until it is booked.
+
+If your bank's app shows some and Kontofux doesn't, you can look at what the
+bank sent. Quit Kontofux, start it from a terminal with
 
 ```sh
 flatpak run --env=G_MESSAGES_DEBUG=kontofux_banking_fints::read io.github.kontofux.Kontofux
 ```
 
-(installed without Flatpak:
-`G_MESSAGES_DEBUG=kontofux_banking_fints::read kontofux`), and synchronize.
-For each account a line appears that says how many booked and pending
-transactions the bank sent, in which format, and whether it sent a list of
-pending ones at all. It holds no names, amounts or account numbers, so you
-can include it when you report the problem.
+or, if it is installed without Flatpak, with
+
+```sh
+G_MESSAGES_DEBUG=kontofux_banking_fints::read kontofux
+```
+
+and synchronize while your bank's app shows a pending transaction. For each
+account two lines appear that start with “account 1 of the synchronization”.
+They say how many booked and pending transactions the bank sent, in which
+format, what became of the bank's own list (HKVMK), and whether your bank
+offers it and a few other services for the account. They hold no names,
+amounts or account numbers, so you can include them when you report the
+problem.
 
 ## One source per account
 
