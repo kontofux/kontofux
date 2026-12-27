@@ -31,6 +31,8 @@
 // `reports::edit`; the engine still copes with anything a file may hold
 // (dangling ids, invalid rule texts), because decoding doesn't validate.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Date, Money};
@@ -284,6 +286,10 @@ pub struct ReportSettings {
     /// never suggested again. Only `Iban` and `Name` keys, without
     /// duplicates.
     pub rejected_transfers: Vec<PayeeKey>,
+    /// Payments the user said don't continue a recurring payment they were
+    /// suggested for: never suggested for it again. The oldest first, without
+    /// duplicates, at most 1,000.
+    pub rejected_continuations: Vec<RejectedContinuation>,
 }
 
 /// The user's decision whether a transaction moved money between their
@@ -355,6 +361,43 @@ pub struct ManualRecurring {
     /// The payment it was marked on, which belongs to it whatever its
     /// amount (it may no longer exist).
     pub transaction: u64,
+    /// The keys it had before its payee, mandate or amount changed, with
+    /// `until` ascending, at most [`ManualRecurring::MAX_EARLIER`].
+    pub earlier: Vec<EarlierSeries>,
+}
+
+impl ManualRecurring {
+    /// How many earlier keys are kept.
+    pub const MAX_EARLIER: usize = 20;
+}
+
+/// What a recurring payment was known by until it changed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierSeries {
+    pub key: SeriesKey,
+    /// The day of its last payment by that key.
+    pub until: Date,
+}
+
+/// A payment that doesn't continue a recurring payment, as the user said.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedContinuation {
+    pub key: SeriesKey,
+    pub transaction: u64,
+}
+
+/// Without whom it pays.
+impl fmt::Debug for EarlierSeries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EarlierSeries").field("until", &self.until).finish_non_exhaustive()
+    }
+}
+
+/// Without whom it pays.
+impl fmt::Debug for RejectedContinuation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RejectedContinuation").field("transaction", &self.transaction).finish_non_exhaustive()
+    }
 }
 
 /// How often a recurring payment comes.

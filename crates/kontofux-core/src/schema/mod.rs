@@ -26,12 +26,13 @@
 // so a reader knows what it is about to decode.
 //
 // Kontofux 0.0.1, the first release, wrote schema version 1, 0.0.2 version 2,
-// 0.0.4 version 3, 0.0.7 version 4 and 0.0.8 version 5, the current one:
-// users have such databases, so the encoding of a released version never
-// changes. Data a bank sends that is stored later needs no new version: it
-// gets a key of `kontofux_model::extras`. Each older version is frozen in its
-// own module (`v1` to `v4`) and migrated step by step to the current version
-// when it is opened: each version to the next one.
+// 0.0.4 version 3, 0.0.7 version 4 and 0.0.8 version 5: users have such
+// databases, so the encoding of a released version never changes. Version 6
+// is the current one, not released yet (`CURRENT_VERSION_RELEASED`). Data a
+// bank sends that is stored later needs no new version: it gets a key of
+// `kontofux_model::extras`. Each older version is frozen in its own module
+// (`v1` to `v5`) and migrated step by step to the current version when it is
+// opened: each version to the next one.
 // Every change of the encoding needs a version bump and a tested migration
 // — see docs/architecture.md, "Schema versioning and migration policy", and
 // `tests/fixtures/README.md`.
@@ -40,6 +41,7 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+mod v5;
 
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
@@ -49,7 +51,7 @@ use crate::Database;
 
 /// The schema version this build writes. It reads this one and every
 /// older one, migrating them.
-pub(crate) const CURRENT_VERSION: u32 = 5;
+pub(crate) const CURRENT_VERSION: u32 = 6;
 
 /// Whether a release wrote (or is about to write) [`CURRENT_VERSION`]. While
 /// it is `false` the format may still change, and the app opens only the demo
@@ -66,6 +68,7 @@ pub(crate) const CURRENT_VERSION_RELEASED: bool = false;
 pub(crate) fn decode(schema_version: u32, plaintext: &[u8]) -> Result<Database, DatabaseError> {
     match schema_version {
         CURRENT_VERSION => decode_exact(plaintext),
+        5 => v5::decode(plaintext),
         4 => v4::decode(plaintext),
         3 => v3::decode(plaintext),
         2 => v2::decode(plaintext),
@@ -114,9 +117,9 @@ pub(crate) mod tests {
     use crate::plugins::{LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey};
     use crate::reports::{
         Budget, BudgetLimit, BuiltinCategory, Cadence, CategoryColor, CategoryRole, CategoryRule, Direction,
-        ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
-        RecurringDecision, RecurringOverride, ReportSettings, RuleCondition, SalaryChoice, ScopePeriod, SeriesKey,
-        TransferMark,
+        EarlierSeries, ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
+        RecurringDecision, RecurringOverride, RejectedContinuation, ReportSettings, RuleCondition, SalaryChoice,
+        ScopePeriod, SeriesKey, TransferMark,
     };
     use crate::*;
     use kontofux_model::plugin::{
@@ -126,12 +129,13 @@ pub(crate) mod tests {
     use std::num::NonZeroU64;
 
     /// A database exercising every persisted type and enum variant, with
-    /// deterministic content. `tests/fixtures/db-v5-sample.kfxdb` holds
+    /// deterministic content. `tests/fixtures/db-v6-sample.kfxdb` holds
     /// exactly this, so any change to the encoding of `crate::model` makes
     /// the format guard (`current_format_fixture_decodes_to_the_sample`)
     /// fail. Extend it whenever a persisted type or variant is added, with a
-    /// new schema version and fixture once version 5 is released (0.0.8);
-    /// until then the fixture is generated again.
+    /// new schema version and fixture once version 6 is released
+    /// (`CURRENT_VERSION_RELEASED`); until then the fixture is generated
+    /// again.
     pub(crate) fn sample_database() -> Database {
         let eur = |minor| Money::from_minor(minor, Currency::EUR);
         let date = |day| Date::new(2026, 5, day).unwrap();
@@ -165,6 +169,17 @@ pub(crate) mod tests {
             extras: if id == 1 { text(keys::PRODUCT_NAME, "Girokonto") } else { BankExtras::default() },
             // The same account at the bank as account 1, kept twice.
             same_as: (id == 2).then_some(1),
+            // Every way to pay a card's bill.
+            card_payment: match id {
+                3 => Some(CardPayment { statement_day: 31, debit_day: Some(15), repayment: Repayment::InFull }),
+                8 => Some(CardPayment { statement_day: 1, debit_day: None, repayment: Repayment::Fixed(eur(5_000)) }),
+                9 => Some(CardPayment {
+                    statement_day: 20,
+                    debit_day: Some(28),
+                    repayment: Repayment::Share { permille: 100, at_least: Some(eur(2_500)) },
+                }),
+                _ => None,
+            },
         };
         let some = |s: &str| Some(s.to_string());
         let decimal = |text: &str| text.parse::<Decimal>().unwrap();
@@ -299,6 +314,7 @@ pub(crate) mod tests {
                 failed_days: if outcome == Some(StatementOutcome::Failed) { 2 } else { 0 },
             },
             source_start: None,
+            extras: BankExtras::default(),
         };
 
         Database {
@@ -314,6 +330,8 @@ pub(crate) mod tests {
                         AccountType::Loan,
                         AccountType::Investment,
                         AccountType::Depot,
+                        AccountType::CreditCard,
+                        AccountType::CreditCard,
                     ]
                     .into_iter()
                     .zip(1..)
@@ -439,6 +457,27 @@ pub(crate) mod tests {
                         cadence: Cadence::Yearly,
                         next: Some(date(20)),
                         transaction: 1,
+                        earlier: vec![
+                            EarlierSeries {
+                                key: SeriesKey {
+                                    payee: PayeeKey::Name("adac ev".to_string()),
+                                    direction: Direction::Out,
+                                    amount: eur(8_400),
+                                },
+                                until: date(2),
+                            },
+                            EarlierSeries {
+                                key: SeriesKey {
+                                    payee: PayeeKey::Mandate {
+                                        creditor_id: "DE98ZZZ09999999999".to_string(),
+                                        mandate: "MNDT-0".to_string(),
+                                    },
+                                    direction: Direction::Out,
+                                    amount: eur(8_900),
+                                },
+                                until: date(9),
+                            },
+                        ],
                     },
                     ManualRecurring {
                         key: SeriesKey {
@@ -449,6 +488,7 @@ pub(crate) mod tests {
                         cadence: Cadence::Weekly,
                         next: None,
                         transaction: 2,
+                        earlier: vec![],
                     },
                 ],
                 other_accounts: vec![
@@ -469,6 +509,14 @@ pub(crate) mod tests {
                     PayeeKey::Iban("DE89370400440532013000".to_string()),
                     PayeeKey::Name("max mustermann".to_string()),
                 ],
+                rejected_continuations: vec![RejectedContinuation {
+                    key: SeriesKey {
+                        payee: PayeeKey::Name("adac".to_string()),
+                        direction: Direction::Out,
+                        amount: eur(9_400),
+                    },
+                    transaction: 2,
+                }],
             },
             bank_connections: vec![
                 BankConnection {
@@ -523,6 +571,12 @@ pub(crate) mod tests {
                     .collect(),
                     settled_orders: vec!["1".into()],
                     extras: text(keys::PRODUCT_NAME, "Online-Banking"),
+                    // Bits this version knows, and one it doesn't.
+                    services: Some(MoreServices {
+                        offered: 1 << 16 | 1 << 24 | 1 << 40,
+                        bank_decides: 1 << 20,
+                        needs_tan: 1 << 24 | 1 << 40,
+                    }),
                 },
                 BankConnection {
                     id: 2,
@@ -543,6 +597,7 @@ pub(crate) mod tests {
                     tracked_orders: vec![],
                     settled_orders: vec![],
                     extras: BankExtras::default(),
+                    services: None,
                 },
                 BankConnection {
                     id: 3,
@@ -563,6 +618,7 @@ pub(crate) mod tests {
                     tracked_orders: vec![],
                     settled_orders: vec![],
                     extras: BankExtras::default(),
+                    services: None,
                 },
                 BankConnection {
                     id: 4,
@@ -587,6 +643,7 @@ pub(crate) mod tests {
                         extras.put(keys::CONSENT_VALID_UNTIL, date(28)).text(keys::PLUGIN_VERSION, "1.2.3");
                         extras.build()
                     },
+                    services: None,
                 },
             ],
             account_links: vec![AccountLink {
@@ -634,9 +691,15 @@ pub(crate) mod tests {
                     holdings_tan_required: true,
                     depot_movements: Availability::NotOffered,
                     statements_tan_required: true,
+                    more: MoreServices {
+                        offered: 1 | 1 << 3 | 1 << 63,
+                        bank_decides: 1 << 1 | 1 << 63,
+                        needs_tan: 1 << 6,
+                    },
                 }),
                 backfill_due: true,
                 source_start: Some(date(25)),
+                extras: text(keys::PRODUCT_NAME, "Girokonto"),
             }]
             .into_iter()
             .chain([
@@ -730,6 +793,7 @@ pub(crate) mod tests {
                     PaymentOrderState::Cancelled,
                 ),
             ])
+            .chain(orders_of_version_6(history, held_payment, date))
             .chain(
                 [
                     NotSentReason::Security,
@@ -800,7 +864,7 @@ pub(crate) mod tests {
                 cross_keys: vec!["e2e:E2E".to_string(), "iban:DE00500000000098760001".to_string()],
             }],
             next_ids: IdCounters {
-                account: 8,
+                account: 10,
                 group: 3,
                 transaction: 9,
                 attachment: 4,
@@ -1052,6 +1116,7 @@ pub(crate) mod tests {
                     name: "Erika Mustermann".to_string(),
                 }],
             },
+            held_orders: crate::held_orders::tests::every_form(),
         }
     }
 
@@ -1188,6 +1253,92 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Orders of the kinds version 6 added: every one without a payment this
+    /// version knows, and one it doesn't.
+    fn orders_of_version_6(
+        history: impl Fn(PaymentOrderState) -> Vec<PaymentOrderEvent>,
+        held_payment: impl Fn() -> HeldPayment,
+        date: impl Fn(u32) -> Date,
+    ) -> Vec<PaymentOrder> {
+        let some = |s: &str| Some(s.to_string());
+        let details = |text: &str| {
+            let mut extras = BankExtras::builder();
+            extras.text(keys::PRODUCT_NAME, text);
+            extras.build()
+        };
+        let order = |id, kind, state| PaymentOrder::sample(id, kind, None, history(state));
+        let payment = |verification, matched_transaction_id| CollectivePayment {
+            payment: held_payment(),
+            payee_verification: verification,
+            matched_transaction_id,
+            extras: details("one of several"),
+        };
+        let mut orders = vec![
+            order(35, PaymentOrderKind::InternalTransfer, PaymentOrderState::Accepted),
+            order(
+                36,
+                PaymentOrderKind::CollectiveTransfer {
+                    instant: false,
+                    single_bookings: true,
+                    payments: vec![
+                        payment(Some(PayeeVerification::NoDeviationReported), Some(3)),
+                        payment(Some(PayeeVerification::CloseMatch { suggested_name: some("Payee GmbH") }), None),
+                    ],
+                },
+                PaymentOrderState::Unknown,
+            ),
+            order(
+                37,
+                PaymentOrderKind::CollectiveTransfer { instant: true, single_bookings: false, payments: vec![] },
+                PaymentOrderState::Draft,
+            ),
+            order(
+                38,
+                PaymentOrderKind::DirectDebitReturn(ReturnedDebit {
+                    transaction: Some(3),
+                    booked_on: date(3),
+                    booked_time: Some(TimeOfDay::new(45_296, None).unwrap()),
+                    bank_id: some("DEBIT-1"),
+                    transaction_code: some("105"),
+                    mandate_reference: some("MNDT"),
+                    creditor_id: some("DE98ZZZ00000012345"),
+                    reason: some("MD06"),
+                    details: details("a debit"),
+                }),
+                PaymentOrderState::Sending,
+            ),
+            order(
+                39,
+                PaymentOrderKind::DirectDebitReturn(ReturnedDebit {
+                    transaction: None,
+                    booked_on: date(4),
+                    booked_time: None,
+                    bank_id: None,
+                    transaction_code: None,
+                    mandate_reference: None,
+                    creditor_id: None,
+                    reason: None,
+                    details: BankExtras::default(),
+                }),
+                PaymentOrderState::Rejected { reason: None },
+            ),
+        ];
+        for (id, kind) in (40..).zip(OtherOrderKind::ALL) {
+            let other = OtherOrder {
+                number: kind.number(),
+                connection_id: Some(1),
+                target: (id % 3 != 1).then(|| "ENTRY-1".to_string()),
+                details: details("an entry"),
+            };
+            let mut other = order(id, PaymentOrderKind::Other(other), PaymentOrderState::Accepted);
+            other.set_account_for_tests(0);
+            orders.push(other);
+        }
+        let newer = OtherOrder { number: 60_000, connection_id: None, target: None, details: every_shape() };
+        orders.push(order(46, PaymentOrderKind::Other(newer), PaymentOrderState::Unknown));
+        orders
+    }
+
     /// Bank data with a value of every shape (`kontofux_model::extras`).
     fn every_shape() -> BankExtras {
         let date = Date::new(2026, 5, 4).unwrap();
@@ -1242,13 +1393,38 @@ pub(crate) mod tests {
         database
     }
 
-    /// What the version 4 fixture (`tests/fixtures/db-v4-sample.kfxdb`,
-    /// the `sample_database()` of version 4) migrates to: [`sample_database`]
-    /// without what version 5 added (and the sample with it: the
-    /// transactions of the new formats, the plugin connection and its
-    /// state).
-    pub(crate) fn sample_database_v4_migrated() -> Database {
+    /// What the version 5 fixture (`tests/fixtures/db-v5-sample.kfxdb`,
+    /// the `sample_database()` of version 5) migrates to: [`sample_database`]
+    /// without what version 6 added (and the sample with it: two credit
+    /// cards, the new kinds of orders).
+    pub(crate) fn sample_database_v5_migrated() -> Database {
         let mut database = sample_database();
+        for group in &mut database.account_groups {
+            group.accounts.retain(|account| account.id <= 7);
+            group.accounts.iter_mut().for_each(|account| account.card_payment = None);
+        }
+        database.next_ids.account = 8;
+        database.payment_orders.retain(|order| order.id() < 35);
+        for link in &mut database.account_links {
+            link.extras = BankExtras::default();
+            if let Some(services) = &mut link.services {
+                services.more = MoreServices::default();
+            }
+        }
+        database.bank_connections.iter_mut().for_each(|connection| connection.services = None);
+        database.report_settings.manual_recurring.iter_mut().for_each(|marked| marked.earlier.clear());
+        database.report_settings.rejected_continuations.clear();
+        database.held_orders.clear();
+        database
+    }
+
+    /// What the version 4 fixture (`tests/fixtures/db-v4-sample.kfxdb`,
+    /// the `sample_database()` of version 4) migrates to:
+    /// [`sample_database_v5_migrated`] without what version 5 added (and the
+    /// sample with it: the transactions of the new formats, the plugin
+    /// connection and its state).
+    pub(crate) fn sample_database_v4_migrated() -> Database {
+        let mut database = sample_database_v5_migrated();
         database.transactions.retain(|transaction| transaction.id <= 4);
         database.transactions.filter_mut(|_| true).for_each(|transaction| transaction.provenance.import_batch = None);
         for account in database.account_groups.iter_mut().flat_map(|group| &mut group.accounts) {
@@ -1367,6 +1543,13 @@ pub(crate) mod tests {
         PLAINTEXT.get_or_init(|| fixture_plaintext(4))
     }
 
+    /// The decrypted payload of the version 5 fixture, the format of
+    /// Kontofux 0.0.8 and 0.0.9 (one key derivation per test run).
+    pub(crate) fn v5_fixture_plaintext() -> &'static [u8] {
+        static PLAINTEXT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        PLAINTEXT.get_or_init(|| fixture_plaintext(5))
+    }
+
     fn fixture_plaintext(version: u32) -> Vec<u8> {
         let sealed = std::fs::read(fixture_path(version)).unwrap();
         let opened =
@@ -1480,7 +1663,7 @@ pub(crate) mod tests {
     }
 
     /// Every 0.0.1 database opens and loses nothing: the 0.0.1 sample
-    /// migrates (through versions 2 to 4) to the same content in the current
+    /// migrates (through versions 2 to 5) to the same content in the current
     /// schema.
     #[test]
     fn the_version_1_fixture_migrates_to_the_sample_without_what_later_versions_added() {
@@ -1508,13 +1691,65 @@ pub(crate) mod tests {
         assert_eq!(decode(4, v4_fixture_plaintext()).unwrap(), sample_database_v4_migrated());
     }
 
+    /// Every database of 0.0.8 and 0.0.9 opens and loses nothing: the version
+    /// 5 sample migrates to the same content in the current schema.
+    #[test]
+    fn the_version_5_fixture_migrates_to_the_sample_without_what_version_6_added() {
+        assert_eq!(decode(5, v5_fixture_plaintext()).unwrap(), sample_database_v5_migrated());
+    }
+
+    /// An update claims nothing about the bank: no list of its orders was
+    /// read (which is not "there are none"), and no new service is offered
+    /// until the bank says so. Nor does it say how a card is paid or change
+    /// a recurring payment.
+    #[test]
+    fn migrating_starts_with_nothing_of_version_6() {
+        for (version, plaintext) in older_fixtures() {
+            let migrated = decode(version, plaintext).unwrap();
+            assert!(!migrated.account_links.is_empty() && !migrated.payment_orders.is_empty(), "version {version}");
+            assert!(migrated.held_orders.is_empty(), "version {version}");
+            for account in migrated.accounts() {
+                assert_eq!(migrated.held_standing_orders(account.id), HeldList::NeverRead, "version {version}");
+                assert_eq!(migrated.held_scheduled_transfers(account.id), HeldList::NeverRead, "version {version}");
+                assert_eq!(account.card_payment, None, "version {version}");
+            }
+            for link in &migrated.account_links {
+                assert_eq!(link.extras, BankExtras::default(), "version {version}");
+                assert!(link.services.is_none_or(|services| services.more == MoreServices::default()));
+            }
+            assert!(migrated.bank_connections.iter().all(|connection| connection.services.is_none()));
+            let settings = &migrated.report_settings;
+            assert!(!settings.manual_recurring.is_empty(), "version {version}");
+            assert!(settings.manual_recurring.iter().all(|marked| marked.earlier.is_empty()), "version {version}");
+            assert!(settings.rejected_continuations.is_empty(), "version {version}");
+        }
+    }
+
+    /// An order or a service of a newer version of this schema (numbers this
+    /// version doesn't know) is kept as it is.
+    #[test]
+    fn unknown_numbers_survive_a_round_trip() {
+        let encoded = encode(&sample_database()).unwrap();
+        let mut database = decode(CURRENT_VERSION, &encoded).unwrap();
+        database.settle_after_restore(Timestamp(1_780_000_500));
+        let database = decode(CURRENT_VERSION, &encode(&database).unwrap()).unwrap();
+        let newer = database.payment_order(46).unwrap();
+        let PaymentOrderKind::Other(other) = newer.kind() else { panic!("{newer:?}") };
+        assert_eq!((other.number, other.kind()), (60_000, None));
+        assert_eq!(other.details, every_shape());
+        assert!(!newer.pays() && !newer.is_transfer());
+        let services = database.bank_connections[0].services.unwrap();
+        assert_eq!((services.offered >> 40, services.needs_tan >> 40), (1, 1));
+        assert_eq!(database.account_links[0].services.unwrap().more.offered >> 63, 1);
+    }
+
     /// An update starts no plugin and changes no account by itself: plugins
     /// are not allowed, nothing is approved or trusted, no account is a copy
     /// of another or taken over from another source, and no import was
     /// recorded.
     #[test]
     fn migrating_starts_with_plugins_off_and_nothing_of_version_5() {
-        for (version, plaintext) in older_fixtures() {
+        for (version, plaintext) in older_fixtures().into_iter().filter(|(version, _)| *version < 5) {
             let migrated = decode(version, plaintext).unwrap();
             assert!(!migrated.bank_connections.is_empty() && !migrated.account_links.is_empty());
             assert_eq!(*migrated.plugins(), PluginRegistry::default(), "version {version}");
@@ -1558,12 +1793,13 @@ pub(crate) mod tests {
     }
 
     /// The committed file of every older version, decrypted.
-    fn older_fixtures() -> [(u32, &'static [u8]); 4] {
+    fn older_fixtures() -> [(u32, &'static [u8]); 5] {
         [
             (1, v1_fixture_plaintext()),
             (2, v2_fixture_plaintext()),
             (3, v3_fixture_plaintext()),
             (4, v4_fixture_plaintext()),
+            (5, v5_fixture_plaintext()),
         ]
     }
 
@@ -1606,20 +1842,17 @@ pub(crate) mod tests {
         assert_eq!(migrated.next_ids.account, 7);
     }
 
-    /// Version 5 appended two counters to `IdCounters` and two lists and
-    /// the plugin registry (three zero bytes) to `Database`, version 4
-    /// nothing an empty database holds, version 3 a counter and two lists,
-    /// version 2 two counters and four lists: in an empty database each
-    /// counter and list is a single zero byte, and the database ends in its
-    /// counters and lists. So an empty version 4 or 3 database is an empty
-    /// current one without its last seven bytes, an empty version 2 one
-    /// without its last ten, and an empty version 1 one without its last
-    /// sixteen.
+    /// An empty database is all zero bytes: one for each list, counter and
+    /// setting. Version 6 added two lists, version 5 two counters, two lists
+    /// and the plugin registry (three bytes), version 4 nothing an empty
+    /// database holds, version 3 a counter and two lists, version 2 two
+    /// counters and four lists. So an empty older database is an empty
+    /// current one without as many bytes.
     #[test]
     fn empty_older_databases_migrate_to_an_empty_one() {
         let current = encode(&Database::default()).unwrap();
-        assert_eq!(&current[current.len() - 26..], &[0; 26], "15 counters, 8 lists, the registry");
-        for (version, appended) in [(4, 7), (3, 7), (2, 10), (1, 16)] {
+        assert!(current.iter().all(|&byte| byte == 0));
+        for (version, appended) in [(5, 2), (4, 9), (3, 9), (2, 12), (1, 18)] {
             let older = &current[..current.len() - appended];
             assert_eq!(decode(version, older).unwrap(), Database::default(), "version {version}");
             let extended = [older, &[0]].concat();
@@ -1650,8 +1883,8 @@ pub(crate) mod tests {
     }
 
     /// Values no build ever wrote fail the migration, not just the
-    /// decoding: here an invalid date, which versions 1 to 4 hold as its
-    /// parts and only version 4's migration checks (the older ones' on the
+    /// decoding: here an invalid date, which versions 1 to 5 hold as its
+    /// parts and only version 5's migration checks (the older ones' on the
     /// way through it).
     #[test]
     fn invalid_values_in_older_versions_are_refused() {
@@ -1662,18 +1895,22 @@ pub(crate) mod tests {
         assert_eq!(decode(CURRENT_VERSION, &current).unwrap(), database);
         // The day is the only byte 28 (the year is two bytes, 212 and 31);
         // the account's `reference` (`Unset`, version 2), its `extras`
-        // (none, version 3) and `same_as` (none, version 5) follow it, and
-        // then the group's `show_total` (off, version 4). The database ends
-        // in zero bytes, the last seven of them version 5's (see
+        // (none, version 3), `same_as` (none, version 5) and `card_payment`
+        // (none, version 6) follow it, and then the group's `show_total`
+        // (off, version 4) and the empty lists and settings, among them
+        // version 6's `rejected_continuations`: zero bytes up to the
+        // counters. The database ends in zero bytes, the last of them
+        // version 6's and the seven before it version 5's (see
         // `empty_older_databases_migrate_to_an_empty_one`).
         let day = current.iter().position(|&byte| byte == 28).unwrap();
-        assert_eq!(current[day + 1..day + 5], [0, 0, 0, 0]);
+        assert_eq!(current[day + 1..day + 16], [0; 15]);
         current[day] = 30;
-        let v4 = [&current[..day + 3], &current[day + 4..current.len() - 7]].concat();
+        let v5 = [&current[..day + 4], &current[day + 6..current.len() - 1]].concat();
+        let v4 = [&v5[..day + 3], &v5[day + 4..v5.len() - 7]].concat();
         let v3 = [&v4[..day + 3], &v4[day + 4..]].concat();
         let v2 = [&v3[..=day + 1], &v3[day + 3..v3.len() - 3]].concat();
         let v1 = [&v3[..=day], &v3[day + 3..v3.len() - 9]].concat();
-        for (version, older) in [(4, v4), (3, v3), (2, v2), (1, v1)] {
+        for (version, older) in [(5, v5), (4, v4), (3, v3), (2, v2), (1, v1)] {
             assert!(
                 matches!(decode(version, &older), Err(DatabaseError::Corrupted(Corruption::Encoding))),
                 "version {version}"

@@ -333,6 +333,16 @@ fn version_4_database_plaintext_decodes_and_migrates_safely() {
 }
 
 #[test]
+fn version_5_database_plaintext_decodes_and_migrates_safely() {
+    let sample = crate::schema::tests::v5_fixture_plaintext().to_vec();
+    Campaign::new("version 5 database plaintext", [sample]).iterations(3_000).max_allocation(4 << 20).run(|data| {
+        if let Ok(database) = schema::decode(5, data) {
+            let _ = database.consistency_report();
+        }
+    });
+}
+
+#[test]
 fn huge_declared_lengths_in_the_database_plaintext_are_refused_cheaply() {
     // A varint claiming u64::MAX / 4 GiB / 64 MiB in place of every byte
     // of the sample: wherever a length or count is read, the claim exceeds

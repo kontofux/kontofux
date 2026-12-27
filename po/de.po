@@ -8112,6 +8112,14 @@ msgstr ""
 msgid "_Delete Transfer"
 msgstr "Überweisung _löschen"
 
+#: crates/kontofux-app/src/order_review.rs:82
+msgid "Please check every detail before you send the order."
+msgstr "Bitte prüfen Sie alle Angaben, bevor Sie den Auftrag senden."
+
+#: crates/kontofux-app/src/order_review.rs:82
+msgid "_Send Order"
+msgstr "Auftrag _senden"
+
 #: apps/gnome/src/overview.rs:243
 msgid "Latest Transactions"
 msgstr "Neueste Transaktionen"
@@ -8769,6 +8777,30 @@ msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank die Terminüberweisung gelöscht "
 "hat. Rufen Sie die Terminüberweisungen erneut ab, um das zu prüfen."
 
+#: crates/kontofux-app/src/payment_dialog.rs:266
+msgid "Order Sent"
+msgstr "Auftrag gesendet"
+
+#: crates/kontofux-app/src/payment_dialog.rs:267
+msgid "Your bank accepted the order."
+msgstr "Ihre Bank hat den Auftrag angenommen."
+
+#: crates/kontofux-app/src/payment_dialog.rs:268
+msgid "Order Not Sent"
+msgstr "Auftrag nicht gesendet"
+
+#: crates/kontofux-app/src/payment_dialog.rs:269
+msgid "Order Not Executed"
+msgstr "Auftrag nicht ausgeführt"
+
+#: crates/kontofux-app/src/payment_dialog.rs:271
+msgid ""
+"Kontofux can't tell whether your bank executed the order. Check with your "
+"bank before you send it again."
+msgstr ""
+"Kontofux kann nicht feststellen, ob Ihre Bank den Auftrag ausgeführt hat. "
+"Fragen Sie bei Ihrer Bank nach, bevor Sie ihn erneut senden."
+
 #: crates/kontofux-app/src/payment_dialog.rs:290
 msgid "Instant Transfer Failed"
 msgstr "Echtzeitüberweisung fehlgeschlagen"
@@ -9287,6 +9319,60 @@ msgstr "Änderung einer Terminüberweisung"
 #: crates/kontofux-app/src/payment_orders_view.rs:34
 msgid "Scheduled transfer deletion"
 msgstr "Löschung einer Terminüberweisung"
+
+#. Translators: a transfer between accounts at the same bank
+#. ("Umbuchung").
+#: crates/kontofux-app/src/payment_orders_view.rs:37
+msgid "Internal transfer"
+msgstr "Umbuchung"
+
+#. Translators: one order that pays several recipients
+#. ("Sammelüberweisung").
+#: crates/kontofux-app/src/payment_orders_view.rs:40
+msgid "Collective transfer"
+msgstr "Sammelüberweisung"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:41
+msgid "Instant collective transfer"
+msgstr "Sammelüberweisung in Echtzeit"
+
+#. Translators: an order that gives a direct debit back
+#. ("Lastschriftrückgabe").
+#: crates/kontofux-app/src/payment_orders_view.rs:44
+msgid "Return of a direct debit"
+msgstr "Lastschriftrückgabe"
+
+#. Translators: a recipient the bank asks no TAN for
+#. ("Vertrauensempfänger").
+#: crates/kontofux-app/src/payment_orders_view.rs:48
+msgid "New trusted recipient"
+msgstr "Neuer Vertrauensempfänger"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:49
+msgid "Trusted recipient change"
+msgstr "Änderung eines Vertrauensempfängers"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:50
+msgid "Trusted recipient removal"
+msgstr "Löschung eines Vertrauensempfängers"
+
+#. Translators: tells the bank to pay interest untaxed up to an
+#. amount ("Freistellungsauftrag").
+#: crates/kontofux-app/src/payment_orders_view.rs:53
+msgid "New exemption order"
+msgstr "Neuer Freistellungsauftrag"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:54
+msgid "Exemption order change"
+msgstr "Änderung eines Freistellungsauftrags"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:55
+msgid "Exemption order deletion"
+msgstr "Löschung eines Freistellungsauftrags"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:56
+msgid "Order of a newer Kontofux version"
+msgstr "Auftrag einer neueren Kontofux-Version"
 
 #: crates/kontofux-app/src/payment_orders_view.rs:41
 msgid "Draft"

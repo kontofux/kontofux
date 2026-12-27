@@ -74,6 +74,13 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             gettext("_Delete Transfer"),
             true,
         ),
+        // Not sent by this version.
+        PaymentOrderKind::InternalTransfer
+        | PaymentOrderKind::CollectiveTransfer { .. }
+        | PaymentOrderKind::DirectDebitReturn(_)
+        | PaymentOrderKind::Other(_) => {
+            (gettext("Please check every detail before you send the order."), gettext("_Send Order"), false)
+        }
     }
 }
 

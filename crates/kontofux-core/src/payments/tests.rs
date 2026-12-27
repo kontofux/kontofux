@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::model::{
-    AccountType, HeldStandingOrder, HeldTransfer, NotSentReason, StandingOrderPeriod, StandingOrderSuspension,
-    Transaction,
+    AccountType, CollectivePayment, HeldStandingOrder, HeldTransfer, NotSentReason, OtherOrder, OtherOrderKind,
+    ReturnedDebit, StandingOrderPeriod, StandingOrderSuspension, Transaction,
 };
 use kontofux_model::money::Currency;
 use kontofux_model::BookingStatus;
@@ -911,4 +911,222 @@ fn the_backends_record_settles_what_the_app_left_open() {
     assert_eq!(db.confirm_payment_accepted(refused, NOW), Ok(true));
     assert!(db.payment_order(refused).unwrap().executed_despite().is_some(), "the user is warned");
     assert_eq!(db.confirm_payment_accepted(99, NOW), Err(PaymentOrderError::UnknownOrder(99)));
+}
+
+// -- The kinds of version 6 --------------------------------------------------
+
+fn returned(reference: &str) -> PaymentOrderKind {
+    PaymentOrderKind::DirectDebitReturn(ReturnedDebit {
+        transaction: None,
+        booked_on: d(2026, 11, 10),
+        booked_time: None,
+        bank_id: Some(reference.into()),
+        transaction_code: None,
+        mandate_reference: Some("MNDT-SECRET".into()),
+        creditor_id: None,
+        reason: Some("MD06".into()),
+        details: BankExtras::default(),
+    })
+}
+
+fn collective(payees: &[(&str, i64)]) -> PaymentOrderKind {
+    let payment = |&(iban, minor): &(&str, i64)| CollectivePayment {
+        payment: HeldPayment { payee_iban: iban.into(), amount: eur(minor), ..held_transfer("").payment },
+        payee_verification: None,
+        matched_transaction_id: None,
+        extras: BankExtras::default(),
+    };
+    PaymentOrderKind::CollectiveTransfer {
+        instant: false,
+        single_bookings: true,
+        payments: payees.iter().map(payment).collect(),
+    }
+}
+
+fn other(connection_id: Option<u64>) -> PaymentOrderKind {
+    PaymentOrderKind::Other(OtherOrder {
+        number: OtherOrderKind::ExemptionOrderCreation.number(),
+        connection_id,
+        target: None,
+        details: BankExtras::default(),
+    })
+}
+
+/// A validated order of a kind no form enters yet.
+fn order_of(kind: PaymentOrderKind) -> PaymentOrder {
+    PaymentOrder { kind, ..checked(&draft()) }
+}
+
+/// Orders of `account_id` 0 with `kind`, as a login's are.
+fn login_order(connection_id: Option<u64>) -> PaymentOrder {
+    PaymentOrder { account_id: 0, payee_iban: String::new(), ..order_of(other(connection_id)) }
+}
+
+fn connection(db: &mut Database) -> u64 {
+    let kind = crate::ConnectionKind::FinTsPinTan(crate::FinTsPinTan {
+        bank_code: "12030000".into(),
+        bic: None,
+        server_url: "https://fints.example.invalid/".into(),
+        user_id: "login".into(),
+        customer_id: None,
+        tan_method: None,
+        tan_medium: None,
+    });
+    db.add_bank_connection("Bank".into(), kind, crate::BackendId::new("fake").unwrap(), None)
+}
+
+/// Every kind, whether it pays someone, and whether it is a single transfer.
+/// Wrong, and an order that moves no money could settle one that does.
+#[test]
+fn every_kind_says_whether_it_pays() {
+    let held = || held_standing_order("S");
+    let suspension = StandingOrderSuspension::Executions(1);
+    let kinds = [
+        (PaymentOrderKind::Transfer, true, true),
+        (PaymentOrderKind::InstantTransfer, true, true),
+        (PaymentOrderKind::InternalTransfer, true, true),
+        (PaymentOrderKind::StandingOrder(schedule(None)), true, false),
+        (
+            PaymentOrderKind::StandingOrderChange { held: held(), schedule: schedule(None), effective: None },
+            true,
+            false,
+        ),
+        (PaymentOrderKind::ScheduledTransferChange { held: held_transfer("T") }, true, false),
+        (collective(&[("DE02120300000000202051", 1)]), true, false),
+        (PaymentOrderKind::StandingOrderSuspension { held: held(), suspension }, false, false),
+        (PaymentOrderKind::StandingOrderDeletion { held: held(), effective: None }, false, false),
+        (PaymentOrderKind::ScheduledTransferDeletion { held: held_transfer("T") }, false, false),
+        (returned("D"), false, false),
+        (other(Some(1)), false, false),
+    ];
+    for (kind, pays, is_transfer) in kinds {
+        let order = order_of(kind);
+        assert_eq!((order.pays(), order.is_transfer()), (pays, is_transfer), "{:?}", order.kind);
+    }
+}
+
+#[test]
+fn no_form_enters_the_new_kinds() {
+    let everything = PaymentRules { instant_transfers: true, dated_transfers: true, ..rules() };
+    for kind in [PaymentOrderKind::InternalTransfer, collective(&[]), returned("D"), other(Some(1))] {
+        let entered = PaymentDraft { kind: kind.clone(), ..draft() };
+        assert_eq!(validate(&entered, everything).unwrap_err(), [PaymentProblem::NotEntered], "{kind:?}");
+        assert!(PaymentOrder::for_held_order(1, kind, TODAY, NOW).is_err());
+    }
+}
+
+#[test]
+fn only_an_order_for_an_existing_login_goes_without_an_account() {
+    let mut db = database();
+    let bank = connection(&mut db);
+    let without_account = PaymentOrder { account_id: 0, ..checked(&draft()) };
+    assert_eq!(db.add_payment_order(without_account, NOW), Err(PaymentOrderError::UnknownAccount(0)));
+    assert_eq!(db.add_payment_order(login_order(None), NOW), Err(PaymentOrderError::UnknownConnection));
+    assert_eq!(db.add_payment_order(login_order(Some(bank + 1)), NOW), Err(PaymentOrderError::UnknownConnection));
+    let id = db.add_payment_order(login_order(Some(bank)), NOW).unwrap();
+    assert_eq!(db.payment_order(id).unwrap().login_connection(), Some(bank));
+    assert!(db.consistency_report().is_clean(), "{}", db.consistency_report());
+}
+
+#[test]
+fn a_logins_orders_stay_without_their_account_and_connection() {
+    let mut db = database();
+    let bank = connection(&mut db);
+    let with_account = PaymentOrder { account_id: 1, ..login_order(Some(bank)) };
+    let id = db.add_payment_order(with_account, NOW).unwrap();
+    let transfer = db.add_payment_order(checked(&draft()), NOW).unwrap();
+    assert_eq!(db.account_deletion(1).unwrap().payment_orders, 1, "only the transfer");
+
+    assert!(db.remove_account(1));
+    assert!(db.payment_order(transfer).is_none());
+    let order = db.payment_order(id).unwrap();
+    assert_eq!((order.account_id(), order.login_connection()), (0, Some(bank)));
+    assert!(db.consistency_report().is_clean(), "{}", db.consistency_report());
+
+    db.remove_bank_connection(bank).unwrap();
+    assert_eq!(db.payment_order(id).unwrap().login_connection(), None);
+    assert!(db.consistency_report().is_clean(), "{}", db.consistency_report());
+}
+
+/// Every payment of a collective order is compared; orders without a payee
+/// resemble nothing.
+#[test]
+fn similar_orders_look_at_each_payment_and_never_at_an_empty_iban() {
+    let (first, second) = ("DE02120300000000202051", "DE89370400440532013000");
+    let mut db = database();
+    let bank = connection(&mut db);
+    let several = db.add_payment_order(order_of(collective(&[(second, 500), (first, 12_345)])), NOW).unwrap();
+    db.add_payment_order(order_of(returned("D1")), NOW).unwrap();
+    db.add_payment_order(login_order(Some(bank)), NOW).unwrap();
+    let internal = db.add_payment_order(order_of(PaymentOrderKind::InternalTransfer), NOW).unwrap();
+
+    let similar =
+        |order: &PaymentOrder| db.similar_orders(order, NOW).into_iter().map(PaymentOrder::id).collect::<Vec<_>>();
+    assert_eq!(similar(&checked(&draft())), [internal, several]);
+    assert_eq!(similar(&checked(&PaymentDraft { payee_iban: second.into(), amount: eur(500), ..draft() })), [several]);
+    assert_eq!(similar(&checked(&PaymentDraft { payee_iban: second.into(), ..draft() })), [0; 0], "its amount");
+    assert_eq!(similar(&order_of(collective(&[(second, 500)]))), [several]);
+    assert_eq!(similar(&order_of(collective(&[("", 0)]))), [0; 0]);
+    assert_eq!(similar(&login_order(Some(bank))), [0; 0]);
+}
+
+/// A returned debit carries its creditor's reference: neither that nor the
+/// booking of the debit is the order's.
+#[test]
+fn a_returned_debits_reference_is_not_the_orders_own() {
+    let mut db = database();
+    let sent = checked(&draft());
+    let reference = sent.end_to_end_reference().to_owned();
+    db.add_payment_order(sent, NOW).unwrap();
+    let with_reference = |kind| PaymentOrder { end_to_end_reference: reference.clone(), ..order_of(kind) };
+    assert!(db.is_reference_taken(&with_reference(PaymentOrderKind::InternalTransfer)));
+    assert!(!db.is_reference_taken(&with_reference(returned("D1"))));
+
+    let mut db = database();
+    let id = db.add_payment_order(with_reference(returned("D1")), NOW).unwrap();
+    db.record_payment_outcome(id, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    assert!(!db.is_reference_taken(&with_reference(PaymentOrderKind::Transfer)));
+    db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), Reconciliation::default());
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Unknown);
+}
+
+#[test]
+fn an_internal_transfer_gets_its_booking() {
+    let mut db = database();
+    let id = db.add_payment_order(order_of(PaymentOrderKind::InternalTransfer), NOW).unwrap();
+    db.record_payment_outcome(id, outcome(PaymentOrderState::Unknown), NOW).unwrap();
+    let reference = db.payment_order(id).unwrap().end_to_end_reference().to_owned();
+    db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW), matched(&[id]));
+}
+
+#[test]
+fn removing_bookings_and_orders_minds_each_payment() {
+    let mut db = database();
+    let tx = db.add_transaction(1, booking(None, -500, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    let gone = db.add_transaction(1, booking(None, -700, d(2026, 11, 17), BookingStatus::Booked)).unwrap();
+    let mut kind = collective(&[("DE89370400440532013000", 500), ("DE02120300000000202051", 700)]);
+    let PaymentOrderKind::CollectiveTransfer { payments, .. } = &mut kind else { unreachable!() };
+    (payments[0].matched_transaction_id, payments[1].matched_transaction_id) = (Some(tx), Some(gone));
+    let id = db.add_payment_order(order_of(kind), NOW).unwrap();
+    db.record_payment_outcome(id, outcome(PaymentOrderState::Accepted), NOW).unwrap();
+
+    db.remove_transaction(gone).unwrap();
+    assert_eq!(db.payment_order(id).unwrap().collective_matches().collect::<Vec<_>>(), [tx]);
+    db.remove_payment_order(id).unwrap();
+    assert_eq!(kept_payee(&db, tx)[..2], [Some("Hausverwaltung"), Some("DE89370400440532013000")]);
+}
+
+#[test]
+fn debug_output_of_the_new_kinds_names_nobody() {
+    let mut trusted = other(Some(1));
+    let PaymentOrderKind::Other(entry) = &mut trusted else { unreachable!() };
+    entry.target = Some("ENTRY-SECRET".into());
+    for kind in [collective(&[("DE89370400440532013000", 500)]), returned("DEBIT-SECRET"), trusted] {
+        let shown = format!("{kind:?}");
+        for secret in ["SECRET", "DE89", "Hausverwaltung", "Miete", "KFX"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+    }
 }

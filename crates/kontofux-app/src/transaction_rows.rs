@@ -1372,7 +1372,13 @@ mod tests {
 
         let analysis = Analysis::build(&database, today);
         let proposal = analysis.recurring_proposal(&[database.transaction(netflix).unwrap()]).unwrap();
-        let marked = ManualRecurring { key: proposal.key, cadence: Cadence::Monthly, next: None, transaction: netflix };
+        let marked = ManualRecurring {
+            key: proposal.key,
+            cadence: Cadence::Monthly,
+            next: None,
+            transaction: netflix,
+            earlier: vec![],
+        };
         database.set_manual_recurring(None, marked).unwrap();
         let after = rows(&database, &rows_by_id(&before));
 

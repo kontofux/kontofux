@@ -1194,6 +1194,7 @@ impl RecurringProposal {
             cadence,
             next: self.next_setting(cadence, next),
             transaction: self.transaction,
+            earlier: self.existing.as_ref().map(|existing| existing.earlier.clone()).unwrap_or_default(),
         }
     }
 }

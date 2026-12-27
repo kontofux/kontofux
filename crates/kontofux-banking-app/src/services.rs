@@ -68,6 +68,7 @@ mod tests {
             holdings_tan_required: false,
             depot_movements: Availability::NotOffered,
             statements_tan_required: false,
+            more: Default::default(),
         }
     }
 

@@ -456,6 +456,7 @@ fn the_menu_offers_what_the_depot_can_use() {
         holdings_tan_required: false,
         depot_movements,
         statements_tan_required: false,
+        more: Default::default(),
     };
     let menu = |add_purchase, update_prices, older_movements| HoldingsMenu {
         add_purchase,

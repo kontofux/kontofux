@@ -29,11 +29,13 @@
 // `docs/architecture.md`, "Schema versioning and migration policy".
 // Categories, rules and report settings are persisted types too; they live
 // in `crate::reports::model` under the same rule, as do the types of
-// `crate::statement_schedule`.
+// `crate::statement_schedule` and `crate::held_orders`.
 //
 // The model is independent of the banking backend that talks to banks:
 // backend-specific identifiers and data are opaque strings/bytes tagged with
 // a [`BackendId`], never backend types.
+
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -42,12 +44,13 @@ use serde::{Deserialize, Serialize};
 pub use kontofux_model::{
     AccountServices, AccountType, Availability, BackendId, BackendIdError, BackendState, ConnectionKind, Date,
     DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, InstantStatus, LeadDays,
-    PayeeVerification, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
-    StandingOrderSuspension, Timestamp, TrackedOrder, TrackedStatus,
+    ListedStandingOrder, ListedSuspension, ListedTransfer, MoreServices, PayeeVerification, StandingOrderChangeRules,
+    StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, Timestamp, TrackedOrder,
+    TrackedStatus,
 };
 
 use crate::crypto::BlobKey;
-use crate::extras::keys;
+use crate::extras::{keys, TimeOfDay};
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
 use crate::login_pin::PinStorage;
 use crate::{BankExtras, BookingStatus, Currency, Money, StatementFetch};
@@ -104,6 +107,55 @@ pub struct Account {
     /// longer valid (a copy of a copy is none). Cleared when either account
     /// is deleted.
     pub(crate) same_as: Option<u64>,
+    /// How a credit card's bill is paid, if the user said. Changed only
+    /// through [`crate::Database::set_card_payment`]; read through
+    /// [`Self::card_payment`]. Cleared when the account is no longer a
+    /// credit card.
+    pub(crate) card_payment: Option<CardPayment>,
+}
+
+/// How a credit card's bill is paid from its reference account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardPayment {
+    /// The day of the month the bill is made up on, 1 to 31; a shorter
+    /// month's last day where it has no such day.
+    pub statement_day: u8,
+    /// The day of the month the bill is debited on, likewise; `None`: the
+    /// user didn't say.
+    pub debit_day: Option<u8>,
+    pub repayment: Repayment,
+}
+
+/// How much of a credit card's bill is debited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repayment {
+    InFull,
+    /// This amount.
+    Fixed(Money),
+    /// This share of what is owed, in thousandths, but at least this
+    /// amount.
+    Share {
+        permille: u16,
+        at_least: Option<Money>,
+    },
+}
+
+impl CardPayment {
+    /// The days the bill is made up and debited on, where both are known
+    /// and days of a month: only then can a bill be foreseen.
+    pub fn days(&self) -> Option<(u8, u8)> {
+        let debit_day = self.debit_day?;
+        (is_day_of_month(self.statement_day) && is_day_of_month(debit_day)).then_some((self.statement_day, debit_day))
+    }
+
+    /// Whether it holds a day no month has.
+    pub(crate) fn has_invalid_day(&self) -> bool {
+        !is_day_of_month(self.statement_day) || self.debit_day.is_some_and(|day| !is_day_of_month(day))
+    }
+}
+
+fn is_day_of_month(day: u8) -> bool {
+    (1..=31).contains(&day)
 }
 
 /// An account's reference account as stored (see
@@ -145,6 +197,20 @@ impl Account {
     /// [`crate::Database::original_of`] for the validated one).
     pub fn same_as_id(&self) -> Option<u64> {
         self.same_as
+    }
+
+    /// How its bill is paid, for a credit card whose user said so.
+    pub fn card_payment(&self) -> Option<CardPayment> {
+        self.card_payment.filter(|_| self.account_type == AccountType::CreditCard)
+    }
+
+    /// Makes it an account of another type, without what only its old type
+    /// has.
+    pub(crate) fn set_type(&mut self, account_type: AccountType) {
+        self.account_type = account_type;
+        if account_type != AccountType::CreditCard {
+            self.card_payment = None;
+        }
     }
 }
 
@@ -192,6 +258,9 @@ pub struct BankConnection {
     pub settled_orders: Vec<String>,
     /// What the bank said about the login beyond the fields above.
     pub extras: BankExtras,
+    /// What the bank offers for the login rather than for an account, as
+    /// the backend last reported it; `None` until it did: not offered.
+    pub services: Option<MoreServices>,
 }
 
 /// Links a Kontofux [`Account`] to an account reachable through a
@@ -230,6 +299,9 @@ pub struct AccountLink {
     /// if it did: the syncs around it look for bookings both sources have.
     /// `None` for a link that was the account's first.
     pub source_start: Option<Date>,
+    /// What else the bank said about its services for the account (the most
+    /// payments of one order, how far back it lists, …).
+    pub extras: BankExtras,
 }
 
 /// File formats a transaction can have been imported from.
@@ -512,7 +584,10 @@ impl Default for Transaction {
     }
 }
 
-/// What kind of outgoing payment a [`PaymentOrder`] is.
+/// What kind of order a [`PaymentOrder`] is.
+///
+/// Whatever depends on the kind names every one of them, without `_`: a new
+/// kind must not be taken for a transfer because nobody thought of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaymentOrderKind {
     /// A single SEPA credit transfer.
@@ -541,6 +616,136 @@ pub enum PaymentOrderKind {
     /// the order's payee, amount, texts and execution date are the listed
     /// ones.
     ScheduledTransferDeletion { held: HeldTransfer },
+    /// A transfer to an account the bank lists as the user's own.
+    InternalTransfer,
+    /// One order with several transfers. The order's amount is their total,
+    /// its payee, IBAN, purpose and reference are empty; its matched
+    /// transaction is the one booking of the total, if the bank books that.
+    CollectiveTransfer {
+        instant: bool,
+        /// The user asked for a booking of each payment.
+        single_bookings: bool,
+        payments: Vec<CollectivePayment>,
+    },
+    /// Returning a direct debit. The order's payee is the creditor, its
+    /// amount the debit's (positive); an empty IBAN or reference means that
+    /// the bank gave none.
+    DirectDebitReturn(ReturnedDebit),
+    /// An order that moves no money.
+    Other(OtherOrder),
+}
+
+/// One transfer of a [`PaymentOrderKind::CollectiveTransfer`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectivePayment {
+    pub payment: HeldPayment,
+    pub payee_verification: Option<PayeeVerification>,
+    /// Its own booking, once a sync or import found it.
+    pub matched_transaction_id: Option<u64>,
+    pub extras: BankExtras,
+}
+
+/// The direct debit a [`PaymentOrderKind::DirectDebitReturn`] returns.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedDebit {
+    /// Its booking in Kontofux, where it is known and still there.
+    pub transaction: Option<u64>,
+    pub booked_on: Date,
+    pub booked_time: Option<TimeOfDay>,
+    /// The bank's identification of it.
+    pub bank_id: Option<String>,
+    pub transaction_code: Option<String>,
+    pub mandate_reference: Option<String>,
+    pub creditor_id: Option<String>,
+    /// Why, as an ISO 20022 code: `MD01` (no mandate), `MD06` (the user
+    /// objects).
+    pub reason: Option<String>,
+    /// What else the bank said about it (its value date, the price of
+    /// returning it, …).
+    pub details: BankExtras,
+}
+
+/// An order that moves no money ([`PaymentOrderKind::Other`]), by number,
+/// so that a later version can add one without a new format. **An order that
+/// pays must never become one of these**: an older version would take it for
+/// one that doesn't pay. It gets a kind of its own, and a new schema
+/// version.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherOrder {
+    /// See [`OtherOrderKind`]; one it doesn't know was made by a newer
+    /// version: shown and kept as it is, never sent.
+    pub number: u16,
+    /// The login it was given to. `None` once that is removed.
+    pub connection_id: Option<u64>,
+    /// What the bank calls the entry it changes or deletes.
+    pub target: Option<String>,
+    pub details: BankExtras,
+}
+
+/// The orders without a payment this version knows. The number is part of
+/// the on-disk format: never change or reuse one, only add.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum OtherOrderKind {
+    TrustedPayeeAddition = 1,
+    TrustedPayeeChange = 2,
+    TrustedPayeeRemoval = 3,
+    /// Exempting capital gains from tax ("Freistellungsauftrag"). The
+    /// order's amount is the exempted one.
+    ExemptionOrderCreation = 4,
+    ExemptionOrderChange = 5,
+    ExemptionOrderRemoval = 6,
+}
+
+impl OtherOrderKind {
+    pub const ALL: [OtherOrderKind; 6] = [
+        OtherOrderKind::TrustedPayeeAddition,
+        OtherOrderKind::TrustedPayeeChange,
+        OtherOrderKind::TrustedPayeeRemoval,
+        OtherOrderKind::ExemptionOrderCreation,
+        OtherOrderKind::ExemptionOrderChange,
+        OtherOrderKind::ExemptionOrderRemoval,
+    ];
+
+    pub const fn number(self) -> u16 {
+        self as u16
+    }
+}
+
+impl OtherOrder {
+    /// Which order it is; `None` for one of a newer version.
+    pub fn kind(&self) -> Option<OtherOrderKind> {
+        OtherOrderKind::ALL.into_iter().find(|kind| kind.number() == self.number)
+    }
+}
+
+// `Debug` of these is printed in logs and panics: never whom an order pays,
+// what for, or what a bank calls it.
+
+impl fmt::Debug for CollectivePayment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CollectivePayment")
+            .field("matched_transaction_id", &self.matched_transaction_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for ReturnedDebit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReturnedDebit")
+            .field("transaction", &self.transaction)
+            .field("booked_on", &self.booked_on)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for OtherOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OtherOrder")
+            .field("number", &self.number)
+            .field("connection_id", &self.connection_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Lifecycle of a [`PaymentOrder`] (see `payments` for the allowed

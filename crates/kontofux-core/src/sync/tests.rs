@@ -505,6 +505,48 @@ fn a_booking_takes_over_the_depot_link_and_rejection_of_its_pending_entry() {
     assert_eq!(db.depot_settings(depot).unwrap().rejected_payments, [fund[0].id]);
 }
 
+/// What the user said about a pending entry, and an order that names it,
+/// goes on with its booking; it goes if the entry disappears.
+#[test]
+fn rejections_and_returned_debits_follow_a_pending_entry() {
+    use crate::reports::{Direction, PayeeKey, SeriesKey};
+    for is_booked in [true, false] {
+        let (mut db, account) = setup();
+        db.apply_sync_batch(batch(account, vec![pending("Cafe", -420, day(19))])).unwrap();
+        let old = find(&db, "Cafe")[0].id;
+        let key = SeriesKey { payee: PayeeKey::Name("cafe".into()), direction: Direction::Out, amount: eur(420) };
+        db.reject_continuation(key, old).unwrap();
+        let debit = crate::ReturnedDebit {
+            transaction: Some(old),
+            booked_on: day(19),
+            booked_time: None,
+            bank_id: None,
+            transaction_code: None,
+            mandate_reference: None,
+            creditor_id: None,
+            reason: None,
+            details: crate::BankExtras::default(),
+        };
+        let history = vec![crate::PaymentOrderEvent { at: Timestamp(0), state: crate::PaymentOrderState::Accepted }];
+        let mut order =
+            crate::PaymentOrder::sample(1, crate::PaymentOrderKind::DirectDebitReturn(debit), None, history);
+        order.set_account_for_tests(account);
+        order.set_matched_for_tests(None);
+        db.payment_orders.push(order);
+
+        let entries = if is_booked { vec![booked("Cafe", -420, day(20), Some("R9"))] } else { vec![] };
+        db.apply_sync_batch(batch(account, entries)).unwrap();
+
+        let new = find(&db, "Cafe").first().map(|tx| tx.id);
+        assert_eq!(new.is_some(), is_booked);
+        assert_ne!(new, Some(old));
+        let rejected = &db.report_settings.rejected_continuations;
+        assert_eq!(rejected.first().map(|rejected| rejected.transaction), new);
+        assert_eq!(db.payment_orders[0].returned_transaction(), new);
+        assert_eq!(db.consistency_report().total(), 1, "only the counter of the order added by hand");
+    }
+}
+
 #[test]
 fn a_card_payment_booked_with_a_tip_inherits_the_pending_entrys_category() {
     let (mut db, account) = setup();

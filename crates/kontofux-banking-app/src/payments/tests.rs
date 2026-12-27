@@ -156,7 +156,7 @@ fn a_transfer_maps_field_by_field_and_validates() {
     assert_eq!(payment.account.backend_ref.as_deref(), Some("11"));
     request.validate().unwrap();
     let target = target(&db, 1).unwrap();
-    let instant = order_request(&validated(PaymentOrderKind::InstantTransfer), &target);
+    let instant = order_request(&validated(PaymentOrderKind::InstantTransfer), &target).unwrap();
     assert!(matches!(instant, OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Instant, .. })));
 }
 
@@ -175,7 +175,7 @@ fn a_dated_transfer_is_scheduled_for_its_date() {
     };
     let rules = PaymentRules { today: TODAY, instant_transfers: true, dated_transfers: true };
     let order = PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, NOW).unwrap();
-    let request = order_request(&order, &target(&database(), 1).unwrap());
+    let request = order_request(&order, &target(&database(), 1).unwrap()).unwrap();
     let OrderRequest::Transfer(payment) = request else { panic!("{request:?}") };
     assert_eq!(payment.kind, PaymentKind::Scheduled(Date::new(2026, 12, 1).unwrap()));
 }
@@ -199,7 +199,7 @@ fn standing_orders_and_actions_on_held_orders_are_prepared_like_transfers() {
         schedule: schedule(),
         effective: from,
     });
-    let OrderRequest::ChangeStandingOrder { held, order, effective } = order_request(&change, &target) else {
+    let OrderRequest::ChangeStandingOrder { held, order, effective } = order_request(&change, &target).unwrap() else {
         panic!()
     };
     assert_eq!((held.backend_ref.as_str(), order.amount), ("STO-9", eur(12_345)), "the new amount, the held order");
@@ -209,11 +209,12 @@ fn standing_orders_and_actions_on_held_orders_are_prepared_like_transfers() {
     let suspension = StandingOrderSuspension::Executions(3);
     let suspend = now_and_then(PaymentOrderKind::StandingOrderSuspension { held: held_standing_order(), suspension });
     assert!(matches!(
-        order_request(&suspend, &target),
+        order_request(&suspend, &target).unwrap(),
         OrderRequest::SuspendStandingOrder { suspension: StandingOrderSuspension::Executions(3), .. }
     ));
     let delete = now_and_then(PaymentOrderKind::StandingOrderDeletion { held: held_standing_order(), effective: from });
-    let OrderRequest::DeleteStandingOrder { held, account, effective, .. } = order_request(&delete, &target) else {
+    let OrderRequest::DeleteStandingOrder { held, account, effective, .. } = order_request(&delete, &target).unwrap()
+    else {
         panic!()
     };
     assert_eq!((held.backend_ref.as_str(), account.backend_ref.as_deref()), ("STO-9", Some("11")));
@@ -232,13 +233,13 @@ fn standing_orders_and_actions_on_held_orders_are_prepared_like_transfers() {
         requested_execution_date: Some(Date::new(2026, 12, 3).unwrap()),
     };
     let later = PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, NOW).unwrap();
-    let OrderRequest::ChangeScheduled { order, .. } = order_request(&later, &target) else { panic!() };
+    let OrderRequest::ChangeScheduled { order, .. } = order_request(&later, &target).unwrap() else { panic!() };
     assert_eq!(order.kind, PaymentKind::Scheduled(Date::new(2026, 12, 3).unwrap()));
     let gone = now_and_then(PaymentOrderKind::ScheduledTransferDeletion { held: held_transfer() });
-    assert!(matches!(order_request(&gone, &target), OrderRequest::DeleteScheduled { .. }));
+    assert!(matches!(order_request(&gone, &target).unwrap(), OrderRequest::DeleteScheduled { .. }));
 
     for order in [new, change, suspend, delete, later, gone] {
-        order_request(&order, &target).validate().unwrap();
+        order_request(&order, &target).unwrap().validate().unwrap();
     }
 }
 
@@ -487,4 +488,45 @@ fn an_outcome_is_recorded_once() {
     finish_sending(&mut db, id, Delivery::Failed, NOW).unwrap();
     assert!(finish_sending(&mut db, id, result(id, PaymentOutcome::Accepted), NOW).is_err());
     assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Unknown);
+}
+
+/// Orders of the kinds this version doesn't send yet never leave as
+/// something else, e.g. as a transfer: neither prepared nor stored.
+#[test]
+fn an_order_of_a_kind_not_sent_yet_is_refused() {
+    let mut db = database();
+    let connection = db.bank_connections[0].id;
+    let (_, prepared) = reviewed(&mut db);
+    for kind in kontofux_core::test_support::unsent_order_kinds(connection) {
+        let mut order = validated(PaymentOrderKind::Transfer).with_kind_for_tests(kind.clone(), 1);
+        assert_eq!(prepare_request(&mut db, &mut order), Err(BeginError::Unsupported), "{kind:?}");
+        assert_eq!(check_prepared(&db, &order, &prepared), Err(BeginError::Unsupported), "{kind:?}");
+        assert_eq!(begin_sending(&mut db, order, prepared.clone(), NOW), Err(BeginError::Unsupported), "{kind:?}");
+    }
+    assert_eq!(db.payment_orders().count(), 0, "nothing stored");
+}
+
+/// An order for a login goes through its connection, also without an
+/// account; the bank account is named only if it is one of that login.
+#[test]
+fn an_order_for_a_login_goes_through_its_connection() {
+    let mut db = database();
+    let connection = db.bank_connections[0].id;
+    let through = |connection_id, account_id| {
+        let kind = kontofux_core::test_support::unsent_order_kinds(connection_id).pop().unwrap();
+        validated(PaymentOrderKind::Transfer).with_kind_for_tests(kind, account_id)
+    };
+    let target = order_target(&db, &through(connection, 0)).unwrap();
+    assert_eq!((target.connection_id, &target.account), (connection, &AccountRef::default()));
+    assert_eq!(target.connection.backend_ref.as_deref(), Some("7"));
+    assert_eq!(order_target(&db, &through(connection, 1)).unwrap(), super::target(&db, 1).unwrap());
+    assert_eq!(order_target(&db, &through(connection, 2)).unwrap().account, AccountRef::default());
+
+    let second = db.bank_connections[0].clone();
+    let other = db.add_bank_connection("Other".into(), second.kind, second.backend, None);
+    let elsewhere = order_target(&db, &through(other, 1)).unwrap();
+    assert_eq!((elsewhere.connection_id, elsewhere.account), (other, AccountRef::default()));
+    assert_eq!(order_target(&db, &through(other + 1, 1)), Err(TargetError::NotLinked));
+    let transfer = validated(PaymentOrderKind::Transfer);
+    assert_eq!(order_target(&db, &transfer), super::target(&db, 1));
 }

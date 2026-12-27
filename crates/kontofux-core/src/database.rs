@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::contacts::Contact;
 use crate::demo_data;
 use crate::depot::{DepotSettings, DepotSnapshot, Security, SecurityEntry};
+use crate::held_orders::HeldOrders;
 use crate::import::{ImportBatch, SavedImportProfile};
 use crate::model::ReferenceChoice;
 use crate::plugins::PluginRegistry;
@@ -34,8 +35,8 @@ use crate::reports::{default_categories, Budget, CategoryRule, ReportSettings, R
 use crate::sepa::normalize_iban;
 use crate::{
     Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod,
-    BankConnection, BankExtras, Category, Date, DismissedBooking, Money, MoneyError, PaymentOrder, StatementRecord,
-    Transaction, TransactionSource, Transactions,
+    BankConnection, BankExtras, CardPayment, Category, Date, DismissedBooking, Money, MoneyError, PaymentOrder,
+    StatementRecord, Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -105,6 +106,9 @@ pub struct Database {
     pub(crate) import_profiles: Vec<SavedImportProfile>,
     /// The plugins the user allowed (see `crate::plugins`).
     pub(crate) plugins: PluginRegistry,
+    /// The orders the banks hold, as they last listed them. Changed only
+    /// through the methods of `crate::held_orders`.
+    pub(crate) held_orders: Vec<HeldOrders>,
 }
 
 /// For each kind of entity, one above the highest id ever handed out.
@@ -213,6 +217,28 @@ impl std::fmt::Display for ReferenceAccountError {
 
 impl std::error::Error for ReferenceAccountError {}
 
+/// Why how a card's bill is paid was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardPaymentError {
+    UnknownAccount,
+    /// Only a credit card has a bill.
+    NotACreditCard,
+    /// A day must be 1 to 31.
+    InvalidDay,
+}
+
+impl std::fmt::Display for CardPaymentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            CardPaymentError::UnknownAccount => "no such account",
+            CardPaymentError::NotACreditCard => "not a credit card",
+            CardPaymentError::InvalidDay => "not a day of a month",
+        })
+    }
+}
+
+impl std::error::Error for CardPaymentError {}
+
 /// Why [`Database::set_same_as`] refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SameAsError {
@@ -256,6 +282,7 @@ impl Database {
         demo_data::seed_contacts(&mut database);
         demo_data::seed_offline_demo_connection(&mut database);
         demo_data::seed_account_data(&mut database, today);
+        demo_data::seed_held_orders(&mut database, today);
         // Valid by construction: a valid IBAN no account in Kontofux has.
         let _ = database.add_other_account(
             "Building Savings",
@@ -352,6 +379,7 @@ impl Database {
             reference: ReferenceChoice::Unset,
             extras: BankExtras::default(),
             same_as: None,
+            card_payment: None,
         };
 
         self.put_into_group(group_name, account);
@@ -641,6 +669,20 @@ impl Database {
         self.place_account(account_id, group_id, None).is_ok()
     }
 
+    /// Sets how the bill of the credit card `account_id` is paid; `None`
+    /// takes that back.
+    pub fn set_card_payment(&mut self, account_id: u64, payment: Option<CardPayment>) -> Result<(), CardPaymentError> {
+        let account = self.account_mut(account_id).ok_or(CardPaymentError::UnknownAccount)?;
+        if account.account_type != AccountType::CreditCard {
+            return Err(CardPaymentError::NotACreditCard);
+        }
+        if payment.is_some_and(|payment| payment.has_invalid_day()) {
+            return Err(CardPaymentError::InvalidDay);
+        }
+        account.card_payment = payment;
+        Ok(())
+    }
+
     /// Removes the account with the given id, wherever it is. Its group
     /// stays, even without accounts.
     ///
@@ -656,7 +698,7 @@ impl Database {
         for group in &mut self.account_groups {
             group.accounts.retain(|account| account.id != id);
         }
-        self.account_links.retain(|link| link.account_id != id);
+        self.end_links(|link| link.account_id == id);
         let removed: HashSet<u64> = self.transactions.iter().filter(|tx| tx.account_id == id).map(|tx| tx.id).collect();
         self.transactions.retain(|tx| tx.account_id != id);
         // Ids are not reused (`IdCounters`), but nothing may keep pointing
@@ -669,6 +711,7 @@ impl Database {
             attachment.account_id != Some(id) && attachment.transaction_id.is_none_or(|tx| !removed.contains(&tx))
         });
         self.remove_payment_orders_of(id);
+        self.forget_transactions(|tx| removed.contains(&tx));
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != id);
         self.statement_records.retain(|record| record.account_id != id);
         self.remove_depot_data_of(id, &removed);
@@ -704,7 +747,7 @@ impl Database {
             statements,
             other_documents: documents - statements,
             linked: self.account_links.iter().any(|link| link.account_id == id),
-            payment_orders: self.payment_orders.iter().filter(|order| order.account_id() == id).count(),
+            payment_orders: self.payment_orders.iter().filter(|order| order.goes_with_account(id)).count(),
             security_entries: self.security_entries(id).count(),
             depot_snapshots: self.depot_snapshots.iter().filter(|snapshot| snapshot.account_id == id).count(),
         })
@@ -878,7 +921,7 @@ impl Database {
         let removed = self.transactions.remove(index);
         self.dismiss(&removed);
         self.commit_balances(staged);
-        self.unmatch_payment_orders(|matched| matched == id);
+        self.forget_transactions(|removed| removed == id);
         self.unlink_depot_payments(|linked| linked == id);
         self.attachments.retain(|attachment| attachment.transaction_id != Some(id));
         self.match_depot_payments();
@@ -936,11 +979,31 @@ impl Database {
         }
         self.commit_balances(staged);
         let removed_ids: HashSet<u64> = removed.iter().map(|tx| tx.id).collect();
-        self.unmatch_payment_orders(|id| removed_ids.contains(&id));
+        self.forget_transactions(|id| removed_ids.contains(&id));
         self.unlink_depot_payments(|id| removed_ids.contains(&id));
         self.attachments.retain(|attachment| attachment.transaction_id.is_none_or(|id| !removed_ids.contains(&id)));
         self.match_depot_payments();
         Ok(removed.len())
+    }
+
+    /// Forgets the removed transactions wherever they are named, but where
+    /// `unlink_depot_payments` does: the bookings orders were matched with
+    /// and the payments that don't continue a recurring one.
+    pub(crate) fn forget_transactions(&mut self, removed: impl Fn(u64) -> bool) {
+        self.unmatch_payment_orders(&removed);
+        self.report_settings.rejected_continuations.retain(|rejected| !removed(rejected.transaction));
+    }
+
+    /// Names the transaction `old`, a pending entry, as the one that
+    /// succeeds it wherever [`Self::forget_transactions`] would forget it.
+    /// (No order is matched with a pending entry.)
+    pub(crate) fn rename_transaction(&mut self, old: u64, new: u64) {
+        self.rename_returned_debit(old, new);
+        for rejected in &mut self.report_settings.rejected_continuations {
+            if rejected.transaction == old {
+                rejected.transaction = new;
+            }
+        }
     }
 
     /// Computes (without applying) `account_id`'s balance after `effect`
@@ -1851,6 +1914,44 @@ mod tests {
             database.transactions_newest_first(None).iter().map(|tx| tx.counterparty.as_str()).collect();
 
         assert_eq!(order, ["B", "C", "D", "A"]);
+    }
+
+    #[test]
+    fn only_a_credit_card_has_a_bill_on_days_of_a_month() {
+        use crate::Repayment;
+        let mut database = Database::default();
+        let card = database.add_account("Bank", "Card".into(), AccountType::CreditCard, eur(0));
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
+        let on =
+            |statement_day, debit_day| Some(CardPayment { statement_day, debit_day, repayment: Repayment::InFull });
+        assert_eq!(database.set_card_payment(99, on(1, None)), Err(CardPaymentError::UnknownAccount));
+        assert_eq!(database.set_card_payment(giro, on(1, None)), Err(CardPaymentError::NotACreditCard));
+        for invalid in [on(0, None), on(32, None), on(1, Some(0)), on(1, Some(32))] {
+            assert_eq!(database.set_card_payment(card, invalid), Err(CardPaymentError::InvalidDay));
+        }
+        assert_eq!(database.account(card).unwrap().card_payment(), None, "nothing was set");
+
+        database.set_card_payment(card, on(31, None)).unwrap();
+        assert_eq!(database.account(card).unwrap().card_payment().unwrap().days(), None, "no debit day");
+        database.set_card_payment(card, on(31, Some(1))).unwrap();
+        assert_eq!(database.account(card).unwrap().card_payment().unwrap().days(), Some((31, 1)));
+
+        database.set_account_type(card, AccountType::Savings).unwrap();
+        database.set_account_type(card, AccountType::CreditCard).unwrap();
+        assert_eq!(database.account(card).unwrap().card_payment(), None, "gone with the type");
+        database.set_card_payment(card, on(31, Some(1))).unwrap();
+        database.set_card_payment(card, None).unwrap();
+        assert_eq!(database.account(card).unwrap().card_payment(), None);
+    }
+
+    /// A stored day no month has (this version never stores one) means that
+    /// no bill can be foreseen.
+    #[test]
+    fn a_day_no_month_has_foresees_no_bill() {
+        for (statement_day, debit_day) in [(0, Some(1)), (32, Some(1)), (1, Some(0)), (1, Some(255)), (1, None)] {
+            let payment = CardPayment { statement_day, debit_day, repayment: crate::Repayment::InFull };
+            assert_eq!(payment.days(), None, "{payment:?}");
+        }
     }
 
     #[test]

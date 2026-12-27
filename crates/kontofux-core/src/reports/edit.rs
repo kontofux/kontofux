@@ -27,8 +27,8 @@ use std::collections::HashSet;
 use super::builtin::builtin_rules;
 use super::model::{
     Budget, BudgetLimit, BuiltinCategory, CategoryColor, CategoryRole, CategoryRule, ManualRecurring, OtherAccount,
-    OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner, RecurringDecision, RecurringOverride, RuleCondition,
-    SalaryChoice, ScopePeriod, SeriesKey, TransferMark,
+    OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner, RecurringDecision, RecurringOverride,
+    RejectedContinuation, RuleCondition, SalaryChoice, ScopePeriod, SeriesKey, TransferMark,
 };
 use super::recurring::same_series;
 use super::salary::MAX_REJECTED_PAYERS;
@@ -36,7 +36,7 @@ use super::text::{is_valid_creditor_id, normalize_identifier, normalize_text};
 use super::{
     MAX_BUDGETS, MAX_BUDGET_LIMITS, MAX_CATEGORIES, MAX_CATEGORY_NAME_CHARS, MAX_CONDITIONS, MAX_MANDATE_CHARS,
     MAX_MANUAL_RECURRING, MAX_OTHER_ACCOUNTS, MAX_OTHER_ACCOUNT_NAME_CHARS, MAX_RECURRING_OVERRIDES,
-    MAX_REJECTED_TRANSFERS, MAX_RULES, MAX_RULE_TEXT_CHARS, MIN_RULE_TEXT_CHARS,
+    MAX_REJECTED_CONTINUATIONS, MAX_REJECTED_TRANSFERS, MAX_RULES, MAX_RULE_TEXT_CHARS, MIN_RULE_TEXT_CHARS,
 };
 use crate::database::allocate_id;
 use crate::sepa::{normalize_iban, validate_any_iban};
@@ -562,11 +562,12 @@ impl Database {
     /// stored) changes one marked before. It replaces any other marked for
     /// the same series (payee, direction, currency, an amount within 15 %
     /// or two currency units) and takes back decisions that it isn't
-    /// recurring or has ended.
+    /// recurring or has ended. Of its earlier keys, the latest
+    /// [`ManualRecurring::MAX_EARLIER`] are kept.
     pub fn set_manual_recurring(
         &mut self,
         previous: Option<&SeriesKey>,
-        series: ManualRecurring,
+        mut series: ManualRecurring,
     ) -> Result<(), ReportDataError> {
         if !is_canonical_series(&series.key) {
             return Err(ReportDataError::InvalidSeries);
@@ -584,6 +585,8 @@ impl Database {
         }
         settings.manual_recurring.retain(|manual| !replaced(&manual.key));
         settings.recurring.retain(|decided| !same_series(&decided.key, &series.key));
+        series.earlier.sort_by_key(|earlier| earlier.until);
+        series.earlier.drain(..series.earlier.len().saturating_sub(ManualRecurring::MAX_EARLIER));
         settings.manual_recurring.push(series);
         Ok(())
     }
@@ -595,6 +598,25 @@ impl Database {
         let before = manual.len();
         manual.retain(|series| series.key != *key);
         manual.len() != before
+    }
+
+    /// Records that the payment `transaction` doesn't continue the recurring
+    /// payment `key`, so that it isn't suggested for it again. The oldest
+    /// such decision goes when there are too many.
+    pub fn reject_continuation(&mut self, key: SeriesKey, transaction: u64) -> Result<(), ReportDataError> {
+        if !is_canonical_series(&key) {
+            return Err(ReportDataError::InvalidSeries);
+        }
+        if self.transaction(transaction).is_none() {
+            return Err(ReportDataError::UnknownTransaction);
+        }
+        let list = &mut self.report_settings.rejected_continuations;
+        let rejected = RejectedContinuation { key, transaction };
+        if !list.contains(&rejected) {
+            list.push(rejected);
+            list.drain(..list.len().saturating_sub(MAX_REJECTED_CONTINUATIONS));
+        }
+        Ok(())
     }
 
     /// The user's own accounts outside Kontofux, in the order added.
@@ -1395,5 +1417,54 @@ mod tests {
             .map(|id| Budget { id, category_id: 10_000 + id, limits: Vec::new(), rollover: false })
             .collect();
         assert_eq!(database.set_budget(groceries, eur(1), start, false), Err(ReportDataError::TooManyBudgets));
+    }
+
+    fn series(name: &str, minor: i64) -> SeriesKey {
+        SeriesKey { payee: PayeeKey::Name(name.to_string()), direction: Direction::Out, amount: eur(minor) }
+    }
+
+    #[test]
+    fn a_marked_series_keeps_its_latest_earlier_keys_in_order() {
+        let mut database = with_transactions(&[None]);
+        let transaction = database.transactions[0].id;
+        let start = Date::new(2026, 1, 1).unwrap();
+        let count = ManualRecurring::MAX_EARLIER as i64 + 5;
+        let earlier =
+            |day: i64| crate::reports::EarlierSeries { key: series("verein", day), until: start.add_days(day) };
+        let mark = ManualRecurring {
+            key: series("verein", 3_000),
+            cadence: crate::reports::Cadence::Monthly,
+            next: None,
+            transaction,
+            earlier: (1..=count).rev().map(earlier).collect(),
+        };
+        database.set_manual_recurring(None, mark).unwrap();
+        let kept = &database.report_settings().manual_recurring[0].earlier;
+        assert_eq!(*kept, (6..=count).map(earlier).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn rejected_continuations_are_kept_once_up_to_the_limit() {
+        let mut database = with_transactions(&[None, None]);
+        let [first, second] = [0, 1].map(|index| database.transactions[index].id);
+        let unknown = database.reject_continuation(series("verein", 1), 9_999);
+        assert_eq!(unknown, Err(ReportDataError::UnknownTransaction));
+        let invalid = database.reject_continuation(series("Verein GmbH", 1), first);
+        assert_eq!(invalid, Err(ReportDataError::InvalidSeries));
+        assert!(database.report_settings().rejected_continuations.is_empty());
+
+        for _ in 0..2 {
+            database.reject_continuation(series("verein", 1), first).unwrap();
+        }
+        assert_eq!(database.report_settings().rejected_continuations.len(), 1, "once");
+        for amount in 2..=MAX_REJECTED_CONTINUATIONS as i64 + 1 {
+            database.reject_continuation(series("verein", amount), second).unwrap();
+        }
+        let kept = &database.report_settings().rejected_continuations;
+        assert_eq!(kept.len(), MAX_REJECTED_CONTINUATIONS);
+        assert_eq!(kept[0].key, series("verein", 2), "the oldest went");
+
+        database.remove_transaction(second).unwrap();
+        assert!(database.report_settings().rejected_continuations.is_empty(), "with its payment");
     }
 }

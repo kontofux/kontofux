@@ -231,7 +231,7 @@ impl Database {
     /// first day. Only after [`Self::switch_day`] was checked.
     pub(super) fn take_over_link(&mut self, account_id: u64, start: SwitchStart) -> Option<Date> {
         let day = self.switch_day(account_id, start);
-        self.account_links.retain(|link| link.account_id != account_id);
+        self.end_links(|link| link.account_id == account_id);
         day
     }
 

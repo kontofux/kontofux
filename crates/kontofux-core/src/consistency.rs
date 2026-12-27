@@ -25,9 +25,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use crate::depot::PaymentLink;
+use crate::held_orders::HeldOrders;
 use crate::import::ProfileUsed;
 use crate::reports::RuleCondition;
-use crate::{Database, IdCounters};
+use crate::{AccountType, Database, IdCounters, PaymentOrder};
 
 /// A kind of entity with its own ids (and its own counter, see
 /// [`crate::IdCounters`]).
@@ -129,6 +130,18 @@ pub enum Reference {
     ImportBatchAccount,
     /// The account an import profile preselects.
     ImportProfileAccount,
+    /// The account of a list of the orders a bank holds.
+    HeldOrdersAccount,
+    /// The connection such a list was read through.
+    HeldOrdersConnection,
+    /// The connection of an order given to a login.
+    OrderConnection,
+    /// The transaction a payment of a collective order was matched with.
+    CollectiveMatch,
+    /// The transaction of a direct debit an order returned.
+    ReturnedDebit,
+    /// A payment the user said doesn't continue a recurring one.
+    RejectedContinuation,
 }
 
 /// One way a database does not hold together.
@@ -142,6 +155,13 @@ pub enum Inconsistency {
     Dangling(Reference),
     /// An account is recorded as a copy of itself or of another copy.
     SameAsChain,
+    /// Two lists of the same kind of orders for one account: only the first
+    /// is used.
+    DuplicateHeldOrders,
+    /// An account that is no credit card has settings for paying its bill.
+    CardPaymentOnOtherType,
+    /// Those settings name a day no month has: treated as not set.
+    CardPaymentDay,
 }
 
 /// What [`Database::consistency_report`] found: how often each
@@ -366,7 +386,10 @@ impl Database {
         );
         dangling(
             Reference::PaymentOrderAccount,
-            accounts.missing(self.payment_orders.iter().map(|order| order.account_id())),
+            // An order given to a login may be for no account.
+            accounts.missing(
+                self.payment_orders.iter().filter(|order| !order.is_without_account()).map(|order| order.account_id()),
+            ),
         );
         dangling(
             Reference::PaymentOrderMatch,
@@ -439,6 +462,37 @@ impl Database {
             Reference::ImportProfileAccount,
             accounts.missing(self.import_profiles.iter().filter_map(|saved| saved.last_account)),
         );
+        dangling(Reference::HeldOrdersAccount, accounts.missing(self.held_orders.iter().map(HeldOrders::account_id)));
+        dangling(
+            Reference::HeldOrdersConnection,
+            connections.missing(self.held_orders.iter().map(HeldOrders::connection_id)),
+        );
+        dangling(
+            Reference::OrderConnection,
+            connections.missing(self.payment_orders.iter().filter_map(PaymentOrder::login_connection)),
+        );
+        dangling(
+            Reference::CollectiveMatch,
+            transactions.missing(self.payment_orders.iter().flat_map(PaymentOrder::collective_matches)),
+        );
+        dangling(
+            Reference::ReturnedDebit,
+            transactions.missing(self.payment_orders.iter().filter_map(PaymentOrder::returned_transaction)),
+        );
+        dangling(
+            Reference::RejectedContinuation,
+            transactions.missing(self.report_settings.rejected_continuations.iter().map(|one| one.transaction)),
+        );
+        let mut lists = HashSet::new();
+        let duplicates = self.held_orders.iter().filter(|held| !lists.insert((held.account_id(), held.kind()))).count();
+        report.add(Inconsistency::DuplicateHeldOrders, duplicates);
+        let card_payments =
+            || self.accounts().filter_map(|account| Some((account.account_type, account.card_payment?)));
+        report.add(
+            Inconsistency::CardPaymentOnOtherType,
+            card_payments().filter(|(account_type, _)| *account_type != AccountType::CreditCard).count(),
+        );
+        report.add(Inconsistency::CardPaymentDay, card_payments().filter(|(_, card)| card.has_invalid_day()).count());
         report
     }
 }
@@ -546,7 +600,7 @@ mod tests {
     #[test]
     fn every_dangling_reference_is_reported_as_what_it_is() {
         type Change = fn(&mut Database);
-        let cases: [(Reference, Change); 28] = [
+        let cases: [(Reference, Change); 34] = [
             (Reference::TransactionAccount, |db| db.transactions.make_mut(0).account_id = NOWHERE),
             (Reference::TransactionCategory, |db| db.transactions.make_mut(0).category_id = Some(NOWHERE)),
             (Reference::TransactionOrigin, |db| {
@@ -591,6 +645,23 @@ mod tests {
             (Reference::SecurityEntryPayment, |db| db.security_entries[0].payment = PaymentLink::Chosen(NOWHERE)),
             (Reference::ImportBatchAccount, |db| db.import_batches[0].accounts.push(NOWHERE)),
             (Reference::ImportProfileAccount, |db| db.import_profiles[0].last_account = Some(NOWHERE)),
+            (Reference::HeldOrdersAccount, |db| db.held_orders.last_mut().unwrap().set_account_for_tests(NOWHERE)),
+            (Reference::HeldOrdersConnection, |db| db.held_orders[0].set_connection_for_tests(NOWHERE)),
+            (Reference::OrderConnection, |db| {
+                let other = db.payment_orders.iter_mut().find(|order| order.login_connection().is_some());
+                other.unwrap().set_connection_for_tests(NOWHERE);
+            }),
+            (Reference::CollectiveMatch, |db| {
+                let order = db.payment_orders.iter_mut().find(|order| order.collective_matches().next().is_some());
+                order.unwrap().set_collective_match_for_tests(NOWHERE);
+            }),
+            (Reference::ReturnedDebit, |db| {
+                let debit = db.payment_orders.iter().find_map(PaymentOrder::returned_transaction).unwrap();
+                db.rename_returned_debit(debit, NOWHERE);
+            }),
+            (Reference::RejectedContinuation, |db| {
+                db.report_settings.rejected_continuations[0].transaction = NOWHERE;
+            }),
         ];
         for (reference, change) in cases {
             assert_eq!(reported(change), only(Inconsistency::Dangling(reference), 1), "{reference:?}");
@@ -613,6 +684,24 @@ mod tests {
     }
 
     #[test]
+    fn settings_of_a_card_that_cant_be_are_reported() {
+        let of_card = |db: &mut Database, statement_day, debit_day| {
+            let card = db.account_mut(3).unwrap();
+            let payment = card.card_payment.as_mut().unwrap();
+            (payment.statement_day, payment.debit_day) = (statement_day, debit_day);
+        };
+        for (statement_day, debit_day) in [(0, None), (32, Some(1)), (1, Some(0)), (1, Some(32)), (0, Some(99))] {
+            let report = reported(|db| of_card(db, statement_day, debit_day));
+            assert_eq!(report, only(Inconsistency::CardPaymentDay, 1), "{statement_day} {debit_day:?}");
+        }
+        assert!(reported(|db| of_card(db, 31, Some(31))).is_clean());
+
+        // Set past `Account::set_type`, which clears them.
+        let report = reported(|db| db.account_mut(3).unwrap().account_type = AccountType::Savings);
+        assert_eq!(report, only(Inconsistency::CardPaymentOnOtherType, 1));
+    }
+
+    #[test]
     fn deletions_leave_the_database_consistent() {
         let mut database = sample();
         let referenced = |db: &Database| {
@@ -624,7 +713,15 @@ mod tests {
             ];
             ids.into_iter().flatten().collect::<Vec<_>>()
         };
-        for id in referenced(&database) {
+        let also = |db: &Database| {
+            let orders = db.payment_orders.iter();
+            let named = orders.flat_map(|order| order.collective_matches().chain(order.returned_transaction()));
+            named.chain(db.report_settings.rejected_continuations.iter().map(|one| one.transaction)).collect()
+        };
+        let mut named: HashSet<u64> = also(&database);
+        assert!(!named.is_empty());
+        named.extend(referenced(&database));
+        for id in named {
             database.remove_transaction(id).unwrap();
             assert_eq!(database.consistency_report(), ConsistencyReport::default(), "transaction {id}");
         }

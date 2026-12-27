@@ -291,6 +291,7 @@ impl Database {
             tracked_orders: Vec::new(),
             settled_orders: Vec::new(),
             extras: BankExtras::default(),
+            services: None,
         });
         id
     }
@@ -315,13 +316,24 @@ impl Database {
         }
     }
 
+    /// Removes the links `ends` picks, with what was only known through
+    /// them: the lists of orders their banks hold. Every way a link ends for
+    /// good goes through here, or through [`Self::link_bank_accounts`].
+    pub(crate) fn end_links(&mut self, ends: impl Fn(&AccountLink) -> bool) {
+        for link in self.account_links.extract_if(.., |link| ends(link)).collect::<Vec<_>>() {
+            self.forget_held_orders(link.account_id, link.connection_id);
+        }
+    }
+
     /// Removes a bank connection, its account links, its stored PIN and the
     /// backend state of its login (unless another connection uses the same
-    /// login). The linked accounts and their transactions are kept.
+    /// login). The linked accounts and their transactions are kept, and so
+    /// are the orders given to the login, without it.
     /// Returns the removed connection.
     pub fn remove_bank_connection(&mut self, id: u64) -> Option<BankConnection> {
         let index = self.bank_connections.iter().position(|connection| connection.id == id)?;
-        self.account_links.retain(|link| link.connection_id != id);
+        self.end_links(|link| link.connection_id == id);
+        self.forget_connection_in_orders(id);
         let removed = self.bank_connections.remove(index);
         // The login's backend state (bank registrations, the record of
         // orders) belongs to the connection and goes with it.
@@ -512,6 +524,10 @@ impl Database {
                     Some(*id)
                 }
             };
+            // A link that isn't carried over ends.
+            for ended in replaced.iter().filter(|link| Some(link.account_id) != target) {
+                self.forget_held_orders(ended.account_id, ended.connection_id);
+            }
             if let Some(account_id) = target {
                 let previous = replaced.iter().find(|link| link.account_id == account_id);
                 self.account_links.push(AccountLink {
@@ -528,6 +544,7 @@ impl Database {
                     backfill_due: previous.is_some_and(|link| link.backfill_due),
                     statement_fetch: previous.map(|link| link.statement_fetch).unwrap_or_default(),
                     source_start: switched_on.or_else(|| previous.and_then(|link| link.source_start)),
+                    extras: previous.map(|link| link.extras.clone()).unwrap_or_default(),
                 });
             }
             result.push(target);
@@ -796,6 +813,7 @@ mod tests {
             holdings_tan_required: false,
             depot_movements: Availability::NotOffered,
             statements_tan_required: false,
+            more: Default::default(),
         }
     }
 
@@ -823,6 +841,7 @@ mod tests {
     fn links_are_recognised_by_iban_then_reference_then_number() {
         let link = AccountLink {
             source_start: None,
+            extras: Default::default(),
             account_id: 1,
             connection_id: 1,
             backend_ref: Some("7".into()),

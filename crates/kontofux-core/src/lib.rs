@@ -41,6 +41,7 @@ pub mod depot;
 mod error;
 mod fingerprint;
 mod fs_atomic;
+mod held_orders;
 mod import;
 mod known_balance;
 mod leftovers;
@@ -76,7 +77,7 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras,
+    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras, BankService,
     BookingStatus, Currency, CurrencyError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money,
     MoneyError, ParseMoneyError, PendingListFailure, PendingReport, PriceUnit, Quantity, QuantityKind, SecurityPrice,
     Wkn, MAX_SUSPENDED_EXECUTIONS,
@@ -91,11 +92,13 @@ pub use balance_history::{Assumed, BalanceHistory, LeftOut, OverviewFigures};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal, LinkedAt, SwitchRefusal, SwitchStart, SOURCE_OVERLAP_DAYS};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{
-    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, ReferenceAccountError, SameAsError,
+    AccountDeletion, ArrangeError, CardPaymentError, Database, GroupNameError, IdCounters, ReferenceAccountError,
+    SameAsError,
 };
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use fs_atomic::write_new_private_file;
+pub use held_orders::{HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, ReadHeldOrders, MAX_HELD_ORDERS};
 pub use import::{
     displayable_file_name, DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch,
     ImportCounts, ImportOutcome, ImportPart, ImportRecord, ImportRemoval, ImportSummary, ParsedStatement,
@@ -107,12 +110,13 @@ pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
     Account, AccountGroup, AccountLink, AccountServices, AccountType, Attachment, AttachmentKind, Availability,
-    BackendId, BackendIdError, BackendState, BankConnection, BlobId, ConnectionKind, Date, DismissedBooking,
-    DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat, ImportedIn,
-    InstantStatus, LeadDays, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderEvent, PaymentOrderKind,
-    PaymentOrderState, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
-    StandingOrderSuspension, StatementInfo, StatementRecord, Timestamp, TrackedOrder, TrackedStatus, Transaction,
-    TransactionProvenance, TransactionSource,
+    BackendId, BackendIdError, BackendState, BankConnection, BlobId, CardPayment, CollectivePayment, ConnectionKind,
+    Date, DismissedBooking, DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer,
+    ImportFormat, ImportedIn, InstantStatus, LeadDays, ListedStandingOrder, ListedSuspension, ListedTransfer,
+    MoreServices, NotSentReason, OtherOrder, OtherOrderKind, PayeeVerification, PaymentOrder, PaymentOrderEvent,
+    PaymentOrderKind, PaymentOrderState, Repayment, ReturnedDebit, StandingOrderChangeRules, StandingOrderPart,
+    StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, StatementInfo, StatementRecord, Timestamp,
+    TrackedOrder, TrackedStatus, Transaction, TransactionProvenance, TransactionSource,
 };
 pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{

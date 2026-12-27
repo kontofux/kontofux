@@ -83,11 +83,25 @@ pub fn target(database: &Database, account_id: u64) -> Result<PaymentTarget, Tar
     })
 }
 
+/// Where `order` goes: through its account's link ([`target`]), or, given
+/// to a login rather than for an account, through that login's connection.
+pub fn order_target(database: &Database, order: &PaymentOrder) -> Result<PaymentTarget, TargetError> {
+    let Some(connection_id) = order.login_connection() else { return target(database, order.account_id()) };
+    let connection = database.bank_connection(connection_id).ok_or(TargetError::NotLinked)?;
+    // The bank account is named only if the order has one of this login.
+    let link = database.account_link(order.account_id()).filter(|link| link.connection_id == connection_id);
+    Ok(PaymentTarget {
+        connection_id,
+        connection: ConnectionRef { kind: connection.kind.clone(), backend_ref: connection.backend_ref.clone() },
+        account: link.map(|link| account_ref(connection, link)).unwrap_or_default(),
+    })
+}
+
 /// The backend's form of an order (under the id reserved or stored for
 /// it).
-pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> OrderRequest {
+pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<OrderRequest, BeginError> {
     let (order_ref, account) = (order.id(), target.account.clone());
-    match order.kind() {
+    Ok(match order.kind() {
         PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer => {
             OrderRequest::Transfer(payment_request(order, target))
         }
@@ -111,7 +125,12 @@ pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> OrderReque
         PaymentOrderKind::ScheduledTransferDeletion { held } => {
             OrderRequest::DeleteScheduled { order_ref, account, held: held.clone() }
         }
-    }
+        // Never sent as something else, e.g. as a transfer.
+        PaymentOrderKind::InternalTransfer
+        | PaymentOrderKind::CollectiveTransfer { .. }
+        | PaymentOrderKind::DirectDebitReturn(_)
+        | PaymentOrderKind::Other(_) => return Err(BeginError::Unsupported),
+    })
 }
 
 /// The payment `order` makes as a single transfer: as soon as possible,
@@ -163,21 +182,24 @@ pub enum BeginError {
     /// An order needs the prepared order the user reviewed, and it must
     /// describe the order (the reason names what doesn't fit, for the log).
     NotReviewed(&'static str),
+    /// The database can hold orders of this kind, but this version doesn't
+    /// send them.
+    Unsupported,
 }
 
 /// Reserves `order`'s id and returns the request that prepares the
 /// validated order for review.
 pub fn prepare_request(database: &mut Database, order: &mut PaymentOrder) -> Result<Request, BeginError> {
-    let target = target(database, order.account_id()).map_err(BeginError::Target)?;
+    let target = order_target(database, order).map_err(BeginError::Target)?;
     database.reserve_payment_order_id(order).map_err(BeginError::Order)?;
-    Ok(Request::PrepareOrder { connection: target.connection.clone(), order: order_request(order, &target) })
+    Ok(Request::PrepareOrder { connection: target.connection.clone(), order: order_request(order, &target)? })
 }
 
 /// Checks that `prepared` (from the helper) sends `order` and nothing else,
 /// before the user reviews it.
 pub fn check_prepared(database: &Database, order: &PaymentOrder, prepared: &PreparedOrder) -> Result<(), BeginError> {
-    let target = target(database, order.account_id()).map_err(BeginError::Target)?;
-    prepared.check_describes(&order_request(order, &target)).map_err(BeginError::NotReviewed)
+    let target = order_target(database, order).map_err(BeginError::Target)?;
+    prepared.check_describes(&order_request(order, &target)?).map_err(BeginError::NotReviewed)
 }
 
 /// Stores a validated order as `Sending` and returns its id and the
@@ -192,15 +214,15 @@ pub fn begin_sending(
     prepared: PreparedOrder,
     at: Timestamp,
 ) -> Result<(u64, Request), BeginError> {
-    let target = target(database, order.account_id()).map_err(BeginError::Target)?;
+    let target = order_target(database, &order).map_err(BeginError::Target)?;
     if order.id() == 0 {
         return Err(BeginError::NotReviewed("no id was reserved for the order"));
     }
-    let request = order_request(&order, &target);
+    let request = order_request(&order, &target)?;
     prepared.check_describes(&request).map_err(BeginError::NotReviewed)?;
     let id = database.add_payment_order(order, at).map_err(BeginError::Order)?;
     let stored = database.payment_order(id).expect("just stored");
-    debug_assert_eq!(order_request(stored, &target), request);
+    debug_assert_eq!(order_request(stored, &target).as_ref(), Ok(&request));
     Ok((id, Request::SubmitOrder { connection: target.connection.clone(), order: request, prepared }))
 }
 
@@ -230,10 +252,10 @@ pub fn finish_sending(
     at: Timestamp,
 ) -> Result<OrderOutcome, PaymentOrderError> {
     let order = database.payment_order(order_id).ok_or(PaymentOrderError::UnknownOrder(order_id))?;
-    let account_id = order.account_id();
+    let target = order_target(database, order);
     let outcome = order_outcome(order, delivery);
     database.record_payment_outcome(order_id, outcome.clone(), at)?;
-    if let Ok(target) = target(database, account_id) {
+    if let Ok(target) = target {
         orders::reconcile(database, target.connection_id, None, at);
     }
     let order = database.payment_order(order_id).ok_or(PaymentOrderError::UnknownOrder(order_id))?;

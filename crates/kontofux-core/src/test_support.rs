@@ -23,13 +23,46 @@
 // that ships.
 
 use crate::{
-    AccountServices, AccountType, Availability, BookingStatus, Currency, Database, Date, Money, Transaction,
-    TransactionFingerprint, TransactionProvenance, TransactionSource,
+    AccountServices, AccountType, Availability, BankExtras, BookingStatus, Currency, Database, Date, Money, OtherOrder,
+    PaymentOrderKind, ReturnedDebit, Transaction, TransactionFingerprint, TransactionProvenance, TransactionSource,
 };
 
 /// The database dev mode starts with, made on `today`.
 pub fn demo_database(today: Date) -> Database {
     Database::seeded(today)
+}
+
+/// The kinds of orders the database can hold but no version sends yet; those
+/// for a login are for `connection_id`, the last is one of a newer version.
+pub fn unsent_order_kinds(connection_id: u64) -> Vec<PaymentOrderKind> {
+    let collective =
+        |instant| PaymentOrderKind::CollectiveTransfer { instant, single_bookings: false, payments: Vec::new() };
+    let debit = ReturnedDebit {
+        transaction: None,
+        booked_on: Date::new(2026, 11, 10).expect("a valid date"),
+        booked_time: None,
+        bank_id: None,
+        transaction_code: None,
+        mandate_reference: None,
+        creditor_id: None,
+        reason: None,
+        details: BankExtras::default(),
+    };
+    let other = |number| {
+        let connection_id = Some(connection_id);
+        PaymentOrderKind::Other(OtherOrder { number, connection_id, target: None, details: BankExtras::default() })
+    };
+    let known = crate::OtherOrderKind::ALL.map(|kind| other(kind.number()));
+    [
+        PaymentOrderKind::InternalTransfer,
+        collective(false),
+        collective(true),
+        PaymentOrderKind::DirectDebitReturn(debit),
+    ]
+    .into_iter()
+    .chain(known)
+    .chain([other(60_000)])
+    .collect()
 }
 
 /// The services of an account whose bank offers none: for tests that need
@@ -56,6 +89,7 @@ pub fn no_bank_services() -> AccountServices {
         holdings_tan_required: false,
         depot_movements: NotOffered,
         statements_tan_required: false,
+        more: Default::default(),
     }
 }
 

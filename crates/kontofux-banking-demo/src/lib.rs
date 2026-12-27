@@ -48,9 +48,7 @@ use kontofux_banking::{
     StandingOrder, TanMethodInfo,
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
-use kontofux_model::{
-    Availability, BackendId, Currency, Date, HeldPayment, Money, StandingOrderPeriod, StandingOrderSchedule,
-};
+use kontofux_model::{Availability, BackendId, Currency, Date};
 
 /// What the capabilities call the backend.
 pub const BACKEND_NAME: &str = "Demo bank (offline, sends nothing)";
@@ -146,31 +144,12 @@ pub(crate) fn standing_orders(account: &DemoAccount, today: Date) -> Vec<Standin
     if account.iban != offline_demo::ACCOUNTS[0].iban {
         return Vec::new();
     }
-    let landlord = offline_demo::HOLDERS[4];
-    let (year, month) = match (today.day() < 3, today.month()) {
-        (true, month) => (today.year(), month),
-        (false, 12) => (today.year() + 1, 1),
-        (false, month) => (today.year(), month + 1),
-    };
-    let next = Date::new(year, month, 3).unwrap_or(today);
+    let (payment, schedule) = offline_demo::rent_order(today);
     vec![StandingOrder {
         account: AccountRef { iban: Some(account.iban.into()), ..AccountRef::default() },
         backend_ref: Some(RENT_ORDER.into()),
-        payment: HeldPayment {
-            payee_name: landlord.name.into(),
-            payee_iban: landlord.iban.into(),
-            payee_bic: None,
-            amount: Money::from_minor(95_000, Currency::EUR),
-            purpose: "Miete Musterstr. 12, Whg. 4".into(),
-            end_to_end_reference: None,
-        },
-        schedule: StandingOrderSchedule {
-            period: StandingOrderPeriod::Monthly,
-            cycle: 1,
-            execution_day: 3,
-            first_execution: Some(next),
-            last_execution: None,
-        },
+        payment,
+        schedule,
         suspended: false,
         change: Availability::Offered,
         suspend: Availability::Offered,

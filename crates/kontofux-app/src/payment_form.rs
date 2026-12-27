@@ -266,10 +266,20 @@ pub fn check_reference(database: &Database, order: PaymentOrder) -> Result<Payme
     // Translators: {reference} is a payment's end-to-end reference.
     let taken = gettext("The reference “{reference}” belongs to another order in Payment Orders.")
         .replace("{reference}", order.end_to_end_reference());
-    let is_new = matches!(
-        order.kind(),
-        PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::StandingOrder(_)
-    );
+    let is_new = match order.kind() {
+        PaymentOrderKind::Transfer
+        | PaymentOrderKind::InstantTransfer
+        | PaymentOrderKind::StandingOrder(_)
+        | PaymentOrderKind::InternalTransfer => true,
+        PaymentOrderKind::StandingOrderChange { .. }
+        | PaymentOrderKind::StandingOrderSuspension { .. }
+        | PaymentOrderKind::StandingOrderDeletion { .. }
+        | PaymentOrderKind::ScheduledTransferChange { .. }
+        | PaymentOrderKind::ScheduledTransferDeletion { .. }
+        | PaymentOrderKind::CollectiveTransfer { .. }
+        | PaymentOrderKind::DirectDebitReturn(_)
+        | PaymentOrderKind::Other(_) => false,
+    };
     // The reference of an order the bank holds can't be edited.
     let text = if is_new {
         format!("{taken} {}", gettext("Enter another one, or leave the field empty and Kontofux makes one."))

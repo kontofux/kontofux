@@ -982,7 +982,8 @@ fn a_proposal_needs_one_payee_in_one_direction() {
 fn invalid_or_unknown_marked_series_are_refused() {
     let mut database = database();
     let key = SeriesKey { payee: PayeeKey::Name("verein".to_string()), direction: Direction::Out, amount: eur(3_000) };
-    let manual = ManualRecurring { key: key.clone(), cadence: Cadence::Monthly, next: None, transaction: 1 };
+    let manual =
+        ManualRecurring { key: key.clone(), cadence: Cadence::Monthly, next: None, transaction: 1, earlier: vec![] };
     let invalid = ManualRecurring {
         key: SeriesKey { payee: PayeeKey::Name("Verein GmbH".to_string()), ..key.clone() },
         ..manual.clone()

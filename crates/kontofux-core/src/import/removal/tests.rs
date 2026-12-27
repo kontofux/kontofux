@@ -284,6 +284,7 @@ fn a_booking_marked_as_a_recurring_payment_stays() {
         cadence: crate::reports::Cadence::Monthly,
         next: None,
         transaction: gym,
+        earlier: vec![],
     });
 
     let removal = db.remove_import(batch).unwrap().unwrap();

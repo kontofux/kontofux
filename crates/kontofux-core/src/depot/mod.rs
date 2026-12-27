@@ -568,7 +568,7 @@ impl Database {
             return Ok(());
         }
         if let Some(account) = self.account_mut(account_id) {
-            account.account_type = target;
+            account.set_type(target);
         }
         self.depot_snapshots.retain(|snapshot| snapshot.account_id != account_id);
         self.depot_settings.retain(|settings| settings.account_id != account_id);

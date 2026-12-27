@@ -37,10 +37,10 @@ use crate::reports::BuiltinCategory;
 use crate::sync::ReadFrom;
 use crate::BookingStatus;
 use crate::{
-    Account, AccountGroup, AccountType, BackendId, BankAccount, BankExtras, Category, Currency, Database, Date,
-    Decimal, Isin, LinkDecision, Money, PayeeVerification, PaymentDraft, PaymentOrder, PaymentOrderError,
-    PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules, PriceUnit, Quantity, QuantityKind,
-    SecurityPrice, Timestamp, Transaction,
+    Account, AccountGroup, AccountType, Availability, BackendId, BankAccount, BankExtras, CardPayment, Category,
+    Currency, Database, Date, Decimal, HeldItems, Isin, LinkDecision, ListedStandingOrder, Money, PayeeVerification,
+    PaymentDraft, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules,
+    PriceUnit, Quantity, QuantityKind, ReadHeldOrders, Repayment, SecurityPrice, Timestamp, Transaction,
 };
 
 /// An amount in euro cents, e.g. `eur(320_000)` for 3,200.00 €.
@@ -96,9 +96,15 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 bank_code: None,
                 comment: None,
                 balance_date: None,
-                reference: ReferenceChoice::Unset,
+                // Its bill of a whole month is paid from the main account.
+                reference: ReferenceChoice::Account(MAIN_ACCOUNT),
                 extras: BankExtras::default(),
                 same_as: None,
+                card_payment: Some(CardPayment {
+                    statement_day: 31,
+                    debit_day: Some(CARD_BILL_DAY as u8),
+                    repayment: Repayment::InFull,
+                }),
             }],
             show_total: false,
         },
@@ -123,6 +129,7 @@ pub(crate) fn seed_account_groups() -> Vec<AccountGroup> {
                 reference: ReferenceChoice::Account(MAIN_ACCOUNT),
                 extras: BankExtras::default(),
                 same_as: None,
+                card_payment: None,
             }],
             show_total: false,
         },
@@ -157,6 +164,7 @@ fn account(
         reference: ReferenceChoice::Unset,
         extras: BankExtras::default(),
         same_as: None,
+        card_payment: None,
     }
 }
 
@@ -288,6 +296,21 @@ pub(crate) fn seed_transactions(categories: &[Category], today: Date) -> Vec<Tra
                 "Rundfunkbeitrag",
                 eur(-5_508),
                 day(15),
+            ));
+        }
+
+        // A yearly payment that changed: the insurer gave the contract
+        // another mandate and raised its price.
+        let household = match index - first_month {
+            0 => Some((8_400, "HR-2201")),
+            12 => Some((9_150, "HR-2302")),
+            _ => None,
+        };
+        if let Some((minor, mandate)) = household {
+            demo.push(direct_debit(
+                tx(MAIN_ACCOUNT, "Demo Versicherung AG", "Hausratversicherung", eur(-minor), day(20)),
+                "DE68ZZZ00000000006",
+                mandate,
             ));
         }
 
@@ -774,6 +797,29 @@ pub(crate) fn seed_offline_demo_connection(database: &mut Database) {
     debug_assert!(linked.is_ok(), "{linked:?}");
 }
 
+/// The orders the offline demo bank holds for the main account, as it lists
+/// them: the rent, which the demo's bookings show as a recurring payment
+/// too, and no transfer on a later date. Read on `today`.
+pub(crate) fn seed_held_orders(database: &mut Database, today: Date) {
+    let (payment, schedule) = offline_demo::rent_order(today);
+    let rent = ListedStandingOrder {
+        payment,
+        schedule,
+        suspension: None,
+        change: Availability::Offered,
+        suspend: Availability::Offered,
+        delete: Availability::Offered,
+        backend_ref: None,
+        extras: BankExtras::default(),
+    };
+    for items in [HeldItems::StandingOrders(vec![rent]), HeldItems::ScheduledTransfers(Vec::new())] {
+        let at = Timestamp(today.day_number() * 86_400);
+        let read = ReadHeldOrders { items, at, day: today, complete: true, left_out: 0 };
+        let stored = database.store_held_orders(MAIN_ACCOUNT, read);
+        debug_assert!(stored, "the main account is linked");
+    }
+}
+
 /// What the bank says about the main and the card account, as of `today`.
 pub(crate) fn seed_account_data(database: &mut Database, today: Date) {
     let due = [today, today.add_days(31)]
@@ -955,6 +1001,34 @@ mod tests {
         assert!(crate::recipients::sends_transfers(&database, MAIN_ACCOUNT));
         let targets = crate::recipients::transfer_targets(&database, MAIN_ACCOUNT);
         assert!(targets.iter().any(|target| target.iban == EMERGENCY_FUND_IBAN), "Transfer To");
+    }
+
+    #[test]
+    fn the_demo_knows_the_orders_its_bank_holds_and_how_its_card_is_paid() {
+        for today in [DEMO_DAY, Date::new(2026, 12, 31).unwrap(), Date::new(2028, 2, 29).unwrap()] {
+            let database = Database::seeded(today);
+            let crate::HeldList::Read { orders: [rent], complete: true, outdated: false, .. } =
+                database.held_standing_orders(MAIN_ACCOUNT)
+            else {
+                panic!("{:?}", database.held_standing_orders(MAIN_ACCOUNT));
+            };
+            let booked = database.transactions.iter().any(|tx| {
+                tx.counterparty_iban.as_ref() == Some(&rent.payment.payee_iban)
+                    && tx.amount.minor() == -rent.payment.amount.minor()
+                    && tx.purpose == rent.payment.purpose
+            });
+            assert!(booked, "a recurring payment too");
+            assert!(database.held_scheduled_transfers(MAIN_ACCOUNT).is_known_empty());
+            assert_eq!(database.held_standing_orders(JOINT_ACCOUNT), crate::HeldList::NeverRead);
+
+            let card = database.account(VISA).unwrap();
+            assert_eq!(card.card_payment().and_then(|card| card.days()), Some((31, 22)));
+            assert_eq!(database.reference_account(VISA).map(|account| account.id), Some(MAIN_ACCOUNT));
+            let household: Vec<_> =
+                database.transactions.iter().filter(|tx| tx.purpose == "Hausratversicherung").collect();
+            let [before, after] = household[..] else { panic!("{household:?}") };
+            assert!(before.mandate_reference != after.mandate_reference && before.amount != after.amount);
+        }
     }
 
     /// Verification of Payee at the offline demo bank says "match" for the

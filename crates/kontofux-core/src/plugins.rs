@@ -336,6 +336,7 @@ mod tests {
             tracked_orders: vec![],
             settled_orders: vec![],
             extras: BankExtras::default(),
+            services: None,
         }
     }
 

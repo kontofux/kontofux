@@ -924,6 +924,7 @@ impl Database {
                 outcome.successors += 1;
             }
         }
+        let mut gone = HashSet::new();
         for (old, successor) in stale.into_iter().zip(successors) {
             match successor {
                 _ if handed.contains(&old.id) => {}
@@ -940,8 +941,14 @@ impl Database {
                     self.transactions.push(Arc::unwrap_or_clone(old));
                     outcome.kept_pending += 1;
                 }
-                None => outcome.removed_pending += 1,
+                None => {
+                    gone.insert(old.id);
+                    outcome.removed_pending += 1;
+                }
             }
+        }
+        if !gone.is_empty() {
+            self.forget_transactions(|id| gone.contains(&id));
         }
         // A held entry that succeeds a pending entry is its booking; any
         // other is the booking the account has from its earlier source: that
@@ -1076,6 +1083,7 @@ impl Database {
             }
         }
         self.move_depot_payment(old.id, new_id);
+        self.rename_transaction(old.id, new_id);
     }
 
     /// Remembers the deleted transaction `tx` if it came from a bank or a

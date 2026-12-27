@@ -1706,6 +1706,7 @@ mod tests {
             holdings_tan_required: false,
             depot_movements: kontofux_model::Availability::NotOffered,
             statements_tan_required: false,
+            more: Default::default(),
         };
         let report = |min, max| LoginReport {
             accounts: vec![AccountServicesReport { account: AccountRef::default(), services: services(min, max) }],

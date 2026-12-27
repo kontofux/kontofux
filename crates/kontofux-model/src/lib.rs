@@ -44,6 +44,7 @@ pub mod date;
 pub mod exact_bytes;
 pub mod extras;
 pub mod fints;
+mod held;
 pub mod import_profile;
 pub mod money;
 pub mod offline_demo;
@@ -60,6 +61,7 @@ pub use booking::{BookingStatus, PendingListFailure, PendingReport};
 pub use connection::{BackendId, BackendIdError, BackendState, ConnectionKind, FinTsPinTan, FinTsTanMethod};
 pub use date::{Date, InvalidDate, Timestamp};
 pub use extras::BankExtras;
+pub use held::{ListedStandingOrder, ListedSuspension, ListedTransfer};
 pub use import_profile::ImportProfile;
 pub use money::{Currency, CurrencyError, Money, MoneyError, ParseMoneyError};
 pub use payment::{
@@ -72,7 +74,7 @@ pub use plugin::{
 pub use securities::{
     Decimal, DecimalError, InvalidIdentifier, Isin, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
 };
-pub use services::{AccountServices, Availability, LeadDays};
+pub use services::{AccountServices, Availability, BankService, LeadDays, MoreServices};
 pub use tracked::{DoubtReason, TrackedOrder, TrackedStatus};
 
 /// Largest statement file accepted, in bytes: by the app's own parsers and,

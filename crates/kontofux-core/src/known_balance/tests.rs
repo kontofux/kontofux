@@ -67,6 +67,7 @@ impl Example {
             backfill_due: false,
             statement_fetch: StatementFetch::default(),
             source_start: None,
+            extras: Default::default(),
         });
         self
     }

@@ -13,7 +13,8 @@
 use kontofux_banking_app::orders::UnrecognisedOrder;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    BankExtras, InstantStatus, NotSentReason, PaymentOrder, PaymentOrderKind, PaymentOrderState, TrackedStatus,
+    BankExtras, Database, InstantStatus, NotSentReason, OtherOrderKind, PaymentOrder, PaymentOrderKind,
+    PaymentOrderState, TrackedStatus,
 };
 
 use crate::bank_details::plain_row as plain_row_of;
@@ -32,7 +33,49 @@ pub fn kind_label(kind: &PaymentOrderKind) -> String {
         PaymentOrderKind::StandingOrderDeletion { .. } => gettext("Standing order deletion"),
         PaymentOrderKind::ScheduledTransferChange { .. } => gettext("Scheduled transfer change"),
         PaymentOrderKind::ScheduledTransferDeletion { .. } => gettext("Scheduled transfer deletion"),
+        // Translators: a transfer between accounts at the same bank
+        // ("Umbuchung").
+        PaymentOrderKind::InternalTransfer => gettext("Internal transfer"),
+        // Translators: one order that pays several recipients
+        // ("Sammelüberweisung").
+        PaymentOrderKind::CollectiveTransfer { instant: false, .. } => gettext("Collective transfer"),
+        PaymentOrderKind::CollectiveTransfer { instant: true, .. } => gettext("Instant collective transfer"),
+        // Translators: an order that gives a direct debit back
+        // ("Lastschriftrückgabe").
+        PaymentOrderKind::DirectDebitReturn(_) => gettext("Return of a direct debit"),
+        PaymentOrderKind::Other(other) => match other.kind() {
+            // Translators: a recipient the bank asks no TAN for
+            // ("Vertrauensempfänger").
+            Some(OtherOrderKind::TrustedPayeeAddition) => gettext("New trusted recipient"),
+            Some(OtherOrderKind::TrustedPayeeChange) => gettext("Trusted recipient change"),
+            Some(OtherOrderKind::TrustedPayeeRemoval) => gettext("Trusted recipient removal"),
+            // Translators: tells the bank to pay interest untaxed up to an
+            // amount ("Freistellungsauftrag").
+            Some(OtherOrderKind::ExemptionOrderCreation) => gettext("New exemption order"),
+            Some(OtherOrderKind::ExemptionOrderChange) => gettext("Exemption order change"),
+            Some(OtherOrderKind::ExemptionOrderRemoval) => gettext("Exemption order deletion"),
+            None => gettext("Order of a newer Kontofux version"),
+        },
     }
+}
+
+/// What an order is listed as: whom it pays, or what kind of order it is
+/// if it names nobody.
+pub fn order_title(order: &PaymentOrder) -> String {
+    match order.payee_name() {
+        "" => kind_label(order.kind()),
+        name => name.to_owned(),
+    }
+}
+
+/// Where `order` was sent from: a title and the account's name, or the
+/// bank's for an order that was given to a login.
+pub fn sent_from(database: &Database, order: &PaymentOrder) -> (String, String) {
+    if let Some(account) = database.account(order.account_id()) {
+        return (gettext("From Account"), account.name.clone());
+    }
+    let connection = order.login_connection().and_then(|id| database.bank_connection(id));
+    (gettext("Bank"), connection.map(|connection| connection.name.clone()).unwrap_or_default())
 }
 
 /// A state's label.
@@ -182,6 +225,64 @@ mod tests {
         for (index, label) in labels.iter().enumerate() {
             assert!(!labels[..index].contains(label), "{label}");
         }
+    }
+
+    /// An order of the history, of `kind` for `account_id`.
+    fn order_of(kind: PaymentOrderKind, account_id: u64) -> PaymentOrder {
+        use kontofux_core::{Currency, Date, Money, PaymentDraft, PaymentRules};
+        let draft = PaymentDraft {
+            account_id,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: Money::from_minor(12_345, Currency::EUR),
+            purpose: "Rechnung 4711".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules =
+            PaymentRules { today: Date::new(2026, 11, 16).unwrap(), instant_transfers: false, dated_transfers: false };
+        let order = PaymentOrder::validate_draft(&draft, rules, || "REF1".into(), Timestamp(1_794_830_400)).unwrap();
+        order.with_kind_for_tests(kind, account_id)
+    }
+
+    /// Also those no version sends yet, and one of a newer version.
+    #[test]
+    fn every_kind_without_a_payee_has_a_title() {
+        let labels: Vec<String> = kontofux_core::test_support::unsent_order_kinds(1).iter().map(kind_label).collect();
+        for (index, label) in labels.iter().enumerate() {
+            assert!(!label.is_empty() && !labels[..index].contains(label), "{label}");
+        }
+        assert_eq!(labels.last().unwrap(), "Order of a newer Kontofux version");
+    }
+
+    #[test]
+    fn an_order_for_a_login_names_its_bank() {
+        use kontofux_core::{AccountType, BackendId, ConnectionKind, Currency, FinTsPinTan, Money};
+        let mut database = Database::empty();
+        let account =
+            database.add_account("Bank", "Checking".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let kind = ConnectionKind::FinTsPinTan(FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example.invalid/".into(),
+            user_id: "login".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let bank = database.add_bank_connection("Demo Bank".into(), kind, BackendId::new("fake").unwrap(), None);
+        let login_kind = || kontofux_core::test_support::unsent_order_kinds(bank).pop().unwrap();
+
+        assert_eq!(
+            sent_from(&database, &order_of(PaymentOrderKind::Transfer, account)),
+            ("From Account".into(), "Checking".into())
+        );
+        assert_eq!(sent_from(&database, &order_of(login_kind(), 0)), ("Bank".into(), "Demo Bank".into()));
+        database.remove_bank_connection(bank).unwrap();
+        assert_eq!(sent_from(&database, &order_of(login_kind(), 0)), ("Bank".into(), String::new()));
+        assert_eq!(order_title(&order_of(login_kind(), 0)), "Erika Mustermann", "whom it names");
     }
 
     #[test]

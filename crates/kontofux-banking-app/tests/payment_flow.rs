@@ -514,7 +514,7 @@ fn assert_unknown_and_never_resent(db: &mut Database, id: u64, sent: &Arc<Atomic
     assert_eq!(sent.load(Ordering::SeqCst), 1, "sent exactly once");
     let stored = db.payment_order(id).unwrap().clone();
     let target = payments::target(db, stored.account_id()).unwrap();
-    let request = payments::order_request(&stored, &target);
+    let request = payments::order_request(&stored, &target).unwrap();
     let OrderRequest::Transfer(payment) = &request else { panic!("{request:?}") };
     let prepared = PreparedOrder {
         summary: OrderSummary {

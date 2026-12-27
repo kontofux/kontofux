@@ -47,10 +47,9 @@ use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::PayeeResult;
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
-use kontofux_app::payment_orders_view::kind_label;
 use kontofux_app::payment_orders_view::{
-    count_u32, executed_despite_text, needs_attention, not_sent_text, reference_rows, state_label, unrecognised_title,
-    Listed, PAGE_SIZE,
+    count_u32, executed_despite_text, kind_label, needs_attention, not_sent_text, order_title, reference_rows,
+    sent_from, state_label, unrecognised_title, Listed, PAGE_SIZE,
 };
 
 fn state_icon(order: &PaymentOrder) -> &'static str {
@@ -194,17 +193,16 @@ fn listed_orders(app: &KontofuxApplication, limit: usize) -> Listed {
     .unwrap_or_default()
 }
 
-/// The orders `ids` with the names of their accounts, by id.
-fn orders_of(app: &KontofuxApplication, ids: impl Iterator<Item = u64>) -> HashMap<u64, (PaymentOrder, String)> {
+/// The orders `ids` with where they were sent from (see [`sent_from`]), by
+/// id.
+fn orders_of(
+    app: &KontofuxApplication,
+    ids: impl Iterator<Item = u64>,
+) -> HashMap<u64, (PaymentOrder, (String, String))> {
     let ids: HashSet<u64> = ids.collect();
     app.with_database(|database| {
         let wanted = database.payment_orders().filter(|order| ids.contains(&order.id()));
-        wanted
-            .map(|order| {
-                let account = database.account(order.account_id()).map(|a| a.name.clone()).unwrap_or_default();
-                (order.id(), (order.clone(), account))
-            })
-            .collect()
+        wanted.map(|order| (order.id(), (order.clone(), sent_from(database, order)))).collect()
     })
     .unwrap_or_default()
 }
@@ -252,8 +250,8 @@ impl View {
         }
         let mut orders = orders_of(app, added.iter().map(|(_, id)| *id));
         for (position, id) in added {
-            if let Some((order, account)) = orders.remove(&id) {
-                self.list.insert(&self.row(app, order, account), self.row_index(position));
+            if let Some((order, from)) = orders.remove(&id) {
+                self.list.insert(&self.row(app, order, from), self.row_index(position));
             }
         }
         if listed.has_older {
@@ -335,17 +333,23 @@ impl View {
         self.refresh();
     }
 
-    /// The row of `order`, sent from `account`. Its details are built when
+    /// The row of `order`, sent `from` there. Its details are built when
     /// it is first expanded (at once if it opens expanded).
-    fn row(self: &Rc<Self>, app: &KontofuxApplication, order: PaymentOrder, account: String) -> adw::ExpanderRow {
-        let row = plain_text::expander_row(order.payee_name(), "");
+    fn row(
+        self: &Rc<Self>,
+        app: &KontofuxApplication,
+        order: PaymentOrder,
+        from: (String, String),
+    ) -> adw::ExpanderRow {
+        let title = order_title(&order);
+        let row = plain_text::expander_row(&title, "");
         // Translators: "<amount> · <state> · <date>" of a payment order.
         let subtitle = gettext("{amount} · {state} · {date}")
             .replace("{amount}", &format_amount(app.settings(), order.amount()))
             .replace("{state}", &state_label(order.state()))
             .replace("{date}", &format_timestamp(order.created_at()));
         row.set_subtitle(&subtitle);
-        crate::iban_text::say_dates(&row, order.payee_name(), &subtitle);
+        crate::iban_text::say_dates(&row, &title, &subtitle);
         let icon = gtk::Image::from_icon_name(state_icon(&order));
         icon.update_property(&[gtk::accessible::Property::Label(&state_label(order.state()))]);
         if *order.state() == PaymentOrderState::Unknown || order.executed_despite().is_some() {
@@ -353,25 +357,25 @@ impl View {
         }
         row.add_prefix(&icon);
         if needs_attention(&order) {
-            self.add_details(&row, &order, &account);
+            self.add_details(&row, &order, from);
             row.set_expanded(true);
         } else {
-            let pending = RefCell::new(Some((order, account)));
+            let pending = RefCell::new(Some((order, from)));
             let weak = Rc::downgrade(self);
             row.connect_expanded_notify(move |row| {
                 if !row.is_expanded() {
                     return;
                 }
-                if let (Some(view), Some((order, account))) = (weak.upgrade(), pending.take()) {
-                    view.add_details(row, &order, &account);
+                if let (Some(view), Some((order, from))) = (weak.upgrade(), pending.take()) {
+                    view.add_details(row, &order, from);
                 }
             });
         }
         row
     }
 
-    /// Adds the detail rows of `order`, sent from `account`, to its `row`.
-    fn add_details(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder, account: &str) {
+    /// Adds the detail rows of `order`, sent `from` there, to its `row`.
+    fn add_details(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder, from: (String, String)) {
         if let Some(previous) = order.executed_despite() {
             let warning = plain_row(&gettext("Executed After All"), Some(&executed_despite_text(previous)));
             warning.add_css_class("warning");
@@ -380,12 +384,13 @@ impl View {
 
         let details = [
             (gettext("Kind"), kind_label(order.kind())),
-            (gettext("From Account"), account.to_owned()),
+            from,
             (gettext("IBAN"), kontofux_core::sepa::normalize_iban(order.payee_iban())),
             (gettext("Purpose"), order.purpose().to_owned()),
             (gettext("End-to-End Reference"), order.end_to_end_reference().to_owned()),
         ];
-        for (title, value) in details {
+        // Not every kind of order has each of them.
+        for (title, value) in details.into_iter().filter(|(_, value)| !value.is_empty()) {
             let detail = plain_row(&title, Some(&value));
             detail.add_css_class("property");
             row.add_row(&detail);

@@ -1837,6 +1837,7 @@ mod tests {
                 cadence: Cadence::Monthly,
                 next: None,
                 transaction: 3,
+                earlier: vec![],
             }),
             ..detected
         };

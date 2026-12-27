@@ -50,6 +50,9 @@ const REFERENCE_PREFIX: &str = "KFX";
 /// Hex digits after the prefix of a generated reference.
 const REFERENCE_DIGITS: usize = 24;
 
+/// The account id of an order that is for none (ids start at 1).
+const NO_ACCOUNT: u64 = 0;
+
 /// Whether `reference` has the form [`generate_end_to_end_reference`]
 /// gives (`KFX` and 24 upper-case hex digits). A reference the user typed
 /// may start with `KFX` too (e.g. "KFX-2026-1"); only the full form is
@@ -114,6 +117,9 @@ pub enum PaymentProblem {
 pub enum PaymentOrderError {
     UnknownOrder(u64),
     UnknownAccount(u64),
+    /// The connection of an order given to a login doesn't exist, or an
+    /// order for no account names none.
+    UnknownConnection,
     /// Only validated orders are stored (and sent).
     NotValidated,
     /// Another stored order already uses this end-to-end reference.
@@ -133,6 +139,7 @@ impl std::fmt::Display for PaymentOrderError {
         match self {
             Self::UnknownOrder(id) => write!(f, "no payment order {id}"),
             Self::UnknownAccount(id) => write!(f, "no account {id}"),
+            Self::UnknownConnection => f.write_str("no bank connection for the order"),
             Self::NotValidated => f.write_str("only validated orders are stored"),
             Self::DuplicateReference => f.write_str("the end-to-end reference is already used"),
             Self::IdTaken => f.write_str("the reserved id is already used"),
@@ -418,7 +425,8 @@ impl PaymentOrder {
         self.id
     }
 
-    /// The [`crate::Account`] the money leaves from.
+    /// The [`crate::Account`] the money leaves from; 0 for an order that is
+    /// for none ([`Self::is_without_account`]).
     pub fn account_id(&self) -> u64 {
         self.account_id
     }
@@ -514,25 +522,131 @@ impl PaymentOrder {
             PaymentOrderKind::Transfer
             | PaymentOrderKind::InstantTransfer
             | PaymentOrderKind::ScheduledTransferChange { .. }
-            | PaymentOrderKind::ScheduledTransferDeletion { .. } => None,
+            | PaymentOrderKind::ScheduledTransferDeletion { .. }
+            | PaymentOrderKind::InternalTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => None,
         }
     }
 
     /// Whether the order is a single transfer (not a standing order, not a
-    /// change of an order the bank holds).
+    /// change of an order the bank holds, not several transfers).
     pub fn is_transfer(&self) -> bool {
-        matches!(self.kind, PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer)
+        match &self.kind {
+            PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::InternalTransfer => true,
+            PaymentOrderKind::StandingOrder(_)
+            | PaymentOrderKind::StandingOrderChange { .. }
+            | PaymentOrderKind::StandingOrderSuspension { .. }
+            | PaymentOrderKind::StandingOrderDeletion { .. }
+            | PaymentOrderKind::ScheduledTransferChange { .. }
+            | PaymentOrderKind::ScheduledTransferDeletion { .. }
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => false,
+        }
     }
 
-    /// Whether the order pays its payee: a transfer, a standing order or a
-    /// change of either (not a suspension or deletion).
+    /// Whether the order pays someone: one or several transfers, a standing
+    /// order or a change of either (not a suspension, a deletion, the return
+    /// of a direct debit or an order without a payment).
     pub fn pays(&self) -> bool {
-        !matches!(
-            self.kind,
+        match &self.kind {
+            PaymentOrderKind::Transfer
+            | PaymentOrderKind::InstantTransfer
+            | PaymentOrderKind::StandingOrder(_)
+            | PaymentOrderKind::StandingOrderChange { .. }
+            | PaymentOrderKind::ScheduledTransferChange { .. }
+            | PaymentOrderKind::InternalTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. } => true,
             PaymentOrderKind::StandingOrderSuspension { .. }
-                | PaymentOrderKind::StandingOrderDeletion { .. }
-                | PaymentOrderKind::ScheduledTransferDeletion { .. }
-        )
+            | PaymentOrderKind::StandingOrderDeletion { .. }
+            | PaymentOrderKind::ScheduledTransferDeletion { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => false,
+        }
+    }
+
+    /// The connection of an order given to a login rather than for an
+    /// account ([`PaymentOrderKind::Other`]).
+    pub fn login_connection(&self) -> Option<u64> {
+        match &self.kind {
+            PaymentOrderKind::Other(other) => other.connection_id,
+            PaymentOrderKind::Transfer
+            | PaymentOrderKind::InstantTransfer
+            | PaymentOrderKind::StandingOrder(_)
+            | PaymentOrderKind::StandingOrderChange { .. }
+            | PaymentOrderKind::StandingOrderSuspension { .. }
+            | PaymentOrderKind::StandingOrderDeletion { .. }
+            | PaymentOrderKind::ScheduledTransferChange { .. }
+            | PaymentOrderKind::ScheduledTransferDeletion { .. }
+            | PaymentOrderKind::InternalTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_) => None,
+        }
+    }
+
+    /// Whether the order names no account: only one without a payment may.
+    pub fn is_without_account(&self) -> bool {
+        self.account_id == NO_ACCOUNT && matches!(self.kind, PaymentOrderKind::Other(_))
+    }
+
+    /// Whether removing the account `account_id` removes the order: not one
+    /// given to a login, which stays without the account.
+    pub(crate) fn goes_with_account(&self, account_id: u64) -> bool {
+        self.account_id == account_id && self.login_connection().is_none()
+    }
+
+    /// The bookings the payments of a collective order were matched with.
+    pub(crate) fn collective_matches(&self) -> impl Iterator<Item = u64> + '_ {
+        let payments = match &self.kind {
+            PaymentOrderKind::CollectiveTransfer { payments, .. } => payments.as_slice(),
+            _ => &[],
+        };
+        payments.iter().filter_map(|payment| payment.matched_transaction_id)
+    }
+
+    /// The booking of the direct debit the order returns, if known.
+    pub(crate) fn returned_transaction(&self) -> Option<u64> {
+        match &self.kind {
+            PaymentOrderKind::DirectDebitReturn(debit) => debit.transaction,
+            _ => None,
+        }
+    }
+
+    /// Everything the order pays: one payment, or each of several; nothing
+    /// for one that doesn't pay.
+    fn payments(&self) -> Vec<Paid<'_>> {
+        match &self.kind {
+            PaymentOrderKind::Transfer
+            | PaymentOrderKind::InstantTransfer
+            | PaymentOrderKind::StandingOrder(_)
+            | PaymentOrderKind::StandingOrderChange { .. }
+            | PaymentOrderKind::ScheduledTransferChange { .. }
+            | PaymentOrderKind::InternalTransfer => vec![Paid {
+                name: &self.payee_name,
+                iban: &self.payee_iban,
+                bic: self.payee_bic.as_deref(),
+                amount: self.amount,
+                booking: self.matched_transaction_id,
+            }],
+            // The one booking of the total pays nobody in particular.
+            PaymentOrderKind::CollectiveTransfer { payments, .. } => payments
+                .iter()
+                .map(|one| Paid {
+                    name: &one.payment.payee_name,
+                    iban: &one.payment.payee_iban,
+                    bic: one.payment.payee_bic.as_deref(),
+                    amount: one.payment.amount,
+                    booking: one.matched_transaction_id,
+                })
+                .collect(),
+            PaymentOrderKind::StandingOrderSuspension { .. }
+            | PaymentOrderKind::StandingOrderDeletion { .. }
+            | PaymentOrderKind::ScheduledTransferDeletion { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => Vec::new(),
+        }
     }
 
     /// The order the bank holds that this order acts on, if any.
@@ -547,7 +661,13 @@ impl PaymentOrder {
             | PaymentOrderKind::ScheduledTransferDeletion { held } => {
                 Some(HeldTarget::ScheduledTransfer(&held.backend_ref))
             }
-            PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::StandingOrder(_) => None,
+            PaymentOrderKind::Transfer
+            | PaymentOrderKind::InstantTransfer
+            | PaymentOrderKind::StandingOrder(_)
+            | PaymentOrderKind::InternalTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => None,
         }
     }
 
@@ -555,11 +675,21 @@ impl PaymentOrder {
     /// says (a standing order, a transfer on a later date): its id isn't
     /// known to Kontofux.
     fn sets_up(&self, target: HeldTarget<'_>) -> bool {
-        match target {
-            HeldTarget::StandingOrder(_) => matches!(self.kind, PaymentOrderKind::StandingOrder(_)),
-            HeldTarget::ScheduledTransfer(_) => {
-                self.kind == PaymentOrderKind::Transfer && self.requested_execution_date.is_some()
+        match &self.kind {
+            PaymentOrderKind::StandingOrder(_) => matches!(target, HeldTarget::StandingOrder(_)),
+            PaymentOrderKind::Transfer => {
+                matches!(target, HeldTarget::ScheduledTransfer(_)) && self.requested_execution_date.is_some()
             }
+            PaymentOrderKind::InstantTransfer
+            | PaymentOrderKind::StandingOrderChange { .. }
+            | PaymentOrderKind::StandingOrderSuspension { .. }
+            | PaymentOrderKind::StandingOrderDeletion { .. }
+            | PaymentOrderKind::ScheduledTransferChange { .. }
+            | PaymentOrderKind::ScheduledTransferDeletion { .. }
+            | PaymentOrderKind::InternalTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => false,
         }
     }
 
@@ -597,25 +727,45 @@ impl PaymentOrder {
             }
     }
 
-    /// Whether `tx`, its booking, says who it went to as well as the order
-    /// does, or keeps it already.
-    fn payee_is_known_to(&self, tx: &Transaction) -> bool {
-        let same_iban = |iban: &str| sepa::normalize_iban(iban) == self.payee_iban;
-        let said = !tx.counterparty.trim().is_empty()
-            && tx.counterparty_iban.as_deref().is_some_and(same_iban)
-            && (self.payee_bic.is_none() || tx.counterparty_bic.is_some());
-        said || tx.extras.text(keys::ORDER_PAYEE_IBAN).is_some()
-    }
-
     /// Whether `other` is about the same payment as far as a double payment
     /// goes: both pay, from the same account, to the same IBAN, the same
-    /// amount.
+    /// amount. Of several transfers in one order, any.
     fn resembles(&self, other: &PaymentOrder) -> bool {
-        self.pays()
-            && other.pays()
-            && self.account_id == other.account_id
-            && self.payee_iban == other.payee_iban
-            && self.amount == other.amount
+        let others = other.payments();
+        self.account_id == other.account_id
+            && self.payments().iter().any(|paid| others.iter().any(|other| paid.resembles(other)))
+    }
+
+    /// Whether the order carries the end-to-end reference of someone else's
+    /// payment: the direct debit it returns.
+    fn has_foreign_reference(&self) -> bool {
+        matches!(self.kind, PaymentOrderKind::DirectDebitReturn(_))
+    }
+}
+
+/// One payment of an order, and its booking once that is known.
+struct Paid<'a> {
+    name: &'a str,
+    iban: &'a str,
+    bic: Option<&'a str>,
+    amount: Money,
+    booking: Option<u64>,
+}
+
+impl Paid<'_> {
+    /// The same amount to the same IBAN; two without one aren't the same.
+    fn resembles(&self, other: &Paid<'_>) -> bool {
+        !self.iban.is_empty() && self.iban == other.iban && self.amount == other.amount
+    }
+
+    /// Whether `tx`, the booking, says who it went to as well as the order
+    /// does, or keeps it already.
+    fn is_known_to(&self, tx: &Transaction) -> bool {
+        let same_iban = |iban: &str| sepa::normalize_iban(iban) == self.iban;
+        let said = !tx.counterparty.trim().is_empty()
+            && tx.counterparty_iban.as_deref().is_some_and(same_iban)
+            && (self.bic.is_none() || tx.counterparty_bic.is_some());
+        said || tx.extras.text(keys::ORDER_PAYEE_IBAN).is_some()
     }
 }
 
@@ -644,7 +794,12 @@ fn check_kind(draft: &PaymentDraft, rules: PaymentRules) -> Result<(), PaymentPr
         },
         PaymentOrderKind::StandingOrderSuspension { .. }
         | PaymentOrderKind::StandingOrderDeletion { .. }
-        | PaymentOrderKind::ScheduledTransferDeletion { .. } => Err(PaymentProblem::NotEntered),
+        | PaymentOrderKind::ScheduledTransferDeletion { .. }
+        // Not entered yet: Kontofux only keeps those of a later version.
+        | PaymentOrderKind::InternalTransfer
+        | PaymentOrderKind::CollectiveTransfer { .. }
+        | PaymentOrderKind::DirectDebitReturn(_)
+        | PaymentOrderKind::Other(_) => Err(PaymentProblem::NotEntered),
         PaymentOrderKind::InstantTransfer if !rules.instant_transfers => Err(PaymentProblem::InstantUnavailable),
         PaymentOrderKind::InstantTransfer
         | PaymentOrderKind::StandingOrder(_)
@@ -727,10 +882,12 @@ impl Database {
     /// the form of a generated one, which must identify its booking, and a
     /// stored order has it. A reference the user chose (e.g. an invoice
     /// number) may repeat. A change, suspension or deletion of an order the
-    /// bank holds keeps the reference the bank has for it.
+    /// bank holds keeps the reference the bank has for it, and the return of
+    /// a direct debit has the debit's.
     pub fn is_reference_taken(&self, order: &PaymentOrder) -> bool {
         order.end_to_end_reference.starts_with(REFERENCE_PREFIX)
-            && self.payment_orders.iter().any(|stored| {
+            && !order.has_foreign_reference()
+            && self.payment_orders.iter().filter(|stored| !stored.has_foreign_reference()).any(|stored| {
                 stored.end_to_end_reference == order.end_to_end_reference && !order.acts_on_same_held_order(stored)
             })
     }
@@ -742,7 +899,13 @@ impl Database {
         if *order.state() != PaymentOrderState::Validated {
             return Err(PaymentOrderError::NotValidated);
         }
-        if self.account(order.account_id).is_none() {
+        let connection = order.login_connection();
+        if connection.is_some_and(|id| self.bank_connection(id).is_none())
+            || (order.is_without_account() && connection.is_none())
+        {
+            return Err(PaymentOrderError::UnknownConnection);
+        }
+        if !order.is_without_account() && self.account(order.account_id).is_none() {
             return Err(PaymentOrderError::UnknownAccount(order.account_id));
         }
         if order.id != 0 && self.payment_orders.iter().any(|stored| stored.id == order.id) {
@@ -848,10 +1011,24 @@ impl Database {
     }
 
     /// Removes the payment orders of an account that is removed. Their
-    /// transactions stay if the user moved them to another account.
+    /// transactions stay if the user moved them to another account. An order
+    /// given to a login stays, without the account.
     pub(crate) fn remove_payment_orders_of(&mut self, account_id: u64) {
-        self.keep_payees(|order| order.account_id == account_id);
-        self.payment_orders.retain(|order| order.account_id != account_id);
+        self.keep_payees(|order| order.goes_with_account(account_id));
+        self.payment_orders.retain(|order| !order.goes_with_account(account_id));
+        for order in self.payment_orders.iter_mut().filter(|order| order.account_id == account_id) {
+            order.account_id = NO_ACCOUNT;
+        }
+    }
+
+    /// Takes a removed connection out of the orders given to its login: they
+    /// stay, as the record of what the user ordered.
+    pub(crate) fn forget_connection_in_orders(&mut self, connection_id: u64) {
+        for order in &mut self.payment_orders {
+            if let PaymentOrderKind::Other(other) = &mut order.kind {
+                other.connection_id = other.connection_id.filter(|id| *id != connection_id);
+            }
+        }
     }
 
     /// Keeps the payee of each matched order that `select` accepts with its
@@ -860,19 +1037,19 @@ impl Database {
     /// bank does say it.
     fn keep_payees(&mut self, select: impl Fn(&PaymentOrder) -> bool) {
         let matched = self.payment_orders.iter().filter(|order| select(order));
-        let payees: std::collections::HashMap<u64, &PaymentOrder> =
-            matched.filter_map(|order| Some((order.matched_transaction_id?, order))).collect();
+        let payees: std::collections::HashMap<u64, Paid<'_>> =
+            matched.flat_map(PaymentOrder::payments).filter_map(|payment| Some((payment.booking?, payment))).collect();
         if payees.is_empty() {
             return;
         }
-        let lacks_payee = |tx: &Transaction| payees.get(&tx.id).is_some_and(|order| !order.payee_is_known_to(tx));
+        let lacks_payee = |tx: &Transaction| payees.get(&tx.id).is_some_and(|payee| !payee.is_known_to(tx));
         for tx in self.transactions.filter_mut(lacks_payee) {
-            if let Some(order) = payees.get(&tx.id) {
+            if let Some(payee) = payees.get(&tx.id) {
                 let mut extras = tx.extras.edit();
                 extras
-                    .text(keys::ORDER_PAYEE_NAME, &*order.payee_name)
-                    .text(keys::ORDER_PAYEE_IBAN, &*order.payee_iban)
-                    .text(keys::ORDER_PAYEE_BIC, order.payee_bic.as_deref());
+                    .text(keys::ORDER_PAYEE_NAME, payee.name)
+                    .text(keys::ORDER_PAYEE_IBAN, payee.iban)
+                    .text(keys::ORDER_PAYEE_BIC, payee.bic);
                 tx.extras = extras.build();
             }
         }
@@ -900,9 +1077,11 @@ impl Database {
     /// entered, ready to send, being sent) may have been sent since the
     /// backup was made, in the history the restore replaced, so its
     /// outcome becomes unknown: it is never sent (again) automatically, and
-    /// a later synchronization finds its booking or the user settles it.
+    /// a later synchronization finds its booking or the user settles it. The
+    /// lists of the orders the banks hold are outdated for the same reason.
     /// Returns how many orders changed.
     pub fn settle_after_restore(&mut self, at: Timestamp) -> usize {
+        self.outdate_all_held_orders();
         let mut settled = 0;
         for order in self.payment_orders.iter_mut().filter(|order| settled_by_a_restore(order.state())) {
             // Outside the lifecycle on purpose: an order that was ready to
@@ -1034,14 +1213,48 @@ impl Database {
         })
     }
 
-    /// Forgets the booking an order was matched with if `removed` says it
-    /// was removed.
+    /// Forgets the bookings an order names if `removed` says they were
+    /// removed: the one it was matched with, those of a collective order's
+    /// payments, and that of a direct debit it returned.
     pub(crate) fn unmatch_payment_orders(&mut self, removed: impl Fn(u64) -> bool) {
+        let forget = |named: &mut Option<u64>| *named = named.filter(|id| !removed(*id));
         for order in &mut self.payment_orders {
-            if order.matched_transaction_id.is_some_and(&removed) {
-                order.matched_transaction_id = None;
+            forget(&mut order.matched_transaction_id);
+            match &mut order.kind {
+                PaymentOrderKind::CollectiveTransfer { payments, .. } => {
+                    payments.iter_mut().for_each(|payment| forget(&mut payment.matched_transaction_id));
+                }
+                PaymentOrderKind::DirectDebitReturn(debit) => forget(&mut debit.transaction),
+                PaymentOrderKind::Transfer
+                | PaymentOrderKind::InstantTransfer
+                | PaymentOrderKind::StandingOrder(_)
+                | PaymentOrderKind::StandingOrderChange { .. }
+                | PaymentOrderKind::StandingOrderSuspension { .. }
+                | PaymentOrderKind::StandingOrderDeletion { .. }
+                | PaymentOrderKind::ScheduledTransferChange { .. }
+                | PaymentOrderKind::ScheduledTransferDeletion { .. }
+                | PaymentOrderKind::InternalTransfer
+                | PaymentOrderKind::Other(_) => {}
             }
         }
+    }
+
+    /// Names the direct debit `old` that orders return as `new`.
+    pub(crate) fn rename_returned_debit(&mut self, old: u64, new: u64) {
+        for order in &mut self.payment_orders {
+            if let PaymentOrderKind::DirectDebitReturn(debit) = &mut order.kind {
+                debit.transaction = debit.transaction.map(|id| if id == old { new } else { id });
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PaymentOrder {
+    /// The same order as one of another kind (that no form enters yet), for
+    /// `account_id`.
+    pub fn with_kind_for_tests(self, kind: PaymentOrderKind, account_id: u64) -> Self {
+        PaymentOrder { kind, account_id, ..self }
     }
 }
 
@@ -1056,6 +1269,20 @@ impl PaymentOrder {
     /// consistency report's tests).
     pub(crate) fn set_account_for_tests(&mut self, account_id: u64) {
         self.account_id = account_id;
+    }
+
+    /// Gives an order for a login to another connection, whether it exists
+    /// or not.
+    pub(crate) fn set_connection_for_tests(&mut self, connection_id: u64) {
+        let PaymentOrderKind::Other(other) = &mut self.kind else { panic!("{self:?}") };
+        other.connection_id = Some(connection_id);
+    }
+
+    /// Matches the first payment of a collective order with a transaction,
+    /// whether it exists or not.
+    pub(crate) fn set_collective_match_for_tests(&mut self, transaction_id: u64) {
+        let PaymentOrderKind::CollectiveTransfer { payments, .. } = &mut self.kind else { panic!("{self:?}") };
+        payments[0].matched_transaction_id = Some(transaction_id);
     }
 
     /// Matches the order with a transaction, whether it exists or not.

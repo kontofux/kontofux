@@ -30,13 +30,13 @@
 // visible to `super` so that `v2` can build them. Value types with their own
 // encoding are frozen as their wire form (a `Date` as its parts, `Money` as
 // minor units and a currency code, a `Decimal` as mantissa and scale, an
-// ISIN or WKN as its text), unchecked: `v4::migrate` checks them. The two
+// ISIN or WKN as its text), unchecked: `v5::migrate` checks them. The two
 // secrets (a remembered PIN, an attachment's key) are decoded straight into
 // the current wiping types, so they are never held in plain memory; so is
 // `BankExtras`, whose encoding has rules of its own.
 //
 // `migrate` turns a version 3 database into a version 4 one (`super::v4`),
-// field by field, which `v4::migrate` takes on to the current version; what
+// field by field, which `v4` takes on through version 5 to the current one; what
 // version 4 added starts switched off:
 // - `AccountGroup` gained `show_total` (false: no sidebar changes by itself);
 // - `AccountLink` gained `statement_fetch` (no schedule, no attempt);
@@ -50,23 +50,23 @@ use super::v4 as next;
 use crate::error::DatabaseError;
 
 /// Decodes a version 3 payload and migrates it to the current schema,
-/// through version 4.
+/// through versions 4 and 5.
 pub(super) fn decode(plaintext: &[u8]) -> Result<crate::Database, DatabaseError> {
     let database: Database = super::decode_exact(plaintext)?;
     migrate_to_current(database)
 }
 
 /// The current database holding everything `database` holds, through
-/// version 4. Pure; fails only for values version 3 couldn't hold either
+/// versions 4 and 5. Pure; fails only for values version 3 couldn't hold either
 /// (an invalid date, currency, backend id, decimal, ISIN or WKN, a payment
 /// order without history).
 pub(super) fn migrate_to_current(database: Database) -> Result<crate::Database, DatabaseError> {
-    super::v4::migrate(migrate(database))
+    super::v4::migrate_to_current(migrate(database))
 }
 
 /// The version 4 database holding everything `database` holds. Pure and
 /// infallible: version 4 only added to version 3. Its values are checked
-/// when `v4::migrate` takes them on.
+/// when `v5::migrate` takes them on.
 fn migrate(database: Database) -> next::Database {
     database.migrate()
 }
@@ -1719,7 +1719,7 @@ mod tests {
 
     /// The version 3 fixture holds only some kinds: every byte the frozen
     /// enum reads must become version 4's kind of the same byte, which
-    /// `v4` takes on to the current one (and tests that).
+    /// `v4` takes on (and tests that).
     #[test]
     fn every_frozen_security_kind_becomes_the_kind_of_its_byte() {
         for byte in 0u8..9 {

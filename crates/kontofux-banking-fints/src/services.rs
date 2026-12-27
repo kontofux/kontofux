@@ -81,6 +81,7 @@ pub fn of_account(capabilities: &Capabilities<'_>, account: &Account) -> Account
         holdings_tan_required: matches!(securities, Offer::Offered { tan: TanNeed::Required }),
         depot_movements: service(Service::SecuritiesTransactions),
         statements_tan_required: statements_need_tan(capabilities),
+        more: Default::default(),
     }
 }
 

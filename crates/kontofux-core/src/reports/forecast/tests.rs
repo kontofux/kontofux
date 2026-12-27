@@ -531,7 +531,13 @@ fn a_quarterly_payment_marked_by_hand_is_waited_for_as_long() {
     push(&mut database, tx("Rundfunkbeitrag", -5_508, date(2026, 6, 1)));
     let key =
         SeriesKey { payee: PayeeKey::Name("rundfunkbeitrag".into()), direction: Direction::Out, amount: eur(5_508) };
-    let marked = ManualRecurring { key, cadence: Cadence::Quarterly, next: Some(date(2026, 9, 1)), transaction: 1 };
+    let marked = ManualRecurring {
+        key,
+        cadence: Cadence::Quarterly,
+        next: Some(date(2026, 9, 1)),
+        transaction: 1,
+        earlier: vec![],
+    };
     database.set_manual_recurring(None, marked).unwrap();
     let due = |today: Date| -> Vec<Date> {
         forecast(&database, today, ReportScope::All).due.iter().map(|payment| payment.date).collect()

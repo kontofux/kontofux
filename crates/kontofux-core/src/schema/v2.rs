@@ -29,12 +29,12 @@
 // visible to `super` so that `v1` can build them. Value types with their own
 // encoding are frozen as their wire form (a `Date` as its parts, `Money` as
 // minor units and a currency code, a `Decimal` as mantissa and scale, an
-// ISIN or WKN as its text), unchecked: `v4::migrate` checks them. The two
+// ISIN or WKN as its text), unchecked: `v5::migrate` checks them. The two
 // secrets (a remembered PIN, an attachment's key) are decoded straight into
 // the current wiping types, so they are never held in plain memory.
 //
 // `migrate` turns a version 2 database into a version 3 one (`super::v3`),
-// field by field, which `v3` takes on through version 4 to the current one; what
+// field by field, which `v3` takes on through versions 4 and 5 to the current one; what
 // version 3 added starts empty:
 // - `IdCounters` gained `contact` (0);
 // - `Database` gained `contacts` (the address book) and `statement_records`
@@ -55,14 +55,14 @@ use super::v3 as next;
 use crate::error::DatabaseError;
 
 /// Decodes a version 2 payload and migrates it to the current schema,
-/// through versions 3 and 4.
+/// through versions 3 to 5.
 pub(super) fn decode(plaintext: &[u8]) -> Result<crate::Database, DatabaseError> {
     let database: Database = super::decode_exact(plaintext)?;
     migrate_to_current(database)
 }
 
 /// The current database holding everything `database` holds, through
-/// versions 3 and 4. Pure; fails only for values version 2 couldn't hold either
+/// versions 3 to 5. Pure; fails only for values version 2 couldn't hold either
 /// (an invalid date, currency, backend id, decimal, ISIN or WKN, a payment
 /// order without history).
 pub(super) fn migrate_to_current(database: Database) -> Result<crate::Database, DatabaseError> {
@@ -73,7 +73,7 @@ pub(super) fn migrate_to_current(database: Database) -> Result<crate::Database, 
 
 /// The version 3 database holding everything `database` holds. Pure and
 /// infallible: version 3 only added to version 2. Its values are checked
-/// when `v4::migrate` takes them on.
+/// when `v5::migrate` takes them on.
 fn migrate(database: Database) -> next::Database {
     database.migrate()
 }

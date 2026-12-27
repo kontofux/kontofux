@@ -1270,7 +1270,7 @@ mod tests {
 
     use crate::schema::tests::{
         fixture_path, sample_database_v1_migrated, sample_database_v2_migrated, sample_database_v3_migrated,
-        sample_database_v4_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD,
+        sample_database_v4_migrated, sample_database_v5_migrated, v1_fixture_plaintext, FIXTURE_PASSWORD,
     };
 
     /// The format guard fixture: `schema::tests::sample_database()` written
@@ -2977,6 +2977,92 @@ mod tests {
         assert_eq!(fs::read(&original).unwrap(), fixture);
     }
 
+    /// A version 5 file (Kontofux 0.0.8 and 0.0.9) through the whole open and
+    /// save: its original is kept as `.v5.bak`.
+    #[test]
+    fn the_version_5_fixture_opens_and_its_first_save_keeps_it() {
+        let dir = TempDir::new("storage-v5-fixture");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(5)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let unlocked = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        assert_eq!(unlocked.database, as_opened(sample_database_v5_migrated()));
+        let original = sibling(&path, ".v5.bak");
+        assert_eq!(unlocked.conversion, Some(Conversion { from_schema: 5, original: original.clone() }));
+        unlocked.file.save(&unlocked.key, &unlocked.database).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
+        assert_eq!(open_copy(&path, FIXTURE_PASSWORD).unwrap(), as_opened(sample_database_v5_migrated()));
+    }
+
+    /// The app stops after converting a version 5 file and before saving it:
+    /// the file is as it was, and the next start converts it again.
+    #[test]
+    fn a_conversion_that_was_never_saved_changes_nothing() {
+        let dir = TempDir::new("storage-v5-unsaved");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(5)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let converted = open_test(&path, FIXTURE_PASSWORD).unwrap().conversion;
+        assert_eq!(fs::read(&path).unwrap(), fixture);
+
+        let again = open_test(&path, FIXTURE_PASSWORD).unwrap();
+
+        assert_eq!(again.conversion, converted, "the same original, not a second one");
+        assert_eq!(again.database, as_opened(sample_database_v5_migrated()));
+        assert!(!sibling(&path, ".v5-2.bak").exists());
+    }
+
+    /// The first save of a converted file fails: the version 5 file stays as
+    /// it was, with its copy, and the next save writes the current version.
+    #[test]
+    fn a_failed_first_save_leaves_the_version_5_file() {
+        let dir = TempDir::new("storage-v5-failed-save");
+        let path = dir.join("db.kfxdb");
+        let fixture = fs::read(fixture_path(5)).unwrap();
+        fs::write(&path, &fixture).unwrap();
+        let UnlockedDatabase { database, key, file, .. } = open_test(&path, FIXTURE_PASSWORD).unwrap();
+        let original = sibling(&path, ".v5.bak");
+
+        let failed = file.save_with(&key, &database, at(60), PasswordChange::KeepBackup, hash_file, |_, _| {
+            Err(io::Error::other("injected"))
+        });
+
+        assert!(matches!(failed, Err(DatabaseError::Io { action: IoAction::Write, .. })), "{failed:?}");
+        assert_eq!(fs::read(&path).unwrap(), fixture);
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+        file.save(&key, &database).unwrap();
+        assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
+        assert_eq!(fs::read(&original).unwrap(), fixture);
+    }
+
+    /// Backups of 0.0.8 and of this version are restored; the lists of what
+    /// the bank holds are only as old as the backup.
+    #[test]
+    fn backups_of_versions_5_and_6_are_restored() {
+        for (schema, sample) in [(5, sample_database_v5_migrated()), (6, sample_database())] {
+            let dir = TempDir::new("storage-restore-version");
+            let path = dir.join("db.kfxdb");
+            fs::copy(fixture_path(schema), path.with_file_name("db.kfxdb.bak")).unwrap();
+            let backup = listed(&path, BackupKind::Previous);
+            let candidate = open_backup_test(&path, &backup, FIXTURE_PASSWORD).unwrap();
+            assert_eq!(candidate.schema_version(), schema);
+
+            let (restored, _) = restore_test(&path, candidate, ReplacedFile::NotOpened, at(60));
+
+            let mut settled = as_opened(sample);
+            settled.settle_after_restore(Timestamp(60));
+            assert_eq!(restored.database, settled, "version {schema}");
+            for account in settled.accounts() {
+                let HeldList::Read { outdated, .. } = settled.held_standing_orders(account.id) else { continue };
+                assert!(outdated, "version {schema}, account {}", account.id);
+            }
+            drop(restored);
+            assert_eq!(super::peek_schema_version(&path).unwrap(), Some(schema::CURRENT_VERSION));
+            assert_eq!(open_test(&path, FIXTURE_PASSWORD).unwrap().database, settled, "version {schema}");
+        }
+    }
+
     /// A file whose accounts circle as copies of each other (only a
     /// hand-made one) opens with those links cleared.
     #[test]
@@ -2999,16 +3085,16 @@ mod tests {
         assert_eq!(opened.database.accounts().count(), 2);
     }
 
-    /// Kontofux 0.0.4 to 0.0.7, which know versions up to 3 or 4, name the
+    /// Kontofux 0.0.4 to 0.0.9, which know versions up to 3, 4 or 5, name the
     /// version they can't read instead of calling the file damaged or the
     /// password wrong.
     #[test]
     fn earlier_releases_refuse_the_current_format_by_its_version() {
         let sealed = fs::read(current_format_fixture()).unwrap();
-        for (known, password) in [(3, FIXTURE_PASSWORD), (4, FIXTURE_PASSWORD), (4, "wrong")] {
+        for (known, password) in [(3, FIXTURE_PASSWORD), (4, FIXTURE_PASSWORD), (5, FIXTURE_PASSWORD), (5, "wrong")] {
             assert!(matches!(
                 crypto::open(password, &sealed, known, TEST_KDF),
-                Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(5)))
+                Err(DatabaseError::UnsupportedVersion(FormatVersion::Schema(schema::CURRENT_VERSION)))
             ));
         }
     }
@@ -3043,10 +3129,8 @@ mod tests {
 
     /// The format guard: fails as soon as the envelope or the encoding of
     /// `crate::model` changes. See `tests/fixtures/README.md` for what to
-    /// do then: the fixtures of released versions, the current one
-    /// included once 0.0.8 is released, stand for users' files (0.0.1's,
-    /// 0.0.2's, 0.0.4's, 0.0.7's, 0.0.8's), so bump the version and migrate
-    /// instead of editing them.
+    /// do then: the fixtures of released versions stand for users' files, so
+    /// bump the version and migrate instead of editing them.
     #[test]
     fn current_format_fixture_decodes_to_the_sample() {
         let fixture = current_format_fixture();

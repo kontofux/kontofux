@@ -62,8 +62,9 @@ pub use edit::{CategoryDeletion, CategoryPlacement, ConditionError, ReportDataEr
 pub use forecast::{AheadPayment, DuePayment, Forecast, ForecastDay, ProjectedDay, Projection, Shortfall};
 pub use model::{
     Budget, BudgetLimit, BuiltinCategory, Cadence, Category, CategoryColor, CategoryRole, CategoryRule, Direction,
-    ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner, RecurringDecision,
-    RecurringOverride, ReportSettings, RuleCondition, SalaryChoice, ScopePeriod, SeriesKey, TransferMark,
+    EarlierSeries, ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
+    RecurringDecision, RecurringOverride, RejectedContinuation, ReportSettings, RuleCondition, SalaryChoice,
+    ScopePeriod, SeriesKey, TransferMark,
 };
 pub use periods::{Month, NextSalary, Period, PeriodStart, MAX_PERIODS};
 pub use recurring::{
@@ -99,6 +100,9 @@ pub const MAX_MANUAL_RECURRING: usize = 1_000;
 pub const MAX_OTHER_ACCOUNTS: usize = 100;
 /// Most payees rejected as own accounts a database may hold.
 pub const MAX_REJECTED_TRANSFERS: usize = 1_000;
+/// Most payments said not to continue a recurring one: more replace the
+/// oldest.
+pub const MAX_REJECTED_CONTINUATIONS: usize = 1_000;
 /// Longest name of an account outside Kontofux, in characters.
 pub const MAX_OTHER_ACCOUNT_NAME_CHARS: usize = 60;
 /// Most rules a database may hold.

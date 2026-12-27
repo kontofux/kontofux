@@ -27,7 +27,7 @@ use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
 use crate::instant_status::InstantTransferStatus;
 use crate::payment_form::format_amount;
-use crate::payment_orders_view::{not_sent_text, state_label};
+use crate::payment_orders_view::{not_sent_text, order_title, state_label};
 
 /// What the user wants to do, for the availability check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub fn similar_order_line(amount: &str, order: &PaymentOrder) -> String {
     // was created, {state} e.g. "Outcome unknown".
     gettext("{amount} to {payee} on {date}: {state}")
         .replace("{amount}", amount)
-        .replace("{payee}", order.payee_name())
+        .replace("{payee}", &order_title(order))
         .replace("{date}", &format_timestamp(order.created_at()))
         .replace("{state}", &state_label(order.state()))
 }
@@ -155,6 +155,8 @@ pub enum PaymentSubject {
     StandingOrderDeletion,
     ScheduledTransferChange,
     ScheduledTransferDeletion,
+    /// Any other order.
+    Other,
 }
 
 impl PaymentSubject {
@@ -167,6 +169,10 @@ impl PaymentSubject {
             PaymentOrderKind::StandingOrderDeletion { .. } => Self::StandingOrderDeletion,
             PaymentOrderKind::ScheduledTransferChange { .. } => Self::ScheduledTransferChange,
             PaymentOrderKind::ScheduledTransferDeletion { .. } => Self::ScheduledTransferDeletion,
+            PaymentOrderKind::InternalTransfer
+            | PaymentOrderKind::CollectiveTransfer { .. }
+            | PaymentOrderKind::DirectDebitReturn(_)
+            | PaymentOrderKind::Other(_) => Self::Other,
         }
     }
 }
@@ -254,6 +260,15 @@ fn subject_texts(subject: PaymentSubject) -> SubjectTexts {
             gettext("Transfer Not Deleted"),
             gettext(
                 "Kontofux can't tell whether your bank deleted the scheduled transfer. Fetch the scheduled transfers again to check.",
+            ),
+        ),
+        PaymentSubject::Other => texts(
+            gettext("Order Sent"),
+            gettext("Your bank accepted the order."),
+            gettext("Order Not Sent"),
+            gettext("Order Not Executed"),
+            gettext(
+                "Kontofux can't tell whether your bank executed the order. Check with your bank before you send it again.",
             ),
         ),
     }
@@ -616,6 +631,12 @@ mod tests {
             let (_, _, text) = result_texts(&summary_of(subject), &recorded(PaymentOrderState::Cancelled, None));
             assert!(text.contains("No money was sent") || text.contains("Nothing was changed"), "{text}");
         }
+        // One that may pay nobody, or several.
+        let (_, title, text) = result_texts(&summary_of(PaymentSubject::Other), &accepted);
+        assert!(!text.contains("Erika"), "{text}");
+        titles.push(title);
+        let (_, _, text) = result_texts(&summary_of(PaymentSubject::Other), &unknown);
+        assert!(text.contains("can't tell"), "{text}");
         let mut distinct = titles.clone();
         distinct.sort();
         distinct.dedup();

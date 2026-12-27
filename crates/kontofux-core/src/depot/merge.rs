@@ -314,7 +314,7 @@ impl Database {
         let has_transactions = self.transactions.iter().any(|tx| tx.account_id == account_id);
         match self.account_mut(account_id) {
             Some(account) if account.account_type != AccountType::Depot && !has_transactions => {
-                account.account_type = AccountType::Depot;
+                account.set_type(AccountType::Depot);
                 account.available_balance = None;
                 true
             }

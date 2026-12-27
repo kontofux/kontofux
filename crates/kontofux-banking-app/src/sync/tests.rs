@@ -270,6 +270,7 @@ fn services(balance: Availability, transactions: Availability) -> AccountService
         holdings_tan_required: false,
         depot_movements: Availability::NotOffered,
         statements_tan_required: false,
+        more: Default::default(),
     }
 }
 
@@ -334,6 +335,7 @@ fn a_list_that_failed_is_left_out_of_the_next_requests() {
 fn link(synced_through: Option<Date>) -> AccountLink {
     AccountLink {
         source_start: None,
+        extras: Default::default(),
         account_id: 1,
         connection_id: 1,
         backend_ref: None,
@@ -782,6 +784,7 @@ fn depot_services(holdings: Availability, depot_movements: Availability, tan: bo
         holdings,
         depot_movements,
         statements_tan_required: false,
+        more: Default::default(),
         holdings_tan_required: tan,
         ..services(Availability::NotOffered, Availability::NotOffered)
     }

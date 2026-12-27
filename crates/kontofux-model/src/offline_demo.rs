@@ -18,6 +18,9 @@
 
 use crate::account::AccountType;
 use crate::connection::{ConnectionKind, FinTsPinTan, FinTsTanMethod};
+use crate::date::Date;
+use crate::money::{Currency, Money};
+use crate::payment::{HeldPayment, StandingOrderPeriod, StandingOrderSchedule};
 
 /// The demo backend's id, stored with the demo connection.
 pub const BACKEND_ID: &str = "kontofux-demo";
@@ -99,6 +102,33 @@ pub const HOLDERS: [DemoHolder; 10] = [
     DemoHolder { iban: "DE16500105170000000004", name: "Alex Partner" },
     DemoHolder { iban: "DE37123456780000004200", name: "Alex Example" },
 ];
+
+/// The standing order the demo bank holds for the first account: the rent,
+/// as the demo data books it, executed next on the 3rd after `today`.
+pub fn rent_order(today: Date) -> (HeldPayment, StandingOrderSchedule) {
+    let landlord = HOLDERS[4];
+    let (year, month) = match (today.day() < 3, today.month()) {
+        (true, month) => (today.year(), month),
+        (false, 12) => (today.year() + 1, 1),
+        (false, month) => (today.year(), month + 1),
+    };
+    let payment = HeldPayment {
+        payee_name: landlord.name.into(),
+        payee_iban: landlord.iban.into(),
+        payee_bic: None,
+        amount: Money::from_minor(95_000, Currency::EUR),
+        purpose: "Miete Musterstr. 12, Whg. 4".into(),
+        end_to_end_reference: None,
+    };
+    let schedule = StandingOrderSchedule {
+        period: StandingOrderPeriod::Monthly,
+        cycle: 1,
+        execution_day: 3,
+        first_execution: Some(Date::new(year, month, 3).unwrap_or(today)),
+        last_execution: None,
+    };
+    (payment, schedule)
+}
 
 /// The demo connection's settings.
 pub fn connection_kind() -> ConnectionKind {

@@ -597,6 +597,7 @@ fn a_large_history_is_analysed_quickly() {
             cadence: crate::reports::Cadence::Monthly,
             next: None,
             transaction: index as u64 + 1,
+            earlier: vec![],
         };
         database.set_manual_recurring(None, manual).unwrap();
     }
