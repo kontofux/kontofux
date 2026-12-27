@@ -28,11 +28,12 @@
 // wrong ones. What the depot really held, the bank's statements say:
 //
 // - A sale's gain counts if the first statement that counts the sale agrees
-//   with the entries (they add up to its quantity). It also counts if the
-//   last statement before the sale and any later one agree: a statement in
-//   between may count a trade on another day than its settlement date. A
-//   sale no statement counts yet needs the newest one to agree. A purchase
-//   missing after that doesn't matter: the sale used older ones.
+//   with the entries (they add up to its quantity), or a later one does
+//   without an entry traded in between: a statement may count a trade on
+//   another day than its settlement date. (With one, say what the user had
+//   before, entered as of today, the entries lacked it when the sale was
+//   made.) A sale no statement counts yet needs the newest one to agree. A
+//   purchase missing after that doesn't matter: the sale used older ones.
 // - That a year had no sales is known if the newest statement agrees, or if
 //   the entries explain how the quantity changed since the last statement
 //   before the year (purchases missing from before don't matter), and it
@@ -136,10 +137,12 @@ impl<'a> Record<'a> {
         let Some(first) = counting else {
             return self.kept_by_user || self.statements.last().is_some_and(|newest| self.agrees(*newest));
         };
-        self.agrees(self.statements[first])
-            || (first > 0
-                && self.agrees(self.statements[first - 1])
-                && self.statements[first + 1..].iter().any(|later| self.agrees(*later)))
+        let (since, _) = self.statements[first];
+        let next_trade = self.entries.iter().map(|entry| entry.date).find(|date| *date > since);
+        self.statements[first..]
+            .iter()
+            .take_while(|(as_of, _)| next_trade.is_none_or(|traded| *as_of < traded))
+            .any(|statement| self.agrees(*statement))
     }
 
     /// Forgets what the sales among `disposals` cost and earned where the

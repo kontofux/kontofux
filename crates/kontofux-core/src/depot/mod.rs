@@ -322,7 +322,7 @@ pub struct PositionFigures {
     pub security_id: u64,
     /// The FIFO bookkeeping of its entries: lots, sales, realised gains. A
     /// sale whose purchases the entries may lack, going by the bank's
-    /// statements, has no cost and no gain (see [`confirmed`]).
+    /// statements, has no cost and no gain (see `depot/confirmed.rs`).
     pub ledger: calc::PositionLedger,
     /// How the entries compare with the newest statement of the bank, if
     /// the newest snapshot is one.

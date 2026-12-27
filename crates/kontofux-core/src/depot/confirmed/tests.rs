@@ -198,18 +198,17 @@ fn what_the_bank_s_average_price_adds_counts_for_the_sale() {
 
 #[test]
 fn a_missing_older_stock_entered_as_of_today_doesn_t_explain_an_earlier_sale() {
-    let (mut database, etf) = plan_from_the_bank();
-    enter(
-        &mut database,
-        etf,
-        day(2026, 12, 20),
-        EntryKind::TransferIn { quantity: units(330), cost: Some(eur(2_500_000)) },
-    );
-    statement(&mut database, day(2026, 12, 28), &[(etf, 340, Some(7_850), 9_600)]);
+    // Entered before the next statement, or on its day.
+    for entered in [day(2026, 12, 20), day(2026, 12, 28)] {
+        let (mut database, etf) = plan_from_the_bank();
+        let older = EntryKind::TransferIn { quantity: units(330), cost: Some(eur(2_500_000)) };
+        enter(&mut database, etf, entered, older);
+        statement(&mut database, day(2026, 12, 28), &[(etf, 340, Some(7_850), 9_600)]);
 
-    let figures = figures(&database, etf);
-    assert_eq!(figures.quantity_match, Some(QuantityMatch::Equal));
-    assert_eq!(realised(&database, etf, 2026), (Realised::Unknown, Realised::Unknown), "not +50 €");
+        assert_eq!(figures(&database, etf).quantity_match, Some(QuantityMatch::Equal), "{entered:?}");
+        let unknown = (Realised::Unknown, Realised::Unknown);
+        assert_eq!(realised(&database, etf, 2026), unknown, "not +50 €: {entered:?}");
+    }
 }
 
 #[test]
@@ -255,22 +254,22 @@ fn a_purchase_missing_since_a_sale_leaves_the_sale_its_gain() {
 
 #[test]
 fn a_statement_that_counts_a_sale_on_another_day_doesn_t_hide_its_gain() {
-    let sold = || {
-        let (mut database, etf) = depot();
-        from_bank(&mut database, etf, day(2026, 10, 5), buy(10, 9_300));
-        statement(&mut database, day(2026, 11, 4), &[(etf, 10, None, 9_600)]);
-        from_bank(&mut database, etf, day(2026, 11, 5), sell(4, 9_600));
-        // Traded and settled by now, but still listed.
-        statement(&mut database, day(2026, 11, 7), &[(etf, 10, None, 9_600)]);
-        (database, etf)
-    };
-    let (mut database, etf) = sold();
+    let (mut database, etf) = depot();
+    from_bank(&mut database, etf, day(2026, 10, 5), buy(10, 9_300));
+    from_bank(&mut database, etf, day(2026, 11, 5), sell(4, 9_600));
+    // Traded and settled by now, but still listed.
+    statement(&mut database, day(2026, 11, 7), &[(etf, 10, None, 9_600)]);
     assert_eq!(realised(&database, etf, 2026).0, Realised::Unknown, "a sale more than the bank knows");
-    statement(&mut database, day(2026, 11, 9), &[(etf, 6, None, 9_600)]);
-    assert_eq!(realised(&database, etf, 2026).0, Realised::Known(eur(1_200)));
+
+    let mut agreeing = database.clone();
+    statement(&mut agreeing, day(2026, 11, 9), &[(etf, 6, None, 9_600)]);
+    assert_eq!(realised(&agreeing, etf, 2026).0, Realised::Known(eur(1_200)));
+    // Later trades and differences don't matter for it.
+    from_bank(&mut agreeing, etf, day(2026, 11, 10), buy(1, 9_600));
+    statement(&mut agreeing, day(2026, 12, 9), &[(etf, 20, None, 9_600)]);
+    assert_eq!(realised(&agreeing, etf, 2026).0, Realised::Known(eur(1_200)));
 
     // No later statement agrees: a split may be missing.
-    let (mut database, etf) = sold();
     statement(&mut database, day(2026, 11, 9), &[(etf, 36, None, 2_400)]);
     assert_eq!(realised(&database, etf, 2026).0, Realised::Unknown);
 }

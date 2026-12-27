@@ -518,9 +518,9 @@ the only mutators; they validate everything and keep these invariants:
   sends the movements of about three months, so the lots of an older position
   lack its first purchases and would give a sale the cost of later ones. A
   sale keeps its cost and gain (`Disposal`) only if the first bank statement
-  that counts it agrees with the entries (they add up to its quantity), or
-  the last one before it and any later one do (a statement may count a trade
-  on another day), or, while none counts it yet, the newest one agrees.
+  that counts it agrees with the entries (they add up to its quantity), or a
+  later one before the next trade does (a statement may count a trade on
+  another day), or, while none counts it yet, the newest one agrees.
   Without a statement of the bank the entries count unless all of them are
   the bank's. `Database::position_realised` gives the total and a year's:
   `NoSales` for a year only if the newest statement agrees, or the entries
