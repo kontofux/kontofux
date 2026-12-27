@@ -602,6 +602,15 @@ file): every change is an entry, so the balance is known from the first entry
 on, and before it, too, if it started at zero. An account with nothing but a
 balance is known today.
 
+**In a sum of several accounts** (All Accounts, a group) an account kept by
+hand counts with its opening balance before its first entry, too
+(`BalanceTrace::in_sum`): the user's own word, and named with the amount
+(`BalanceHistory::assumed`). Else some cash with a typed balance would leave
+every sum without a past. Selected alone, it starts at its first entry. The
+history, the balances per day and the forecast's line so far count it alike,
+and the change of a period is that of its entries either way. What a bank or
+files keep is never assumed.
+
 **Kept by a bank or by files:**
 
 1. The balance is the one the bank or a file named, of its day
@@ -623,15 +632,28 @@ balance is known today.
 5. A balance never disagrees reliably that is of the day the bank made it
    (`PREPARED_AT`, or its `AS_OF`), or that is right after some of its day's
    bookings: more was booked later that day. (MT940 doesn't say when it was
-   made.)
+   made.) Nor does one count that a later statement overrules: if a balance of
+   the same or an older day, in a statement made on a later day, agrees with
+   the trace, all bookings since that day add up to what the bank says now.
+   Banks book some payments days later with an earlier date; the balances made
+   meanwhile lack them for good. A booking that is there twice or missing
+   changes the later statement's balance as well, so it doesn't pass; only two
+   mistakes that cancel each other out do, or a booking with another day than
+   the bank's, and then only the days between the two are off.
 6. Before the oldest one that agreed (or without any) nobody confirms the
-   trace. It counts as known back to the first booking, or to the first day the
-   first sync read (`FIRST_SYNC_DAYS` before the last one, less if the bank
-   says it keeps less; not for a credit card with bookings, as many banks send
-   only its last bill), but not beyond
+   trace. If the first booking brought the account from exactly zero, it was
+   opened with it and is known before it, too. Else it counts as known back to
+   the first booking, or to the first day the first sync read (`FIRST_SYNC_DAYS`
+   before the last one, less if the bank says it keeps less). That day proves
+   nothing while booked entries since then are remembered as deleted, or the
+   bank is to send these days again (`AccountLink::backfill_due`, also set by
+   "Allow Deleted Transactions Again"). Neither goes for a credit card with
+   bookings: many banks send only its last bill, and it is settled to zero
+   every month. And nothing is known beyond
    - the days two sources both have bookings of, if two bookings there may be
      one (the same amount, at most `POSSIBLE_DUPLICATE_DAYS` apart or one on
-     the other's value date),
+     the other's value date) and the user reviewed neither
+     (`Change::of_review` refreshes the balances with such a mark),
    - an open mark of a possible duplicate,
    - a booking in another currency, as nobody knows what it changed.
 
@@ -651,7 +673,9 @@ Known limits: without stated balances nothing shows that a booking is missing
 (deleted, or a gap between two files) or was edited; the past before it is off
 by the difference. The same goes for an entry made by hand on a linked account
 with a day before the last sync's, until the next sync, and for a changed day
-between two stated balances that agree.
+between two stated balances that agree. Correcting the balance of an account
+kept by hand in Edit Account shifts its whole past by the difference, as
+nothing says when it arose: an entry for the difference keeps the past.
 
 Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
 2026):
@@ -667,8 +691,10 @@ Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
 | 6 | From a file without a balance | never | no date of the balance |
 | | Its balance of 31 May, newer bookings from a later file | its first booking; the days with newer bookings have no balance per day | no earlier transactions |
 | 7 | By hand, 100.00 when created, first entry on 3 November | 3 November | no earlier transactions |
-| | By hand from 0.00 | always | |
+| | By hand from 0.00, or a file's or bank's first booking brought it from 0.00 | always | |
+| | By hand, in a sum with others | counted from the start with its opening balance, and named | |
 | 8 | A card payment of 10 December that came on the 14th; closing balances of 12 December (without it) and 23 December | 23 December (on the safe side) | the bank's balance |
+| | The same with the opening balance of 10 December from a statement made on the 20th | the first booking | no earlier transactions |
 | 9 | A real booking of 5 April deleted or edited; closing balance of 30 April, opening one of 31 March | 30 April; without those balances: the first booking (a known limit) | the bank's balance |
 | 10 | A file's booking in USD on a EUR account on 5 April | 5 April | another currency |
 | 11 | An entry of −70.00 made by hand today on a linked account | today; with a stated balance of 17 December: as without it | the next sync tells |
@@ -677,7 +703,8 @@ Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
 
 A history of several accounts (`BalanceHistory`) sums those known at a point,
 counts the others in `BalancePoint::missing` and names them with the reason
-in `left_out`. An account is missing only before some day, so neighbouring
+in `left_out` (with those that count with their opening balance in
+`assumed`). An account is missing only before some day, so neighbouring
 points with the same count are of the same accounts; where the count changes,
 an account joins and the sum jumps by its balance, which is no gain: the chart
 doesn't connect these points. The balances per day need all accounts of the

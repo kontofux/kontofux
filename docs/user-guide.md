@@ -167,7 +167,8 @@ rate stay there.
   (green or red), with the day of their prices ("Prices of 16 December").
   **Still Being Booked** names what is left: pending transactions (Income
   and Spending count them already, the balance doesn't), entries the bank
-  dates after the period, a purchase paid but not in the holdings yet, a transfer whose
+  dates after the period, transactions you entered by hand in an account that is
+  synchronized, a purchase paid but not in the holdings yet, a transfer whose
   other side is booked in another period. Lines that are 0 are left out. A part Kontofux can't know
   is "—" with the reason below it, never an estimate (see
   [Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
@@ -206,12 +207,15 @@ Development** gives the reason:
 
 - **No earlier transactions** (or statements of a securities account's
   holdings): the history starts there. **Fetch Older Transactions…** or a file
-  from your bank reaches further back. An account that has only a balance you
-  typed in, and no transaction, is known today only.
+  from your bank reaches further back.
 - **Transactions may be there twice**: transactions from two sources (your
   bank and a file, say) overlap, or are marked as possible duplicates. Delete
-  what is there twice. If it is a lot, the clean way is to delete the account's
-  transactions and synchronize or import them again.
+  what is there twice, and mark one of two as reviewed if they really are two.
+  If much is there twice, start the account's transactions anew: delete them
+  all (what you noted on them, such as categories you chose, goes with them), choose **Allow Deleted Transactions Again…** in the account's menu (else
+  they stay away), and synchronize, which reads the last 90 days again. For
+  what is older, use **Fetch Older Transactions…** as far as your bank goes, and
+  import a file only for the time before that.
 - **Transactions don't add up to your bank's balance**: some are missing, there
   twice or were changed.
 - **Enter its balance and the balance date in Edit Account**: a file brought
@@ -228,18 +232,25 @@ or All Accounts it is there on the days on which all their accounts are known,
 if they share a currency; securities accounts don't count, as their value
 between two statements isn't known. Pending transactions aren't in it, and a
 day with nothing else has none. Where a day has no balance, the note below
-**Financial Development** says why.
+**Financial Development** usually says why; accounts in several currencies have
+none together.
+
+Accounts you keep by hand, such as cash, have a balance you typed in. Among
+several accounts they count with it also before their first entry, and the note
+names them with the amount. Selected alone, such an account starts at its first
+entry.
 
 The change of the balance on the Overview is "—" with the same reason if the
-balance from before the period isn't known. In accounts you keep by hand,
-the balance is known from the first entry on.
+balance from before the period isn't known.
 
 Kontofux can't notice everything. If your bank names no balances in its
 statements, or the transactions come from tables (CSV), nothing shows that one
 is missing, was deleted by mistake or got another amount: the balances before
 it are then off by its amount. An entry you make by hand for an earlier day in
 an account that is synchronized shifts the past until the next
-synchronization, which replaces the balance.
+synchronization, which replaces the balance. If you correct the balance of an
+account you keep by hand in **Edit Account**, all its past balances shift by the
+difference. To keep them, add a transaction with the difference instead.
 
 ## Reports
 
@@ -984,7 +995,8 @@ it back. Deleting or editing such a transaction doesn't change the account
 balance, which is the one your bank reported. Kontofux remembers up to 1000
 deleted transactions per account (the oldest are forgotten beyond that); the
 account's menu → **Allow Deleted Transactions Again…** forgets them, so that
-the next synchronization or import may bring them back.
+the next synchronization or import may bring them back. That synchronization
+reads the last 90 days again; for older ones use **Fetch Older Transactions…**.
 
 A securities account linked to your bank gets the securities it holds and
 their value, and the purchases, sales and transfers of the last 90 days

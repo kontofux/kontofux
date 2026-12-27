@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 18:21+0100\n"
+"POT-Creation-Date: 2026-12-27 18:48+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -1114,7 +1114,7 @@ msgstr ""
 #: apps/gnome/src/transfers_dialog.rs:481
 #: crates/kontofux-app/src/unlock_page.rs:102 apps/gnome/src/window.rs:1280
 #: apps/gnome/src/window.rs:1479 apps/gnome/src/window.rs:1674
-#: apps/gnome/src/window.rs:1731 apps/gnome/src/window.rs:1886
+#: apps/gnome/src/window.rs:1731 apps/gnome/src/window.rs:1887
 msgid "_Cancel"
 msgstr "_Abbrechen"
 
@@ -4591,9 +4591,11 @@ msgstr[1] ""
 
 #. Translators: the separator in a list such as "its 2
 #. subcategories, 3 rules and 1 budget".
+#. Translators: separates the accounts of such a list.
 #. Translators: separates states of a transaction, e.g. "Unreviewed,
 #. Pending".
 #: crates/kontofux-app/src/categories_dialog.rs:129
+#: crates/kontofux-app/src/chart.rs:192
 #: crates/kontofux-app/src/transaction_rows.rs:404
 msgid ", "
 msgstr ", "
@@ -4745,7 +4747,7 @@ msgstr "Ohne Kategorie"
 msgid "Let the rules choose"
 msgstr "Die Regeln entscheiden lassen"
 
-#: crates/kontofux-app/src/chart.rs:49
+#: crates/kontofux-app/src/chart.rs:50
 msgid ""
 "Balance from {start} to {end}: {first} at the start, {last} at the end, "
 "lowest {lowest}, highest {highest}."
@@ -4755,39 +4757,65 @@ msgstr ""
 
 #. Translators: said after the balance chart's description by screen
 #. readers; {start} is a date.
-#: crates/kontofux-app/src/chart.rs:61
+#: crates/kontofux-app/src/chart.rs:62
 msgid "Before {start}, some accounts are left out."
 msgstr "Vor dem {start} fehlen einige Konten."
 
-#: crates/kontofux-app/src/chart.rs:62
+#: crates/kontofux-app/src/chart.rs:63
 msgid "Some accounts are left out."
 msgstr "Einige Konten fehlen."
 
 #. Translators: an account the balance chart leaves out before
 #. a day, and why, e.g. "Without “Depot” before 9 December
 #. 2026: no earlier transactions."
-#: crates/kontofux-app/src/chart.rs:119
+#: crates/kontofux-app/src/chart.rs:135
 msgid "Without “{account}” before {date}: {reason}"
 msgstr "„{account}“ fehlt vor dem {date}: {reason}"
 
 #. Translators: an account the balance chart leaves out, and
 #. why.
-#: crates/kontofux-app/src/chart.rs:123
+#: crates/kontofux-app/src/chart.rs:139
 msgid "Without “{account}”: {reason}"
 msgstr "„{account}“ fehlt: {reason}"
 
 #. Translators: after the accounts the balance chart leaves out before
 #. some day.
-#: crates/kontofux-app/src/chart.rs:133
+#: crates/kontofux-app/src/chart.rs:149
 msgid "And without {n} more account."
 msgid_plural "And without {n} more accounts."
 msgstr[0] "{n} weiteres Konto fehlt."
 msgstr[1] "{n} weitere Konten fehlen."
 
+#. Translators: an account kept by hand in the sum the balance chart
+#. shows, e.g. "“Cash” counts with 500.00 €, also before its first
+#. entry."
+#: crates/kontofux-app/src/chart.rs:169
+msgid "“{account}” counts with {amount}, also before its first entry."
+msgstr "„{account}“ zählt mit {amount}, auch vor dem ersten Eintrag."
+
+#. Translators: one of several accounts and the balance it counts
+#. with.
+#: crates/kontofux-app/src/chart.rs:175
+msgid "“{account}” with {amount}"
+msgstr "„{account}“ mit {amount}"
+
+#. Translators: at the end of a list of accounts.
+#: crates/kontofux-app/src/chart.rs:186
+msgid "{n} more account"
+msgid_plural "{n} more accounts"
+msgstr[0] "{n} weiteres Konto"
+msgstr[1] "{n} weitere Konten"
+
+#. Translators: {accounts} is a list like "“Cash” with 500.00 €, “Wallet”
+#. with 20.00 €": accounts kept by hand in the sum the balance chart shows.
+#: crates/kontofux-app/src/chart.rs:190
+msgid "Also before their first entries count: {accounts}."
+msgstr "Auch vor ihren ersten Einträgen zählen: {accounts}."
+
 #. Translators: a quarter on the balance chart's axis, e.g.
 #. "Q3 '26": {quarter} is 1 to 4, {year} the year's last two
 #. digits.
-#: crates/kontofux-app/src/chart.rs:217
+#: crates/kontofux-app/src/chart.rs:273
 msgid "Q{quarter} '{year}"
 msgstr "Q{quarter} '{year}"
 
@@ -13374,7 +13402,7 @@ msgstr "Gelöschte Transaktionen wieder zulassen?"
 msgid "_Allow Again"
 msgstr "Wieder _zulassen"
 
-#: apps/gnome/src/window.rs:1828
+#: apps/gnome/src/window.rs:1829
 msgid ""
 "Kontofux is still sending an order to your bank, which may already have "
 "received it. If you close Kontofux now, it can't tell whether the order will "
@@ -13385,7 +13413,7 @@ msgstr ""
 "feststellen, ob der Auftrag ausgeführt wird: Prüfen Sie Ihr Konto, bevor Sie "
 "ihn erneut senden."
 
-#: apps/gnome/src/window.rs:1832
+#: apps/gnome/src/window.rs:1833
 msgid ""
 "Kontofux is still communicating with your bank. If you close it now, the "
 "operation is cancelled and may remain incomplete."
@@ -13393,29 +13421,29 @@ msgstr ""
 "Kontofux kommuniziert noch mit Ihrer Bank. Wenn Sie es jetzt schließen, wird "
 "der Vorgang abgebrochen und bleibt möglicherweise unvollständig."
 
-#: apps/gnome/src/window.rs:1835
+#: apps/gnome/src/window.rs:1836
 msgid "Cancel the Bank Operation?"
 msgstr "Bankvorgang abbrechen?"
 
-#: apps/gnome/src/window.rs:1836
+#: apps/gnome/src/window.rs:1837
 msgid "_Keep Running"
 msgstr "_Weiterlaufen lassen"
 
-#: apps/gnome/src/window.rs:1837
+#: apps/gnome/src/window.rs:1838
 msgid "_Cancel Operation and Close"
 msgstr "Vorgang _abbrechen und schließen"
 
-#: apps/gnome/src/window.rs:1883
+#: apps/gnome/src/window.rs:1884
 msgid "{cause}. If you close Kontofux now, your latest changes will be lost."
 msgstr ""
 "{cause}. Wenn Sie Kontofux jetzt schließen, gehen Ihre letzten Änderungen "
 "verloren."
 
-#: apps/gnome/src/window.rs:1885
+#: apps/gnome/src/window.rs:1886
 msgid "Unsaved Changes"
 msgstr "Nicht gespeicherte Änderungen"
 
-#: apps/gnome/src/window.rs:1887
+#: apps/gnome/src/window.rs:1888
 msgid "Close _Without Saving"
 msgstr "_Ohne Speichern schließen"
 

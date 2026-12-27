@@ -25,7 +25,8 @@ A release's section is also its release notes on GitHub.
   right of the day's date, as discreet as the date: of the selected account, or
   of all accounts of a group or of All Accounts together. A search or a filter
   doesn't change it. Days whose balance can't be known have none; the note
-  below **Financial Development** on the Overview says why.
+  below **Financial Development** on the Overview usually says why. Accounts in
+  several currencies have none together.
 - **Correct and Try Again** after a new transfer that was cancelled, refused
   or not sent brings back the form with what you typed, for example to
   correct the payee's name. The corrected transfer is reviewed, checked by
@@ -82,6 +83,9 @@ A release's section is also its release notes on GitHub.
 - When Kontofux opens, the cursor is in the password field: you can type
   your password without clicking into it first. The first start and the
   page that offers a backup also begin at their first field.
+- After **Allow Deleted Transactions Again…**, the next synchronization reads
+  the last 90 days again. Before, it read only the last days, and older
+  deleted transactions stayed away without a word.
 - **Financial Development** no longer shows past balances that can't be known,
   for example far below zero because transactions from your bank and from a
   file are there twice. Kontofux compares the transactions with the balances
@@ -90,7 +94,8 @@ A release's section is also its release notes on GitHub.
   accounts, and a note below the chart names the account and the reason. An
   account whose history starts later (a loan, a credit card, a securities
   account) no longer looks like a gain or a loss: the line is interrupted
-  there. The change below the balance is "—" with the reason if the balance
+  there. Accounts you keep by hand count among others with the balance you
+  typed in, also before their first entry, and the note names them. The change below the balance is "—" with the reason if the balance
   before the period isn't known, and the forecast's line starts where the
   balance is known. See "Past balances" in the user guide.
 - **Financial Development** and the change shown below the balance on the
