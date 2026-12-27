@@ -229,6 +229,49 @@ fn sources_one_after_the_other_are_no_doubt() {
     assert_eq!(seam.known(), since(day(8, 1), UnknownBalance::NoHistory));
 }
 
+/// Two bookings the user looked at are two, whichever of them is marked as
+/// reviewed; and the mark is what the views must follow.
+#[test]
+fn a_reviewed_booking_is_no_sign_of_doubling() {
+    let example = || {
+        let example = Example::new(500_000, Some(TODAY)).booked(CSV, &[(day(8, 1), 5), (day(11, 4), 100_000)]);
+        example.booked(CSV, &[(day(11, 20), -9)]).booked(BANK, &[(day(10, 1), 3), (day(11, 5), 100_000)])
+    };
+    let doubled = since(day(11, 5), UnknownBalance::Duplicates);
+    let trusted = since(day(8, 1), UnknownBalance::NoHistory);
+    assert_eq!(example().known(), doubled);
+    for id in [2, 5] {
+        let mut example = example();
+        assert!(example.database.review_decides_pairs(&[id].into()));
+        example.database.set_transactions_reviewed(&[id].into(), true);
+        assert_eq!(example.known(), trusted, "{id}");
+        assert!(example.database.review_decides_pairs(&[id].into()), "the way back, too");
+        example.database.set_transactions_reviewed(&[id].into(), false);
+        assert_eq!(example.known(), doubled, "{id}");
+    }
+    let example = example();
+    assert!(!example.database.review_decides_pairs(&[1, 3, 4].into()), "no amount two sources have");
+    assert!(!example.database.review_decides_pairs(&HashSet::new()));
+}
+
+/// Where the mark changes what is known, the views are told so.
+#[test]
+fn no_review_that_changes_what_is_known_goes_unnoticed() {
+    for (days, value_day) in [(0, None), (3, None), (-3, None), (4, None), (6, Some(0)), (-6, Some(0))] {
+        let mut example = Example::new(500_000, Some(TODAY)).booked(CSV, &[(day(8, 1), 5), (day(12, 20), -9)]);
+        example = example.booked(BANK, &[(day(9, 1), 3), (day(11, 10), 100_000), (day(12, 22), 1)]);
+        let near = day(11, 10).add_days(days);
+        example.push(CSV, near, eur(100_000)).value_date = value_day.map(|offset| day(11, 10).add_days(offset));
+        for id in 1..=example.database.transactions.len() as u64 {
+            let told = example.database.review_decides_pairs(&[id].into());
+            let before = example.known();
+            example.database.set_transactions_reviewed(&[id].into(), true);
+            assert!(told || example.known() == before, "{days} {id}");
+            example.database.set_transactions_reviewed(&[id].into(), false);
+        }
+    }
+}
+
 /// Marks of possible duplicates count until the user decides, but not those
 /// a balance of the bank confirms.
 #[test]
@@ -269,6 +312,73 @@ fn an_account_whose_history_starts_late_is_known_since_the_first_sync_read_it() 
     // A balance the bank stated for a day before proves more.
     let example = example.stated(None, &[(OPENING, day(8, 1), 497_000)]);
     assert_eq!(example.known(), since(day(8, 1), UnknownBalance::NoHistory));
+}
+
+/// The days the first sync read are known only while their bookings are
+/// there: not after the user deleted some, nor until the bank sent them again.
+#[test]
+fn deleted_bookings_end_what_the_first_sync_proves() {
+    let bookings = [(day(10, 10), 5_000), (day(12, 1), -2_000), (day(12, 20), -700)];
+    let whole = || Example::new(500_000, Some(TODAY)).linked(TODAY).booked(BANK, &bookings);
+    let read = since(day(9, 29), UnknownBalance::NoHistory);
+    assert_eq!(whole().known(), read);
+
+    // All deleted, and the next sync brought back only the last days.
+    let mut cleared = Example::new(500_000, Some(TODAY)).linked(TODAY).booked(BANK, &bookings[2..]);
+    let dismissed = |account_id, booking_date, booked| crate::DismissedBooking {
+        account_id,
+        booking_date,
+        amount: eur(-2_000),
+        booked,
+        bank_ref: Some("REF".into()),
+        fingerprint: None,
+        source: BANK,
+        cross_keys: Vec::new(),
+    };
+    cleared.database.dismissed_bookings = vec![dismissed(cleared.id, day(12, 1), true)];
+    assert_eq!(cleared.known(), since(day(12, 20), UnknownBalance::NoHistory), "never 5,007.00 on the 1st");
+    // Older ones, pending ones and those of other accounts don't matter.
+    let mut example = whole();
+    example.database.dismissed_bookings = vec![
+        dismissed(example.id, day(9, 28), true),
+        dismissed(example.id, day(12, 1), false),
+        dismissed(example.id + 1, day(12, 1), true),
+    ];
+    assert_eq!(example.known(), read);
+    example.database.dismissed_bookings.push(dismissed(example.id, day(9, 29), true));
+    assert_eq!(example.known(), since(day(10, 10), UnknownBalance::NoHistory));
+
+    // "Allow Deleted Transactions Again": unknown until they came.
+    assert_eq!(cleared.database.forget_dismissed_bookings(cleared.id), 1);
+    assert!(cleared.link().backfill_due);
+    assert_eq!(cleared.known(), since(day(12, 20), UnknownBalance::NoHistory));
+    cleared.link().backfill_due = false;
+    assert_eq!(cleared.known(), read);
+}
+
+/// An account whose first booking brought it from zero was opened with it.
+#[test]
+fn an_account_that_starts_from_zero_was_empty_before() {
+    let bookings = [(day(8, 3), 100_000), (day(12, 1), -2_000)];
+    let example = |account_type, balance| Example::of_type(account_type, balance, Some(TODAY)).booked(CSV, &bookings);
+    let opened = example(AccountType::Savings, 98_000);
+    assert_eq!(opened.known(), (KnownSince::Always, None));
+    assert_eq!((opened.at(day(1, 1)), opened.at(day(8, 3))), (Some(0), Some(100_000)));
+    let first = since(day(8, 3), UnknownBalance::NoHistory);
+    assert_eq!(example(AccountType::Savings, 98_001).known(), first);
+    // A card is settled to zero every month.
+    assert_eq!(example(AccountType::CreditCard, 98_000).known(), first);
+    // Nothing booked: it may have been emptied before.
+    let empty = Example::new(0, Some(TODAY)).linked(TODAY);
+    assert_eq!(empty.known(), since(day(9, 29), UnknownBalance::NoHistory));
+    // Not where something may be there twice, or the bank says otherwise.
+    let mut doubtful = example(AccountType::Savings, 98_000);
+    let mut marked = BankExtras::builder();
+    marked.mark(keys::POSSIBLE_DUPLICATE, true);
+    doubtful.database.transaction_mut(2).unwrap().extras = marked.build();
+    assert_eq!(doubtful.known(), since(day(12, 1), UnknownBalance::Duplicates));
+    let contradicted = example(AccountType::Savings, 98_000).stated(None, &[(CLOSING, day(10, 1), 5)]);
+    assert_eq!(contradicted.known(), since(TODAY, UnknownBalance::Disagrees));
 }
 
 /// Example 5: a loan and a credit card with 90 days.
@@ -341,6 +451,50 @@ fn a_back_dated_booking_makes_older_balances_disagree() {
     // The card payment of the 10th came on the 14th.
     let example = example.stated(Some(day(12, 24)), &closings[..1]).stated(Some(day(12, 13)), &closings[1..]);
     assert_eq!(example.known(), since(day(12, 23), UnknownBalance::Disagrees), "on the safe side");
+}
+
+/// The same booking, once the bank named a balance from before it later: one
+/// from the 20th for the 10th. What was said on the 13th didn't know it yet.
+#[test]
+fn a_balance_made_later_overrules_what_was_said_before() {
+    let bookings = [(day(11, 5), 100_000), (day(12, 10), -4_000), (day(12, 15), -1_000)];
+    let example = |opening_made: Option<Date>, opening: (Date, i64)| {
+        let example = Example::new(495_000, Some(day(12, 23))).booked(BANK, &bookings);
+        let example = example.stated(Some(day(12, 24)), &[(CLOSING, day(12, 23), 495_000)]);
+        let example = example.stated(Some(day(12, 13)), &[(CLOSING, day(12, 12), 500_000)]);
+        example.stated(opening_made, &[(OPENING, opening.0, opening.1)]).known()
+    };
+    let known = since(day(11, 5), UnknownBalance::NoHistory);
+    let cut = since(day(12, 23), UnknownBalance::Disagrees);
+    let before_it = (day(12, 10), 500_000);
+    assert_eq!(example(Some(day(12, 20)), before_it), known);
+    assert_eq!(example(Some(day(12, 14)), before_it), known, "one day later will do");
+    assert_eq!(example(Some(day(12, 13)), before_it), cut, "neither is the later word");
+    assert_eq!(example(Some(day(12, 11)), before_it), cut);
+    assert_eq!(example(None, before_it), cut, "MT940 doesn't say when");
+    // Of the same day, but not of a newer one: that doesn't reach back so far.
+    assert_eq!(example(Some(day(12, 20)), (day(12, 12), 496_000)), known);
+    assert_eq!(example(Some(day(12, 20)), (day(12, 14), 496_000)), since(day(12, 14), UnknownBalance::Disagrees));
+    // One that disagrees itself overrules nothing.
+    assert_eq!(example(Some(day(12, 20)), (day(12, 10), 499_000)), cut);
+}
+
+/// A booking there twice or missing changes every older balance, also the
+/// later ones the bank names: nothing overrules those.
+#[test]
+fn a_later_balance_never_hides_a_doubled_or_missing_booking() {
+    let right = [(day(11, 5), 100_000), (day(12, 10), -4_000), (day(12, 15), -1_000)];
+    let doubled = [right[0], right[1], right[1], right[2]];
+    let missing = [right[0], right[2]];
+    for bookings in [&doubled[..], &missing] {
+        for made in [day(12, 13), day(12, 20), day(12, 26)] {
+            let example = Example::new(495_000, Some(day(12, 23))).booked(BANK, bookings);
+            let example = example.stated(Some(day(12, 24)), &[(CLOSING, day(12, 23), 495_000)]);
+            let example = example.stated(Some(day(12, 13)), &[(CLOSING, day(12, 9), 500_000)]);
+            let example = example.stated(Some(made), &[(OPENING, day(12, 10), 500_000)]);
+            assert_eq!(example.known(), since(day(12, 23), UnknownBalance::Disagrees), "{made:?}");
+        }
+    }
 }
 
 /// Example 9: a booking the user deleted, and one whose amount they changed.
@@ -582,13 +736,18 @@ fn what_is_known_is_right_whatever_is_missing_doubled_or_changed() {
         let right = bookings.clone();
         let position = random(60) as usize;
         let doubled = round % 4;
+        let mut wrong_days = (TODAY, TODAY);
         let mut example = Example::new(truth(&right, TODAY), Some(TODAY)).linked(TODAY);
         example.link().source_start = Some(day(12, 1));
         match doubled {
             0 => _ = bookings.remove(position),
             1 => bookings[position].1 += 77_777_777,
             // The day changes, at most to today.
-            2 => bookings[position].0 = bookings[position].0.add_days(random(20) as i64 - 10).max(start).min(TODAY),
+            2 => {
+                let moved = bookings[position].0.add_days(random(20) as i64 - 10).max(start).min(TODAY);
+                wrong_days = (moved.min(bookings[position].0), moved.max(bookings[position].0));
+                bookings[position].0 = moved;
+            }
             // A part twice, from a file.
             _ => {
                 let copied = &right[position / 2..=position];
@@ -604,6 +763,9 @@ fn what_is_known_is_right_whatever_is_missing_doubled_or_changed() {
             example = example.stated(Some(at.add_days(1)), &[(CLOSING, at, truth(&right, at))]);
             let noon = at.add_days(1);
             example = example.stated(Some(noon), &[(CLOSING, noon, random(1_000_000) as i64)]);
+            // An opening balance of ten days before, made later than others.
+            let opening = at.add_days(-10).max(start.add_days(-1));
+            example = example.stated(Some(at.add_days(1)), &[(OPENING, opening, truth(&right, opening))]);
             at = at.add_days(3 + random(25) as i64);
         }
 
@@ -612,10 +774,10 @@ fn what_is_known_is_right_whatever_is_missing_doubled_or_changed() {
         assert_eq!(trace.at_end_of(since.add_days(-1)), None);
         for offset in 0..=since.days_until(TODAY) {
             let day = since.add_days(offset);
-            // Between two balances of the bank a mistake can hide only
-            // where it began: a booking on the wrong day.
-            if doubled == 2 && trace.reason != Some(UnknownBalance::Disagrees) {
-                break;
+            // A booking on another day hides between the two days: before and
+            // after them, all adds up.
+            if wrong_days.0 <= day && day < wrong_days.1 {
+                continue;
             }
             assert_eq!(trace.at_end_of(day), Some(i128::from(truth(&right, day))), "round {round}, {day:?}");
         }

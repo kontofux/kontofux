@@ -220,8 +220,8 @@ pub struct AccountLink {
     /// of its movements; the next one continues from shortly before it.
     pub depot_synced_through: Option<Date>,
     /// Its stored transactions (a depot's movements) come from a version
-    /// that kept less of what the bank says: the next sync reads the first
-    /// sync's range again to complete them.
+    /// that kept less of what the bank says, or the user let deleted ones come
+    /// back: the next sync reads the first sync's range again to complete them.
     pub backfill_due: bool,
     /// When its electronic statements are fetched with a sync, and the last
     /// attempt.

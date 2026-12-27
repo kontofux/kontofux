@@ -190,7 +190,7 @@ fn each_currency_has_its_own_series() {
 fn an_account_is_left_out_before_it_is_known_and_named() {
     let mut database = Database::default();
     by_hand(&mut database, eur(0), &[(day(1, 5), 200_000), (day(4, 5), 1_000)]);
-    let loan = from_file(&mut database, eur(-15_000_000), &[(day(3, 10), -15_100_000), (day(4, 10), 100_000)]);
+    let loan = from_file(&mut database, eur(-15_000_000), &[(day(3, 10), 50_000), (day(4, 10), 100_000)]);
     let depot = depot(&mut database, &[(day(4, 20), eur(3_000_000)), (day(5, 10), eur(3_100_000))]);
 
     let months = history(&database, BalancePeriod::Month);
@@ -281,9 +281,9 @@ fn a_day_has_the_balance_at_its_end() {
 fn accounts_together_have_one_only_where_all_are_known_in_one_currency() {
     let mut database = Database::default();
     let giro = by_hand(&mut database, eur(0), &[(day(1, 5), 200_000), (day(4, 5), 1_000)]);
-    let card = from_file(&mut database, eur(-8_000), &[(day(3, 10), -5_000), (day(4, 5), -3_000)]);
+    let card = from_file(&mut database, eur(-8_500), &[(day(3, 10), -5_000), (day(4, 5), -3_000)]);
     let securities = depot(&mut database, &[(day(4, 20), eur(3_000_000))]);
-    let expected = [(day(3, 10), 195_000), (day(4, 5), 193_000)];
+    let expected = [(day(3, 10), 194_500), (day(4, 5), 192_500)];
     assert_eq!(per_day(&database, Some(&[giro, card])), expected);
     assert_eq!(per_day(&database, None), expected, "without the securities account, whose list has no entries");
     assert_eq!(per_day(&database, Some(&[securities])), []);

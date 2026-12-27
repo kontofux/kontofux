@@ -509,8 +509,48 @@ fn past_balances_are_known_once_the_marked_copies_are_gone() {
         account.stored().into_iter().filter(|(_, (_, _, marked))| *marked).map(|(id, _)| id).collect();
     copies.into_iter().for_each(|id| assert!(account.db.remove_transaction(id).unwrap()));
     let clean = trace(&account);
-    assert_eq!((clean.since, clean.reason), (KnownSince::Day(at(-200)), Some(UnknownBalance::NoHistory)));
+    assert_eq!(clean.since, KnownSince::Always, "they started the account from zero");
     for day in -200..=0 {
         assert_eq!(clean.at_end_of(at(day)), Some(i128::from(paid(day))), "day {day}");
     }
+}
+
+/// The guide's clean way out of doubled transactions: delete them all, allow
+/// them again, synchronize. The next sync reads the days of a first one, once.
+#[test]
+fn deleted_transactions_allowed_again_come_back_with_the_next_sync() {
+    let payments = payments_since(-60);
+    let mut account = Account::unlinked(true);
+    account.link(2);
+    account.sync(0, &payments);
+    let owner = account.db.account_mut(account.id).unwrap();
+    (owner.balance, owner.balance_date) = (Money::from_minor(5_000_000, owner.currency()), Some(at(0)));
+    let known = |account: &Account, day: i64| {
+        let trace = account.db.balance_traces(Some(&[account.id]), at(day)).pop().unwrap();
+        (trace.since, trace.reason)
+    };
+    let everything = account.stored();
+    let first_read = (KnownSince::Day(at(first_day(0))), Some(UnknownBalance::NoHistory));
+    assert_eq!(known(&account, 0), first_read);
+
+    let ids = everything.keys().copied().collect();
+    account.db.remove_transactions(&ids).unwrap();
+    // Without allowing them, only new ones come, and nothing older is known.
+    account.sync(0, &payments);
+    assert!(account.stored().is_empty());
+    assert_eq!(known(&account, 0).0, KnownSince::Day(at(0)));
+
+    assert_eq!(account.db.forget_dismissed_bookings(account.id), everything.len());
+    assert_eq!(known(&account, 0).0, KnownSince::Day(at(0)), "until the bank sent them");
+    account.sync(0, &payments);
+    let names = |stored: &std::collections::BTreeMap<u64, (String, bool, bool)>| {
+        let mut names: Vec<String> = stored.values().map(|(who, ..)| who.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&account.stored()), names(&everything));
+    assert_eq!(known(&account, 0), first_read);
+    // Once: from then on as ever.
+    assert!(!account.db.account_link(account.id).unwrap().backfill_due);
+    only_new_bookings_come(&mut account, 0, &payments);
 }

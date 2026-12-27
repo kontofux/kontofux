@@ -719,10 +719,21 @@ impl Database {
     /// Forgets the deleted bookings remembered for `account_id`, so the
     /// next sync or import may bring them back. Returns how many there
     /// were.
+    ///
+    /// The next sync of a linked account reads the days of a first one again
+    /// for them ([`AccountLink::backfill_due`]): it would read only the last
+    /// few else, and leave a gap where many were deleted.
     pub fn forget_dismissed_bookings(&mut self, account_id: u64) -> usize {
         let before = self.dismissed_bookings.len();
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != account_id);
-        before - self.dismissed_bookings.len()
+        let forgotten = before - self.dismissed_bookings.len();
+        if forgotten > 0 {
+            // One never read is read that far anyway.
+            for link in self.account_links.iter_mut().filter(|link| link.account_id == account_id) {
+                link.backfill_due |= link.synced_through.is_some();
+            }
+        }
+        forgotten
     }
 
     /// The transactions of the given accounts (`None`: all), newest booking

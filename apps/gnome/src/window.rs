@@ -1735,7 +1735,8 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         dialog.connect_response(Some("allow"), move |_, _| {
             if let Some(win) = weak_win.upgrade() {
-                win.app().core().mutate(Change::Sidebar, |db| db.forget_dismissed_bookings(id));
+                // Also how far back the balance is known may change.
+                win.app().core().mutate(Change::Ledger, |db| db.forget_dismissed_bookings(id));
             }
         });
         dialog.present(Some(self));
