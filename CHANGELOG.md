@@ -53,6 +53,8 @@ A release's section is also its release notes on GitHub.
 
 ### Fixed
 
+- Pending transactions that a bank sends in the list of pending ones but
+  doesn't mark as pending are shown. Kontofux left them out without a word.
 - The payee check of banks that send its result only in a separate report
   (e.g. Volksbanken, Raiffeisenbanken and Commerzbank) is now read. Kontofux
   said "found a problem" even when the name matched, and didn't show the

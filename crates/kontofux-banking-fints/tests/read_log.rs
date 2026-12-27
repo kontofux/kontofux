@@ -16,8 +16,7 @@ use std::cell::RefCell;
 
 use kontofux_banking::types::{AccountFetch, AccountRef, DateRange, FetchRequest};
 use kontofux_banking::BankBackend;
-use kontofux_fints_banking::SegmentId;
-use kontofux_fints_testkit::bank::{At, MockStatement, Reshape, Scenario, Transaction};
+use kontofux_fints_testkit::bank::{MockStatement, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::Date;
 use log::{Level, LevelFilter, Log, Metadata, Record};
@@ -107,7 +106,7 @@ fn synced(scenario: Scenario) -> (Vec<String>, usize) {
 }
 
 const START: &str = "account 1 of the synchronization: read";
-const NOT_ASKED: &str = "separate request for them (HKVMK) offered: no";
+const NOT_ASKED: &str = "separate request for them (HKVMK) offered: yes";
 
 #[test]
 fn no_pending_document_is_told_from_an_empty_one() {
@@ -128,13 +127,14 @@ fn pending_entries_are_counted_wherever_the_bank_puts_them() {
     assert!(lines[0].contains("sent, 2 entries;"), "{lines:?}");
 }
 
-/// Entries of the pending document that aren't marked as pending are taken
-/// for information only: the line shows that the bank sent some.
+/// Entries of the pending document without a usable status are pending; what
+/// the bank says is for information only isn't, and the line shows that it
+/// sent some.
 #[test]
 fn entries_of_the_pending_document_that_are_no_transactions_show() {
     let (lines, pending) = synced(camt(&["BOOK"], Some(&["INFO", "", "XXXX"])));
-    assert_eq!(pending, 0);
-    assert!(lines[0].contains(" 0 pending transactions (3 entries for information only, 0 left out)"), "{lines:?}");
+    assert_eq!(pending, 2);
+    assert!(lines[0].contains(" 2 pending transactions (1 entries for information only, 0 left out)"), "{lines:?}");
     assert!(lines[0].contains("sent, 3 entries;"), "{lines:?}");
 }
 
@@ -150,14 +150,7 @@ fn an_mt940_answer_says_its_format() {
 }
 
 #[test]
-fn a_bank_with_a_request_of_its_own_for_pending_transactions_is_named() {
-    let listed = Reshape::Bytes {
-        segment: SegmentId::from_static("HIPINS"),
-        find: b"HKSAL".to_vec(),
-        replace: b"HKVMK:N:HKSAL".to_vec(),
-    };
-    // With the first message the bank sends its parameters.
-    let scenario = camt(&["BOOK"], None).reshape(At::Message(1), [listed]);
-    let (lines, _) = synced(scenario);
-    assert!(lines[0].ends_with("(HKVMK) offered: yes"), "{lines:?}");
+fn a_bank_without_a_request_of_its_own_for_pending_transactions_is_named() {
+    let (lines, _) = synced(camt(&["BOOK"], None).not_offered(Transaction::PendingTransactions));
+    assert!(lines[0].ends_with("(HKVMK) offered: no"), "{lines:?}");
 }

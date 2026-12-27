@@ -3494,7 +3494,9 @@ their module documentation):
 - Status: `BOOK` (or no status in a camt.053) → booked, `PDNG` (and every
   MT942 entry) → pending, `FUTR` → future; `INFO`, and no status in a
   camt.052/054, is information only: no transaction, but a record of its
-  statement (below).
+  statement (below). In a bank's answer the part a document came in counts
+  too: an entry of the pending part without a status, or with an unknown
+  one, is pending.
 - Date: the entry's booking date, else its statement's, else the value
   date; without any the entry is left out and counted.
 - Amounts exactly (`Money`), never via f64; an amount the app can't hold

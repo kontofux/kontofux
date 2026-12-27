@@ -93,8 +93,7 @@ pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
 }
 
 /// The request segment of pending transactions alone ("Vormerkposten
-/// anfordern"), which the library doesn't know: with the others they come
-/// along with the booked ones.
+/// anfordern"): with the others they come along with the booked ones.
 const PENDING_TRANSACTIONS: SegmentId = SegmentId::from_static("HKVMK");
 
 /// Whether the bank's parameters name a request of its own for pending
