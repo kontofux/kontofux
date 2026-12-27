@@ -3958,6 +3958,15 @@ msgstr ""
 "verlangt dafür eine TAN."
 
 #. Translators: {accounts} are the names of one or more accounts.
+#: crates/kontofux-app/src/bank_sync.rs:499
+msgid ""
+"Standing orders or scheduled transfers of {accounts} could not all be "
+"fetched."
+msgstr ""
+"Daueraufträge oder Terminüberweisungen von {accounts} konnten nicht "
+"vollständig abgerufen werden."
+
+#. Translators: {accounts} are the names of one or more accounts.
 #: crates/kontofux-app/src/bank_sync.rs:457
 msgid "Statements of {accounts} could not be fetched; tried again tomorrow."
 msgstr ""
@@ -6567,6 +6576,12 @@ msgstr ""
 msgid "Today"
 msgstr "Heute"
 
+#: crates/kontofux-app/src/held_orders.rs:159
+msgid "Your bank may hold more orders than shown here."
+msgstr ""
+"Bei Ihrer Bank liegen möglicherweise mehr Aufträge vor, als hier angezeigt "
+"werden."
+
 #: apps/gnome/src/held_orders.rs:86
 msgid "No Bank Connection"
 msgstr "Keine Bankverbindung"
@@ -6587,11 +6602,69 @@ msgstr "Nicht angeboten"
 msgid "Fetch from Bank"
 msgstr "Von der Bank abrufen"
 
+#: apps/gnome/src/held_orders.rs:205
+msgid "No Orders Shown"
+msgstr "Keine Aufträge angezeigt"
+
 #: apps/gnome/src/held_orders.rs:138
 msgid "Your bank's list may have changed. Fetch it again to see it."
 msgstr ""
 "Die Liste Ihrer Bank hat sich möglicherweise geändert. Rufen Sie sie erneut "
 "ab, um sie zu sehen."
+
+#: crates/kontofux-app/src/held_orders.rs:172
+msgid ""
+"Your bank asks for a TAN for this list, so a synchronization leaves it out."
+msgstr ""
+"Ihre Bank verlangt für diese Liste eine TAN, deshalb lässt eine "
+"Synchronisierung sie aus."
+
+#: crates/kontofux-app/src/held_orders.rs:176
+msgid "The last synchronization could not read this list."
+msgstr "Die letzte Synchronisierung konnte diese Liste nicht lesen."
+
+#: crates/kontofux-app/src/held_orders.rs:178
+msgid "Your bank no longer lists these orders."
+msgstr "Ihre Bank stellt diese Aufträge nicht mehr bereit."
+
+#: crates/kontofux-app/src/held_orders.rs:200
+msgid "Fetch the list again first."
+msgstr "Rufen Sie zuerst die Liste erneut ab."
+
+#: crates/kontofux-app/src/held_orders.rs:202
+msgid "Your bank doesn't allow this for the order any more."
+msgstr "Ihre Bank lässt dies für den Auftrag nicht mehr zu."
+
+#: crates/kontofux-app/src/held_orders.rs:204
+msgid ""
+"Your bank holds several orders like this one. Choose the one you mean in the "
+"list."
+msgstr ""
+"Bei Ihrer Bank liegen mehrere solche Aufträge vor. Wählen Sie den gemeinten "
+"in der Liste aus."
+
+#: crates/kontofux-app/src/held_orders.rs:207
+msgid ""
+"The order isn't in the list your bank sent, but your bank may hold more "
+"orders than shown there."
+msgstr ""
+"Der Auftrag steht nicht in der Liste, die Ihre Bank gesendet hat. Bei Ihrer "
+"Bank liegen aber möglicherweise mehr Aufträge vor, als dort angezeigt werden."
+
+#: crates/kontofux-app/src/held_orders.rs:210
+msgid ""
+"Your bank no longer holds the order as it was shown: it was changed, "
+"executed or deleted. This is your bank's list now."
+msgstr ""
+"Der Auftrag liegt bei Ihrer Bank nicht mehr so vor, wie er angezeigt wurde: "
+"Er wurde geändert, ausgeführt oder gelöscht. Dies ist die aktuelle Liste "
+"Ihrer Bank."
+
+#. Translators: {date} is a day that has passed, on which the bank was
+#. to execute a scheduled transfer.
+#: crates/kontofux-app/src/held_orders.rs:223
+msgid "Due since {date}"
+msgstr "Fällig seit {date}"
 
 #. Another operation of this view is still running; nothing
 #. was sent.
@@ -11915,6 +11988,14 @@ msgid "Your bank holds no transfers on a later date for this account."
 msgstr ""
 "Ihre Bank führt für dieses Konto keine Überweisungen auf ein späteres Datum."
 
+#: apps/gnome/src/scheduled_transfers_view.rs:86
+msgid ""
+"The last list Kontofux read has no scheduled transfers, but your bank may "
+"hold some."
+msgstr ""
+"Die zuletzt gelesene Liste enthält keine Terminüberweisungen, bei Ihrer Bank "
+"liegen aber möglicherweise welche vor."
+
 #: apps/gnome/src/scheduled_transfers_view.rs:75
 msgid "Your bank doesn't list scheduled transfers for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Terminüberweisungen bereit."
@@ -11922,6 +12003,11 @@ msgstr "Ihre Bank stellt für dieses Konto keine Terminüberweisungen bereit."
 #: apps/gnome/src/scheduled_transfers_view.rs:76
 msgid "Could Not Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen konnten nicht abgerufen werden"
+
+#: apps/gnome/src/scheduled_transfers_view.rs:146
+#: apps/gnome/src/standing_orders_view.rs:188
+msgid "Choose the Order Again"
+msgstr "Auftrag erneut auswählen"
 
 #: apps/gnome/src/scheduled_transfers_view.rs:123
 #: apps/gnome/src/standing_orders_view.rs:165
@@ -12309,6 +12395,14 @@ msgstr "Keine Daueraufträge"
 #: apps/gnome/src/standing_orders_view.rs:85
 msgid "Your bank has no standing orders for this account."
 msgstr "Ihre Bank hat für dieses Konto keine Daueraufträge."
+
+#: apps/gnome/src/standing_orders_view.rs:98
+msgid ""
+"The last list Kontofux read has no standing orders, but your bank may have "
+"some."
+msgstr ""
+"Die zuletzt gelesene Liste enthält keine Daueraufträge, bei Ihrer Bank "
+"liegen aber möglicherweise welche vor."
 
 #: apps/gnome/src/standing_orders_view.rs:86
 msgid "Your bank doesn't list standing orders for this account."

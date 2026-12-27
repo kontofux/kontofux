@@ -20,6 +20,7 @@
 //! - electronic statements ([`statements`]) and their file names
 //!   ([`statement_names`]),
 //! - statement files the backend parses ([`import`]),
+//! - the lists of the orders banks hold ([`held_orders`]),
 //! - logins and their backend states ([`login_states`]), and what a
 //!   finished request changes ([`finished`]),
 //! - what the bank offers each account ([`services`]),
@@ -32,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 pub mod finished;
+pub mod held_orders;
 pub mod import;
 pub mod login_states;
 pub mod orders;

@@ -460,18 +460,22 @@ order is found again in a fresh list before anything is done with it.
 A list that was read replaces the last one (`store_held_orders`), also where
 orders that came were left out (unreadable, or beyond the limit): they are
 counted, and the list isn't complete. A list the bank cut short is different:
-orders are missing that nobody can name, so it takes the place of none or of
-an incomplete one only; a complete one stays, marked outdated, and the attempt
-counts as failed. An order that may change a list (a new, changed, suspended
-or deleted standing order; a transfer on a later date, its change or deletion)
-marks it outdated in the same change that stores the order as being sent, and
-again where it turns out to be accepted or in doubt; the list itself is never
-changed by guess, and a refusal doesn't take the mark back.
+orders are missing that nobody can name, so it never takes the place of a
+complete one with orders: that stays, marked outdated, and the attempt counts
+as failed. Whoever stores a list or an attempt names the connection it was read
+through; if the account has gone to another one meanwhile, nothing is kept. An
+order that may change a list (a new, changed, suspended or deleted standing
+order; a transfer on a later date, its change or deletion) marks it outdated in
+the same change that stores the order as being sent, and again once it is
+accepted or in doubt (a sync may have stored a list read before); the list
+itself is never changed by guess, and a refusal doesn't take the mark back.
 
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
 for a week not after it failed on three days, and not after the bank wanted a
-TAN it hadn't announced, until the user has fetched the list by hand.
+TAN it hadn't announced, until the user has fetched the list by hand without
+being asked for one (the link's extras keep that per list:
+`STANDING_ORDERS_NEED_TAN`, `SCHEDULED_TRANSFERS_NEED_TAN`).
 
 A list belongs to the link between an account and its bank and goes with it,
 whichever way it ends (`Database::end_links`: the account or the connection is
@@ -2361,7 +2365,8 @@ kontofux-model (BackendId, ConnectionKind, BackendState, AccountServices, Tracke
   (`hhd`), TAN image decoding for the helper (`image`, feature `decode`),
   log forwarding.
 - **kontofux-banking-app** (app side, on the database): sync planning and
-  results (`sync`), payments and orders on held orders (`payments`), the
+  results (`sync`), the lists of held orders that come along
+  (`held_orders`), payments and orders on held orders (`payments`), the
   backend's tracked orders (`orders`), statements (`statements`), imported
   files (`import`), login states (`login_states`), account services
   (`services`), remembered PINs (`remembered_pin`), what a finished
@@ -4072,35 +4077,50 @@ change, dated changes) when it prepares.
 **Held orders with a sync.** `FetchRequest::held_orders` names accounts and
 which of their two lists to read (only along with account data; the answer is
 `FetchedData::held_orders`). The adapter reads them (`listed::fetch_with_sync`)
-in the sync's dialog, after the data of all accounts and before the
-statements, and reports each (`Progress::{StandingOrders,
-ScheduledTransfers}`). Nobody is asked for a TAN for them: where `HIPINS`
-demands one for `HKCDB` or `HKCSB` the bank isn't asked at all (`NeedsTan`),
-and a challenge that comes all the same is cancelled without a prompt
-(`Asking::Never`, `Skipped`; the library keeps the dialog). After a dialog
-lost over the pending transactions they don't log in again (`NotTried`). What
-goes wrong is that list's own result (`Read`, `NotOffered`, `NeedsTan`,
-`Skipped`, `Failed`, `NotTried`); a failure that ends the dialog leaves later
-lists and the statements `NotTried`, never the account data. Of a sync's
-orders the references are removed: they are for looking at. The log says how
-many orders a list has and how long it took, nothing else.
+in the sync's dialog, after the data of all accounts and before the statements,
+and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). Nobody is
+asked for a TAN for them: where `HIPINS` demands one for `HKCDB` or `HKCSB` the
+bank isn't asked at all (`NeedsTan`), and a challenge that comes all the same
+is cancelled without a prompt (`Asking::Never`, `Skipped`; the library keeps
+the dialog), and the lists of that kind of the login's other accounts are
+`Skipped` without asking. An answer without orders is `cut_short` unless the
+bank says that there are none (3010); so is a list for which the response has
+no more room. After a dialog lost over the pending transactions they don't log
+in again (`NotTried`). What goes wrong is that list's own result (`Read`,
+`NotOffered`, `NeedsTan`, `Skipped`, `Failed`, `NotTried`); a failure that ends
+the dialog leaves later lists and the statements `NotTried`, never the account
+data. Of a sync's orders the references are removed: they are for looking at.
+The log says how many orders a list has and how long it took, nothing else. The
+app plans the lists for the accounts whose balances or transactions it reads
+(no plugin's, no depot's, not for older transactions;
+`kontofux_banking_app::held_orders`), each where bank and backend offer it and
+it isn't left alone (`asks_for_held_orders`), and keeps what comes. If the
+helper breaks down, the planned lists count as failed, and so do lists
+`NotTried` after one that failed. Only the sync's summary says that a list
+failed or that an older complete one stayed; no dialog opens for it.
 
 **Kinds.** `OrderRequest::{Transfer(PaymentRequest { kind:
 PaymentKind::{Standard, Instant, Scheduled(date)} }), StandingOrder,
 ChangeStandingOrder { held, order, effective }, SuspendStandingOrder,
 DeleteStandingOrder { held, effective }, ChangeScheduled { held, order },
 DeleteScheduled}`. Standing orders and scheduled transfers are listed on
-request (`ListStandingOrders`, `ListScheduledTransfers`: a `HeldListing`, ≤ 1000
-orders, each with `change/suspend/delete: Availability`, with how many were
-left out and whether the bank cut the list, which the adapter tells by the
+request, too (`ListStandingOrders`, `ListScheduledTransfers`: a `HeldListing`,
+≤ 1000 orders, each with `change/suspend/delete: Availability`, with how many
+were left out and whether the bank cut the list, which the adapter tells by the
 library's `Gap`s: only `EntriesLeftOut` leaves a list whole). An order on a
 held order names it by `backend_ref`, an opaque reference the adapter
 writes (`held_ref.rs`: `h1.` + base64url postcard of the bank's id, the
 exact listed schedule and the listed document, ≤ 16 KiB; read fail closed),
 because preparing is offline in another helper run than the listing and the
-library needs the listed order. Suspensions and deletions are made from the
-listing (`PaymentOrder::for_held_order`: the listed values shown, only the
-bank's id sent), never entered. The GUI: transfer dialog with an optional
+library needs the listed order. An order of a kept list has none: the views
+(`kontofux-app/src/held_orders.rs`: `ListState`, the page, the time and what
+is in doubt) open with the kept list, and an action on it fetches the list
+again and goes on only with the one order there that has the same payment and
+schedule or day (`ListState::find`); otherwise the user chooses in the new
+list. Once an order was sent, a fetched list counts as a kept one.
+Suspensions and deletions are made from the listing
+(`PaymentOrder::for_held_order`: the listed values shown, only the bank's id
+sent), never entered. The GUI: transfer dialog with an optional
 execution date and instant transfers where offered; "Standing Orders"
 (create, change from an execution on, suspend for n executions or until a
 date, delete from a date) and "Scheduled Transfers" (change, delete) per

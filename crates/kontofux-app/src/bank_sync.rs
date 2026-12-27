@@ -22,17 +22,26 @@
 // with every day's first sync (after a few days the schedule pauses). A
 // PIN declined for a connection that was contacted only for statements
 // skips that connection for the day, not the series.
+//
+// The lists of the orders the bank holds for the accounts (standing orders,
+// scheduled transfers) come along as well, right after the account data.
+// They never ask for a TAN, and as with statements only the summary says
+// that one failed; what a list left out means, its own view says.
 
 use std::rc::Rc;
 
 use kontofux_banking::{BankErrorKind, FetchedData, Response, SyncStatements};
+use kontofux_banking_app::held_orders;
 use kontofux_banking_app::statements::{self, FetchedWithSync};
 use kontofux_banking_app::sync::{self, AccountFailure, AccountReport, ConnectionPlan, SyncNotes};
 use kontofux_core::{Date, Pause, Settings, StatementOutcome, SyncError, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
-use crate::bank_progress::{bank_statements_step, securities_step, statements_step, transactions_step, StepNames};
+use crate::bank_progress::{
+    bank_statements_step, scheduled_transfers_step, securities_step, standing_orders_step, statements_step,
+    transactions_step, StepNames,
+};
 use crate::bank_service::{BankFailure, BankService, Counterpart, DocumentStore};
 use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
@@ -73,9 +82,10 @@ impl App {
             Ok(_) => Err(BankFailure::Interrupted("unexpected response to a fetch request".into())),
             Err(failure) => Err(failure),
         };
-        let applied = data.and_then(|FetchedData { accounts, statements, .. }| {
+        let applied = data.and_then(|FetchedData { accounts, held_orders, statements }| {
             // First: account data that don't answer the plan are no reason
-            // to fetch the statements again.
+            // to fetch the lists and statements again.
+            self.note_held_orders(plan, held_orders, today, report);
             self.note_statements(plan, statements, today, report);
             sync::batches(plan, accounts, Timestamp::now(), crate::dates::today()).map_err(BankFailure::Bank)
         });
@@ -106,8 +116,13 @@ impl App {
             }
             Err(failure) => {
                 if broke_down(&failure) {
-                    // Perhaps over the statements: without them today, the
-                    // next sync brings at least the account data.
+                    // Perhaps over the lists or statements: without them
+                    // today, the next sync brings at least the account data.
+                    if !plan.held_orders.is_empty() {
+                        self.mutate(Change::Hidden, |db| {
+                            held_orders::record_breakdown(db, plan.connection_id, &plan.held_orders, today)
+                        });
+                    }
                     let failed = plan.statements.iter().map(|s| (s.account_id, Some(StatementOutcome::Failed)));
                     self.record_statement_attempts(today, failed);
                 }
@@ -151,15 +166,38 @@ impl App {
                 transactions_step(&name)
             }
         });
+        let lists_of = |step: fn(&str) -> String| {
+            plan.held_orders.iter().map(|planned| step(&self.account_name(planned.account_id))).collect()
+        };
         let statements = plan.statements.iter().map(|planned| statements_step(&self.account_name(planned.account_id)));
         let logging_in =
             plan.accounts.is_empty().then(|| bank_statements_step(&self.connection_name(plan.connection_id)));
         StepNames {
             account_data: account_data.collect(),
+            standing_orders: lists_of(standing_orders_step),
+            scheduled_transfers: lists_of(scheduled_transfers_step),
             statements: statements.collect(),
             logging_in,
-            ..StepNames::default()
         }
+    }
+
+    /// Keeps the lists of held orders fetched for `plan`, and reports those
+    /// that failed.
+    fn note_held_orders(
+        &self,
+        plan: &ConnectionPlan,
+        results: Vec<kontofux_banking::AccountHeldOrders>,
+        today: Date,
+        report: &mut SyncReport,
+    ) {
+        if plan.held_orders.is_empty() {
+            return;
+        }
+        let kept = self.mutate(Change::Hidden, |db| {
+            held_orders::apply(db, plan.connection_id, &plan.held_orders, results, today, Timestamp::now())
+        });
+        let failed = kept.unwrap_or_default().into_iter().map(|account_id| self.account_name(account_id));
+        report.held_orders_failed.extend(failed);
     }
 
     /// Keeps and reports what became of the statements of `plan`.
@@ -249,6 +287,9 @@ pub struct SyncReport {
     /// Accounts whose bank turned out to want a TAN for its list of pending
     /// transactions: they are synchronized without it from now on.
     pub pending_lists_need_tan: Vec<String>,
+    /// Accounts with a list of standing orders or scheduled transfers that
+    /// could not be fetched, or not completely, so that the last one stays.
+    pub held_orders_failed: Vec<String>,
     /// Accounts whose statements could not be fetched along (tried again
     /// on another day).
     pub statements_failed: Vec<String>,
@@ -453,6 +494,11 @@ impl SyncReport {
                 // Translators: {accounts} are the names of one or more
                 // accounts. Said once per account.
                 gettext("Pending transactions of {accounts} may be missing: the bank asks for a TAN for them.")
+                    .replace("{accounts}", names)
+            }),
+            names_text(&self.held_orders_failed, |names| {
+                // Translators: {accounts} are the names of one or more accounts.
+                gettext("Standing orders or scheduled transfers of {accounts} could not all be fetched.")
                     .replace("{accounts}", names)
             }),
             (self.statements_left_at_bank > 0)
@@ -952,6 +998,16 @@ mod tests {
         paused.add_statements("Giro".into(), &SyncStatements::Failed(rejected), true);
         assert!(paused.notices.is_empty() && paused.statements_failed.is_empty());
         assert!(paused.summary().contains("Statements of Giro could not be fetched on several days"));
+    }
+
+    /// The account data are there, and the view of the list says more.
+    #[test]
+    fn a_failed_list_of_held_orders_is_said_in_the_summary_and_never_a_failure() {
+        let mut report = SyncReport { held_orders_failed: vec!["Giro".into(), "Card".into()], ..SyncReport::default() };
+        report.add_account("Giro".into(), &ok(2), Counterpart::Bank);
+        assert!(report.failures.is_empty() && report.notices.is_empty() && !report.stopped);
+        let failed = "Standing orders or scheduled transfers of Giro, Card could not all be fetched.";
+        assert_eq!(report.summary(), format!("2 new transactions, 1 account updated. {failed}"));
     }
 
     #[test]
