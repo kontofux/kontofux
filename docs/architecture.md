@@ -3144,11 +3144,12 @@ in the next requests (`AccountFetch::pending_list`):
 |---|---|---|
 | refused or unreadable, the dialog went on | until the next day: it costs one request, and may be over tomorrow | the account |
 | no answer, the connection was lost | until the next day: likely the network's fault | all accounts of the connection |
-| the answer ended the dialog | until the next day: it may have been a trouble of that day; 7 days if no list came since the connection's last such note: a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+| the answer ended the dialog | until the next day: it may have been a trouble of that day; 7 days if the try before failed too, for the account (its list never came since) or the connection (none did): a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
 | the bank refused the PIN with it, or the login after it | 7 days | all accounts of the connection |
 
-The day it is asked again from is a note in the `extras` of the account or the
-connection (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes both. A
+The day it is asked again from is a note in the `extras` of the account, the
+connection or both (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes the
+connection's and its own account's. A
 day further away than any pause was written with a wrong clock and doesn't
 count. A sync the user cancelled notes nothing. The user isn't told, as nothing
 they could do would help; the log line says it.

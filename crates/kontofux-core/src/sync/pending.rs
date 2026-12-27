@@ -106,17 +106,19 @@ impl Database {
         today: Date,
     ) {
         let came = report == PendingReport::Listed;
-        let failed_before =
-            self.bank_connection(connection_id).is_some_and(|c| noted_pause(&c.extras, today).is_some());
+        // Of the account, too: another account's list may have come since, and
+        // the bank ends the dialog over this one's alone.
+        let account = self.account(account_id).map(|account| &account.extras);
+        let connection = self.bank_connection(connection_id).map(|connection| &connection.extras);
+        let failed_before = account.into_iter().chain(connection).any(|extras| noted_pause(extras, today).is_some());
+        let of_both = |days| (Some(Some(today.add_days(days))), Some(Some(today.add_days(days))));
         let (of_account, of_connection) = match failure {
             None if came => (Some(None), Some(None)),
             None => (None, None),
             Some(PendingListFailure::Refused) => (Some(Some(today.add_days(PAUSE_DAYS))), None),
             Some(PendingListFailure::ConnectionLost) => (None, Some(Some(today.add_days(PAUSE_DAYS)))),
-            Some(PendingListFailure::DialogEnded) if !failed_before => (None, Some(Some(today.add_days(PAUSE_DAYS)))),
-            Some(PendingListFailure::DialogEnded | PendingListFailure::LoginRefused) => {
-                (None, Some(Some(today.add_days(LONG_PAUSE_DAYS))))
-            }
+            Some(PendingListFailure::DialogEnded) if !failed_before => of_both(PAUSE_DAYS),
+            Some(PendingListFailure::DialogEnded | PendingListFailure::LoginRefused) => of_both(LONG_PAUSE_DAYS),
         };
         if let Some((until, account)) = of_account.zip(self.account_mut(account_id)) {
             pause(&mut account.extras, until);

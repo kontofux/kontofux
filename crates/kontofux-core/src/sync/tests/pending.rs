@@ -446,6 +446,23 @@ fn a_dialog_ended_again_without_a_list_in_between_pauses_for_a_week() {
     assert_eq!(pause(&db, accounts, day(1)), 1);
 }
 
+/// The first account's list comes every time, which says nothing about the
+/// second one's: that one would cost a second login each day.
+#[test]
+fn a_dialog_ended_by_one_account_s_list_alone_pauses_for_a_week_too() {
+    let (mut db, accounts) = three_accounts();
+    let mut tried = Vec::new();
+    for later in 0..16 {
+        let today = day(1).add_days(later);
+        if asked(&db, accounts, today)[..2] == [true; 2] {
+            sync(&mut db, accounts[0], today, LISTED, vec![]);
+            fail(&mut db, accounts[1], today, PendingListFailure::DialogEnded);
+            tried.push(later);
+        }
+    }
+    assert_eq!(tried, [0, 1, 8, 15]);
+}
+
 #[test]
 fn a_list_that_came_ends_the_pause_and_nothing_else_does() {
     for failure in [PendingListFailure::Refused, PendingListFailure::DialogEnded, PendingListFailure::LoginRefused] {
