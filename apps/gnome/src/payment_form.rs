@@ -563,7 +563,7 @@ impl ScheduleFields {
                 .set_adjust(move |date| weak.upgrade().map_or(date, |fields| fields.first_execution_from(date)));
         }
         // FinTS: the last execution is a date the schedule results in; the
-        // form proposes the nearest one rather than refusing.
+        // form proposes one near it rather than refusing.
         let weak = Rc::downgrade(&fields);
         fields.last.set_adjust(move |date| weak.upgrade().map_or(date, |fields| fields.last_execution_near(date)));
         fields

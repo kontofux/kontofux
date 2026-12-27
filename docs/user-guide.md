@@ -1395,9 +1395,11 @@ offers them, a transfer can be an instant transfer or be executed on a
 chosen date (**Execute On**, typed or picked in the calendar); standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
-A first or last execution that isn't an execution day of the standing order is
-changed to the nearest one that is. Kontofux says so below the date, and
-**Continue** asks you to look at it once before it goes on.
+If a standing order wouldn't run on the day you enter, a first execution is
+changed to the next execution day, and a last one to the execution day before
+it (to a later one only if there is none before). Kontofux says so below the date, and
+**Continue** asks you to look at it once before it goes on. If you change the
+schedule afterwards, the day you entered counts again.
 
 To send money to one of your own accounts or to a contact of your address
 book, press **Choose…** next to **Recipient** and pick it: the list holds

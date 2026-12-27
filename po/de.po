@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-27 23:45+0100\n"
+"POT-Creation-Date: 2026-12-27 23:50+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -81,7 +81,7 @@ msgstr "Kommentar"
 
 #: apps/gnome/resources/account-dialog.ui:95
 #: apps/gnome/resources/account-dialog.ui:99
-#: crates/kontofux-app/src/overview.rs:197 apps/gnome/src/reports_view.rs:471
+#: crates/kontofux-app/src/overview.rs:197 apps/gnome/src/reports_view.rs:473
 msgid "Balance"
 msgstr "Kontostand"
 
@@ -185,7 +185,7 @@ msgstr "Auswertungsoptionen"
 
 #: apps/gnome/resources/reports-view.ui:187
 #: apps/gnome/resources/reports-view.ui:1066
-#: apps/gnome/src/reports_view.rs:1249
+#: apps/gnome/src/reports_view.rs:1256
 msgid "C_hoose Salary…"
 msgstr "Gehalt _wählen …"
 
@@ -200,13 +200,13 @@ msgstr "Zu beachten"
 
 #: apps/gnome/resources/reports-view.ui:271
 #: crates/kontofux-app/src/categories_dialog.rs:36
-#: crates/kontofux-app/src/overview.rs:328 apps/gnome/src/reports_view.rs:462
+#: crates/kontofux-app/src/overview.rs:328 apps/gnome/src/reports_view.rs:464
 msgid "Income"
 msgstr "Einnahmen"
 
 #: apps/gnome/resources/reports-view.ui:317
 #: crates/kontofux-app/src/categories_dialog.rs:35
-#: crates/kontofux-app/src/overview.rs:331 apps/gnome/src/reports_view.rs:463
+#: crates/kontofux-app/src/overview.rs:331 apps/gnome/src/reports_view.rs:465
 msgid "Spending"
 msgstr "Ausgaben"
 
@@ -226,7 +226,7 @@ msgstr "Diagramm der Kontostandsprognose"
 msgid "Payments Still Due"
 msgstr "Noch fällige Zahlungen"
 
-#: apps/gnome/resources/reports-view.ui:534 apps/gnome/src/reports_view.rs:1838
+#: apps/gnome/resources/reports-view.ui:534 apps/gnome/src/reports_view.rs:1845
 msgid "_Categorise…"
 msgstr "_Kategorisieren …"
 
@@ -276,7 +276,7 @@ msgstr ""
 msgid "Securities"
 msgstr "Wertpapiere"
 
-#: apps/gnome/resources/reports-view.ui:758 apps/gnome/src/reports_view.rs:1462
+#: apps/gnome/resources/reports-view.ui:758 apps/gnome/src/reports_view.rs:1469
 msgid "Income and Spending"
 msgstr "Einnahmen und Ausgaben"
 
@@ -2165,7 +2165,7 @@ msgstr "Sammelbuchung"
 
 #: crates/kontofux-app/src/bank_details.rs:409
 #: crates/kontofux-app/src/report_text.rs:987
-#: apps/gnome/src/reports_view.rs:1221
+#: apps/gnome/src/reports_view.rs:1228
 msgid "{n} payment"
 msgid_plural "{n} payments"
 msgstr[0] "{n} Zahlung"
@@ -4092,7 +4092,7 @@ msgstr ""
 "Was in einem Zeitraum übrig bleibt, kommt zum nächsten hinzu, und "
 "Mehrausgaben werden davon abgezogen."
 
-#: apps/gnome/src/budget_dialog.rs:96 apps/gnome/src/reports_view.rs:1076
+#: apps/gnome/src/budget_dialog.rs:96 apps/gnome/src/reports_view.rs:1083
 msgid "Budget"
 msgstr "Budget"
 
@@ -4359,8 +4359,8 @@ msgstr "Kreditkartenabrechnung"
 #. Never written by Kontofux (the database refuses it), only
 #. possible in a hand-made file.
 #. Deleted since the analysis was made; the next one drops it.
-#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:1060
-#: apps/gnome/src/reports_view.rs:1715
+#: crates/kontofux-app/src/categories.rs:96 apps/gnome/src/reports_view.rs:1067
+#: apps/gnome/src/reports_view.rs:1722
 msgctxt "category"
 msgid "Unnamed"
 msgstr "Ohne Namen"
@@ -4754,7 +4754,7 @@ msgstr "Aktuelle Wahl"
 
 #: crates/kontofux-app/src/category_picker.rs:51
 #: crates/kontofux-app/src/report_text.rs:1189
-#: apps/gnome/src/reports_view.rs:1716 apps/gnome/src/transactions.rs:2162
+#: apps/gnome/src/reports_view.rs:1723 apps/gnome/src/transactions.rs:2162
 msgid "Without category"
 msgstr "Ohne Kategorie"
 
@@ -4872,7 +4872,7 @@ msgstr "Erster Tag"
 
 #. Translators: both are dates, e.g. "31.12.2026 isn't an execution day of
 #. this schedule. Changed to 01.01.2027."
-#: crates/kontofux-app/src/date_row.rs:112
+#: crates/kontofux-app/src/date_row.rs:113
 msgid "{typed} isn't an execution day of this schedule. Changed to {date}."
 msgstr ""
 "{typed} ist kein Ausführungstag dieses Dauerauftrags. Geändert in {date}."
@@ -5186,11 +5186,11 @@ msgstr "Kontrakt"
 msgid "Underlying Security"
 msgstr "Basiswert"
 
-#: apps/gnome/src/date_row.rs:98
+#: apps/gnome/src/date_row.rs:102
 msgid "Remove Date"
 msgstr "Datum entfernen"
 
-#: apps/gnome/src/date_row.rs:108
+#: apps/gnome/src/date_row.rs:112
 msgid "Choose Date…"
 msgstr "Datum auswählen …"
 
@@ -5246,7 +5246,7 @@ msgstr "Notiz"
 msgid "Payment"
 msgstr "Zahlung"
 
-#: apps/gnome/src/depot_dialogs.rs:358 apps/gnome/src/reports_view.rs:1850
+#: apps/gnome/src/depot_dialogs.rs:358 apps/gnome/src/reports_view.rs:1857
 msgid "_Change…"
 msgstr "_Ändern …"
 
@@ -5882,7 +5882,7 @@ msgid "Other"
 msgstr "Sonstiges"
 
 #: crates/kontofux-app/src/depot_edit.rs:1021
-#: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1168
+#: crates/kontofux-app/src/i18n.rs:179 apps/gnome/src/reports_view.rs:1175
 msgid "Unknown"
 msgstr "Unbekannt"
 
@@ -10925,7 +10925,7 @@ msgstr "Ein Durchschnitt erscheint nach {least} vollständigen Zeiträumen."
 
 #. Translators: {amount} e.g. "400,00 €".
 #: crates/kontofux-app/src/report_text.rs:1135
-#: apps/gnome/src/reports_view.rs:1560
+#: apps/gnome/src/reports_view.rs:1567
 msgid "Budget {amount}"
 msgstr "Budget {amount}"
 
@@ -11285,23 +11285,23 @@ msgstr "Dieser Vorschlag kann nicht geändert werden."
 msgid "Too many suggestions were rejected."
 msgstr "Es wurden zu viele Vorschläge abgelehnt."
 
-#: apps/gnome/src/reports_view.rs:464
+#: apps/gnome/src/reports_view.rs:466
 msgid "Left over"
 msgstr "Übrig"
 
-#: apps/gnome/src/reports_view.rs:472
+#: apps/gnome/src/reports_view.rs:474
 msgid "Expected"
 msgstr "Erwartet"
 
-#: apps/gnome/src/reports_view.rs:473
+#: apps/gnome/src/reports_view.rs:475
 msgid "Likely range"
 msgstr "Wahrscheinlicher Bereich"
 
-#: apps/gnome/src/reports_view.rs:474
+#: apps/gnome/src/reports_view.rs:476
 msgid "Payment due"
 msgstr "Fällige Zahlung"
 
-#: apps/gnome/src/reports_view.rs:905
+#: apps/gnome/src/reports_view.rs:911
 msgid ""
 "Teach Kontofux your categories: {n} transaction in this period has none."
 msgid_plural ""
@@ -11313,65 +11313,65 @@ msgstr[1] ""
 "Bringen Sie Kontofux Ihre Kategorien bei: {n} Transaktionen in diesem "
 "Zeitraum haben keine."
 
-#: apps/gnome/src/reports_view.rs:957
+#: apps/gnome/src/reports_view.rs:963
 msgid "No spending in this period."
 msgstr "Keine Ausgaben in diesem Zeitraum."
 
-#: apps/gnome/src/reports_view.rs:964
+#: apps/gnome/src/reports_view.rs:970
 msgid "No income in this period."
 msgstr "Keine Einnahmen in diesem Zeitraum."
 
 #. Translators: in place of the category whose spending over time
 #. is shown.
-#: apps/gnome/src/reports_view.rs:1019
+#: apps/gnome/src/reports_view.rs:1025
 msgid "Choose a Category"
 msgstr "Kategorie auswählen"
 
-#: apps/gnome/src/reports_view.rs:1074
+#: apps/gnome/src/reports_view.rs:1081
 msgid "Average"
 msgstr "Durchschnitt"
 
-#: apps/gnome/src/reports_view.rs:1153 apps/gnome/src/reports_view.rs:1156
+#: apps/gnome/src/reports_view.rs:1160 apps/gnome/src/reports_view.rs:1163
 msgid "Still Due"
 msgstr "Noch fällig"
 
-#: apps/gnome/src/reports_view.rs:1190
+#: apps/gnome/src/reports_view.rs:1197
 msgid "Regular payments show here once they have repeated a few times."
 msgstr ""
 "Regelmäßige Zahlungen erscheinen hier, sobald sie sich einige Male "
 "wiederholt haben."
 
-#: apps/gnome/src/reports_view.rs:1197
+#: apps/gnome/src/reports_view.rs:1204
 msgid "No fixed costs or subscriptions found yet."
 msgstr "Noch keine Fixkosten oder Abos gefunden."
 
-#: apps/gnome/src/reports_view.rs:1206
+#: apps/gnome/src/reports_view.rs:1213
 msgid "Regular Savings"
 msgstr "Regelmäßiges Sparen"
 
-#: apps/gnome/src/reports_view.rs:1207
+#: apps/gnome/src/reports_view.rs:1214
 msgid "Regular Income"
 msgstr "Regelmäßige Einnahmen"
 
-#: apps/gnome/src/reports_view.rs:1210
+#: apps/gnome/src/reports_view.rs:1217
 msgid "Possibly Ended"
 msgstr "Möglicherweise beendet"
 
-#: apps/gnome/src/reports_view.rs:1211
+#: apps/gnome/src/reports_view.rs:1218
 msgid "Ended"
 msgstr "Beendet"
 
-#: apps/gnome/src/reports_view.rs:1247 apps/gnome/src/transactions.rs:2171
+#: apps/gnome/src/reports_view.rs:1254 apps/gnome/src/transactions.rs:2171
 msgid "C_hange…"
 msgstr "Ä_ndern …"
 
-#: apps/gnome/src/reports_view.rs:1310
+#: apps/gnome/src/reports_view.rs:1317
 msgid "Includes {n} pending transaction."
 msgid_plural "Includes {n} pending transactions."
 msgstr[0] "Enthält {n} vorgemerkte Transaktion."
 msgstr[1] "Enthält {n} vorgemerkte Transaktionen."
 
-#: apps/gnome/src/reports_view.rs:1321
+#: apps/gnome/src/reports_view.rs:1328
 msgid ""
 "Transactions in {currencies} are left out: reports show {currency} only."
 msgstr ""
@@ -11379,18 +11379,18 @@ msgstr ""
 "{currency}."
 
 #. A savings group: what came in per period, against what is usual.
-#: apps/gnome/src/reports_view.rs:1450
+#: apps/gnome/src/reports_view.rs:1457
 msgid "Moved In per Period"
 msgstr "Umbuchungen (Eingang) pro Zeitraum"
 
 #. Translators: what a filtered transaction list shows, e.g. "Groceries
 #. · 28 Oct – 27 Nov".
-#: apps/gnome/src/reports_view.rs:1515
+#: apps/gnome/src/reports_view.rs:1522
 msgid "{what} · {period}"
 msgstr "{what} · {period}"
 
 #. Translators: a period's figures in the chart's tooltip.
-#: apps/gnome/src/reports_view.rs:1520
+#: apps/gnome/src/reports_view.rs:1527
 msgid ""
 "{period}\n"
 "Income: {income}\n"
@@ -11403,7 +11403,7 @@ msgstr ""
 "Übrig: {left}"
 
 #. Translators: a period's figure in the chart's tooltip.
-#: apps/gnome/src/reports_view.rs:1541
+#: apps/gnome/src/reports_view.rs:1548
 msgid ""
 "{period}\n"
 "Moved in: {amount}"
@@ -11412,7 +11412,7 @@ msgstr ""
 "Umbuchungen (Eingang): {amount}"
 
 #. Translators: a period's figure in the category trend's tooltip.
-#: apps/gnome/src/reports_view.rs:1554
+#: apps/gnome/src/reports_view.rs:1561
 msgid ""
 "{period}\n"
 "{category}: {amount}"
@@ -11420,81 +11420,81 @@ msgstr ""
 "{period}\n"
 "{category}: {amount}"
 
-#: apps/gnome/src/reports_view.rs:1754 apps/gnome/src/transfers_dialog.rs:146
+#: apps/gnome/src/reports_view.rs:1761 apps/gnome/src/transfers_dialog.rs:146
 msgid "Show Transactions"
 msgstr "Transaktionen anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1825 apps/gnome/src/reports_view.rs:1837
-#: apps/gnome/src/reports_view.rs:1842 apps/gnome/src/reports_view.rs:1849
+#: apps/gnome/src/reports_view.rs:1832 apps/gnome/src/reports_view.rs:1844
+#: apps/gnome/src/reports_view.rs:1849 apps/gnome/src/reports_view.rs:1856
 msgid "Show _Transactions"
 msgstr "_Transaktionen anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1826 apps/gnome/src/reports_view.rs:1843
+#: apps/gnome/src/reports_view.rs:1833 apps/gnome/src/reports_view.rs:1850
 msgid "Show T_rend"
 msgstr "_Verlauf anzeigen"
 
-#: apps/gnome/src/reports_view.rs:1829 apps/gnome/src/reports_view.rs:1841
+#: apps/gnome/src/reports_view.rs:1836 apps/gnome/src/reports_view.rs:1848
 msgid "_Edit Budget…"
 msgstr "Budget _bearbeiten …"
 
-#: apps/gnome/src/reports_view.rs:1831
+#: apps/gnome/src/reports_view.rs:1838
 msgid "Set _Budget…"
 msgstr "_Budget festlegen …"
 
-#: apps/gnome/src/reports_view.rs:1845
+#: apps/gnome/src/reports_view.rs:1852
 msgid "_Remove Budget"
 msgstr "Budget _entfernen"
 
-#: apps/gnome/src/reports_view.rs:1853
+#: apps/gnome/src/reports_view.rs:1860
 msgid "_Still Active"
 msgstr "Noch _aktiv"
 
-#: apps/gnome/src/reports_view.rs:1855
+#: apps/gnome/src/reports_view.rs:1862
 msgid "Has _Ended"
 msgstr "Ist _beendet"
 
-#: apps/gnome/src/reports_view.rs:1860
+#: apps/gnome/src/reports_view.rs:1867
 msgid "Remove _Mark"
 msgstr "_Markierung entfernen"
 
-#: apps/gnome/src/reports_view.rs:1862
+#: apps/gnome/src/reports_view.rs:1869
 msgid "_Not Recurring"
 msgstr "_Nicht regelmäßig"
 
-#: apps/gnome/src/reports_view.rs:1867
+#: apps/gnome/src/reports_view.rs:1874
 msgid "More Options"
 msgstr "Weitere Optionen"
 
-#: apps/gnome/src/reports_view.rs:1933
+#: apps/gnome/src/reports_view.rs:1940
 msgid "All Transactions of This Category"
 msgstr "Alle Transaktionen dieser Kategorie"
 
 #
-#: apps/gnome/src/reports_view.rs:1934
+#: apps/gnome/src/reports_view.rs:1941
 msgid "All of These Transactions"
 msgstr "Alle diese Transaktionen"
 
-#: apps/gnome/src/reports_view.rs:1953
+#: apps/gnome/src/reports_view.rs:1960
 msgid "Set a limit for a category to see how you’re doing."
 msgstr ""
 "Legen Sie eine Grenze für eine Kategorie fest, um zu sehen, wie Sie damit "
 "auskommen."
 
-#: apps/gnome/src/reports_view.rs:1976
+#: apps/gnome/src/reports_view.rs:1983
 msgid "Remove Budget"
 msgstr "Budget entfernen"
 
-#: apps/gnome/src/reports_view.rs:1985
+#: apps/gnome/src/reports_view.rs:1992
 msgid "Remove Budget of {category}"
 msgstr "Budget für {category} entfernen"
 
-#: apps/gnome/src/reports_view.rs:1997
+#: apps/gnome/src/reports_view.rs:2004
 msgid "Edit Budget"
 msgstr "Budget bearbeiten"
 
 #. Translators: the accessible name of a budget's level bar, e.g.
 #. "Budget of Groceries".
-#: apps/gnome/src/reports_view.rs:2009
+#: apps/gnome/src/reports_view.rs:2016
 msgid "Budget of {category}"
 msgstr "Budget für {category}"
 

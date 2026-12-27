@@ -2245,7 +2245,9 @@ written, read or picked by hand.
   problem: an unreadable date is never taken for none, which for a transfer
   would mean "at once". Where the row adjusts what is entered (`set_adjust`, a
   standing order's execution days), `read()` first says so once: the form never
-  goes on with another day than the user typed without a word.
+  goes on with another day than the user typed without a word. When the rule
+  changes (`readjust`), the day typed is adjusted anew, not the one it was
+  changed to, and another result is said again.
 
 The style is one value of the process, like the translator, set by `App::new`
 and `App::update_settings` before observers refresh their views: texts are made
