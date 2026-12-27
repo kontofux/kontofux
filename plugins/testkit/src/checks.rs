@@ -117,6 +117,8 @@ const KONTOFUX_ONLY: &[&str] = &[
     "plugin-version",
     "possible-duplicate",
     "also-reported-as",
+    "from-pending-list",
+    "pending-list-needs-tan",
 ];
 
 /// Whether `c` is invisible formatting the plugin host refuses in a text

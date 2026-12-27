@@ -99,8 +99,8 @@ pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
 /// mailbox (HKPOF). All but the first are none the library implements.
 const NOTED_ORDERS: [&str; 4] = ["HKVMK", "HKCUB", "HKCUM", "HKPOF"];
 
-/// Which of [`NOTED_ORDERS`] the bank's parameters offer, whether they want a
-/// TAN for them, and what the user's say of `account`; for the log.
+/// Which of a few orders the bank's parameters offer (`NOTED_ORDERS`), whether
+/// they want a TAN for them, and what the user's say of `account`; for the log.
 ///
 /// The parameters list every order the bank takes with PIN and TAN, with
 /// whether it needs a TAN (`HIPINS`): also those the library doesn't know, in
