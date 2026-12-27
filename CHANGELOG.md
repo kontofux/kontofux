@@ -7,6 +7,12 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- When Kontofux opens, the cursor is in the password field: you can type
+  your password without clicking into it first. The first start and the
+  page that offers a backup also begin at their first field.
+
 ## [0.0.8] - 2026-12-27
 
 This version converts your database to a new format (version 5) the first
