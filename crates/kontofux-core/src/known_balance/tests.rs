@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::extras::{Moment, Record};
+use crate::sync::ReadFrom;
 use crate::{AccountServices, BookingStatus, ImportFormat, StatementFetch, Timestamp, TransactionProvenance};
 
 const TODAY: Date = Date::new(2026, 12, 27).unwrap();
@@ -117,6 +118,16 @@ impl Example {
         extras.records(keys::BALANCES, balances.iter().map(record).collect());
         let (account_id, day) = (self.id, balances[0].1);
         self.database.statement_records.push(StatementRecord { account_id, day, extras: extras.build() });
+        self
+    }
+
+    /// A balance of a statement read from the bank on a day, stored as a sync
+    /// does; MT940 doesn't say when it was made.
+    fn read(mut self, on: Date, (kind, day, minor): (i64, Date, i64)) -> Self {
+        let statement = Example::new(0, None).stated(None, &[(kind, day, minor)]);
+        let extras = statement.database.statement_records[0].extras.clone();
+        let statement = crate::BankStatement { day: Some(day), extras };
+        self.database.record_statements(self.id, vec![statement], ReadFrom::Bank, on);
         self
     }
 
@@ -851,7 +862,7 @@ fn a_sunday_with_a_booking_dated_monday() {
             crate::BankStatement { day: Some(day), extras: statement.database.statement_records[0].extras.clone() }
         };
         for (read, minor) in [(day(12, 17), 545_000), (day(12, 23), 505_000)] {
-            read_at_noon.database.record_statements(read_at_noon.id, vec![closing(read, minor)], read);
+            read_at_noon.database.record_statements(read_at_noon.id, vec![closing(read, minor)], ReadFrom::Bank, read);
         }
         let read_at_noon = read_at_noon.stated(None, &[(OPENING, day(12, 17), 545_000)]);
         normal(&read_at_noon, "at noon");
@@ -957,6 +968,33 @@ fn an_unclear_balance_counts_against_the_trace_until_an_older_one_agrees() {
     let missing = Example::new(500_000, Some(TODAY)).booked(BANK, &rent);
     let missing = missing.stated(None, &[(CLOSING, day(11, 1), 600_000)]);
     assert_eq!(missing.stated(None, &[(CLOSING, day(10, 1), 700_000)]).known(), cut);
+}
+
+/// MT940 with a statement per booking day, each read on the day after: one
+/// late booking of an earlier day ends what is known only before the balances
+/// that have it.
+#[test]
+fn closing_balances_read_after_their_day_prove_it_also_without_a_time() {
+    let bookings = [
+        (day(11, 5), 100_000),
+        (day(12, 3), -500),
+        // This one came on the 14th: the statement of the 12th lacks it.
+        (day(12, 10), -4_000),
+        (day(12, 12), -300),
+        (day(12, 15), -1_000),
+        (day(12, 18), -700),
+    ];
+    let closings = [(day(12, 3), 499_800), (day(12, 12), 499_500), (day(12, 15), 494_500), (day(12, 18), 493_800)];
+    let example = || Example::new(493_800, Some(TODAY)).booked(BANK, &bookings);
+    let read = closings
+        .iter()
+        .fold(example(), |example, &(closing, minor)| example.read(closing.add_days(1), (CLOSING, closing, minor)));
+    assert_eq!(read.known(), since(day(12, 15), UnknownBalance::Disagrees));
+    // Stored before that was noted: they prove nothing.
+    let undated = closings
+        .iter()
+        .fold(example(), |example, &(closing, minor)| example.stated(None, &[(CLOSING, closing, minor)]));
+    assert_eq!(undated.known(), since(TODAY, UnknownBalance::Disagrees));
 }
 
 /// Either meaning of a balance's day, and the other kinds of balances.
@@ -1096,13 +1134,20 @@ fn what_is_known_is_right_whatever_is_missing_doubled_or_changed() {
         // The bank's closing balances every few days, made on the next day (or
         // it doesn't say when), and some at noon. The oldest is from before the
         // first booking.
-        let says_when = random(3) > 0;
+        let says_when = random(4) > 1;
+        // Else stored as read from the bank now, or as before that was noted.
+        let noted = random(2) == 0;
         let starts_the_day = random(2) == 0;
         let mut at = start.add_days(-1);
         let stated = mistake != 4 || random(2) == 0;
         while stated && at < TODAY {
             let made = says_when.then_some(at.add_days(1));
-            example = example.stated(made, &[(CLOSING, at, truth(&right, at))]);
+            let next = at.add_days(1);
+            let closing = (CLOSING, at, truth(&right, at));
+            example = match says_when || !noted {
+                true => example.stated(made, &[closing]),
+                false => example.read(next, closing),
+            };
             let noon = at.add_days(1);
             example = example.stated(Some(noon), &[(CLOSING, noon, random(1_000_000) as i64)]);
             // One read at noon of a day, after some of its bookings, by a bank
@@ -1110,7 +1155,11 @@ fn what_is_known_is_right_whatever_is_missing_doubled_or_changed() {
             let of_day: Vec<i64> = right.iter().filter(|(day, _)| *day == noon).map(|(_, minor)| *minor).collect();
             if !of_day.is_empty() && random(2) == 0 {
                 let booked: i64 = of_day[..random(of_day.len() as u64) as usize].iter().sum();
-                example = example.stated(None, &[(CLOSING, noon, truth(&right, at) + booked)]);
+                let at_noon = (CLOSING, noon, truth(&right, at) + booked);
+                example = match noted {
+                    true => example.read(noon, at_noon),
+                    false => example.stated(None, &[at_noon]),
+                };
             }
             // An opening balance of ten days before, made later than others: of
             // the start of its day or of its end.

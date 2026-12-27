@@ -645,7 +645,9 @@ keys! {
     BALANCE_NUMBER = 224: Number in [CreditLine];
     /// The balance includes the credit line.
     IN_BALANCE = 225: Flag in [CreditLine];
-    /// The day and time a balance is of, where the bank gives the time.
+    /// The day and time a balance is of, where the bank gives the time; or,
+    /// where it doesn't say when a statement was made, the day Kontofux read a
+    /// closing balance (from a file only one that isn't of an earlier day).
     AS_OF = 226: Moment in [Balance];
     /// What the bank says the entries of the statement add up to: all of
     /// them, or with a [`SIDE`] those.

@@ -36,6 +36,15 @@ pub struct BankStatement {
     pub extras: BankExtras,
 }
 
+/// Where statements were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFrom {
+    /// Asked of the bank: they say what it knows on the day of the read.
+    Bank,
+    /// A file, which may be from any day.
+    File,
+}
+
 /// What tells the statements of an account apart.
 type Identity = (Date, Option<Box<str>>);
 
@@ -46,16 +55,29 @@ fn identity(day: Date, extras: &BankExtras) -> Identity {
 impl Database {
     /// Keeps what `statements` of the account, read on `today`, say. Nothing
     /// for an account that doesn't exist.
-    pub(crate) fn record_statements(&mut self, account_id: u64, statements: Vec<BankStatement>, today: Date) {
-        self.record_up_to(MAX_STATEMENTS_PER_ACCOUNT, account_id, statements, today);
+    pub(crate) fn record_statements(
+        &mut self,
+        account_id: u64,
+        statements: Vec<BankStatement>,
+        from: ReadFrom,
+        today: Date,
+    ) {
+        self.record_up_to(MAX_STATEMENTS_PER_ACCOUNT, account_id, statements, from, today);
     }
 
-    fn record_up_to(&mut self, most: usize, account_id: u64, statements: Vec<BankStatement>, today: Date) {
+    fn record_up_to(
+        &mut self,
+        most: usize,
+        account_id: u64,
+        statements: Vec<BankStatement>,
+        from: ReadFrom,
+        today: Date,
+    ) {
         let Some(account) = self.account(account_id) else { return };
         let mut read: Vec<StatementRecord> = Vec::new();
         let mut places: HashMap<Identity, usize> = HashMap::new();
         for BankStatement { day, extras } in statements {
-            let extras = with_moment_read(without_known(extras, account), today);
+            let extras = with_moment_read(without_known(extras, account), from, today);
             if extras.is_empty() {
                 continue;
             }
@@ -226,22 +248,25 @@ fn with_balances(
 }
 
 /// `extras` of a statement read on `today`, where the bank doesn't say when it
-/// was made (MT940): a closing balance of that day (or a later one) isn't the
-/// day's last word, so it notes when it was read ([`keys::AS_OF`]). Once it is
-/// read again on a later day, that would be lost.
-fn with_moment_read(extras: BankExtras, today: Date) -> BankExtras {
-    let unfinished = |balance: &Record| {
+/// was made (MT940): its closing balances note the day of the read
+/// ([`keys::AS_OF`]). One read from the bank after its day has that day's last
+/// word; one read on its day, or before it, hasn't, which would be lost once
+/// later days are read. A file may have been made at any time, also at noon
+/// of a day long past: from one only those of the day of the import or later
+/// note it, as they can't have the last word.
+fn with_moment_read(extras: BankExtras, from: ReadFrom, today: Date) -> BankExtras {
+    let notes = |balance: &Record| {
         balance.get(keys::BALANCE_KIND) == Some(CLOSING)
             && balance.get(keys::AS_OF).is_none()
-            && balance.get(keys::DAY).is_some_and(|day| day >= today)
+            && balance.get(keys::DAY).is_some_and(|day| from == ReadFrom::Bank || day >= today)
     };
     let balances = extras.records(keys::BALANCES);
-    if extras.get(keys::PREPARED_AT).is_some() || !balances.iter().any(unfinished) {
+    if extras.get(keys::PREPARED_AT).is_some() || !balances.iter().any(notes) {
         return extras;
     }
     let noted = balances.iter().map(|balance| {
         let mut noted = balance.edit();
-        if unfinished(balance) {
+        if notes(balance) {
             noted.put(keys::AS_OF, Moment { date: today, time: None });
         }
         noted.build().unwrap_or_else(|| balance.clone())
@@ -311,12 +336,12 @@ mod tests {
         let mut first = statement(Some(day(10)), "7", "old").extras.edit();
         first.text(keys::STATEMENT_ID, "A").put(keys::UNREADABLE, 2);
         let first = BankStatement { day: Some(day(10)), extras: first.build() };
-        database.record_statements(id, vec![first, statement(Some(day(9)), "6", "other")], TODAY);
+        database.record_statements(id, vec![first, statement(Some(day(9)), "6", "other")], ReadFrom::Bank, TODAY);
         let mut again = statement(Some(day(10)), "7", "new").extras.edit();
         again.text(keys::STATEMENT_ID, "B");
 
         let again = BankStatement { day: Some(day(10)), extras: again.build() };
-        database.record_statements(id, vec![again.clone()], TODAY);
+        database.record_statements(id, vec![again.clone()], ReadFrom::Bank, TODAY);
 
         assert_eq!(kept(&database), [(day(10), Some("7"), Some("new")), (day(9), Some("6"), Some("other"))]);
         let extras = &database.statement_records[0].extras;
@@ -324,7 +349,7 @@ mod tests {
         assert_eq!(extras.get(keys::UNREADABLE), Some(2), "not repeated");
 
         let before = database.clone();
-        database.record_statements(id, vec![again], TODAY);
+        database.record_statements(id, vec![again], ReadFrom::Bank, TODAY);
         assert_eq!(database, before);
     }
 
@@ -351,9 +376,19 @@ mod tests {
             BankStatement { day: Some(day(10)), extras: extras.build() }
         };
         let (mut database, id) = database();
-        database.record_statements(id, vec![read(&[], &["60 days ago", "1.005 EUR"], vec![rate(2)])], TODAY);
+        database.record_statements(
+            id,
+            vec![read(&[], &["60 days ago", "1.005 EUR"], vec![rate(2)])],
+            ReadFrom::Bank,
+            TODAY,
+        );
 
-        database.record_statements(id, vec![read(&["Announcement"], &["1.005 EUR"], vec![rate(2)])], TODAY);
+        database.record_statements(
+            id,
+            vec![read(&["Announcement"], &["1.005 EUR"], vec![rate(2)])],
+            ReadFrom::Bank,
+            TODAY,
+        );
 
         let extras = &database.statement_records[0].extras;
         let texts = |key| extras.records(key).iter().map(|record| record.text(keys::PURPOSE)).collect::<Vec<_>>();
@@ -367,12 +402,12 @@ mod tests {
     fn statements_are_told_apart_by_day_and_number() {
         let (mut database, id) = database();
         let pages = vec![statement(Some(day(10)), "7/1", "a"), statement(Some(day(10)), "7/2", "b")];
-        database.record_statements(id, pages, TODAY);
-        database.record_statements(id, vec![statement(Some(day(11)), "7/1", "c")], TODAY);
+        database.record_statements(id, pages, ReadFrom::Bank, TODAY);
+        database.record_statements(id, vec![statement(Some(day(11)), "7/1", "c")], ReadFrom::Bank, TODAY);
         assert_eq!(database.statement_records.len(), 3);
 
         let other = database.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
-        database.record_statements(other, vec![statement(Some(day(10)), "7/1", "d")], TODAY);
+        database.record_statements(other, vec![statement(Some(day(10)), "7/1", "d")], ReadFrom::Bank, TODAY);
         assert_eq!(database.statement_records.len(), 4, "another account");
     }
 
@@ -382,7 +417,12 @@ mod tests {
         let booked = statement(Some(day(16)), "", "booked");
         let mut pending = BankExtras::builder();
         pending.text(keys::NOTES, "pending").put(keys::UNREADABLE, 1);
-        database.record_statements(id, vec![booked, BankStatement { day: None, extras: pending.build() }], TODAY);
+        database.record_statements(
+            id,
+            vec![booked, BankStatement { day: None, extras: pending.build() }],
+            ReadFrom::Bank,
+            TODAY,
+        );
         assert_eq!(kept(&database), [(TODAY, None, Some("booked"))]);
         assert_eq!(database.statement_records[0].extras.get(keys::UNREADABLE), Some(1));
     }
@@ -435,11 +475,16 @@ mod tests {
     fn a_shorter_read_of_a_statement_keeps_the_older_balances() {
         let (mut database, id) = database();
         let first = [(OPENING, day(1), 500), (CLOSING, day(10), 900)];
-        database.record_statements(id, vec![with_balances_of(day(10), &first, &[(1, "old"), (2, "now")])], TODAY);
+        database.record_statements(
+            id,
+            vec![with_balances_of(day(10), &first, &[(1, "old"), (2, "now")])],
+            ReadFrom::Bank,
+            TODAY,
+        );
 
         let second = [(CLOSING, day(10), 950), (OPENING, day(8), 700)];
         let again = with_balances_of(day(11), &second, &[(1, "newer")]);
-        database.record_statements(id, vec![again.clone()], TODAY);
+        database.record_statements(id, vec![again.clone()], ReadFrom::Bank, TODAY);
 
         // The closing balance is the later read's; the old opening one comes
         // after its own, and its credit line with it.
@@ -450,7 +495,7 @@ mod tests {
         assert_eq!(balances_kept(&database), expected);
 
         let before = database.clone();
-        database.record_statements(id, vec![again], TODAY);
+        database.record_statements(id, vec![again], ReadFrom::Bank, TODAY);
         assert_eq!(database, before, "read again, nothing changes");
     }
 
@@ -458,9 +503,14 @@ mod tests {
     fn credit_lines_only_the_earlier_read_names_go_to_the_same_balances() {
         let (mut database, id) = database();
         let first = [(OPENING, day(1), 500), (CLOSING, day(10), 900)];
-        database.record_statements(id, vec![with_balances_of(day(10), &first, &[(2, "closing"), (1, "old")])], TODAY);
+        database.record_statements(
+            id,
+            vec![with_balances_of(day(10), &first, &[(2, "closing"), (1, "old")])],
+            ReadFrom::Bank,
+            TODAY,
+        );
         let second = [(CLOSING, day(10), 950)];
-        database.record_statements(id, vec![with_balances_of(day(11), &second, &[])], TODAY);
+        database.record_statements(id, vec![with_balances_of(day(11), &second, &[])], ReadFrom::Bank, TODAY);
         assert_eq!(balances_kept(&database).1, [(1, "closing"), (2, "old")]);
     }
 
@@ -470,52 +520,69 @@ mod tests {
     fn a_kept_balance_of_the_day_it_was_made_says_so() {
         let (mut database, id) = database();
         let first = [(CLOSING, day(9), 800), (CLOSING, day(10), 900), (OPENING, day(10), 810)];
-        database.record_statements(id, vec![with_balances_of(day(10), &first, &[])], TODAY);
-        database.record_statements(id, vec![with_balances_of(day(12), &[], &[])], TODAY);
+        database.record_statements(id, vec![with_balances_of(day(10), &first, &[])], ReadFrom::Bank, TODAY);
+        database.record_statements(id, vec![with_balances_of(day(12), &[], &[])], ReadFrom::Bank, TODAY);
         let kept = [(CLOSING, 9, 800, None), (CLOSING, 10, 900, Some(10)), (OPENING, 10, 810, Some(10))];
         assert_eq!(balances_kept(&database).0, kept);
     }
 
-    /// MT940 doesn't say when a statement was made. A closing balance read on
-    /// its own day isn't that day's last word, whatever is read later.
+    /// MT940 doesn't say when a statement was made. From the bank, a closing
+    /// balance notes the day it was read: after its day it has that day's last
+    /// word, on its day it hasn't. A file may be of any time.
     #[test]
-    fn a_closing_balance_read_on_its_own_day_notes_when_that_was() {
-        let statement = |balances: &[(i64, Date, i64)]| {
-            let mut extras = with_balances_of(day(10), balances, &[]).extras.edit();
+    fn a_closing_balance_notes_the_day_it_was_read_where_the_bank_doesnt_say_when_it_was_made() {
+        let statement = |on: u32, balances: &[(i64, Date, i64)]| {
+            let mut extras = with_balances_of(day(on), balances, &[]).extras.edit();
             extras.remove(keys::PREPARED_AT.number());
             BankStatement { day: Some(day(10)), extras: extras.build() }
         };
-        let read = |on: u32, statement: BankStatement| {
+        let read = |from: ReadFrom, on: u32, statement: BankStatement| {
             let (mut database, id) = database();
-            database.record_statements(id, vec![statement], day(on));
+            database.record_statements(id, vec![statement], from, day(on));
             let kept = balances_kept(&database).0;
             (database, id, kept)
         };
         let balances = [(OPENING, day(10), 1), (CLOSING, day(9), 2), (CLOSING, day(10), 3), (CLOSING, day(11), 4)];
-        let (mut database, id, kept) = read(10, statement(&balances));
-        let noted =
-            [(OPENING, 10, 1, None), (CLOSING, 9, 2, None), (CLOSING, 10, 3, Some(10)), (CLOSING, 11, 4, Some(10))];
-        assert_eq!(kept, noted);
-        // A day later the 10th is over: its last word takes the place.
-        database.record_statements(id, vec![statement(&[(CLOSING, day(10), 5)])], day(11));
-        let balances_now = balances_kept(&database).0;
-        assert!(
-            balances_now.contains(&(CLOSING, 10, 5, None)) && !balances_now.contains(&noted[2]),
-            "{balances_now:?}"
-        );
-        assert_eq!(read(12, statement(&balances)).2[2], (CLOSING, 10, 3, None));
+        let with = |notes: [Option<u32>; 3]| {
+            let [ninth, tenth, eleventh] = notes;
+            [(OPENING, 10, 1, None), (CLOSING, 9, 2, ninth), (CLOSING, 10, 3, tenth), (CLOSING, 11, 4, eleventh)]
+        };
+        for (from, on, notes) in [
+            (ReadFrom::Bank, 10, [Some(10), Some(10), Some(10)]),
+            (ReadFrom::Bank, 12, [Some(12), Some(12), Some(12)]),
+            (ReadFrom::File, 10, [None, Some(10), Some(10)]),
+            (ReadFrom::File, 12, [None, None, None]),
+        ] {
+            assert_eq!(read(from, on, statement(on, &balances)).2, with(notes), "{from:?} on the {on}th");
+        }
+
+        // Read again a day later: the later word, with its day.
+        for (from, note) in [(ReadFrom::Bank, Some(11)), (ReadFrom::File, None)] {
+            let (mut database, id, _) = read(from, 10, statement(10, &balances));
+            database.record_statements(id, vec![statement(11, &[(CLOSING, day(10), 5)])], from, day(11));
+            let now = balances_kept(&database).0;
+            let tenth: Vec<_> = now.into_iter().filter(|(kind, on, ..)| (*kind, *on) == (CLOSING, 10)).collect();
+            assert_eq!(tenth, [(CLOSING, 10, 5, note)], "{from:?}");
+        }
+        // One read at noon that is kept beside later ones stays one of noon.
+        let (mut database, id, _) = read(ReadFrom::Bank, 10, statement(10, &balances[2..3]));
+        for on in [11, 12] {
+            database.record_statements(id, vec![statement(on, &[(CLOSING, day(9), 2)])], ReadFrom::Bank, day(on));
+        }
+        assert_eq!(balances_kept(&database).0, [(CLOSING, 9, 2, Some(12)), (CLOSING, 10, 3, Some(10))]);
+
         // A time the bank gives stays.
-        let mut timed = statement(&[(CLOSING, day(10), 3)]);
+        let mut timed = statement(10, &[(CLOSING, day(10), 3)]);
         let at_noon = Moment { date: day(10), time: crate::extras::TimeOfDay::new(12 * 3_600, None).ok() };
         let mut balance = timed.extras.records(keys::BALANCES)[0].edit();
         balance.put(keys::AS_OF, at_noon);
         let mut extras = timed.extras.edit();
         extras.records(keys::BALANCES, vec![balance.build().unwrap()]);
         timed.extras = extras.build();
-        let (database, ..) = read(10, timed);
+        let (database, ..) = read(ReadFrom::Bank, 12, timed);
         assert_eq!(database.statement_records[0].extras.records(keys::BALANCES)[0].get(keys::AS_OF), Some(at_noon));
         // Where the bank says when it was made, nothing is noted.
-        assert_eq!(read(10, with_balances_of(day(10), &balances, &[])).2[2], (CLOSING, 10, 3, None));
+        assert_eq!(read(ReadFrom::Bank, 12, with_balances_of(day(12), &balances, &[])).2, with([None; 3]));
     }
 
     #[test]
@@ -523,7 +590,7 @@ mod tests {
         let (mut database, id) = database();
         let one = with_balances_of(day(12), &[(OPENING, day(9), 1), (CLOSING, day(10), 2)], &[(1, "a")]);
         let two = with_balances_of(day(12), &[(OPENING, day(9), 1), (CLOSING, day(10), 3)], &[(2, "b")]);
-        database.record_statements(id, vec![one, two], TODAY);
+        database.record_statements(id, vec![one, two], ReadFrom::Bank, TODAY);
         let kept = vec![(OPENING, 9, 1, None), (CLOSING, 10, 2, None), (CLOSING, 10, 3, None)];
         assert_eq!(balances_kept(&database), (kept, vec![(1, "a"), (3, "b")]), "neither is later than the other");
     }
@@ -535,7 +602,7 @@ mod tests {
         // One read a day of a statement whose day stays the same.
         for read in 0..150 {
             let opening = [(OPENING, start.add_days(read), read)];
-            database.record_statements(id, vec![with_balances_of(day(12), &opening, &[])], TODAY);
+            database.record_statements(id, vec![with_balances_of(day(12), &opening, &[])], ReadFrom::Bank, TODAY);
         }
         let kept: Vec<i64> = balances_kept(&database).0.into_iter().map(|(_, _, minor, _)| minor).collect();
         assert_eq!(kept.len(), MAX_BALANCES);
@@ -546,7 +613,7 @@ mod tests {
     fn a_statement_without_a_day_or_of_a_later_one_is_of_the_day_it_was_read() {
         let (mut database, id) = database();
         let statements = vec![statement(None, "1", "a"), statement(Some(day(30)), "2", "b")];
-        database.record_statements(id, statements, TODAY);
+        database.record_statements(id, statements, ReadFrom::Bank, TODAY);
         assert!(database.statement_records.iter().all(|record| record.day == TODAY));
     }
 
@@ -560,10 +627,10 @@ mod tests {
             extras.text(keys::NAME, name).text(keys::BIC, "DEMODEFFXXX").put(keys::CURRENCY, currency);
             BankStatement { day: Some(day(1)), extras: extras.build() }
         };
-        database.record_statements(id, vec![identified("Alex Example", Currency::EUR)], TODAY);
+        database.record_statements(id, vec![identified("Alex Example", Currency::EUR)], ReadFrom::Bank, TODAY);
         assert!(database.statement_records.is_empty(), "it says nothing");
         let usd = Currency::new("USD").unwrap();
-        database.record_statements(id, vec![identified("A. Example", usd)], TODAY);
+        database.record_statements(id, vec![identified("A. Example", usd)], ReadFrom::Bank, TODAY);
         let extras = &database.statement_records[0].extras;
         assert_eq!((extras.text(keys::NAME), extras.text(keys::BIC)), (Some("A. Example"), None));
         assert_eq!(extras.get(keys::CURRENCY), Some(usd));
@@ -573,10 +640,10 @@ mod tests {
     fn the_oldest_statements_go_beyond_the_most_of_an_account() {
         let (mut database, id) = database();
         let other = database.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
-        database.record_statements(other, vec![statement(Some(day(1)), "1", "other")], TODAY);
+        database.record_statements(other, vec![statement(Some(day(1)), "1", "other")], ReadFrom::Bank, TODAY);
         let of = |days: &[u32]| days.iter().map(|d| statement(Some(day(*d)), &d.to_string(), "x")).collect::<Vec<_>>();
-        database.record_up_to(3, id, of(&[5, 3, 4]), TODAY);
-        database.record_up_to(3, id, of(&[6, 2, 3]), TODAY);
+        database.record_up_to(3, id, of(&[5, 3, 4]), ReadFrom::Bank, TODAY);
+        database.record_up_to(3, id, of(&[6, 2, 3]), ReadFrom::Bank, TODAY);
         let days: Vec<(u64, u32)> = database.statement_records.iter().map(|r| (r.account_id, r.day.day())).collect();
         assert_eq!(days, [(other, 1), (id, 5), (id, 4), (id, 6)]);
     }
@@ -593,12 +660,12 @@ mod tests {
             let id = database.add_account("Bank", name, AccountType::Checking, Money::zero(Currency::EUR));
             let days = (0..MAX_STATEMENTS_PER_ACCOUNT as i64).map(|d| first.add_days(d));
             let statements = days.map(|day| statement(Some(day), "1/1", "a note of usual length")).collect();
-            database.record_statements(id, statements, Date::MAX);
+            database.record_statements(id, statements, ReadFrom::Bank, Date::MAX);
         }
         let last = first.add_days(MAX_STATEMENTS_PER_ACCOUNT as i64 - 1);
         let again = (0..10).map(|d| statement(Some(last.add_days(d - 5)), "1/1", "new")).collect();
         let start = std::time::Instant::now();
-        database.record_statements(1, again, Date::MAX);
+        database.record_statements(1, again, ReadFrom::Bank, Date::MAX);
         let taken = start.elapsed();
         println!("10 statements into {}: {taken:?}", database.statement_records.len());
         assert!(taken.as_millis() < 100, "{taken:?}");
@@ -612,7 +679,7 @@ mod tests {
             statement(Some(day(5)), "5", "e"),
             statement(Some(day(7)), "7", ""),
         ];
-        database.record_statements(id, statements, TODAY);
+        database.record_statements(id, statements, ReadFrom::Bank, TODAY);
         let newest = database.newest_statement(id, |extras| extras.text(keys::NOTES).is_some());
         assert_eq!(newest.map(|record| record.day), Some(day(5)));
         assert!(database.newest_statement(id + 1, |_| true).is_none());

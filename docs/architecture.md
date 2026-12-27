@@ -658,9 +658,12 @@ files keep is never assumed.
    is there twice. So a balance agrees only if it can mean nothing else
    (`Verdict`): a closing balance made after its day is the one at the end of
    its day; an opening one, which banks date by the start or the end of a day,
-   one made during its day, and one of a bank that doesn't say when it was made
-   (MT940: at noon, it can equal the end of the day by chance) count only if the
-   trace has no booking on that day. An opening balance that is the one at the
+   one made during its day, and one nobody knows when it was made (at noon, it
+   can equal the end of the day by chance) count only if the trace has no
+   booking on that day. MT940 doesn't say when: a closing balance read from the
+   bank notes the day of the read (`AS_OF`, `sync/statements.rs`), and read
+   after its day it counts. One from a file doesn't, as the file may be of any
+   time, nor do those stored before that was noted. An opening balance that is the one at the
    start or the end of a day with bookings, or such a closing one that is the
    one at its end, `Fits`: it proves nothing alone, but helps to tell two
    readings apart (below).
@@ -669,8 +672,7 @@ files keep is never assumed.
    of that day agrees with its end. Without that last word a closing one is
    `Unclear`, as MT940 doesn't say when it was made: it counts as a
    contradiction unless an older balance agrees, as then all bookings since that
-   day add up to today's balance. (Read now, such a balance notes that it was
-   read on its own day, `sync/statements.rs`; only stored ones may lack that.)
+   day add up to today's balance.
    And one that a later statement overrules: banks book some payments days later with an earlier date, and the balances
    made meanwhile lack them for good. It doesn't count if a balance of the same
    or an older day, in a statement made on a later day, agrees with the trace

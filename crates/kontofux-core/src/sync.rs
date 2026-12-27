@@ -117,6 +117,7 @@ use earlier::EarlierReading;
 pub(crate) use overlap::Overlap;
 use overlap::{Others, Verdict};
 use recognise::{cross_key_texts, recognise, Bookings, Entry, Recognised};
+pub(crate) use statements::ReadFrom;
 pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
@@ -490,7 +491,7 @@ impl Database {
                     last.extras = uncounted.added_to(&last.extras, keys::UNCOUNTED_MOVEMENTS);
                     statements.push(last);
                 }
-                self.record_statements(account_id, statements, fetched_on);
+                self.record_statements(account_id, statements, ReadFrom::Bank, fetched_on);
             }
             if let Some(needed) = movements_need_tan {
                 self.note(account_id, keys::MOVEMENTS_NEED_TAN, needed);
@@ -616,7 +617,7 @@ impl Database {
             }
         }
 
-        self.record_statements(account_id, statements, fetched_on);
+        self.record_statements(account_id, statements, ReadFrom::Bank, fetched_on);
 
         if let Some(link) =
             self.account_links.iter_mut().find(|l| l.account_id == account_id && l.connection_id == connection_id)

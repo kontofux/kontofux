@@ -34,6 +34,7 @@ use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKi
 use crate::extras::keys;
 use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
+use crate::sync::ReadFrom;
 use crate::BookingStatus;
 use crate::{
     Account, AccountGroup, AccountType, BackendId, BankAccount, BankExtras, Category, Currency, Database, Date,
@@ -787,7 +788,7 @@ pub(crate) fn seed_account_data(database: &mut Database, today: Date) {
             account.extras = extras;
         }
     }
-    database.record_statements(MAIN_ACCOUNT, vec![bank_details::statement(today.add_days(-1))], today);
+    database.record_statements(MAIN_ACCOUNT, vec![bank_details::statement(today.add_days(-1))], ReadFrom::Bank, today);
 }
 
 /// The day of the month the card account is settled.
