@@ -509,7 +509,7 @@ fn past_balances_are_known_once_the_marked_copies_are_gone() {
         account.stored().into_iter().filter(|(_, (_, _, marked))| *marked).map(|(id, _)| id).collect();
     copies.into_iter().for_each(|id| assert!(account.db.remove_transaction(id).unwrap()));
     let clean = trace(&account);
-    assert_eq!(clean.since, KnownSince::Always, "they started the account from zero");
+    assert_eq!((clean.since, clean.reason), (KnownSince::Day(at(-200)), Some(UnknownBalance::NoHistory)));
     for day in -200..=0 {
         assert_eq!(clean.at_end_of(at(day)), Some(i128::from(paid(day))), "day {day}");
     }

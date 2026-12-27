@@ -27,24 +27,27 @@
 //! balances the bank stated in its statements ([`Stated`]), from the newest
 //! back:
 //!
-//! - one that agrees (at the end of its day or of the day before, as banks
-//!   mean either) proves everything since;
-//! - the first one that reliably doesn't ends the known part at the last one
-//!   that agreed, else at the balance's own day: whatever agrees further
-//!   back proves nothing about the days between;
-//! - one the bank made on its own day, or that is right after some of the
-//!   day's bookings, is no contradiction: more was booked later that day;
-//! - nor is one that a later statement overrules: banks book some payments
-//!   days later with an earlier date, which older balances lack for good. If
-//!   one made later agrees, of the same or an older day, all bookings since
-//!   that day add up to what the bank says now. Bookings that are there twice
-//!   or missing don't pass that way, unless two such mistakes cancel each
-//!   other out, or a booking is there with another day: then only the days
-//!   between the two are off.
+//! - one that agrees proves everything since;
+//! - the first one that doesn't ends the known part at the last one that
+//!   agreed, else at the balance's own day: whatever agrees further back
+//!   proves nothing about the days between.
+//!
+//! A coincidence must not pass for a proof: with a rent of the same amount
+//! every month, a balance from before the rent equals the one after it once
+//! another rent is there twice. So a balance that may mean two moments (an
+//! opening one: banks mean the start or the end of its day; one made during
+//! its day) proves something only if its day has no bookings ([`Verdict`]).
+//! And two things are no contradiction: a balance of a moment within a day
+//! whose last word agrees, and one a later statement overrules. Banks book
+//! some payments days later with an earlier date, which older balances lack
+//! for good. If one made later agrees, of the same or an older day and a day
+//! without bookings, all bookings since that day add up to what the bank says
+//! now. Bookings that are there twice or missing don't pass that way, unless
+//! two such mistakes cancel each other out, or a booking is there with
+//! another day: then only the days between the two are off.
 //!
 //! Before the oldest one that agreed nobody confirms the trace. It is
-//! believed back to the first booking (and before it, if that started the
-//! account from zero), unless something says that bookings may be there twice
+//! believed back to the first booking, unless something says that bookings may be there twice
 //! or don't add up ([`Doubts`]): then only since that.
 //!
 //! **In a sum of several accounts** one kept by hand counts with its opening
@@ -66,7 +69,7 @@ pub const FIRST_SYNC_DAYS: i64 = 90;
 /// The first day at whose end an account's balance is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownSince {
-    /// It was zero before its first entry.
+    /// Kept by hand from zero on: it was zero before its first entry.
     Always,
     Day(Date),
     /// Not even today's is certain.
@@ -414,7 +417,13 @@ fn trace_kept(account: &Account, entries: &Entries, origin: Origin<'_>, today: D
         // What the bank's own balance is, without what was entered since.
         let line = Line::new(now - entered, of_bank());
         let evidence = line.compare(&stated, until);
-        if certain || evidence.agreed.is_some() {
+        // That the balance is what the bank says for its day doesn't tell
+        // whether it has what is dated ahead: only an older one does.
+        let tells = match with_ahead || anchors.ahead.is_empty() {
+            true => evidence.agreed.is_some(),
+            false => evidence.agreed.is_some_and(|agreed| agreed < balance_day),
+        };
+        if certain || tells {
             found = Some((line, evidence, until, by_hand().collect::<Vec<_>>()));
             break;
         }
@@ -429,10 +438,7 @@ fn trace_kept(account: &Account, entries: &Entries, origin: Origin<'_>, today: D
     };
 
     let (since, reason) = known_since(account, entries, &line, &evidence, origin, balance_day);
-    let since = match since {
-        KnownSince::Day(day) => KnownSince::Day(day.min(today)),
-        since => since,
-    };
+    let since = KnownSince::Day(since.min(today));
     let shown = match entered.is_empty() {
         true => line,
         false => Line::new(now, line.bookings.iter().copied().chain(entered)),
@@ -454,29 +460,27 @@ fn known_since(
     evidence: &Evidence,
     origin: Origin<'_>,
     balance_day: Date,
-) -> (KnownSince, UnknownBalance) {
+) -> (Date, UnknownBalance) {
     let doubts = Doubts::of(line, &entries.foreign);
     let doubt = doubts.newest(evidence.agreed);
     if evidence.contradicted {
         let twice = matches!(doubt, Some((_, UnknownBalance::Duplicates)));
         let reason = if twice { UnknownBalance::Duplicates } else { UnknownBalance::Disagrees };
         let since = evidence.agreed.map_or(balance_day, |agreed| agreed.min(balance_day));
-        return (KnownSince::Day(since), reason);
+        return (since, reason);
     }
-    // Many banks give a card's bookings of the last bill only: nothing is
-    // said about the days before, also if it traces back to zero.
+    // Also a trace that starts at exactly zero says nothing about the days
+    // before: it may have been emptied then.
+    //
+    // The first sync found nothing older than the first booking. Many banks
+    // give a card's bookings of the last bill only.
     let card = account.account_type == AccountType::CreditCard && !entries.sourced.is_empty();
-    // Its first booking opened it.
-    if doubt.is_none() && !card && line.first_day().is_some() && line.opening() == 0 {
-        return (KnownSince::Always, UnknownBalance::NoHistory);
-    }
-    // The first sync found nothing older than the first booking.
     let read_from = origin.read_from().filter(|_| !card);
     let start = [evidence.agreed, line.first_day(), read_from].into_iter().flatten().min();
     let start = start.map_or(balance_day, |start| start.min(balance_day));
     match doubt {
-        Some((day, reason)) if day > start => (KnownSince::Day(day), reason),
-        _ => (KnownSince::Day(start), UnknownBalance::NoHistory),
+        Some((day, reason)) if day > start => (day, reason),
+        _ => (start, UnknownBalance::NoHistory),
     }
 }
 
@@ -645,57 +649,88 @@ impl<'a> Line<'a> {
     fn compare(&self, stated: &[Stated], until: Option<Date>) -> Evidence {
         let known = until.map_or(0, |until| stated.partition_point(|balance| balance.day >= until));
         let stated = &stated[known..];
-        let agree: Vec<Option<Date>> = stated.iter().map(|balance| self.agrees_on(balance)).collect();
-        let overruled = overruled_until(stated, &agree);
+        let verdicts = self.verdicts(stated);
+        let overruled = overruled_until(stated, &verdicts);
         let mut evidence = Evidence::default();
-        for ((balance, agrees_on), overruled) in stated.iter().zip(agree).zip(overruled) {
-            if let Some(day) = agrees_on {
-                evidence.agreed = Some(evidence.agreed.map_or(day, |agreed| agreed.min(day)));
-                continue;
-            }
-            // More may have been booked on that day after it was made, or
-            // later with an earlier date.
-            let unfinished = balance.made.is_some_and(|made| made <= balance.day);
-            let outdated = balance.prepared.is_some_and(|made| overruled.is_some_and(|later| later > made));
-            if !unfinished && !outdated && !self.is_within_its_day(balance) {
-                evidence.contradicted = true;
-                break;
+        for ((balance, verdict), overruled) in stated.iter().zip(verdicts).zip(overruled) {
+            match verdict {
+                Verdict::Agrees { .. } => {
+                    evidence.agreed = Some(evidence.agreed.map_or(balance.day, |agreed| agreed.min(balance.day)));
+                }
+                Verdict::SaysNothing => {}
+                // Later booked with an earlier date?
+                Verdict::Contradicts => {
+                    let outdated = balance.prepared.is_some_and(|made| overruled.is_some_and(|later| later > made));
+                    if !outdated {
+                        evidence.contradicted = true;
+                        break;
+                    }
+                }
             }
         }
         evidence
     }
 
-    /// The day at whose end the trace has the balance `stated` names: its
-    /// own or the one before.
-    fn agrees_on(&self, stated: &Stated) -> Option<Date> {
-        let day_before = stated.day.add_days(-1);
-        let at_end_of = |day: Date| self.after(self.count_through(day)) == stated.minor;
-        [stated.day, day_before].into_iter().find(|day| at_end_of(*day))
-    }
-
-    /// Whether `stated` is the balance after some of the bookings of its day,
-    /// which banks list either way round.
-    fn is_within_its_day(&self, stated: &Stated) -> bool {
-        let (before, through) = (self.count_through(stated.day.add_days(-1)), self.count_through(stated.day));
-        let (start, end) = (self.after(before), self.after(through));
-        (before..through).any(|count| {
-            let after = self.after(count);
-            after == stated.minor || start + (end - after) == stated.minor
-        })
+    /// What each of the `stated` balances (the newest day first) says.
+    fn verdicts(&self, stated: &[Stated]) -> Vec<Verdict> {
+        let mut verdicts = Vec::with_capacity(stated.len());
+        for of_day in stated.chunk_by(|a, b| a.day == b.day) {
+            let day = of_day[0].day;
+            let (before, through) = (self.count_through(day.add_days(-1)), self.count_through(day));
+            let (start, end) = (self.after(before), self.after(through));
+            let quiet = before == through;
+            let is_final = |balance: &Stated| balance.closing && balance.made.is_none_or(|made| made > day);
+            let last_word = of_day.iter().any(|balance| is_final(balance) && balance.minor == end);
+            verdicts.extend(of_day.iter().map(|balance| {
+                let minor = balance.minor;
+                if minor == end && (quiet || is_final(balance)) {
+                    return Verdict::Agrees { quiet };
+                }
+                // More may have been booked that day after it was made.
+                let unfinished = balance.made.is_some_and(|made| made <= day);
+                // The start or the end of the day?
+                let ambiguous = !balance.closing && (minor == start || minor == end);
+                // Banks list the bookings of a day either way round.
+                let within = || {
+                    let mut after = (before..through).map(|count| self.after(count));
+                    after.any(|after| after == minor || start + (end - after) == minor)
+                };
+                if unfinished || ambiguous || (last_word && within()) {
+                    Verdict::SaysNothing
+                } else {
+                    Verdict::Contradicts
+                }
+            }));
+        }
+        verdicts
     }
 }
 
+/// What a stated balance says about a trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// It is the balance at the end of its day; `quiet`: a day without
+    /// bookings in the trace, so there is no other it could mean.
+    Agrees {
+        quiet: bool,
+    },
+    Contradicts,
+    /// It may be right, but proves nothing: it may be of another moment of
+    /// its day.
+    SaysNothing,
+}
+
 /// For each of the `stated` balances (the newest day first) the day the last
-/// statement was made that names one of the same or an older day which the
-/// trace agrees with (`agree`): it overrules what was said before.
-fn overruled_until(stated: &[Stated], agree: &[Option<Date>]) -> Vec<Option<Date>> {
+/// statement was made that names one of the same or an older day which agrees
+/// with the trace beyond doubt: it overrules what was said before.
+fn overruled_until(stated: &[Stated], verdicts: &[Verdict]) -> Vec<Option<Date>> {
     let mut overruled = vec![None; stated.len()];
     let mut last = None;
     let mut end = stated.len();
     while end > 0 {
         let day = stated[end - 1].day;
         let start = stated[..end].partition_point(|balance| balance.day > day);
-        let agreeing = (start..end).filter(|&index| agree[index].is_some());
+        let agreeing = (start..end).filter(|&index| verdicts[index] == Verdict::Agrees { quiet: true });
         last = agreeing.map(|index| stated[index].prepared).max().unwrap_or_default().max(last);
         overruled[start..end].fill(last);
         end = start;
@@ -714,7 +749,7 @@ struct Doubts {
 }
 
 /// Two bookings of the same amount near each other from two sources whose
-/// days overlap, neither of which the user reviewed: maybe one booking.
+/// days overlap: maybe one booking.
 struct Pair {
     earlier: Date,
     later: Date,
@@ -758,63 +793,169 @@ fn are_near(a: &Transaction, b: &Transaction) -> bool {
         || b.value_date == Some(a.booking_date)
 }
 
+/// The bookings of one source of an account.
+struct Source<'a> {
+    source: TransactionSource,
+    /// By day.
+    bookings: Vec<&'a Booking>,
+}
+
+impl Source<'_> {
+    fn first(&self) -> Date {
+        self.bookings.first().map_or(Date::MAX, |booking| booking.day)
+    }
+
+    fn last(&self) -> Date {
+        self.bookings.last().map_or(Date::MIN, |booking| booking.day)
+    }
+}
+
 /// The pairs of `bookings` (by day) that may be one booking from two
 /// sources: the same amount, booked at most [`POSSIBLE_DUPLICATE_DAYS`]
 /// days apart or one on the other's value date, as an import compares them.
-/// Not those the user reviewed ([`Database::review_decides_pairs`]).
+///
+/// Not those with one the user reviewed ([`Database::review_decides_pairs`]):
+/// they looked at it. But many mark all they see as reviewed: where one
+/// source is there twice as a whole ([`is_doubled`]), the marks settle
+/// nothing.
 fn pairs(bookings: &[&Booking]) -> Vec<Pair> {
-    /// The first and the last day of each source.
-    type Sources = Vec<(TransactionSource, Date, Date)>;
-    let mut sources: Sources = Vec::new();
+    /// More sources than any real account has: they aren't compared.
+    const MAX_SOURCES: usize = 16;
+    let mut sources: Vec<Source<'_>> = Vec::new();
     for booking in bookings {
-        match sources.iter_mut().find(|(source, _, _)| *source == booking.source) {
-            Some((_, _, last)) => *last = booking.day,
-            None => sources.push((booking.source, booking.day, booking.day)),
+        let known = sources.iter().position(|source| source.source == booking.source);
+        if known.is_none() && sources.len() == MAX_SOURCES {
+            let (earlier, later) = (bookings[0].day, bookings[bookings.len() - 1].day);
+            return vec![Pair { earlier, later, overlap_end: later }];
+        }
+        match known {
+            Some(index) => sources[index].bookings.push(booking),
+            None => sources.push(Source { source: booking.source, bookings: vec![booking] }),
         }
     }
-    if sources.len() < 2 {
-        return Vec::new();
-    }
-    let place = |source: TransactionSource| sources.iter().position(|(known, _, _)| *known == source).unwrap_or(0);
-    let pair = |a: (usize, Date), b: (usize, Date)| {
-        let ((_, first_a, last_a), (_, first_b, last_b)) = (sources[a.0], sources[b.0]);
-        let (start, overlap_end) = (first_a.max(first_b), last_a.min(last_b));
-        let (earlier, later) = (a.1.min(b.1), a.1.max(b.1));
-        (start <= overlap_end && later >= start && earlier <= overlap_end).then_some(Pair {
-            earlier,
-            later,
-            overlap_end,
-        })
-    };
     let mut pairs = Vec::new();
-    // Per amount, the last day of each source; and which sources have it on
-    // a day.
-    let mut last_days: HashMap<i64, Vec<(usize, Date)>> = HashMap::new();
-    let mut on_day: HashMap<(i64, Date), Vec<usize>> = HashMap::new();
-    let open = || bookings.iter().filter(|booking| !booking.reviewed);
-    for booking in open() {
-        let source = place(booking.source);
-        let seen = last_days.entry(booking.minor).or_default();
-        let near = seen
-            .iter()
-            .filter(|(other, day)| *other != source && day.days_until(booking.day) <= POSSIBLE_DUPLICATE_DAYS);
-        pairs.extend(near.filter_map(|&other| pair(other, (source, booking.day))));
-        match seen.iter_mut().find(|(other, _)| *other == source) {
-            Some((_, day)) => *day = booking.day,
-            None => seen.push((source, booking.day)),
+    for (index, a) in sources.iter().enumerate() {
+        for b in &sources[index + 1..] {
+            let (start, end) = (a.first().max(b.first()), a.last().min(b.last()));
+            if start <= end {
+                pairs_of(a, b, (start, end), &mut pairs);
+            }
         }
-        let there = on_day.entry((booking.minor, booking.day)).or_default();
-        if !there.contains(&source) {
-            there.push(source);
-        }
-    }
-    for booking in open() {
-        let Some(value_day) = booking.value_day else { continue };
-        let source = place(booking.source);
-        let there = on_day.get(&(booking.minor, value_day)).into_iter().flatten().filter(|other| **other != source);
-        pairs.extend(there.filter_map(|&other| pair((other, value_day), (source, booking.day))));
     }
     pairs
+}
+
+/// Adds the [`pairs`] of two sources that both have bookings from `start` to
+/// `end`.
+fn pairs_of(a: &Source<'_>, b: &Source<'_>, (start, end): (Date, Date), pairs: &mut Vec<Pair>) {
+    let doubled = is_doubled(a, b, (start, end));
+    let mut add = |one: Date, other: Date| {
+        let (earlier, later) = (one.min(other), one.max(other));
+        if later >= start && earlier <= end {
+            pairs.push(Pair { earlier, later, overlap_end: end });
+        }
+    };
+    let open = |source: &Source<'_>| -> HashMap<i64, Vec<(Date, Option<Date>)>> {
+        let mut days: HashMap<i64, Vec<(Date, Option<Date>)>> = HashMap::new();
+        for booking in source.bookings.iter().filter(|booking| doubled || !booking.reviewed) {
+            days.entry(booking.minor).or_default().push((booking.day, booking.value_day));
+        }
+        days
+    };
+    let (of_a, of_b) = (open(a), open(b));
+    for (of, others) in [(&of_a, &of_b), (&of_b, &of_a)] {
+        for (minor, days) in of {
+            let Some(others) = others.get(minor) else { continue };
+            let last_through = |day: Date| others.partition_point(|(other, _)| *other <= day).checked_sub(1);
+            for &(day, value_day) in days {
+                if let Some(other) = last_through(day).map(|index| others[index].0) {
+                    if other.days_until(day) <= POSSIBLE_DUPLICATE_DAYS {
+                        add(other, day);
+                    }
+                }
+                if let Some(value_day) =
+                    value_day.filter(|value| last_through(*value).is_some_and(|i| others[i].0 == *value))
+                {
+                    add(value_day, day);
+                }
+            }
+        }
+    }
+}
+
+/// How many bookings of a source must be there from another one, too, and
+/// more than which part of them, for the source to be there twice as a whole.
+const DOUBLED_AT_LEAST: usize = 5;
+const DOUBLED_PART: (usize, usize) = (1, 2);
+
+/// Whether, of the days from `start` to `end` that both sources have, one
+/// source is in the other as a whole rather than in single bookings: counted
+/// one to one, reviewed or not, [`DOUBLED_AT_LEAST`] bookings of the one with
+/// fewer, and more than [`DOUBLED_PART`] of them, are in the other, too.
+fn is_doubled(a: &Source<'_>, b: &Source<'_>, (start, end): (Date, Date)) -> bool {
+    let (shared, fewer) = shared_bookings(a, b, (start, end));
+    let (part, whole) = DOUBLED_PART;
+    shared >= DOUBLED_AT_LEAST && shared * whole > fewer * part
+}
+
+/// How many bookings from `start` to `end` two sources share, each counted
+/// once, and how many the one with fewer has there.
+fn shared_bookings(a: &Source<'_>, b: &Source<'_>, (start, end): (Date, Date)) -> (usize, usize) {
+    let within = |source: &Source<'_>| {
+        let from = source.bookings.partition_point(|booking| booking.day < start);
+        let to = source.bookings.partition_point(|booking| booking.day <= end);
+        (from, to.max(from))
+    };
+    let (of_a, of_b) = (within(a), within(b));
+    let (few, many) = (&a.bookings[of_a.0..of_a.1], &b.bookings[of_b.0..of_b.1]);
+    let (few, many) = if few.len() <= many.len() { (few, many) } else { (many, few) };
+    let mut by_amount: HashMap<i64, Vec<(&Booking, bool)>> = HashMap::new();
+    for booking in many {
+        by_amount.entry(booking.minor).or_default().push((booking, false));
+    }
+    // By booking day first: both in order, so the earliest one still free is
+    // the one to take.
+    let mut next: HashMap<i64, usize> = HashMap::new();
+    let mut rest = Vec::new();
+    let mut shared = 0;
+    for booking in few {
+        let Some(others) = by_amount.get_mut(&booking.minor) else { continue };
+        let index = next.entry(booking.minor).or_default();
+        while others.get(*index).is_some_and(|(other, _)| other.day.days_until(booking.day) > POSSIBLE_DUPLICATE_DAYS) {
+            *index += 1;
+        }
+        match others.get_mut(*index) {
+            Some((other, taken)) if booking.day.days_until(other.day) <= POSSIBLE_DUPLICATE_DAYS => {
+                *taken = true;
+                *index += 1;
+                shared += 1;
+            }
+            _ => rest.push(*booking),
+        }
+    }
+    // Then by value day.
+    let mut free: HashMap<(i64, Date), Vec<usize>> = HashMap::new();
+    for (minor, others) in &by_amount {
+        for (index, (other, _)) in others.iter().enumerate().filter(|(_, (_, taken))| !taken) {
+            for day in [Some(other.day), other.value_day].into_iter().flatten() {
+                free.entry((*minor, day)).or_default().push(index);
+            }
+        }
+    }
+    for booking in rest {
+        let Some(others) = by_amount.get_mut(&booking.minor) else { continue };
+        let days = [booking.value_day, Some(booking.day)].into_iter().flatten();
+        let found = days.into_iter().find_map(|day| {
+            let candidates = free.get_mut(&(booking.minor, day))?;
+            // One may be there under both of its days.
+            std::iter::from_fn(|| candidates.pop()).find(|index| !others[*index].1)
+        });
+        if let Some(index) = found {
+            others[index].1 = true;
+            shared += 1;
+        }
+    }
+    (shared, few.len())
 }
 
 #[cfg(test)]
