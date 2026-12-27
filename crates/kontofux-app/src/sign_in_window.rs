@@ -221,7 +221,7 @@ pub fn accessibility_channel(reading: &ScreenReading) -> Option<AccessibilityCha
 /// compares them as files too (the same socket under another path).
 ///
 /// The address is read leniently, unlike the accessibility bus's: this list
-/// refuses, so an entry [`unix_socket_path`] doesn't accept, but a D-Bus
+/// refuses, so an entry `unix_socket_path` doesn't accept, but a D-Bus
 /// library might, belongs into it.
 pub fn session_bus_sockets(address: Option<&str>, runtime_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut sockets: Vec<PathBuf> = address.map(|address| mentioned_paths(address).collect()).unwrap_or_default();
