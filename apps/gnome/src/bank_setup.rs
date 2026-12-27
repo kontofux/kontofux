@@ -38,6 +38,7 @@
 // What the assistant checks, decides and says is `kontofux_app::bank_setup`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -48,18 +49,17 @@ use kontofux_banking::{
     TanMediumInfo,
 };
 use kontofux_banking_app::login_states;
-use kontofux_banking_app::remembered_pin::PinKeeper;
 use kontofux_core::fints::{self, FinTsInputError};
 use kontofux_core::{
-    AccountType, BackendId, BankAccount, ConnectionKind, Database, FinTsPinTan, LinkDecision, PinStorage,
+    AccountType, BackendId, BankAccount, ConnectionKind, Database, FinTsPinTan, LinkDecision, PinStorage, SwitchStart,
 };
 
 use crate::application::KontofuxApplication;
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
-use kontofux_app::bank_service::BankFailure;
 use kontofux_app::bank_service::ProgressScope;
+use kontofux_app::bank_service::{BankFailure, Counterpart};
 use kontofux_app::bank_setup::{
     account_title, accounts_not_linked_text, bank_code_of, bank_input_problem_text, connection_of, decisions,
     input_problem_text, is_depot, link_candidates, pin_login, pin_summary, preselected_medium, preselected_method,
@@ -67,6 +67,9 @@ use kontofux_app::bank_setup::{
 };
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
+use kontofux_app::source_switch::{self, NewConnection, SwitchQuestion};
+
+mod plugin;
 
 // ---------------------------------------------------------------------------
 // Small building blocks
@@ -198,7 +201,17 @@ impl InputProblems {
 /// Tells the user why a bank operation failed: the translated reason and,
 /// if the bank said something, its words (plain text).
 pub(crate) fn show_failure(parent: &impl IsA<gtk::Widget>, heading: &str, failure: &BankFailure) {
-    let dialog = close_alert(heading, &failure.user_message());
+    show_failure_for(parent, heading, failure, Counterpart::Bank);
+}
+
+/// The same for an operation of a connection to `counterpart`.
+pub(crate) fn show_failure_for(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    failure: &BankFailure,
+    counterpart: Counterpart,
+) {
+    let dialog = close_alert(heading, &failure.user_message_for(counterpart));
     if let Some(message) = failure.bank_message() {
         dialog.set_extra_child(Some(&bank_message_label(message)));
     }
@@ -369,16 +382,22 @@ impl TanMediumForm {
 // Account linking
 // ---------------------------------------------------------------------------
 
-/// Choosing what to do with each account the bank reported.
+/// Choosing what to do with each account the bank reported. An account
+/// another connection keeps up to date gets a group of its own that asks
+/// which should keep it up to date (`kontofux_app::source_switch`).
 pub(crate) struct AccountLinkForm {
     pub(crate) widget: adw::PreferencesPage,
     accounts: Vec<BankAccount>,
     rows: Vec<(adw::ComboRow, Vec<Choice>)>,
+    /// How a switch of each account that may switch starts.
+    starts: HashMap<u64, SwitchStart>,
 }
 
 impl AccountLinkForm {
-    /// `connection_id` is the stored connection, `None` during setup.
-    pub(crate) fn new(database: &Database, connection_id: Option<u64>, remote: &[RemoteAccount]) -> Self {
+    /// `connection_id` is the stored connection, `None` during setup;
+    /// `source` its name.
+    pub(crate) fn new(database: &Database, connection_id: Option<u64>, remote: &[RemoteAccount], source: &str) -> Self {
+        let today = kontofux_app::dates::today();
         let accounts: Vec<BankAccount> = remote.iter().map(RemoteAccount::to_bank_account).collect();
         let proposals = database.propose_account_links(connection_id, &accounts);
         let with_transactions: std::collections::HashSet<u64> =
@@ -390,26 +409,24 @@ impl AccountLinkForm {
             .filter(|account| database.account_link(account.id).is_none())
             .map(|account| (account.id, account.account_type, with_transactions.contains(&account.id)))
             .collect();
-        let name_of = |id: u64| database.account(id).map(|account| account.name.clone()).unwrap_or_default();
 
         let group = adw::PreferencesGroup::new();
         group.set_plain_title(&gettext("Accounts"));
         group.set_plain_description(&gettext(
             "Add each account to Kontofux, link it to an account you already have, or leave it out.",
         ));
+        let mut in_group = 0;
+        let mut conflicts = Vec::new();
         let mut rows = Vec::new();
+        let mut starts = HashMap::new();
         for (account, proposal) in accounts.iter().zip(&proposals) {
-            let (choices, selected) = row_choices(proposal, &link_candidates(account, &unlinked));
-            let labels: Vec<String> = choices
-                .iter()
-                .map(|choice| match choice {
-                    Choice::Undecided => gettext("Choose…"),
-                    Choice::New => gettext("Add as New Account"),
-                    Choice::Skip => gettext("Don’t Add"),
-                    // Translators: {} is the name of an existing account.
-                    Choice::Existing(id) => gettext("Link to “{}”").replace("{}", &name_of(*id)),
-                })
-                .collect();
+            let switchable = source_switch::switchable(database, connection_id, account, proposal);
+            for id in &switchable {
+                starts.insert(*id, database.default_switch_start(*id, today));
+            }
+            let (choices, selected) = row_choices(proposal, &link_candidates(account, &unlinked), &switchable);
+            let labels: Vec<String> =
+                choices.iter().map(|choice| source_switch::choice_label(database, *choice, source)).collect();
             let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
             let row = plain_text::combo_row("");
             iban_text::set_title(&row, &IbanText::detect(&account_title(account)));
@@ -427,7 +444,20 @@ impl AccountLinkForm {
             }
             row.set_model(Some(&gtk::StringList::new(&label_refs)));
             row.set_selected(selected as u32);
-            group.add(&row);
+            let refusals = source_switch::refusals(database, connection_id, account, proposal);
+            match source_switch::conflict_texts(database, proposal, source, &refusals) {
+                Some(texts) => {
+                    let conflict = adw::PreferencesGroup::new();
+                    conflict.set_plain_title(&texts.title);
+                    conflict.set_plain_description(&texts.description);
+                    conflict.add(&row);
+                    conflicts.push(conflict);
+                }
+                None => {
+                    group.add(&row);
+                    in_group += 1;
+                }
+            }
             rows.push((row, choices));
         }
         let widget = adw::PreferencesPage::new();
@@ -440,9 +470,14 @@ impl AccountLinkForm {
             empty_group.add(&empty);
             widget.add(&empty_group);
         } else {
-            widget.add(&group);
+            if in_group > 0 {
+                widget.add(&group);
+            }
+            for conflict in &conflicts {
+                widget.add(conflict);
+            }
         }
-        Self { widget, accounts, rows }
+        Self { widget, accounts, rows, starts }
     }
 
     fn chosen(&self) -> Vec<Choice> {
@@ -454,7 +489,8 @@ impl AccountLinkForm {
 
     /// The decisions, `None` while incomplete or contradictory.
     pub(crate) fn decisions(&self, group: &str) -> Option<Vec<(BankAccount, LinkDecision)>> {
-        decisions(&self.accounts, &self.chosen(), group)
+        let start = |id: u64| self.starts.get(&id).copied().unwrap_or(SwitchStart::Continue);
+        decisions(&self.accounts, &self.chosen(), group, start)
     }
 
     /// Calls `f` whenever a choice changed. `f` must not hold the form
@@ -464,6 +500,61 @@ impl AccountLinkForm {
             let f = f.clone();
             row.connect_selected_notify(move |_| f());
         }
+    }
+}
+
+/// Asks before each switch among `decisions` to the connection named
+/// `source` of `kind` what the account loses, and for an account whose
+/// source never fetched anything the first day to add bookings for. The
+/// decisions with those days; `None` if the user cancelled one.
+pub(crate) async fn confirm_switches(
+    parent: &impl IsA<gtk::Widget>,
+    app: &KontofuxApplication,
+    mut decisions: Vec<(BankAccount, LinkDecision)>,
+    source: &str,
+    kind: &ConnectionKind,
+) -> Option<Vec<(BankAccount, LinkDecision)>> {
+    for (_, decision) in &mut decisions {
+        let LinkDecision::Switch { account, start } = decision else {
+            continue;
+        };
+        let question = app.with_database(|database| SwitchQuestion::of(database, *account, source, kind, *start))??;
+        let dialog = adw::AlertDialog::new(Some(&question.heading), Some(&question.body));
+        let calendar = question.first_day.map(|day| {
+            let calendar = gtk::Calendar::new();
+            if let Some(date) = crate::dates::to_glib(day) {
+                calendar.select_day(&date);
+            }
+            calendar.update_property(&[gtk::accessible::Property::Label(&source_switch::first_day_label())]);
+            calendar
+        });
+        dialog.set_extra_child(calendar.as_ref());
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("switch", &question.confirm);
+        dialog.set_response_appearance("switch", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        if dialog.choose_future(parent).await != "switch" {
+            return None;
+        }
+        let picked = calendar.and_then(|calendar| crate::dates::from_glib(&calendar.date()));
+        *start = question.start(picked);
+    }
+    Some(decisions)
+}
+
+/// Offers to undo the switch `linked` made, on the main window.
+pub(crate) fn offer_undo(
+    app: &KontofuxApplication,
+    linked: &source_switch::Linked,
+    decisions: &[(BankAccount, LinkDecision)],
+) {
+    let Some(token) = linked.undo else {
+        return;
+    };
+    let switched = decisions.iter().filter(|(_, decision)| matches!(decision, LinkDecision::Switch { .. })).count();
+    if let Some(window) = app.active_window().and_downcast::<crate::KontofuxWindow>() {
+        window.show_undo_toast(&source_switch::switched_text(switched), token);
     }
 }
 
@@ -483,6 +574,10 @@ pub(crate) struct Assistant {
     app: glib::WeakRef<KontofuxApplication>,
     dialog: adw::Dialog,
     navigation: adw::NavigationView,
+    /// The choice between FinTS and the plugins, if offered.
+    choice_page: RefCell<Option<adw::NavigationPage>>,
+    /// The connection being set up through a plugin, if it is one.
+    plugin: RefCell<Option<plugin::PluginSetup>>,
     backend: RefCell<Option<BackendId>>,
     bank_code: RefCell<String>,
     bank: RefCell<Option<BankDirectoryEntry>>,
@@ -499,6 +594,8 @@ pub(crate) struct Assistant {
     pin: RefCell<PinStorage>,
     accounts: RefCell<Vec<RemoteAccount>>,
     busy: Cell<bool>,
+    /// The question before a switch is open (see `confirm_switches`).
+    confirming: Cell<bool>,
     finished: Cell<bool>,
     /// Closed while a request was running: clean up when it ends.
     abandoned: Cell<bool>,
@@ -521,6 +618,8 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
         app: app.downgrade(),
         dialog: dialog.clone(),
         navigation,
+        choice_page: RefCell::default(),
+        plugin: RefCell::default(),
         backend: RefCell::default(),
         bank_code: RefCell::default(),
         bank: RefCell::default(),
@@ -532,12 +631,20 @@ pub(crate) fn present(app: &KontofuxApplication, parent: &impl IsA<gtk::Widget>)
         pin: RefCell::default(),
         accounts: RefCell::default(),
         busy: Cell::new(false),
+        confirming: Cell::new(false),
         finished: Cell::new(false),
         abandoned: Cell::new(false),
     });
-    let first = assistant.bank_code_page();
-    assistant.navigation.add(&first);
-    assistant.bank_page.replace(Some(first));
+    if plugin::offers_plugins(app) {
+        // FinTS or one of the plugins (listed once their bundles are read).
+        let choice = assistant.choice_page();
+        assistant.navigation.add(&choice);
+        assistant.choice_page.replace(Some(choice));
+    } else {
+        let first = assistant.bank_code_page();
+        assistant.navigation.add(&first);
+        assistant.bank_page.replace(Some(first));
+    }
 
     let weak = Rc::downgrade(&assistant);
     // The closure keeps the assistant alive as long as the dialog exists.
@@ -568,24 +675,26 @@ impl Assistant {
         // A step of several requests (see `look_up`) stays busy throughout.
         let was_busy = self.busy.replace(true);
         let creates = matches!(request, SetupRequest::CreateLogin { .. });
+        // A plugin's secret in memory goes once its approval changed.
+        self.keep_plugin_secret(&app);
         let result = match (&request, pin_login(&request)) {
             // Looked up once per app run.
             (SetupRequest::LookupBank { country, bank_code }, _) => {
                 app.bank_service().lookup_bank(country.clone(), bank_code.clone()).await.map(SetupResponse::Bank)
             }
-            (_, Some(login)) => {
-                let keeper = PinKeeper::new(login, self.pin.take());
+            (_, Some(_)) => {
                 // The name the user gave the connection, for the PIN dialog.
-                let name = self.login_data.borrow().as_ref().map(|data| data.name.clone());
-                let (result, keeper) = app.bank_service().setup_with_pin(request, keeper, name).await;
-                self.pin.replace(keeper.storage().clone());
+                let name = Some(self.connection_name()).filter(|name| !name.is_empty());
+                let (result, storage) = app.bank_service().setup_with_pin(request, self.pin.take(), name).await;
+                self.pin.replace(storage);
                 result
             }
             (_, None) => app.bank_service().setup(request).await,
         };
-        if creates && result.is_ok() {
+        if creates && result.is_ok() && self.plugin.borrow().is_none() {
             // A PIN accepted for an earlier login is not this one's; the
-            // wish to remember stays.
+            // wish to remember stays. (A plugin's credentials were entered
+            // for exactly this login.)
             let mut pin = self.pin.borrow_mut();
             if pin.stored().is_some() {
                 *pin = PinStorage::Pending;
@@ -813,26 +922,32 @@ impl Assistant {
         connecting.page.set_can_pop(true);
         match result {
             Ok(next) => {
-                let pages: Vec<adw::NavigationPage> =
-                    [self.bank_page.borrow().clone(), self.login_page.borrow().clone()]
-                        .into_iter()
-                        .flatten()
-                        .chain([next])
-                        .collect();
+                let pages: Vec<adw::NavigationPage> = [
+                    self.choice_page.borrow().clone(),
+                    self.bank_page.borrow().clone(),
+                    self.login_page.borrow().clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .chain([next])
+                .collect();
                 self.navigation.replace(&pages);
             }
-            Err((step, failure)) => self.show_connect_failure(&connecting, step, &failure, data),
+            Err((step, failure)) => self.show_connect_failure(&connecting, step, &failure, move |assistant| {
+                let data = data.clone();
+                glib::spawn_future_local(async move { assistant.connect(data).await });
+            }),
         }
     }
 
     /// Turns the connecting page into the failure of `step`, with a way to
-    /// try again with `data`.
+    /// try again (`retry`, after the page is gone).
     fn show_connect_failure(
         self: &Rc<Self>,
         connecting: &Connecting,
         step: SetupStep,
         failure: &BankFailure,
-        data: LoginData,
+        retry: impl Fn(Rc<Self>) + 'static,
     ) {
         let status = &connecting.status;
         // The Cancel button usually has the focus; it is freed when the
@@ -842,26 +957,27 @@ impl Assistant {
         status.set_paintable(gtk::gdk::Paintable::NONE);
         status.set_icon_name(Some("dialog-warning-symbolic"));
         status.set_title(&step.failure_heading());
-        status.set_plain_description(&failure.user_message());
+        let counterpart = if self.plugin.borrow().is_some() { Counterpart::Provider } else { Counterpart::Bank };
+        status.set_plain_description(&failure.user_message_for(counterpart));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         if let Some(message) = failure.bank_message() {
             content.append(&bank_message_label(message));
         }
-        let retry = gtk::Button::with_mnemonic(&gettext("_Try Again"));
-        retry.add_css_class("pill");
-        retry.add_css_class("suggested-action");
-        retry.set_halign(gtk::Align::Center);
+        let retry_button = gtk::Button::with_mnemonic(&gettext("_Try Again"));
+        retry_button.add_css_class("pill");
+        retry_button.add_css_class("suggested-action");
+        retry_button.set_halign(gtk::Align::Center);
         let weak = Rc::downgrade(self);
-        retry.connect_clicked(move |_| {
+        let try_again = retry;
+        retry_button.connect_clicked(move |_| {
             if let Some(assistant) = weak.upgrade() {
                 assistant.navigation.pop();
-                let data = data.clone();
-                glib::spawn_future_local(async move { assistant.connect(data).await });
+                try_again(assistant);
             }
         });
-        content.append(&retry);
+        content.append(&retry_button);
         status.set_child(Some(&content));
-        retry.grab_focus();
+        retry_button.grab_focus();
     }
 
     /// Creates the backend's login for `data` (replacing one created for
@@ -877,6 +993,7 @@ impl Assistant {
             let create = SetupRequest::CreateLogin {
                 name: data.name.clone(),
                 kind: ConnectionKind::FinTsPinTan(data.settings.clone()),
+                login: None,
             };
             match self.request(create).await? {
                 Ok(SetupResponse::Login(login)) => {
@@ -936,8 +1053,7 @@ impl Assistant {
     }
 
     fn tan_method_page(self: &Rc<Self>, login: &LoginInfo) -> adw::NavigationPage {
-        let ConnectionKind::FinTsPinTan(settings) = &login.kind;
-        let current = settings.tan_method.as_ref().map(|method| method.function);
+        let current = login.kind.fints().and_then(|settings| settings.tan_method.as_ref()).map(|m| m.function);
         let form = Rc::new(TanMethodForm::new(login, current));
         let next = action_button(&gettext("_Next"));
         let update = sensitive_while(&form, &next, |form: &TanMethodForm| form.selection().is_some());
@@ -963,9 +1079,9 @@ impl Assistant {
     }
 
     fn tan_medium_page(self: &Rc<Self>, login: &LoginInfo, media: &[TanMediumInfo]) -> adw::NavigationPage {
-        let ConnectionKind::FinTsPinTan(settings) = &login.kind;
-        let method = settings.tan_method.as_ref().map(|method| method.function);
-        let form = Rc::new(TanMediumForm::new(media, settings.tan_medium.as_deref()));
+        let settings = login.kind.fints();
+        let method = settings.and_then(|settings| settings.tan_method.as_ref()).map(|method| method.function);
+        let form = Rc::new(TanMediumForm::new(media, settings.and_then(|settings| settings.tan_medium.as_deref())));
         let next = action_button(&gettext("_Next"));
         let update = sensitive_while(&form, &next, |form: &TanMediumForm| form.selection().is_some());
         update();
@@ -1026,6 +1142,9 @@ impl Assistant {
     // -- Step 5: accounts ----------------------------------------------------
 
     fn connection_name(&self) -> String {
+        if let Some(setup) = self.plugin.borrow().as_ref() {
+            return setup.name.clone();
+        }
         self.login_data.borrow().as_ref().map(|data| data.name.clone()).unwrap_or_default()
     }
 
@@ -1033,7 +1152,12 @@ impl Assistant {
         let app = self.app()?;
         let form = {
             let session = app.session();
-            Rc::new(AccountLinkForm::new(&session.as_ref()?.database, None, &self.accounts.borrow()))
+            Rc::new(AccountLinkForm::new(
+                &session.as_ref()?.database,
+                None,
+                &self.accounts.borrow(),
+                &self.connection_name(),
+            ))
         };
         let next = action_button(&gettext("_Next"));
         let group = self.connection_name();
@@ -1061,8 +1185,7 @@ impl Assistant {
         let content = adw::PreferencesPage::new();
         let connection_group = adw::PreferencesGroup::new();
         connection_group.set_plain_title(&self.connection_name());
-        if let Some(login) = &login {
-            let ConnectionKind::FinTsPinTan(settings) = &login.kind;
+        if let Some(settings) = login.as_ref().and_then(|login| login.kind.fints()) {
             connection_group.add(&plain_row(&gettext("Bank Code"), Some(&settings.bank_code)));
             connection_group.add(&plain_row(&gettext("FinTS Server Address"), Some(&settings.server_url)));
             connection_group.add(&plain_row(&gettext("Login Name"), Some(&settings.user_id)));
@@ -1074,35 +1197,25 @@ impl Assistant {
                 connection_group.add(&plain_row(&gettext("TAN Medium"), Some(medium)));
             }
         }
-        connection_group.add(&plain_row(&gettext("PIN"), Some(&pin_summary(&self.pin.borrow()))));
+        match self.plugin.borrow().as_ref() {
+            Some(setup) => setup.add_summary_rows(&connection_group, &self.pin.borrow()),
+            None => connection_group.add(&plain_row(&gettext("PIN"), Some(&pin_summary(&self.pin.borrow())))),
+        }
         content.add(&connection_group);
 
         let accounts_group = adw::PreferencesGroup::new();
         accounts_group.set_plain_title(&gettext("Accounts"));
-        let names = self.app().and_then(|app| {
-            let session = app.session();
-            let database = &session.as_ref()?.database;
-            Some(
+        let texts = self.app().and_then(|app| {
+            app.with_database(|database| {
                 decisions
                     .iter()
-                    .map(|(_, d)| match d {
-                        LinkDecision::Link(id) => database.account(*id).map(|a| a.name.clone()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-            )
+                    .map(|(_, decision)| source_switch::summary_text(database, decision))
+                    .collect::<Vec<_>>()
+            })
         });
-        for (index, (account, decision)) in decisions.iter().enumerate() {
-            let what = match decision {
-                LinkDecision::Create { .. } => gettext("Added as a new account"),
-                LinkDecision::Skip => gettext("Not added"),
-                LinkDecision::Link(_) => {
-                    let name = names.as_ref().and_then(|n| n[index].clone()).unwrap_or_default();
-                    // Translators: {} is the name of an existing account.
-                    gettext("Linked to “{}”").replace("{}", &name)
-                }
-            };
-            accounts_group.add(&plain_row(&account_title(account), Some(&what)));
+        for (index, (account, _)) in decisions.iter().enumerate() {
+            let what = texts.as_ref().and_then(|texts| texts.get(index)).cloned();
+            accounts_group.add(&plain_row(&account_title(account), what.as_deref()));
         }
         if !decisions.is_empty() {
             content.add(&accounts_group);
@@ -1111,11 +1224,33 @@ impl Assistant {
         let finish = action_button(&gettext("_Add Connection"));
         let weak = Rc::downgrade(self);
         finish.connect_clicked(move |_| {
-            if let Some(assistant) = weak.upgrade() {
-                assistant.finish(&decisions);
+            let Some(assistant) = weak.upgrade() else {
+                return;
+            };
+            if assistant.confirming.replace(true) {
+                return;
             }
+            let decisions = decisions.clone();
+            glib::spawn_future_local(async move {
+                let confirmed = assistant.confirm_switches(decisions).await;
+                assistant.confirming.set(false);
+                if let Some(decisions) = confirmed {
+                    assistant.finish(&decisions);
+                }
+            });
         });
         page(&gettext("Summary"), &content, Some(&finish))
+    }
+
+    /// Asks before the switches among `decisions` (see
+    /// [`confirm_switches`]).
+    async fn confirm_switches(
+        self: &Rc<Self>,
+        decisions: Vec<(BankAccount, LinkDecision)>,
+    ) -> Option<Vec<(BankAccount, LinkDecision)>> {
+        let app = self.app()?;
+        let kind = self.login.borrow().as_ref()?.kind.clone();
+        confirm_switches(&self.dialog, &app, decisions, &self.connection_name(), &kind).await
     }
 
     /// Stores the connection and its account links (once, however often
@@ -1131,28 +1266,30 @@ impl Assistant {
         }
         let name = self.connection_name();
         let mut kind = login.kind.clone();
-        let ConnectionKind::FinTsPinTan(settings) = &mut kind;
-        if settings.bic.is_none() {
+        if let Some(settings) = kind.fints_mut().filter(|settings| settings.bic.is_none()) {
             settings.bic = self.bank.borrow().as_ref().and_then(|bank| bank.bic.clone());
         }
         let backend_ref = login.backend_ref.clone();
+        self.keep_plugin_secret(&app);
         let pin = self.pin.borrow().clone();
-        let result = app.core().try_mutate(Change::Ledger, |database| {
-            let id = database.add_bank_connection(name, kind, backend, Some(backend_ref));
-            if let Some(connection) = database.bank_connection_mut(id) {
-                connection.pin = pin;
+        let credentials = self.plugin.borrow().as_ref().map(|setup| setup.credentials);
+        if let Some(credentials) = credentials {
+            let finishable = app.core().with_database(|database| {
+                kontofux_app::plugin_setup::may_finish(database, &kind, &backend_ref, credentials)
+            });
+            if finishable != Some(true) {
+                self.finished.set(false);
+                alert(&self.dialog, &gettext("Could Not Add the Connection"), &plugin::changed_text());
+                return;
             }
-            let linked = database.link_bank_accounts(id, decisions).inspect_err(|_| {
-                database.remove_bank_connection(id);
-            })?;
-            kontofux_banking_app::reference::preset_all(database, id);
-            Ok::<_, kontofux_core::LinkError>(linked)
-        });
-        match result {
-            Some(Ok(_)) => {
+        }
+        let connection = NewConnection { name, kind, backend, backend_ref, pin };
+        match source_switch::add_connection(app.core(), connection, decisions) {
+            Some(Ok((_, linked))) => {
                 self.created.take();
                 self.pin.take();
                 self.dialog.close();
+                offer_undo(&app, &linked, decisions);
             }
             Some(Err(error)) => {
                 self.finished.set(false);
@@ -1177,9 +1314,13 @@ struct Connecting {
 
 impl Connecting {
     fn new() -> Self {
+        Self::with_texts(&gettext("Connecting to Your Bank…"), &gettext("Your bank may ask for your PIN and a TAN."))
+    }
+
+    fn with_texts(title: &str, description: &str) -> Self {
         let status = adw::StatusPage::new();
-        status.set_title(&gettext("Connecting to Your Bank…"));
-        status.set_plain_description(&gettext("Your bank may ask for your PIN and a TAN."));
+        status.set_title(title);
+        status.set_plain_description(description);
         status.set_paintable(Some(&adw::SpinnerPaintable::new(Some(&status))));
         let detail = gtk::Label::new(None);
         detail.set_use_markup(false);

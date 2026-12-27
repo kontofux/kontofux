@@ -28,8 +28,10 @@ use gtk::glib;
 use kontofux_app::bank_progress::CancelWarning;
 use kontofux_app::bank_service::{
     bank_messages_texts, Answering, BankMessage, BankNotice, BankShell, ProgressCancel, ProgressView, Question, Reply,
+    ScreenReadingFuture, SignInWindowFuture,
 };
 use kontofux_app::host::LocalFuture;
+use kontofux_app::sign_in_window::{page_changed_texts, AccessibilityChannel, SignInTrust};
 use kontofux_banking::protocol::PromptId;
 use kontofux_banking::Prompt;
 
@@ -88,6 +90,7 @@ impl BankShell for GtkBankShell {
                         question.order.as_ref(),
                         question.pin.as_ref(),
                         question.step.as_deref(),
+                        question.link.as_deref(),
                         register,
                     )
                     .await;
@@ -126,11 +129,20 @@ impl BankShell for GtkBankShell {
             }
             BankNotice::BankMessages(messages) => show_bank_messages(&app, &messages),
             BankNotice::StoredPinRejected => show_stored_pin_rejected(&app),
+            BankNotice::SignInPageChanged { plugin } => show_sign_in_page_changed(&app, &plugin),
             BankNotice::PaymentsReconciled { executed_despite, accepted } => {
                 tell_reconciled(&app, executed_despite, accepted);
                 Box::pin(std::future::ready(()))
             }
         }
+    }
+
+    fn sign_in_window(&self, trust: SignInTrust, accessibility: Option<AccessibilityChannel>) -> SignInWindowFuture {
+        crate::sign_in_window::command(trust, accessibility)
+    }
+
+    fn screen_reading(&self) -> ScreenReadingFuture {
+        crate::sign_in_window::screen_reading()
     }
 
     fn operation_finished(&self) {
@@ -189,6 +201,20 @@ fn show_stored_pin_rejected(app: &KontofuxApplication) -> LocalFuture {
     show_notice(app, &dialog)
 }
 
+/// Tells the user that the sign-in page of `plugin` has changed (the plugin
+/// is out of date); resolves once closed.
+fn show_sign_in_page_changed(app: &KontofuxApplication, plugin: &str) -> LocalFuture {
+    let (heading, body) = page_changed_texts(plugin);
+    let dialog = adw::AlertDialog::new(Some(&heading), None);
+    dialog.set_heading_use_markup(false);
+    dialog.set_body_use_markup(false);
+    dialog.set_body(&body);
+    dialog.add_response("close", &gettext("_Close"));
+    dialog.set_default_response(Some("close"));
+    dialog.set_close_response("close");
+    show_notice(app, &dialog)
+}
+
 /// Presents `notice` now; the future resolves once it is closed.
 fn show_notice(app: &KontofuxApplication, notice: &adw::AlertDialog) -> LocalFuture {
     let (closed, on_closed) = oneshot::channel::<()>();
@@ -228,5 +254,91 @@ mod tests {
     #[test]
     fn the_helper_path_is_absolute() {
         assert!(Path::new(crate::config::BANK_HELPER).is_absolute());
+        for path in [crate::config::PLUGIN_HOST, crate::config::PLUGINS_DIR, crate::config::PLUGIN_EXTENSIONS_DIR]
+            .into_iter()
+            .flatten()
+        {
+            assert!(Path::new(path).is_absolute(), "{path}");
+        }
+    }
+
+    /// Likewise for the plugin host (in dev mode, where the app passes its
+    /// test server too; outside it the test server's variables never
+    /// reach it, which the gate's tests check).
+    #[test]
+    fn the_plugin_host_gets_the_environment_its_policy_names() {
+        use std::ffi::OsString;
+
+        use kontofux_app::plugins::plugin_host_environment;
+        use kontofux_sandbox::policy::PLUGIN_HOST;
+
+        let environment = PLUGIN_HOST.environment;
+        let known = [
+            "KONTOFUX_LOG",
+            "KONTOFUX_BANK_HELPER_SANDBOX",
+            "KONTOFUX_PLUGIN_TEST_SERVER",
+            "KONTOFUX_PLUGIN_TEST_CA",
+            "LANG",
+            "LANGUAGE",
+            "TZ",
+            "LC_ALL",
+            "HOME",
+            "PATH",
+            "SSL_CERT_FILE",
+            "HTTPS_PROXY",
+            "LD_PRELOAD",
+        ]
+        .map(String::from);
+        let this_process = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+        let names = environment.passed.iter().chain(environment.refused).map(|&name| name.to_owned());
+        for name in names.chain(known).chain(this_process) {
+            let passed = !plugin_host_environment([(OsString::from(&name), OsString::from("x"))], true).is_empty();
+            assert_eq!(passed, environment.passes(&name), "{name}");
+        }
+    }
+
+    /// The launcher (in the portable `kontofux-app`) passes the helper
+    /// exactly the variables the helper's sandbox policy (in the Linux-only
+    /// `kontofux-sandbox`) names: this crate links both.
+    #[test]
+    fn the_helper_gets_the_environment_its_policy_names() {
+        use std::ffi::OsString;
+
+        use kontofux_app::bank_service::helper_environment;
+        use kontofux_sandbox::policy::BANK_HELPER;
+
+        let environment = BANK_HELPER.environment;
+        let known = [
+            "KONTOFUX_LOG",
+            "KONTOFUX_BANK_HELPER_SANDBOX",
+            "LANG",
+            "LANGUAGE",
+            "TZ",
+            "LC_ALL",
+            "LC_TIME",
+            "LC_",
+            "HOME",
+            "PATH",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "P11_KIT_SERVER_ADDRESS",
+            "SSH_AUTH_SOCK",
+            "SSLKEYLOGFILE",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "TMPDIR",
+            "lang",
+            "XLC_ALL",
+            "LC",
+            "LCALL",
+        ]
+        .map(String::from);
+        let this_process = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+        let names = environment.passed.iter().chain(environment.refused).map(|&name| name.to_owned());
+        for name in names.chain(known).chain(this_process) {
+            let passed = !helper_environment([(OsString::from(&name), OsString::from("x"))]).is_empty();
+            assert_eq!(passed, environment.passes(&name), "{name}");
+        }
+        assert!(environment.passed.iter().all(|name| environment.passes(name)));
     }
 }

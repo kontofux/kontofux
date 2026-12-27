@@ -1,0 +1,11 @@
+# Made up: the session for the customer's API key (the request's body as
+# fixtures keep it: the key and the customer number scrubbed).
+[request]
+method = "POST"
+url = "https://api.example.com/v1/session"
+body = '{"api_key":"[scrubbed]","customer":"[scrubbed]"}'
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '{"token": "made-up-token", "consent_until": "2027-03-01"}'

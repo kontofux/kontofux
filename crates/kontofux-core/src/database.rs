@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::contacts::Contact;
 use crate::demo_data;
 use crate::depot::{DepotSettings, DepotSnapshot, Security, SecurityEntry};
+use crate::import::{ImportBatch, SavedImportProfile};
 use crate::model::ReferenceChoice;
+use crate::plugins::PluginRegistry;
 use crate::reports::{default_categories, Budget, CategoryRule, ReportSettings, RuleCondition};
 use crate::sepa::normalize_iban;
 use crate::MAX_BALANCE_POINTS;
@@ -96,6 +98,12 @@ pub struct Database {
     pub(crate) contacts: Vec<Contact>,
     /// What the banks' statements say beyond their transactions.
     pub(crate) statement_records: Vec<StatementRecord>,
+    /// The records of imports, oldest first (see `crate::import`).
+    pub(crate) import_batches: Vec<ImportBatch>,
+    /// The user's saved ways to read table files.
+    pub(crate) import_profiles: Vec<SavedImportProfile>,
+    /// The plugins the user allowed (see `crate::plugins`).
+    pub(crate) plugins: PluginRegistry,
 }
 
 /// For each kind of entity, one above the highest id ever handed out.
@@ -117,6 +125,8 @@ pub struct IdCounters {
     pub(crate) security: u64,
     pub(crate) security_entry: u64,
     pub(crate) contact: u64,
+    pub(crate) import_batch: u64,
+    pub(crate) import_profile: u64,
 }
 
 /// The id to hand out next: above every id in `in_use` (also covers
@@ -201,6 +211,26 @@ impl std::fmt::Display for ReferenceAccountError {
 }
 
 impl std::error::Error for ReferenceAccountError {}
+
+/// Why [`Database::set_same_as`] refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameAsError {
+    UnknownAccount,
+    /// The original must be another account that is no copy itself, and
+    /// an account with copies can't become one.
+    InvalidOriginal,
+}
+
+impl std::fmt::Display for SameAsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SameAsError::UnknownAccount => "no such account",
+            SameAsError::InvalidOriginal => "not an account it can be a copy of",
+        })
+    }
+}
+
+impl std::error::Error for SameAsError {}
 
 /// Whether an amount is added to or removed from an account's balance.
 #[derive(Clone, Copy)]
@@ -320,6 +350,7 @@ impl Database {
             balance_date: None,
             reference: ReferenceChoice::Unset,
             extras: BankExtras::default(),
+            same_as: None,
         };
 
         self.put_into_group(group_name, account);
@@ -384,6 +415,88 @@ impl Database {
         // A depot's payments are matched on its reference account.
         self.match_depot_payments();
         Ok(())
+    }
+
+    /// The account `account_id` is a separate copy of (see
+    /// [`Account::same_as_id`]): `None` if it is none, or the stored one is
+    /// no longer valid (gone, itself, or a copy itself).
+    pub fn original_of(&self, account_id: u64) -> Option<&Account> {
+        let original = self.account(account_id)?.same_as?;
+        self.account(original).filter(|account| account.id != account_id && account.same_as.is_none())
+    }
+
+    /// Records (or with `None` clears) that the account `account_id` is a
+    /// separate copy of the account `original`: the same account at the
+    /// bank, kept twice. Copies never chain: the original must be no copy,
+    /// and the account no original of another. Changes nothing on error.
+    pub fn set_same_as(&mut self, account_id: u64, original: Option<u64>) -> Result<(), SameAsError> {
+        self.account(account_id).ok_or(SameAsError::UnknownAccount)?;
+        if let Some(original) = original {
+            let valid = original != account_id
+                && self.account(original).is_some_and(|account| account.same_as.is_none())
+                && !self.accounts().any(|account| account.same_as == Some(account_id));
+            if !valid {
+                return Err(SameAsError::InvalidOriginal);
+            }
+        }
+        if let Some(account) = self.account_mut(account_id) {
+            account.same_as = original;
+        }
+        Ok(())
+    }
+
+    /// The account `account_id` stands for at the bank: its original if it
+    /// is a separate copy (see [`Self::original_of`]), else itself. Own-IBAN
+    /// checks and transfers between accounts name this one.
+    pub fn bank_account_of(&self, account_id: u64) -> u64 {
+        self.original_of(account_id).map_or(account_id, |original| original.id)
+    }
+
+    /// The accounts that are the same account at the bank as `account_id`
+    /// (its original and every copy of that, see [`Self::original_of`]),
+    /// itself included, in id order; empty for an unknown account.
+    pub fn twins_of(&self, account_id: u64) -> Vec<u64> {
+        if self.account(account_id).is_none() {
+            return Vec::new();
+        }
+        let original = self.bank_account_of(account_id);
+        let mut twins: Vec<u64> = self
+            .accounts()
+            .filter(|account| account.id == original || self.bank_account_of(account.id) == original)
+            .map(|account| account.id)
+            .collect();
+        twins.sort_unstable();
+        twins
+    }
+
+    /// Every valid separate copy (see [`Self::original_of`]) with its
+    /// original: for checks that look at many accounts at once.
+    pub fn originals_of_copies(&self) -> std::collections::HashMap<u64, u64> {
+        self.accounts().filter_map(|account| Some((account.id, self.original_of(account.id)?.id))).collect()
+    }
+
+    /// The accounts whose stored [`Account::same_as_id`] is not valid (see
+    /// [`Self::original_of`]): gone, themselves, or a copy themselves.
+    pub(crate) fn invalid_same_as(&self) -> Vec<u64> {
+        self.accounts()
+            .filter(|account| account.same_as.is_some() && self.original_of(account.id).is_none())
+            .map(|account| account.id)
+            .collect()
+    }
+
+    /// Clears every stored [`Account::same_as_id`] that isn't valid, all
+    /// judged before any is cleared, so the result doesn't depend on the
+    /// accounts' order (a cycle loses both links); returns how many. The
+    /// app never stores one, but a file made by hand or by another program
+    /// may hold a chain or a cycle.
+    pub(crate) fn clear_invalid_same_as(&mut self) -> usize {
+        let invalid = self.invalid_same_as();
+        for id in &invalid {
+            if let Some(account) = self.account_mut(*id) {
+                account.same_as = None;
+            }
+        }
+        invalid.len()
     }
 
     /// Finds the group with the given id.
@@ -562,7 +675,11 @@ impl Database {
             if account.reference_account_id() == Some(id) {
                 account.reference = ReferenceChoice::Unset;
             }
+            if account.same_as == Some(id) {
+                account.same_as = None;
+            }
         }
+        self.forget_account_in_imports(id);
         // A rule only for this account can never apply again.
         self.category_rules.retain(|rule| !rule.conditions.contains(&RuleCondition::Account(id)));
         self.prune_scope_periods();
@@ -840,6 +957,17 @@ impl Database {
 
         transaction.id = id;
         transaction.account_id = account_id;
+        // A transaction an import brought in stays its import's, and is the
+        // user's work once changed: removing the import keeps it.
+        transaction.provenance.import_batch.clone_from(&old.provenance.import_batch);
+        if transaction != **old {
+            if let Some(imported) = &mut transaction.provenance.import_batch {
+                imported.edited = true;
+            }
+            // The user looked at it and changed it: it is theirs to judge,
+            // no longer a possible duplicate to point out.
+            forget_possible_duplicate(&mut transaction);
+        }
         self.transactions.replace(index, transaction);
         self.commit_balances(staged);
         self.match_depot_payments();
@@ -875,12 +1003,17 @@ impl Database {
     }
 
     /// Marks the transactions with `ids` as reviewed or not (a batch edit
-    /// of the Transactions tab). Unknown ids are ignored. Returns how many
+    /// of the Transactions tab, or one row's mark). Unknown ids are ignored.
+    /// Marking one reviewed confirms it: it is no longer a possible
+    /// duplicate (`keys::POSSIBLE_DUPLICATE`). Returns how many
     /// transactions changed.
     pub fn set_transactions_reviewed(&mut self, ids: &HashSet<u64>, reviewed: bool) -> usize {
         let mut changed = 0;
         for tx in self.transactions.filter_mut(|tx| ids.contains(&tx.id) && tx.checkmark != reviewed) {
             tx.checkmark = reviewed;
+            if reviewed {
+                forget_possible_duplicate(tx);
+            }
             changed += 1;
         }
         changed
@@ -900,12 +1033,22 @@ impl Database {
     /// error is returned and nothing changes. Unknown ids are ignored.
     /// Returns how many transactions were removed.
     pub fn remove_transactions(&mut self, ids: &HashSet<u64>) -> Result<usize, MoneyError> {
+        self.remove_transactions_remembering(ids, true)
+    }
+
+    /// [`Self::remove_transactions`]; the bookings among them are
+    /// remembered as deleted only if `remember`.
+    pub(crate) fn remove_transactions_remembering(
+        &mut self,
+        ids: &HashSet<u64>,
+        remember: bool,
+    ) -> Result<usize, MoneyError> {
         let mut staged = Vec::new();
         for tx in self.transactions.iter().filter(|tx| ids.contains(&tx.id) && moves_balance(tx)) {
             self.stage_balance_change(&mut staged, tx.account_id, tx.amount, BalanceEffect::Remove)?;
         }
         let removed = self.transactions.extract(|tx| ids.contains(&tx.id));
-        for tx in &removed {
+        for tx in removed.iter().filter(|_| remember) {
             self.dismiss(tx);
         }
         self.commit_balances(staged);
@@ -1103,6 +1246,17 @@ fn is_valid_reference(account_id: u64, candidate: &Account) -> bool {
     candidate.id != account_id && candidate.account_type != AccountType::Depot
 }
 
+/// Takes the mark of a possible duplicate (`keys::POSSIBLE_DUPLICATE`) off
+/// `tx`, once the user confirmed or changed it.
+fn forget_possible_duplicate(tx: &mut Transaction) {
+    use kontofux_model::extras::keys;
+    if tx.extras.has(keys::POSSIBLE_DUPLICATE) {
+        let mut extras = tx.extras.edit();
+        extras.remove(keys::POSSIBLE_DUPLICATE.number());
+        tx.extras = extras.build();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,6 +1278,101 @@ mod tests {
 
     fn named_tx(counterparty: &str, amount: Money, date: (i32, u32, u32)) -> Transaction {
         Transaction { counterparty: counterparty.to_string(), ..tx(amount, date) }
+    }
+
+    /// Three cash accounts, 1 to 3.
+    fn three_accounts() -> Database {
+        let mut database = Database::default();
+        for name in ["A", "B", "C"] {
+            database.add_account("Group", name.to_string(), AccountType::Cash, eur(0));
+        }
+        database
+    }
+
+    #[test]
+    fn an_account_is_recorded_as_a_copy_of_another() {
+        let mut database = three_accounts();
+        assert_eq!(database.original_of(2), None);
+        database.set_same_as(2, Some(1)).unwrap();
+        assert_eq!(database.original_of(2).map(|account| account.id), Some(1));
+        assert_eq!(database.original_of(1), None, "the original is no copy");
+        database.set_same_as(3, Some(1)).unwrap();
+        assert_eq!(database.original_of(3).map(|account| account.id), Some(1), "an original may have copies");
+        database.set_same_as(2, None).unwrap();
+        assert_eq!(database.original_of(2), None);
+        assert_eq!(database.account(2).unwrap().same_as_id(), None);
+    }
+
+    /// Copies never chain or circle, so "the original" is always one step.
+    #[test]
+    fn copies_of_copies_and_of_itself_are_refused() {
+        let mut database = three_accounts();
+        database.set_same_as(2, Some(1)).unwrap();
+        let before = database.clone();
+        assert_eq!(database.set_same_as(3, Some(2)), Err(SameAsError::InvalidOriginal), "a copy of a copy");
+        assert_eq!(database.set_same_as(1, Some(3)), Err(SameAsError::InvalidOriginal), "an original as a copy");
+        assert_eq!(database.set_same_as(1, Some(2)), Err(SameAsError::InvalidOriginal), "a cycle");
+        assert_eq!(database.set_same_as(3, Some(3)), Err(SameAsError::InvalidOriginal), "itself");
+        assert_eq!(database.set_same_as(3, Some(99)), Err(SameAsError::InvalidOriginal), "no such original");
+        assert_eq!(database.set_same_as(99, Some(1)), Err(SameAsError::UnknownAccount));
+        assert_eq!(database.set_same_as(99, None), Err(SameAsError::UnknownAccount));
+        assert_eq!(database, before, "nothing changed");
+        database.set_same_as(2, Some(3)).unwrap();
+        assert_eq!(database.original_of(2).map(|account| account.id), Some(3), "a copy may change its original");
+    }
+
+    #[test]
+    fn twins_are_an_original_and_its_copies() {
+        let mut database = Database::default();
+        for name in ["Giro", "Giro copy", "Other", "Giro second copy"] {
+            database.add_account("Bank", name.into(), AccountType::Checking, Money::zero(Currency::EUR));
+        }
+        database.set_same_as(2, Some(1)).unwrap();
+        database.set_same_as(4, Some(1)).unwrap();
+
+        assert_eq!(database.twins_of(1), [1, 2, 4]);
+        assert_eq!(database.twins_of(2), [1, 2, 4], "a copy finds its original and the other copies");
+        assert_eq!(database.twins_of(3), [3], "an account without copies is alone");
+        assert!(database.twins_of(99).is_empty());
+        assert_eq!((database.bank_account_of(2), database.bank_account_of(1), database.bank_account_of(3)), (1, 1, 3));
+        assert_eq!(database.originals_of_copies(), std::collections::HashMap::from([(2, 1), (4, 1)]));
+    }
+
+    #[test]
+    fn deleting_either_account_ends_the_copy() {
+        let mut database = three_accounts();
+        database.set_same_as(2, Some(1)).unwrap();
+        assert!(database.remove_account(1));
+        assert_eq!(database.account(2).unwrap().same_as_id(), None);
+
+        let mut database = three_accounts();
+        database.set_same_as(2, Some(1)).unwrap();
+        assert!(database.remove_account(2));
+        assert!(database.accounts().all(|account| account.same_as_id().is_none()));
+    }
+
+    /// What only a hand-made file holds: every invalid link is judged on
+    /// the file as it is, then cleared, whatever the accounts' order.
+    #[test]
+    fn invalid_copies_are_cleared_and_valid_ones_kept() {
+        let mut database = three_accounts();
+        database.add_account("Group", "D".to_string(), AccountType::Cash, eur(0));
+        let link = |database: &mut Database, id: u64, of: u64| database.account_mut(id).unwrap().same_as = Some(of);
+        // 1 and 2 circle, 3 is a copy of the copy 2, 4 is a copy of nothing.
+        link(&mut database, 1, 2);
+        link(&mut database, 2, 1);
+        link(&mut database, 3, 2);
+        link(&mut database, 4, 99);
+        assert_eq!(database.clear_invalid_same_as(), 4);
+        assert!(database.accounts().all(|account| account.same_as_id().is_none()));
+
+        let mut database = three_accounts();
+        link(&mut database, 3, 2);
+        link(&mut database, 2, 1);
+        assert_eq!(database.clear_invalid_same_as(), 1, "3 copies the copy 2");
+        assert_eq!(database.account(2).unwrap().same_as_id(), Some(1));
+        assert_eq!(database.account(3).unwrap().same_as_id(), None);
+        assert_eq!(database.clear_invalid_same_as(), 0);
     }
 
     fn backend_state(backend: &str, login: &str, format: u32) -> BackendState {
@@ -2120,6 +2369,41 @@ mod tests {
         let reviewed: Vec<bool> = ids.iter().map(|id| database.transaction(*id).unwrap().checkmark).collect();
         assert_eq!(reviewed, [true, true, false]);
         assert_eq!(database.set_transactions_reviewed(&[ids[0]].into(), false), 1);
+    }
+
+    /// A possible duplicate an import marked stays marked until the user
+    /// confirms it (marks it reviewed) or changes it; marking it unreviewed
+    /// again doesn't bring the mark back, and other edits aren't touched.
+    #[test]
+    fn reviewing_or_editing_a_possible_duplicate_takes_its_mark_off() {
+        use kontofux_model::extras::keys;
+        let mut database = Database::default();
+        let account_id = database.add_account("Personal", "Checking".to_string(), AccountType::Checking, eur(0));
+        let marked = |mut tx: Transaction| {
+            let mut extras = tx.extras.edit();
+            extras.mark(keys::POSSIBLE_DUPLICATE, true).text(keys::CARD_HOLDER, "Erika Mustermann");
+            tx.extras = extras.build();
+            tx
+        };
+        let ids: Vec<u64> = (1..=3)
+            .map(|day| database.add_transaction(account_id, marked(tx(eur(100), (2026, 5, day)))).unwrap())
+            .collect();
+        let flagged = |db: &Database, id| db.transaction(id).unwrap().extras.has(keys::POSSIBLE_DUPLICATE);
+
+        database.transaction_mut(ids[0]).unwrap().checkmark = true;
+        database.set_transactions_reviewed(&[ids[0]].into(), false);
+        assert!(flagged(&database, ids[0]), "unreviewed is no confirmation");
+        database.set_transactions_reviewed(&[ids[0]].into(), true);
+        assert!(!flagged(&database, ids[0]));
+        let holder = database.transaction(ids[0]).unwrap().extras.text(keys::CARD_HOLDER);
+        assert_eq!(holder, Some("Erika Mustermann"), "the rest of the extras stays");
+
+        let same = (*database.transaction(ids[1]).unwrap()).clone();
+        database.update_transaction(ids[1], account_id, same.clone()).unwrap();
+        assert!(flagged(&database, ids[1]), "saved unchanged: still to be looked at");
+        database.update_transaction(ids[1], account_id, Transaction { purpose: "Rent".into(), ..same }).unwrap();
+        assert!(!flagged(&database, ids[1]));
+        assert!(flagged(&database, ids[2]));
     }
 
     #[test]

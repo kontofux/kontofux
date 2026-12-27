@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Niklas Hoffmann
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written from documented facts (column names, delimiters, formats), never
+# from another project's profile files: see ../NOTICE. Not yet checked
+# against a real file (no `verified`); the fixture is made up.
+
+# The layout since 2023. The payer and payee columns name the account
+# holder on one side.
+format = "kontofux-import-profile"
+format_version = 1
+id = "dkb-giro"
+name = "DKB"
+version = 1
+sources = ["DKB CSV export since 2023: layout as documented by beancount-dkb (MIT), see NOTICE"]
+encoding = "utf-8"
+delimiter = ";"
+date_format = "dd.mm.yy"
+number_format = "decimal-comma"
+sign = "signed"
+columns = [
+    "booking-date", "value-date", "status", "payer", "payee", "purpose", "booking-text", "counterparty-iban", "amount",
+    "creditor-id", "mandate-reference", "end-to-end-reference",
+]
+
+[match]
+header = [
+    "Buchungsdatum", "Wertstellung", "Status", "Zahlungspflichtige*r", "Zahlungsempfänger*in", "Verwendungszweck",
+    "Umsatztyp", "IBAN", "Betrag (€)", "Gläubiger-ID", "Mandatsreferenz", "Kundenreferenz",
+]
+preamble_labels = ["Kontostand vom"]
+
+[[status]]
+text = "Gebucht"
+meaning = "booked"
+
+[[status]]
+text = "Vorgemerkt"
+meaning = "pending"
+
+[[metadata]]
+label = "Girokonto"
+field = "iban"
+
+[[metadata]]
+label = "Tagesgeld"
+field = "iban"
+
+[[metadata]]
+label = "Kontostand vom"
+field = "balance"

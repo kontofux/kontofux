@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 Niklas Hoffmann
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written from documented facts (column names, delimiters, formats), never
+# from another project's profile files: see ../NOTICE. Not yet checked
+# against a real file (no `verified`); the fixture is made up.
+
+# Money out in "Soll" (written negative), money in in "Haben"; "Betrag"
+# is left empty. The first preamble row names the period.
+format = "kontofux-import-profile"
+format_version = 1
+id = "deutsche-bank"
+name = "Deutsche Bank"
+version = 1
+sources = ["Deutsche Bank CSV export: column list from public user reports, see NOTICE"]
+encoding = "windows-1252"
+delimiter = ";"
+date_format = "dd.mm.yyyy"
+number_format = "decimal-comma"
+sign = "debit-credit"
+columns = [
+    "booking-date", "value-date", "booking-text", "counterparty", "purpose", "counterparty-iban", "counterparty-bic",
+    "end-to-end-reference", "mandate-reference", "creditor-id", "ignore", "ignore", "ignore", "ignore", "ignore",
+    "debit", "credit", "currency",
+]
+
+[match]
+header = [
+    "Buchungstag", "Wert", "Umsatzart", "Begünstigter / Auftraggeber", "Verwendungszweck", "IBAN", "BIC",
+    "Kundenreferenz", "Mandatsreferenz", "Gläubiger ID", "Fremde Gebühren", "Betrag", "Abweichender Empfänger",
+    "Anzahl der Aufträge", "Anzahl der Schecks", "Soll", "Haben", "Währung",
+]
+
+[[metadata]]
+label = "Umsätze Girokonto"
+field = "period"
+
+[[metadata]]
+label = "IBAN"
+field = "iban"

@@ -46,6 +46,7 @@ mod login_pin;
 mod model;
 mod number_format;
 mod payments;
+mod plugins;
 pub mod recipients;
 pub mod reports;
 #[cfg(test)]
@@ -73,9 +74,10 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, extras, fints, offline_demo, sepa, BankAccount, BankExtras, BookingStatus, Currency, CurrencyError,
-    DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money, MoneyError, ParseMoneyError,
-    PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras,
+    BookingStatus, Currency, CurrencyError, DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier,
+    Isin, Money, MoneyError, ParseMoneyError, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
+    MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -83,20 +85,27 @@ pub use attachments::{
     MAX_ATTACHMENT_LEN, UNREFERENCED_BLOB_GRACE,
 };
 pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
-pub use bank_link::{LinkDecision, LinkError, LinkProposal};
+pub use bank_link::{LinkDecision, LinkError, LinkProposal, LinkedAt, SwitchRefusal, SwitchStart, SOURCE_OVERLAP_DAYS};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{
     AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,
+    SameAsError,
 };
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
-pub use import::{ImportAccountMatch, ImportSummary, ParsedStatement, MAX_IMPORT_FILE_LEN};
+pub use fs_atomic::write_new_private_file;
+pub use import::{
+    displayable_file_name, DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch,
+    ImportCounts, ImportOutcome, ImportPart, ImportRecord, ImportRemoval, ImportSummary, ParsedStatement,
+    PossibleDuplicate, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN,
+    MAX_IMPORT_FILE_NAME_LEN, POSSIBLE_DUPLICATE_DAYS,
+};
 pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
     Account, AccountGroup, AccountLink, AccountServices, AccountType, Attachment, AttachmentKind, Availability,
     BackendId, BackendIdError, BackendState, BankConnection, BlobId, ConnectionKind, Date, DismissedBooking,
-    DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat,
+    DoubtReason, FinTsPinTan, FinTsTanMethod, HeldPayment, HeldStandingOrder, HeldTransfer, ImportFormat, ImportedIn,
     InstantStatus, LeadDays, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderEvent, PaymentOrderKind,
     PaymentOrderState, StandingOrderChangeRules, StandingOrderPart, StandingOrderPeriod, StandingOrderSchedule,
     StandingOrderSuspension, StatementInfo, StatementRecord, Timestamp, TrackedOrder, TrackedStatus, Transaction,
@@ -106,6 +115,9 @@ pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
     generate_end_to_end_reference, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem, PaymentRules,
     Reconciliation,
+};
+pub use plugins::{
+    ApprovalError, LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey,
 };
 pub use reports::Category;
 pub use settings::{
@@ -118,7 +130,7 @@ pub use storage::{
     OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
 };
 pub use sync::{
-    BalanceUpdate, BankStatement, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
+    BalanceUpdate, BankStatement, SwitchLeftOut, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
     MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
 };
 pub use transactions::Transactions;

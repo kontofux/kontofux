@@ -1,0 +1,19 @@
+Umsatzanzeige;Datei erstellt am: 19.12.2026 10:15
+;Letztes Update: aktuell
+
+IBAN;DE89 3704 0044 0532 0130 00
+Kontoname;Girokonto
+Bank;ING
+Kunde;Erika Mustermann
+Zeitraum;01.12.2026 - 19.12.2026
+Saldo;1.234,56;EUR
+
+Sortierung;Datum absteigend
+
+In der CSV-Datei finden Sie alle bereits gebuchten Umsätze. Die vorgemerkten Umsätze werden nicht aufgenommen, auch wenn sie in Ihrem Internetbanking angezeigt werden.
+
+Buchung;Valuta;Auftraggeber/Empfänger;Buchungstext;Verwendungszweck;Saldo;Währung;Betrag;Währung
+18.12.2026;18.12.2026;Stadtwerke Musterstadt;Lastschrift;Abschlag Strom Dezember;1.234,56;EUR;-84,00;EUR
+15.12.2026;15.12.2026;Musterfirma GmbH;Gehalt/Rente;Gehalt Dezember 2026;1.318,56;EUR;2.345,67;EUR
+14.12.2026;14.12.2026;Bäckerei Mustermann;Lastschrift;Kartenzahlung Bäckerei;-1.027,11;EUR;-4,35;EUR
+10.12.2026;10.12.2026;Erika Mustermann;Überweisung;Miete Januar;-1.022,76;EUR;-750,00;EUR

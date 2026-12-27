@@ -38,7 +38,9 @@
 //!   (`utimensat` with a path). The descriptor-based variants (`ftruncate`,
 //!   `fchmod`, `fchown`, `futimens`) stay: they need a descriptor that
 //!   Landlock already checked;
-//! - listening for connections (`listen`, `accept`);
+//! - listening for connections (`listen`, `accept`); a thread that serves
+//!   on a socket it was given before (the sign-in window's proxy) may
+//!   accept connections ([`SeccompPolicy::accepting`]), never listen;
 //! - injecting input into a terminal (`ioctl` `TIOCSTI`, `TIOCLINUX`).
 //!
 //! # Sockets
@@ -256,6 +258,8 @@ pub struct SeccompPolicy {
     /// The process's id: signals and resource limits only for it.
     pid: u32,
     sockets: Sockets,
+    /// `accept` and `accept4` are allowed (`listen` never is).
+    accepts: bool,
 }
 
 impl SeccompPolicy {
@@ -263,12 +267,19 @@ impl SeccompPolicy {
     pub fn for_this_process() -> Self {
         // SAFETY: getpid can't fail.
         let pid = unsafe { libc::getpid() };
-        Self { pid: pid.unsigned_abs(), sockets: Sockets::None }
+        Self { pid: pid.unsigned_abs(), sockets: Sockets::None, accepts: false }
     }
 
     /// Which sockets may be created.
     pub fn sockets(self, sockets: Sockets) -> Self {
         Self { sockets, ..self }
+    }
+
+    /// Connections may be accepted on a socket that already listens (it
+    /// was bound and set listening before the filter): for a thread that
+    /// serves only that socket. Binding and listening stay refused.
+    pub fn accepting(self) -> Self {
+        Self { accepts: true, ..self }
     }
 }
 
@@ -468,7 +479,9 @@ fn socket_rule(sockets: Sockets) -> Rule {
 /// Every rule of the filter for `policy`.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn rules(policy: &SeccompPolicy) -> Vec<Rule> {
-    let mut rules: Vec<Rule> = DENIED.iter().map(|&nr| Rule::Refuse { nr, errno: libc::EPERM }).collect();
+    let accepting = |nr: libc::c_long| policy.accepts && (nr == libc::SYS_accept || nr == libc::SYS_accept4);
+    let mut rules: Vec<Rule> =
+        DENIED.iter().filter(|&&nr| !accepting(nr)).map(|&nr| Rule::Refuse { nr, errno: libc::EPERM }).collect();
     rules.push(Rule::Refuse { nr: libc::SYS_clone3, errno: libc::ENOSYS });
 
     rules.push(socket_rule(policy.sockets));
@@ -574,7 +587,7 @@ mod tests {
     const ALL_SOCKETS: [Sockets; 3] = [Sockets::None, Sockets::Ip, Sockets::IpAndUnix];
 
     fn policy(sockets: Sockets) -> SeccompPolicy {
-        SeccompPolicy { pid: 4242, sockets }
+        SeccompPolicy { pid: 4242, sockets, accepts: false }
     }
 
     /// Runs `program` like the kernel would on a call `nr` with `args`
@@ -640,6 +653,13 @@ mod tests {
         io::Error::last_os_error().raw_os_error()
     }
 
+    /// A system call's result, with its `errno` only if it failed: after a
+    /// call that succeeds, `errno` still holds whatever an earlier call left
+    /// there.
+    fn outcome(result: libc::c_long) -> (libc::c_long, Option<i32>) {
+        (result, if result < 0 { errno() } else { None })
+    }
+
     #[test]
     fn the_program_is_well_formed() {
         for sockets in ALL_SOCKETS {
@@ -683,6 +703,21 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         assert_eq!(run(&program, 0x4000_0000 | libc::SYS_read, args(&[])), EPERM, "x32");
         assert_eq!(run(&program, libc::SYS_clone3, args(&[])), libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32);
+    }
+
+    /// Only a serving thread accepts connections; none binds or listens.
+    #[test]
+    fn accepting_allows_accept_and_nothing_else() {
+        let refusing = filter(&policy(Sockets::Ip));
+        let accepting = filter(&policy(Sockets::Ip).accepting());
+        for nr in [libc::SYS_accept, libc::SYS_accept4] {
+            assert_eq!(run(&refusing, nr, args(&[3])), EPERM, "system call {nr}");
+            assert_eq!(run(&accepting, nr, args(&[3])), ALLOW, "system call {nr}");
+        }
+        assert_eq!(run(&accepting, libc::SYS_listen, args(&[3, 16])), EPERM);
+        for &nr in DENIED.iter().filter(|&&nr| nr != libc::SYS_accept && nr != libc::SYS_accept4) {
+            assert_eq!(run(&accepting, nr, args(&[])), EPERM, "system call {nr}");
+        }
     }
 
     #[test]
@@ -783,7 +818,10 @@ mod tests {
         assert_eq!(run(&program, libc::SYS_prlimit64, args(&[0])), ALLOW);
         assert_eq!(run(&program, libc::SYS_prlimit64, args(&[own])), ALLOW);
         assert_eq!(run(&program, libc::SYS_prlimit64, args(&[1])), EPERM);
-        assert_eq!(run(&filter(&SeccompPolicy { pid: 7, sockets: Sockets::Ip }), libc::SYS_kill, args(&[7])), ALLOW);
+        assert_eq!(
+            run(&filter(&SeccompPolicy { pid: 7, sockets: Sockets::Ip, accepts: false }), libc::SYS_kill, args(&[7])),
+            ALLOW
+        );
     }
 
     #[test]
@@ -845,12 +883,12 @@ mod tests {
             let flags: libc::c_ulong = 0;
             libc::syscall(libc::SYS_process_vm_readv, libc::getpid(), &local, one, &remote, one, flags)
         };
-        (result, errno())
+        outcome(result)
     }
 
     #[test]
     fn denied_calls_fail_and_others_work() {
-        assert_eq!(process_vm_readv_result(), (1, Some(0)), "allowed before the filter");
+        assert_eq!(process_vm_readv_result(), (1, None), "allowed before the filter");
         let (status, denied, getpid_works) = thread::spawn(|| {
             let status = restrict_syscalls(&SeccompPolicy::for_this_process()).unwrap();
             // SAFETY: getpid can't fail.
@@ -864,14 +902,14 @@ mod tests {
         }
         assert!(getpid_works);
         // Only that thread was filtered.
-        assert_eq!(process_vm_readv_result(), (1, Some(0)));
+        assert_eq!(process_vm_readv_result(), (1, None));
     }
 
     /// Creates a socket; the result and errno.
     fn socket(family: i32) -> (bool, Option<i32>) {
         // SAFETY: plain socket creation; the descriptor is closed again.
         let fd = unsafe { libc::socket(family, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-        let error = errno();
+        let (_, error) = outcome(fd.into());
         if fd >= 0 {
             // SAFETY: our own fresh descriptor.
             unsafe { libc::close(fd) };
@@ -899,6 +937,30 @@ mod tests {
             }
         }
         assert!(socket(libc::AF_UNIX).0, "only the filtered threads are restricted");
+    }
+
+    /// A serving thread accepts on the socket it was given; one that isn't
+    /// serving can't.
+    #[test]
+    fn a_serving_thread_accepts_connections() {
+        let accepted = |policy: SeccompPolicy| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let status = restrict_syscalls(&policy).unwrap();
+                (status, listener.accept().map(|_| ()).map_err(|e| e.raw_os_error()))
+            });
+            let client = std::net::TcpStream::connect(address);
+            let (status, accepted) = server.join().unwrap();
+            drop(client);
+            (status, accepted)
+        };
+        let (status, serving) = accepted(SeccompPolicy::for_this_process().sockets(Sockets::Ip).accepting());
+        let (_, refused) = accepted(SeccompPolicy::for_this_process().sockets(Sockets::Ip));
+        if enforced(status) {
+            assert_eq!(serving, Ok(()));
+            assert_eq!(refused, Err(Some(libc::EPERM)));
+        }
     }
 
     #[test]
@@ -941,12 +1003,12 @@ mod tests {
             // SAFETY: as above, nothing is delivered.
             let own = unsafe { libc::kill(libc::getpid(), 0) };
             // SAFETY: as above.
-            let other = (unsafe { libc::kill(parent, 0) }, errno());
+            let other = outcome(unsafe { libc::kill(parent, 0) }.into());
             let mut pipe = [0; 2];
             // SAFETY: a valid array for two descriptors.
             assert_eq!(unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
             // SAFETY: our own fresh pipe; nothing is ever written to it.
-            let owned = (unsafe { libc::fcntl(pipe[0], libc::F_SETOWN, parent) }, errno());
+            let owned = outcome(unsafe { libc::fcntl(pipe[0], libc::F_SETOWN, parent) }.into());
             for fd in pipe {
                 // SAFETY: our own descriptors, closed once.
                 unsafe { libc::close(fd) };
@@ -975,13 +1037,13 @@ mod tests {
                 let error = |result: io::Result<()>| result.err().and_then(|e| e.raw_os_error());
                 let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
                 // SAFETY: a valid path.
-                let truncated = (unsafe { libc::truncate(c_path.as_ptr(), 0) }, errno());
+                let truncated = outcome(unsafe { libc::truncate(c_path.as_ptr(), 0) }.into());
                 let chmodded = error(std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)));
                 let file_truncated = file.set_len(1).is_ok();
                 let file_chmodded = file.set_permissions(std::fs::Permissions::from_mode(0o600)).is_ok();
                 let byte = 0u8;
                 // SAFETY: TIOCSTI reads one byte; on a non-terminal it fails.
-                let injected = (unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCSTI, &byte) }, errno());
+                let injected = outcome(unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCSTI, &byte) }.into());
                 (status, truncated, chmodded, file_truncated, file_chmodded, injected)
             })
             .join()

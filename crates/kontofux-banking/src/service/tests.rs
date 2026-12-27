@@ -104,7 +104,10 @@ impl Client {
     fn connected(handler: impl FnMut(&Operation) -> Result<SetupResponse, BankError> + Send + 'static) -> Self {
         let mut client = Self::start(handler);
         client.handshake(PROTOCOL_VERSION);
-        assert_eq!(client.recv(), ServiceMessage::Ready { backend: fake_id(), sandbox: config().sandbox });
+        assert_eq!(
+            client.recv(),
+            ServiceMessage::Ready { backend: fake_id(), sandbox: config().sandbox, plugin: None }
+        );
         client
     }
 
@@ -993,7 +996,9 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
     let mut session = ClientSession::new();
     let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
     session.receive_handshake(&reply).unwrap();
-    session.receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff }).unwrap();
+    session
+        .receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff, plugin: None })
+        .unwrap();
     let fetch = AccountFetch {
         account: account("DE1"),
         balances: true,
@@ -1086,7 +1091,9 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
     let mut session = ClientSession::new();
     let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
     session.receive_handshake(&reply).unwrap();
-    session.receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff }).unwrap();
+    session
+        .receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff, plugin: None })
+        .unwrap();
     let fetch = AccountFetch {
         account,
         balances: false,
@@ -1265,4 +1272,135 @@ fn only_statement_requests_hand_over_documents() {
     let fits = validate::MAX_STATEMENT_BYTES_PER_CHECKPOINT / wordy.stored_len();
     assert!(admit_statements(&vec![(0, wordy.clone()); fits], accounts).is_ok());
     assert!(admit_statements(&vec![(0, wordy); fits + 1], accounts).is_err());
+}
+
+/// A table of the widest rows (every cell as long as allowed) needs many
+/// frames: its rows travel ahead of the response in batches that each fit,
+/// and the client puts them back in order.
+#[test]
+fn a_table_larger_than_one_frame_arrives_complete() {
+    use crate::client::{ClientEvent, ClientSession};
+    use crate::import::{Dialect, EncodingSource, FileContent, TableRead, TableRow};
+    use kontofux_model::import_profile::{Delimiter, TextEncoding};
+
+    let cell = "€".repeat(validate::MAX_TABLE_CELL_LEN / 3);
+    let row = |n: usize| {
+        let mut cells = vec![format!("{n:08}")];
+        cells.extend(std::iter::repeat_n(cell.clone(), validate::MAX_TABLE_COLUMNS - 1));
+        TableRow::from_cells(cells)
+    };
+    // As much text as a table may hold.
+    let count = validate::MAX_TABLE_TEXT / row(0).text_len();
+    let dialect = Dialect { delimiter: Delimiter::Semicolon, quoted: true };
+    let table = TableRead {
+        encoding: TextEncoding::Utf8,
+        encoding_source: EncodingSource::ValidUtf8,
+        dialect,
+        delimiter_requested: false,
+        candidates: vec![],
+        rows: (0..count).map(row).collect(),
+    };
+    let original = Ok(Response::Imported(FileContent::Table(table)));
+    assert_eq!(original.as_ref().unwrap().validate(), Ok(()));
+
+    let mut session = ClientSession::new();
+    let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+    session.receive_handshake(&reply).unwrap();
+    session
+        .receive(ServiceMessage::Ready { backend: fake_id(), sandbox: SandboxReport::TurnedOff, plugin: None })
+        .unwrap();
+    let request = Request::ImportFile(crate::ImportFileRequest::statement(None, b"a;b".to_vec()));
+    let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
+        panic!("not a request")
+    };
+
+    let mut outcome = original.clone();
+    let batches = take_ahead(&mut outcome).rows;
+    assert!(batches.len() > 4, "{} batches", batches.len());
+    for rows in batches {
+        let frame = framing::encode_message(&ServiceMessage::TableRows { request: id, rows }).expect("a batch fits");
+        let message = framing::decode_message(&frame[framing::HEADER_LEN..]).unwrap();
+        assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+    }
+    let frame = framing::encode_message(&ServiceMessage::Response { request: id, outcome }).unwrap();
+    let message = framing::decode_message(&frame[framing::HEADER_LEN..]).unwrap();
+    let Ok(ClientEvent::Finished { outcome, .. }) = session.receive(message) else { panic!("not finished") };
+    assert_eq!(outcome, original);
+}
+
+/// A plugin to send a plugin host, with `len` bytes of code.
+fn plugin_code(len: usize) -> crate::plugin::PluginCode {
+    crate::plugin::PluginCode {
+        plugin: kontofux_model::PluginId::new("demo").unwrap(),
+        signer: kontofux_model::SignerId::from_bytes([1; 32]),
+        version: kontofux_model::PluginVersion { major: 1, minor: 0, patch: 0 },
+        api: crate::plugin::PLUGIN_API,
+        grant: crate::plugin::PluginGrant {
+            kind: kontofux_model::PluginKind::Aggregator,
+            hosts: vec!["api.example.com".into()],
+            credentials: kontofux_model::PluginCredentials::None,
+            logins: vec![],
+            links: vec![],
+        },
+        code: vec![7; len],
+    }
+}
+
+/// A plugin host's service on its own thread whose loader records the code
+/// it got and fails if `fail` is set.
+fn plugin_service(fail: bool) -> (Client, std::sync::mpsc::Receiver<usize>) {
+    let (client, service) = duplex_pipe().unwrap();
+    let (loaded_tx, loaded_rx) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let (input, output) = service.into_split();
+        let load = move |code: crate::plugin::PluginCode| {
+            loaded_tx.send(code.code.len()).unwrap();
+            if fail {
+                return Err("not a component".to_owned());
+            }
+            Ok(FakeBackend { handler: Box::new(|_| Err(BankError::cancelled())) })
+        };
+        serve_plugin(load, input, output, config())
+    });
+    (Client { stream: client, service: Some(thread), next_request: 1 }, loaded_rx)
+}
+
+/// The plugin comes first, even a large one, and `Ready` names it.
+#[test]
+fn a_plugin_host_loads_its_plugin_before_it_is_ready() {
+    let (mut client, loaded) = plugin_service(false);
+    client.handshake(PROTOCOL_VERSION);
+    let large = crate::validate::MAX_MESSAGE_LEN + 1;
+    let code = plugin_code(large);
+    let expected = code.loaded();
+    client.send(&ClientMessage::LoadPlugin(code));
+    assert_eq!(loaded.recv().unwrap(), large);
+    let ServiceMessage::Ready { plugin, .. } = client.recv() else { panic!("not ready") };
+    assert_eq!(plugin, Some(expected));
+    // A second plugin ends the session.
+    client.send(&ClientMessage::LoadPlugin(plugin_code(1)));
+    assert!(matches!(client.service.take().unwrap().join().unwrap(), Err(ServiceError::Protocol(_))));
+}
+
+#[test]
+fn a_plugin_host_without_its_plugin_never_gets_ready() {
+    let (mut client, loaded) = plugin_service(false);
+    client.handshake(PROTOCOL_VERSION);
+    client.request_of(None, Request::Capabilities);
+    assert!(matches!(client.service.take().unwrap().join().unwrap(), Err(ServiceError::Protocol(_))));
+    assert!(loaded.try_recv().is_err(), "nothing was loaded");
+
+    let (mut client, _loaded) = plugin_service(true);
+    client.handshake(PROTOCOL_VERSION);
+    client.send(&ClientMessage::LoadPlugin(plugin_code(1)));
+    // It stopped before `Ready` (whose sending is what follows the load).
+    assert_eq!(client.service.take().unwrap().join().unwrap(), Err(ServiceError::Load("not a component".into())));
+}
+
+/// The bank helper's service runs no plugin.
+#[test]
+fn the_bank_helper_refuses_a_plugin() {
+    let mut client = Client::connected(|_| Err(BankError::cancelled()));
+    client.send(&ClientMessage::LoadPlugin(plugin_code(1)));
+    assert!(matches!(client.service.take().unwrap().join().unwrap(), Err(ServiceError::Protocol(_))));
 }

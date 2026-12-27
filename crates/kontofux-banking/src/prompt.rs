@@ -19,7 +19,7 @@
 //! ([`Prompt::make_displayable`], [`Event::make_displayable`]) and
 //! validation refuses anything else.
 
-use kontofux_model::PayeeVerification;
+use kontofux_model::{Date, PayeeVerification};
 use serde::{Deserialize, Serialize};
 
 use crate::display;
@@ -38,7 +38,8 @@ pub enum Severity {
 
 /// A request for the PIN of an online banking login. The app words the
 /// dialog itself and names the connection from its own data; `text` is the
-/// backend's, shown below. No other secret is ever asked for: a helper
+/// backend's, shown below. No other secret is ever asked for (but a plugin
+/// login's credential bundle, [`CredentialPrompt`]): a helper
 /// taken over by bank data can't ask for the database password in a dialog
 /// of Kontofux's (`docs/threat-model.md` §5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +56,57 @@ pub struct SecretPrompt {
     /// it. The app answers such a prompt from a PIN the user had it remember for
     /// exactly that connection (see `kontofux_banking_app::remembered_pin`).
     pub login: Option<String>,
+}
+
+/// A request for the credential bundle of a plugin login (e.g. an API key
+/// and private key for an account-information service), at most
+/// [`validate::MAX_CREDENTIAL_LEN`] bytes. Only a plugin's request may ask
+/// it, and only for its own login: the app answers it from what the user
+/// stored with the connection, never from anything else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialPrompt {
+    /// The plugin's own message about it, one plain line of at most
+    /// [`validate::MAX_PLUGIN_MESSAGE_LEN`] bytes (may be empty). Kontofux
+    /// words the question itself; this is shown below it as the plugin's.
+    pub message: String,
+    /// The login (its reference) whose bundle it is.
+    pub login: String,
+}
+
+/// A plugin's request to open one of the pages its approval declares
+/// (renew or revoke the consent with its service, its help). Only the
+/// link's kind travels: the app takes the address from the approval it
+/// keeps, never from the plugin, and opens it only if the user agrees
+/// ([`Answer::Approved`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPrompt {
+    pub link: crate::plugin::PluginLink,
+}
+
+/// A website plugin's sign-in in Kontofux's sign-in window
+/// ([`crate::sign_in`]). Only the id of one of the logins its approval
+/// declares travels: the app takes the addresses, the form's fields, the
+/// user name and the remembered password from the approved manifest and
+/// the connection, never from the plugin. At most one per operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInPrompt {
+    pub login: String,
+}
+
+/// How a sign-in ([`Prompt::SignIn`]) ended, besides [`Answer::Cancel`].
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignInAnswer {
+    /// Signed in: the cookies of the plugin's declared hosts.
+    SignedIn(crate::sign_in::Cookies),
+    /// Nobody finished the sign-in in time.
+    TimedOut,
+    /// The form page lacked a declared field and the sign-in wasn't
+    /// finished: the website changed.
+    PageChanged,
+    /// A certificate error, or the page left the declared hosts.
+    Refused,
+    /// No sign-in window here (or in this mode).
+    Unavailable,
 }
 
 /// How a TAN challenge is to be presented.
@@ -185,6 +237,9 @@ pub enum Prompt {
     Tan(TanPrompt),
     Decoupled(DecoupledPrompt),
     PayeeVerification(PayeeVerificationPrompt),
+    Credential(CredentialPrompt),
+    OpenLink(LinkPrompt),
+    SignIn(SignInPrompt),
 }
 
 /// The user's answer to a [`Prompt`].
@@ -192,7 +247,10 @@ pub enum Prompt {
 pub enum Answer {
     /// For [`Prompt::Secret`] and [`Prompt::Tan`].
     Secret(Secret),
-    /// For [`Prompt::PayeeVerification`]: send anyway.
+    /// For [`Prompt::Credential`]: the bundle, never empty.
+    Credential(Secret),
+    /// For [`Prompt::PayeeVerification`]: send anyway. For
+    /// [`Prompt::OpenLink`]: the page was opened.
     Approved,
     /// For [`Prompt::Decoupled`]: the user says they approved; ask the bank
     /// now (as soon as the bank allows).
@@ -203,6 +261,8 @@ pub enum Answer {
     /// The user skipped a prompt that [may be skipped](Prompt::is_skippable):
     /// the operation goes on without what the prompt was for.
     Skip,
+    /// For [`Prompt::SignIn`].
+    SignIn(SignInAnswer),
 }
 
 /// Non-blocking information about a running operation.
@@ -227,6 +287,11 @@ pub enum Event {
     /// What the operation turns to now, for the app to name it. A fetch
     /// reports each account's turn.
     Progress(Progress),
+    /// A plugin of an account-information service says that the user's
+    /// consent at its service ends on `until` (from about two weeks
+    /// before), so the app can remind them to renew it. Only from a
+    /// plugin's operation; the last one of an operation counts.
+    ConsentExpires { until: Date },
 }
 
 /// A step of a fetch ([`Event::Progress`]). Accounts are named by their
@@ -268,7 +333,11 @@ impl Prompt {
             (_, Answer::Cancel) => true,
             (Prompt::Secret(p), Answer::Secret(s)) => text_fits(s.expose(), p.min_len, p.max_len, p.numeric),
             (Prompt::Tan(p), Answer::Secret(s)) => text_fits(s.expose(), p.min_len, p.max_len, p.numeric),
-            (Prompt::Decoupled(_), Answer::CheckNow) | (Prompt::PayeeVerification(_), Answer::Approved) => true,
+            (Prompt::Credential(_), Answer::Credential(s)) => credential_fits(s.expose()),
+            (Prompt::Decoupled(_), Answer::CheckNow)
+            | (Prompt::PayeeVerification(_), Answer::Approved)
+            | (Prompt::OpenLink(_), Answer::Approved)
+            | (Prompt::SignIn(_), Answer::SignIn(_)) => true,
             (_, Answer::Skip) => self.is_skippable(),
             _ => false,
         }
@@ -279,7 +348,11 @@ impl Prompt {
         match self {
             Prompt::Tan(p) => p.skippable,
             Prompt::Decoupled(p) => p.skippable,
-            Prompt::Secret(_) | Prompt::PayeeVerification(_) => false,
+            Prompt::Secret(_)
+            | Prompt::PayeeVerification(_)
+            | Prompt::Credential(_)
+            | Prompt::OpenLink(_)
+            | Prompt::SignIn(_) => false,
         }
     }
 }
@@ -320,6 +393,8 @@ impl Prompt {
                 fit_message(&mut p.bank_message);
                 p.check.make_displayable();
             }
+            Prompt::Credential(p) => p.message = display::line(&p.message, validate::MAX_PLUGIN_MESSAGE_LEN),
+            Prompt::OpenLink(_) | Prompt::SignIn(_) => {}
         }
     }
 }
@@ -345,7 +420,11 @@ impl Event {
                 fit_line(subject);
                 fit_message(text);
             }
-            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::PinChecked { .. } | Event::Progress(_) => {}
+            Event::LeftOut(_)
+            | Event::AnswerNotDelivered
+            | Event::PinChecked { .. }
+            | Event::Progress(_)
+            | Event::ConsentExpires { .. } => {}
         }
     }
 }
@@ -361,6 +440,12 @@ pub fn text_fits(text: &str, min_len: u32, max_len: u32, numeric: bool) -> bool 
         && (!numeric || text.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Whether `bundle` is a valid answer to a [`Prompt::Credential`]: not
+/// empty, at most [`validate::MAX_CREDENTIAL_LEN`] bytes, no NUL.
+pub fn credential_fits(bundle: &str) -> bool {
+    !bundle.is_empty() && text_fits(bundle, 0, validate::MAX_CREDENTIAL_LEN as u32, false)
+}
+
 fn length_bounds(field: &'static str, min: u32, max: u32, limit: usize) -> validate::Result {
     ensure(max >= 1 && max as usize <= limit, field, "maximum length out of range")?;
     ensure(min <= max, field, "minimum length above maximum")
@@ -371,6 +456,13 @@ impl Validate for SecretPrompt {
         validate::message("secret.text", &self.text)?;
         validate::opt_short("secret.login", &self.login)?;
         length_bounds("secret.length", self.min_len, self.max_len, validate::MAX_SECRET_LEN)
+    }
+}
+
+impl Validate for CredentialPrompt {
+    fn validate(&self) -> validate::Result {
+        validate::line_within("credential.message", &self.message, validate::MAX_PLUGIN_MESSAGE_LEN)?;
+        validate::reference("credential.login", &self.login)
     }
 }
 
@@ -424,6 +516,9 @@ impl Validate for Prompt {
             Prompt::Tan(p) => p.validate(),
             Prompt::Decoupled(p) => p.validate(),
             Prompt::PayeeVerification(p) => p.validate(),
+            Prompt::Credential(p) => p.validate(),
+            Prompt::OpenLink(_) => Ok(()),
+            Prompt::SignIn(p) => ensure(crate::plugin::is_login_id(&p.login), "sign_in.login", "not a login id"),
         }
     }
 }
@@ -432,7 +527,12 @@ impl Validate for Answer {
     fn validate(&self) -> validate::Result {
         match self {
             Answer::Secret(secret) => validate::text("answer.secret", secret.expose(), validate::MAX_SECRET_LEN),
-            Answer::Approved | Answer::CheckNow | Answer::Cancel | Answer::Skip => Ok(()),
+            Answer::Credential(bundle) => {
+                validate::ensure(!bundle.is_empty(), "answer.credential", "empty")?;
+                validate::text("answer.credential", bundle.expose(), validate::MAX_CREDENTIAL_LEN)
+            }
+            Answer::SignIn(SignInAnswer::SignedIn(cookies)) => cookies.validate(),
+            Answer::SignIn(_) | Answer::Approved | Answer::CheckNow | Answer::Cancel | Answer::Skip => Ok(()),
         }
     }
 }
@@ -441,7 +541,7 @@ impl Validate for Event {
     fn validate(&self) -> validate::Result {
         match self {
             Event::Log { text, .. } => validate::message("log.text", text),
-            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::Progress(_) => Ok(()),
+            Event::LeftOut(_) | Event::AnswerNotDelivered | Event::Progress(_) | Event::ConsentExpires { .. } => Ok(()),
             Event::PinChecked { login, .. } => validate::short("pin.login", login),
             Event::BankMessage { subject, text } => {
                 validate::line("bank_message.subject", subject)?;
@@ -454,6 +554,85 @@ impl Validate for Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn credential_prompt() -> Prompt {
+        Prompt::Credential(CredentialPrompt {
+            message: "Your key from the provider's web app".into(),
+            login: "p1.x".into(),
+        })
+    }
+
+    /// A link prompt is answered only by opening the page or cancelling.
+    #[test]
+    fn a_link_prompt_takes_only_opened_or_cancel() {
+        let prompt = Prompt::OpenLink(LinkPrompt { link: crate::plugin::PluginLink::Help });
+        assert!(prompt.accepts(&Answer::Approved) && prompt.accepts(&Answer::Cancel));
+        for answer in [Answer::Skip, Answer::CheckNow, Answer::Secret(Secret::new("x".into()))] {
+            assert!(!prompt.accepts(&answer), "{answer:?}");
+        }
+        assert!(prompt.validate().is_ok());
+    }
+
+    /// A sign-in is answered only with how it ended (or Cancel); it names
+    /// a login id, nothing else; its cookies are bounded like the window's.
+    #[test]
+    fn a_sign_in_takes_only_its_own_answer() {
+        let prompt = Prompt::SignIn(SignInPrompt { login: "main".into() });
+        assert!(prompt.validate().is_ok());
+        assert!(prompt.accepts(&Answer::Cancel) && prompt.accepts(&Answer::SignIn(SignInAnswer::TimedOut)));
+        assert!(prompt.accepts(&Answer::SignIn(SignInAnswer::SignedIn(Default::default()))));
+        for answer in [Answer::Skip, Answer::Approved, Answer::Secret(Secret::new("x".into()))] {
+            assert!(!prompt.accepts(&answer), "{answer:?}");
+        }
+        assert!(!prompt.is_skippable());
+        for login in ["", "Main", "https://evil.test/", "a b"] {
+            assert!(Prompt::SignIn(SignInPrompt { login: login.into() }).validate().is_err(), "{login:?}");
+        }
+        assert!(!Prompt::OpenLink(LinkPrompt { link: crate::plugin::PluginLink::Help })
+            .accepts(&Answer::SignIn(SignInAnswer::Refused)));
+    }
+
+    /// A credential bundle has its own limit, larger than a PIN's; nothing
+    /// else may be that long.
+    #[test]
+    fn a_credential_bundle_has_its_own_limit() {
+        let prompt = credential_prompt();
+        let bundle = |len: usize| Secret::new("k".repeat(len));
+        assert!(prompt.accepts(&Answer::Credential(bundle(validate::MAX_CREDENTIAL_LEN))));
+        assert!(!prompt.accepts(&Answer::Credential(bundle(validate::MAX_CREDENTIAL_LEN + 1))));
+        assert!(!prompt.accepts(&Answer::Credential(bundle(0))));
+        assert!(!prompt.accepts(&Answer::Credential(Secret::new("a\0b".into()))));
+        assert!(!prompt.accepts(&Answer::Secret(bundle(10))), "only the bundle answers it");
+        assert!(prompt.accepts(&Answer::Cancel));
+        assert!(!prompt.accepts(&Answer::Skip) && !prompt.is_skippable());
+        assert!(!Prompt::Secret(secret_prompt()).accepts(&Answer::Credential(bundle(4))));
+
+        assert!(Answer::Credential(bundle(validate::MAX_CREDENTIAL_LEN)).validate().is_ok());
+        assert!(Answer::Credential(bundle(validate::MAX_CREDENTIAL_LEN + 1)).validate().is_err());
+        assert!(Answer::Credential(bundle(0)).validate().is_err());
+        assert!(Answer::Secret(bundle(validate::MAX_SECRET_LEN + 1)).validate().is_err(), "a PIN stays at 1 KiB");
+        const { assert!(validate::MAX_CREDENTIAL_LEN > validate::MAX_SECRET_LEN) };
+    }
+
+    /// The plugin's message is one plain line of at most 512 bytes, for its
+    /// own login only.
+    #[test]
+    fn a_credential_prompt_carries_one_short_plain_line() {
+        let with = |message: &str, login: &str| CredentialPrompt { message: message.into(), login: login.into() };
+        assert!(with("", "p1.x").validate().is_ok());
+        assert!(with(&"m".repeat(validate::MAX_PLUGIN_MESSAGE_LEN), "p1.x").validate().is_ok());
+        assert!(with(&"m".repeat(validate::MAX_PLUGIN_MESSAGE_LEN + 1), "p1.x").validate().is_err());
+        for bad in ["two\nlines", "bidi \u{202E}", "zero\u{200B}width", "tab\there"] {
+            assert!(with(bad, "p1.x").validate().is_err(), "{bad:?}");
+        }
+        assert!(with("ok", "").validate().is_err(), "names a login");
+
+        let mut long = Prompt::Credential(with(&format!("{}\nmore", "m".repeat(600)), "p1.x"));
+        long.make_displayable();
+        let Prompt::Credential(fitted) = &long else { unreachable!() };
+        assert!(fitted.message.len() <= validate::MAX_PLUGIN_MESSAGE_LEN && !fitted.message.contains('\n'));
+        assert!(long.validate().is_ok());
+    }
 
     fn secret_prompt() -> SecretPrompt {
         SecretPrompt { text: "Enter the PIN".into(), min_len: 4, max_len: 8, numeric: false, login: Some("7".into()) }

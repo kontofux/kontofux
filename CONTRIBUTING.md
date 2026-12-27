@@ -23,9 +23,9 @@ means in practice. Everyone taking part follows the
   personal before sharing them.
 - **Security problems** are not reported in public issues: see
   [SECURITY.md](SECURITY.md).
-- Reports about how a specific bank behaves are especially valuable: online
-  banking has not yet been tested against many real banks. Name the bank
-  and the TAN procedure, never your login.
+- Reports about how a specific bank behaves are especially valuable: banks
+  differ, and Kontofux can't be tried with all of them. Name the bank and
+  the TAN procedure, never your login.
 
 ## Workflow
 

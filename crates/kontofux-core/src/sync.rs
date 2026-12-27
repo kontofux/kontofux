@@ -82,9 +82,16 @@
 //   recognised by isn't filled.
 // - Kontofux up to 0.0.2 read some texts differently; `earlier` recognises
 //   the bookings those versions stored.
+// - An account another source kept up to date until the link's
+//   `source_start` (one source per account, `crate::bank_link::switch`):
+//   the new link's syncs leave out what is dated before the days the two
+//   overlap, and match the booked entries of those days that the rules
+//   above don't recognise against the account's bookings from other
+//   sources, one to one by amount and date (`overlap`).
 
 mod complete;
 mod earlier;
+mod overlap;
 mod recognise;
 mod statements;
 
@@ -95,12 +102,16 @@ use std::sync::Arc;
 use complete::{completed, inherit};
 pub(crate) use earlier::mark as mark_read_earlier;
 use earlier::EarlierReading;
-use recognise::{cross_key_texts, recognise, Bookings, Entry};
+pub(crate) use overlap::Overlap;
+use overlap::Verdict;
+use recognise::{cross_key_texts, recognise, Bookings, Entry, Recognised};
 pub use statements::{BankStatement, MAX_STATEMENTS_PER_ACCOUNT};
 
 use crate::depot::merge::{HoldingsUpdate, SyncHoldings, SyncedMovements};
 use crate::extras::{keys, Scope};
 use crate::fingerprint::{OccurrenceCounter, TransactionFingerprint};
+use crate::import::duplicates::{self, BookingKey, DuplicateDecision, FileEntries, PossibleCheck, PossibleDuplicate};
+use crate::POSSIBLE_DUPLICATE_DAYS;
 use crate::{
     AccountType, BankExtras, Database, Date, DismissedBooking, Money, Timestamp, Transaction, TransactionSource,
 };
@@ -180,6 +191,19 @@ pub struct SyncBatch {
     pub movements_need_tan: Option<bool>,
 }
 
+/// What the first sync of a link that took its account over from another
+/// source left out (see [`SyncSummary::switch_left_out`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchLeftOut {
+    /// The first day it keeps bookings from.
+    pub first_day: Date,
+    /// Left out entries the account has a booking of from another source
+    /// (the same amount at most [`POSSIBLE_DUPLICATE_DAYS`] days away).
+    pub known: usize,
+    /// The other left out entries: the earlier source never had them.
+    pub other: usize,
+}
+
 /// What happened to the account's balance in [`Database::apply_sync_batch`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BalanceUpdate {
@@ -221,6 +245,23 @@ pub struct SyncSummary {
     /// Of those, orders that were recorded as not executed: the booking
     /// shows they were (see [`crate::PaymentOrder::executed_despite`]).
     pub payments_executed_despite: usize,
+    /// Entries dated before the days this connection keeps the account's
+    /// bookings from, left out: an earlier source kept it up to date then
+    /// ([`Database::keeps_bookings_from`]).
+    pub left_out_before_source: usize,
+    /// On the first sync of a link that took its account over: what it left
+    /// out, to be said once.
+    pub switch_left_out: Option<SwitchLeftOut>,
+    /// Of the new entries, those of the days just before this connection
+    /// took the account over that may be bookings the account has from its
+    /// earlier source: stored and marked (`keys::POSSIBLE_DUPLICATE`). Only
+    /// those this sync marked: not one that succeeds an entry marked before
+    /// (a pending entry listed again, or booked).
+    pub possible_duplicates: usize,
+    /// Entries (booked or pending) in another currency than the account's,
+    /// left out: an account holds one currency, and an amount is never
+    /// converted.
+    pub other_currency: usize,
     /// A depot's movements not seen before, stored as entries.
     pub new_security_entries: usize,
     /// Of the depot's movements, those that took the place of an entry the
@@ -264,6 +305,21 @@ impl fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
+/// Where the bookings [`Database::merge_transactions`] merges come from.
+pub(crate) enum Merge<'a, 'b> {
+    /// A bank sync. A stored transaction an import brought in that an entry
+    /// turns out to be stands for the bank's booking from now on
+    /// ([`crate::ImportedIn::reported_by_bank`]).
+    Sync,
+    /// A bank sync that reaches into the days before its connection took
+    /// the account over from another source (`overlap`), like [`Self::Sync`].
+    SourceOverlap(Overlap),
+    /// A statement file: entries that may be bookings of another source are
+    /// paired with them and imported as the user decided
+    /// (`crate::import::duplicates`).
+    Import(&'a mut PossibleCheck<'b>),
+}
+
 /// The result of merging a batch of bookings into an account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MergeOutcome {
@@ -273,6 +329,9 @@ pub(crate) struct MergeOutcome {
     pub(crate) completed: usize,
     pub(crate) removed_pending: usize,
     pub(crate) kept_pending: usize,
+    /// Inserted entries of a source overlap newly marked as possible
+    /// duplicates.
+    pub(crate) flagged: usize,
 }
 
 impl Database {
@@ -318,9 +377,17 @@ impl Database {
             movements_need_tan,
         } = batch;
         let currency = self.account(account_id).ok_or(SyncError::UnknownAccount(account_id))?.currency();
-        if !self.account_links.iter().any(|l| l.account_id == account_id && l.connection_id == connection_id) {
+        let Some(link) =
+            self.account_links.iter().find(|l| l.account_id == account_id && l.connection_id == connection_id)
+        else {
             return Err(SyncError::NotLinked { account_id, connection_id });
-        }
+        };
+        // An earlier source's days (see `overlap`), as the link stood
+        // before this batch.
+        let keeps_from = self.keeps_bookings_from(link);
+        let overlap_start = link.source_start.filter(|_| self.in_source_overlap(link));
+        let first_after_switch = link.source_start.is_some() && link.synced_through.is_none();
+        let latest_elsewhere = overlap_start.and_then(|_| self.latest_booking_elsewhere(account_id, connection_id));
         if transactions.as_ref().is_some_and(|t| t.to < t.from)
             || security_movements.as_ref().is_some_and(|m| m.to < m.from)
         {
@@ -368,15 +435,55 @@ impl Database {
             if !complete {
                 entries.retain(|entry| entry.status.is_booked());
             }
+            let before = entries.len();
+            entries.retain(|entry| entry.amount.currency() == currency);
+            summary.other_currency = before - entries.len();
+            if summary.other_currency > 0 {
+                log::warn!(
+                    "{} entries of a sync were in another currency than their account's and were left out",
+                    summary.other_currency
+                );
+            }
+            // Pending entries before the days the batch is taken for stay
+            // as they are, like those before its range.
+            let mut pending_from = from;
+            let mut left_out = Vec::new();
+            if let Some(first) = keeps_from {
+                let (kept, out): (Vec<Transaction>, Vec<Transaction>) =
+                    entries.into_iter().partition(|entry| entry.booking_date >= first);
+                entries = kept;
+                summary.left_out_before_source = out.len();
+                if first_after_switch && !out.is_empty() {
+                    let source = TransactionSource::BankSync { connection_id };
+                    let known = out.iter().filter(|tx| self.has_booking_near(account_id, source, tx)).count();
+                    summary.switch_left_out = Some(SwitchLeftOut { first_day: first, known, other: out.len() - known });
+                }
+                left_out =
+                    out.iter().filter(|tx| tx.status.is_booked()).map(|tx| (tx.booking_date, tx.amount)).collect();
+                pending_from = pending_from.max(first);
+            }
+            let overlap = overlap_start.map(|start| Overlap {
+                from: start.add_days(-crate::SOURCE_OVERLAP_DAYS),
+                start,
+                // Past the latest booking of other sources too (one that
+                // never completed a range books beyond its first day).
+                until: start.max(latest_elsewhere.unwrap_or(start)).add_days(POSSIBLE_DUPLICATE_DAYS + 1),
+                source: TransactionSource::BankSync { connection_id },
+                range: complete.then_some((from, to)),
+                left_out,
+            });
             for entry in &mut entries {
                 entry.provenance.source = TransactionSource::BankSync { connection_id };
+                entry.provenance.import_batch = None;
                 entry.category_id = None;
                 entry.transfer = None;
                 entry.comment = None;
                 entry.checkmark = false;
             }
-            let outcome = self.merge_transactions(account_id, entries, complete.then_some(from));
+            let merge = overlap.map_or(Merge::Sync, Merge::SourceOverlap);
+            let outcome = self.merge_transactions(account_id, entries, complete.then_some(pending_from), merge);
             summary.new_transactions = outcome.inserted - outcome.successors;
+            summary.possible_duplicates = outcome.flagged;
             summary.updated_pending = outcome.successors;
             summary.duplicates = outcome.duplicates;
             summary.completed = outcome.completed;
@@ -435,6 +542,34 @@ impl Database {
         Ok(summary)
     }
 
+    /// The booking date of the account's latest booked transaction from
+    /// another source than the connection `connection_id` (not one entered
+    /// by hand).
+    fn latest_booking_elsewhere(&self, account_id: u64, connection_id: u64) -> Option<Date> {
+        let source = TransactionSource::BankSync { connection_id };
+        self.transactions
+            .iter()
+            .filter(|tx| tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
+            .filter(|tx| tx.status.is_booked() && tx.provenance.source != source)
+            .filter(|tx| tx.provenance.source != TransactionSource::Manual)
+            .map(|tx| tx.booking_date)
+            .max()
+    }
+
+    /// Whether the account has a booked transaction from another source than
+    /// `source` (not one entered by hand) of `tx`'s amount at most
+    /// [`POSSIBLE_DUPLICATE_DAYS`] days from it.
+    fn has_booking_near(&self, account_id: u64, source: TransactionSource, tx: &Transaction) -> bool {
+        self.transactions.iter().any(|stored| {
+            stored.provenance.origin_account_id.unwrap_or(stored.account_id) == account_id
+                && stored.status.is_booked()
+                && stored.provenance.source != source
+                && stored.provenance.source != TransactionSource::Manual
+                && stored.amount == tx.amount
+                && stored.booking_date.days_until(tx.booking_date).abs() <= POSSIBLE_DUPLICATE_DAYS
+        })
+    }
+
     /// Keeps whether the bank of the depot asks for a TAN for its movements.
     fn note_movements_need_tan(&mut self, account_id: u64, needed: bool) {
         let account = self.account_mut(account_id);
@@ -466,12 +601,13 @@ impl Database {
     /// replaces only those a booked entry of `incoming` supersedes. A
     /// stored pending entry that `incoming` still lists as pending (by its
     /// fingerprint) is never superseded by a booking of the same batch:
-    /// the batch says it is still open.
+    /// the batch says it is still open. `merge` says where they come from.
     pub(crate) fn merge_transactions(
         &mut self,
         account_id: u64,
         mut incoming: Vec<Transaction>,
         pending_window: Option<Date>,
+        merge: Merge<'_, '_>,
     ) -> MergeOutcome {
         prepare(&mut incoming, account_id);
         let mut outcome = MergeOutcome::default();
@@ -490,22 +626,93 @@ impl Database {
         };
         let stale = self.transactions.extract(is_stale);
 
-        // What this account's data brought in before, wherever the user has
-        // moved it since (and nothing other accounts' data brought in).
-        let of_account = |tx: &Transaction| match tx.provenance.origin_account_id {
-            Some(origin) => origin == account_id,
-            None => tx.account_id == account_id,
-        };
         let account = self.account(account_id).cloned();
         let earlier = account.as_ref().and_then(EarlierReading::of);
-        let bookings = Bookings {
-            stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
-            dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
+        let bookings = self.bookings_of(account_id);
+        let Recognised { entries, stored: recognised } = recognise(&bookings, &incoming, earlier.as_ref());
+        let (mut check, overlap) = match merge {
+            Merge::Import(check) => (Some(check), None),
+            Merge::Sync => (None, None),
+            Merge::SourceOverlap(overlap) => (None, Some(overlap)),
         };
-        let entries = recognise(&bookings, &incoming, earlier.as_ref());
+        let possible = match &mut check {
+            Some(check) => {
+                let file = (check.file_entries, check.part);
+                possible_duplicates(&bookings, &incoming, &entries, &recognised, check.taken, file)
+            }
+            None => vec![None; incoming.len()],
+        };
+        let verdicts = match &overlap {
+            Some(overlap) => overlap::judge(&bookings, &incoming, &entries, &recognised, overlap),
+            None => vec![None; incoming.len()],
+        };
+        drop(bookings);
+        match &mut check {
+            None => self.note_reported_by_bank(&recognised),
+            Some(check) => {
+                // Taken for the file's later statements too.
+                check.taken.extend(recognised.iter().map(|&index| self.transactions[index].id));
+                if let Some(batch) = check.batch {
+                    self.note_also_in(recognised.iter().copied(), batch);
+                }
+            }
+        }
         let own_iban = account.as_ref().and_then(|account| account.iban.as_deref());
         let first_inserted = self.transactions.len();
-        for (mut tx, entry) in incoming.into_iter().zip(entries) {
+        let mut skipped = Vec::new();
+        // The overlap's possible duplicates, by id, and the entries it
+        // matched, held back until it is clear they succeed no pending entry
+        // (see `overlap`).
+        let mut flagged = HashSet::new();
+        let mut held = Vec::new();
+        let mut held_for = Vec::new();
+        let new_source = overlap.as_ref().map(|overlap| overlap.source);
+        let judged = possible.into_iter().zip(verdicts);
+        for (position, ((mut tx, entry), (possible, verdict))) in
+            incoming.into_iter().zip(entries).zip(judged).enumerate()
+        {
+            if let (Some(check), Some((index, existing, confidence))) = (&mut check, possible) {
+                check.taken.insert(existing);
+                let candidate = PossibleDuplicate {
+                    statement: check.statement,
+                    entry: check.entries[position],
+                    existing,
+                    confidence,
+                };
+                check.found.push(candidate);
+                match check.decisions.decision(&candidate) {
+                    Some(DuplicateDecision::Skip) => {
+                        check.left_out += 1;
+                        skipped.push(index);
+                        continue;
+                    }
+                    Some(DuplicateDecision::Import) => {}
+                    // Imported, so that nothing is left out the user didn't
+                    // see, and noted, so that it can be found.
+                    None => {
+                        let mut extras = tx.extras.edit();
+                        extras.mark(keys::POSSIBLE_DUPLICATE, true);
+                        tx.extras = extras.build();
+                    }
+                }
+            }
+            match verdict {
+                Some(Verdict::Matched(booking)) => {
+                    tx.id = next_id;
+                    self.mark_transaction_ids_used(next_id);
+                    next_id = next_id.saturating_add(1);
+                    held.push(tx);
+                    held_for.push(booking);
+                    continue;
+                }
+                Some(Verdict::Unmatched) => {
+                    let mut extras = tx.extras.edit();
+                    extras.mark(keys::POSSIBLE_DUPLICATE, true);
+                    tx.extras = extras.build();
+                    flagged.insert(next_id);
+                }
+                None => {}
+            }
             if entry != Entry::New {
                 outcome.duplicates += 1;
                 if let Entry::Is { index, text_lost } = entry {
@@ -524,41 +731,109 @@ impl Database {
             outcome.inserted += 1;
         }
 
+        if let Some(batch) = check.and_then(|check| check.batch) {
+            self.note_also_in(skipped.into_iter(), batch);
+        }
+
         // Successors of the replaced pending entries first, then of the
         // other pending entries of the account, which only a booking that
-        // clearly succeeds them replaces.
-        let mut taken = vec![false; self.transactions.len() - first_inserted];
+        // clearly succeeds them replaces. The held entries come last, each
+        // only for a pending entry no other entry succeeds.
+        let first_held = self.transactions.len();
+        let held_count = held.len();
+        self.transactions.extend(held);
+        let mut taken = vec![false; first_held - first_inserted];
         let same_content = |old: &Transaction, new: &Transaction| {
             old.provenance.fingerprint.is_some_and(|f| Some(f.key) == new.provenance.fingerprint.map(|f| f.key))
                 || earlier.as_ref().is_some_and(|earlier| earlier.read_as(old, new).is_some())
         };
-        let inserted = &self.transactions[first_inserted..];
-        let successors = find_successors(&stale, inserted, &mut taken, Replacement::Due, &same_content);
+        let inserted = &self.transactions[first_inserted..first_held];
+        let mut successors = find_successors(&stale, inserted, &mut taken, Replacement::Due, &same_content);
         let remaining_pending: Vec<Arc<Transaction>> = self.transactions[..first_inserted]
             .iter()
             .filter(|tx| tx.account_id == account_id && is_synced_pending(tx) && !is_listed(tx))
             .cloned()
             .collect();
-        let succeeded = find_successors(
+        let mut succeeded = find_successors(
             &remaining_pending,
-            &self.transactions[first_inserted..],
+            &self.transactions[first_inserted..first_held],
             &mut taken,
             Replacement::IfSucceeded,
             &same_content,
         );
+        // A held entry that succeeds a pending entry of an earlier source is
+        // its booking and stays. One that succeeds the new source's own
+        // pending entry is the booking the account has: it goes, and so does
+        // that pending entry, whose user data moves to the booking.
+        let mut held_taken = vec![false; held_count];
+        let mut held_dropped = vec![false; held_count];
+        let mut to_booking: Vec<(Arc<Transaction>, usize)> = Vec::new();
+        if held_count > 0 {
+            let held = &self.transactions[first_held..];
+            let offset = first_held - first_inserted;
+            for own in [false, true] {
+                for (pending, found, replacement) in [
+                    (&stale, &mut successors, Replacement::Due),
+                    (&remaining_pending, &mut succeeded, Replacement::IfSucceeded),
+                ] {
+                    let open: Vec<usize> = (0..pending.len())
+                        .filter(|&i| found[i].is_none() && (Some(pending[i].provenance.source) == new_source) == own)
+                        .collect();
+                    let unpaired: Vec<Arc<Transaction>> = open.iter().map(|&i| Arc::clone(&pending[i])).collect();
+                    let paired = find_successors(&unpaired, held, &mut held_taken, replacement, &same_content);
+                    for (i, successor) in open.into_iter().zip(paired) {
+                        match (own, successor) {
+                            (false, successor) => found[i] = successor.map(|index| offset + index),
+                            (true, Some(index)) => {
+                                held_dropped[index] = true;
+                                to_booking.push((Arc::clone(&pending[i]), held_for[index]));
+                            }
+                            (true, None) => {}
+                        }
+                    }
+                }
+            }
+        }
+        let handed: HashSet<u64> = to_booking.iter().map(|(pending, _)| pending.id).collect();
+        for (pending, booking) in &to_booking {
+            self.hand_over(pending, *booking);
+            outcome.removed_pending += 1;
+        }
 
-        let mut replaced_ids = HashSet::new();
+        let mut replaced_ids = handed.clone();
+        // A mark stays on the successor of the new source's own pending
+        // entry: that one may have been a duplicate too.
+        let earlier_source = |old: &Transaction| Some(old.provenance.source) != new_source;
+        // Marked entries that succeed an entry marked before (a pending entry
+        // listed again, or booked): the summary named them already.
+        let mut marked_before = HashSet::new();
+        let mut note_marked_before = |old: &Transaction, successor: &Transaction| {
+            if old.extras.has(keys::POSSIBLE_DUPLICATE) {
+                marked_before.insert(successor.id);
+            }
+        };
         for (old, successor) in remaining_pending.iter().zip(succeeded) {
             if let Some(index) = successor {
                 self.hand_over(old, first_inserted + index);
+                if earlier_source(old) {
+                    self.not_a_duplicate(first_inserted + index, &mut flagged);
+                } else {
+                    note_marked_before(old, &self.transactions[first_inserted + index]);
+                }
                 replaced_ids.insert(old.id);
                 outcome.successors += 1;
             }
         }
         for (old, successor) in stale.into_iter().zip(successors) {
             match successor {
+                _ if handed.contains(&old.id) => {}
                 Some(index) => {
                     self.hand_over(&old, first_inserted + index);
+                    if earlier_source(&old) {
+                        self.not_a_duplicate(first_inserted + index, &mut flagged);
+                    } else {
+                        note_marked_before(&old, &self.transactions[first_inserted + index]);
+                    }
                     outcome.successors += 1;
                 }
                 None if self.has_user_data(&old) => {
@@ -568,10 +843,110 @@ impl Database {
                 None => outcome.removed_pending += 1,
             }
         }
+        // A held entry that succeeds a pending entry is its booking; any
+        // other is the booking the account has from its earlier source.
+        let unused: HashSet<u64> = self.transactions[first_held..first_held + held_count]
+            .iter()
+            .zip(held_taken.iter().zip(&held_dropped))
+            .filter(|(_, (taken, dropped))| !**taken || **dropped)
+            .map(|(tx, _)| tx.id)
+            .collect();
+        outcome.inserted += held_count - unused.len();
+        outcome.duplicates += unused.len();
+        replaced_ids.extend(unused);
         if !replaced_ids.is_empty() {
             self.transactions.retain(|tx| !replaced_ids.contains(&tx.id));
         }
+        outcome.flagged = flagged.difference(&marked_before).count();
         outcome
+    }
+
+    /// Takes the overlap's mark of a possible duplicate (one of `flagged`)
+    /// off the transaction at `index`, which succeeds a pending entry: the
+    /// source of that hadn't booked it.
+    fn not_a_duplicate(&mut self, index: usize, flagged: &mut HashSet<u64>) {
+        if flagged.remove(&self.transactions[index].id) {
+            let tx = self.transactions.make_mut(index);
+            let mut extras = tx.extras.edit();
+            extras.remove(keys::POSSIBLE_DUPLICATE.number());
+            tx.extras = extras.build();
+        }
+    }
+
+    /// The bookings `merge_transactions` recognises entries for
+    /// `account_id` among: what this account's data brought in before,
+    /// wherever the user has moved it since (and nothing other accounts'
+    /// data brought in), and what the user deleted of it.
+    fn bookings_of(&self, account_id: u64) -> Bookings<'_> {
+        let of_account = |tx: &Transaction| match tx.provenance.origin_account_id {
+            Some(origin) => origin == account_id,
+            None => tx.account_id == account_id,
+        };
+        Bookings {
+            stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
+            dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
+        }
+    }
+
+    /// What a merge of `incoming` into `account_id` would recognise, without
+    /// merging: the ids of the stored transactions entries are (or may be),
+    /// and the new entries' keys. For pairing the possible duplicates of
+    /// every statement of a file with what all of them recognise.
+    pub(crate) fn recognised_by(
+        &self,
+        account_id: u64,
+        mut incoming: Vec<Transaction>,
+    ) -> (HashSet<u64>, Vec<BookingKey>) {
+        prepare(&mut incoming, account_id);
+        let account = self.account(account_id).cloned();
+        let earlier = account.as_ref().and_then(EarlierReading::of);
+        let Recognised { entries, stored } = recognise(&self.bookings_of(account_id), &incoming, earlier.as_ref());
+        let ids = stored.into_iter().map(|index| self.transactions[index].id).collect();
+        let new = incoming.iter().zip(&entries).filter(|(_, entry)| **entry == Entry::New);
+        (ids, new.map(|(tx, _)| BookingKey::of(tx)).collect())
+    }
+
+    /// Notes on the stored transactions at `indices` that another import
+    /// brought in that the import `batch` holds them too
+    /// ([`crate::ImportedIn::also_in`]): after the holders named already,
+    /// in the place of one whose record is gone if the list is full.
+    fn note_also_in(&mut self, indices: impl Iterator<Item = usize>, batch: u64) {
+        let Some(later) = std::num::NonZeroU64::new(batch) else { return };
+        for index in indices {
+            let Some(imported) = self.transactions[index].provenance.import_batch.as_ref() else { continue };
+            if imported.batch == batch || imported.also_in.contains(&later) {
+                continue;
+            }
+            let mut holders = imported.also_in.to_vec();
+            if holders.len() >= crate::ImportedIn::MAX_HOLDERS {
+                match holders.iter().position(|holder| self.import_batch(holder.get()).is_none()) {
+                    Some(gone) => _ = holders.remove(gone),
+                    None => continue,
+                }
+            }
+            holders.push(later);
+            if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
+                imported.also_in = holders.into_boxed_slice();
+            }
+        }
+    }
+
+    /// Notes on the stored transactions at `indices` that an import brought
+    /// in that a bank sync has reported them as well
+    /// ([`crate::ImportedIn::reported_by_bank`]).
+    fn note_reported_by_bank(&mut self, indices: &HashSet<usize>) {
+        for &index in indices {
+            if self.transactions[index]
+                .provenance
+                .import_batch
+                .as_ref()
+                .is_some_and(|imported| !imported.reported_by_bank)
+            {
+                if let Some(imported) = &mut self.transactions.make_mut(index).provenance.import_batch {
+                    imported.reported_by_bank = true;
+                }
+            }
+        }
     }
 
     /// Moves what the user added to the replaced pending entry `old`, and
@@ -618,7 +993,7 @@ impl Database {
     }
 
     /// Whether the user added anything to `tx`.
-    fn has_user_data(&self, tx: &Transaction) -> bool {
+    pub(crate) fn has_user_data(&self, tx: &Transaction) -> bool {
         tx.category_id.is_some()
             || tx.transfer.is_some()
             || tx.comment.is_some()
@@ -626,6 +1001,59 @@ impl Database {
             || self.attachments.iter().any(|attachment| attachment.transaction_id == Some(tx.id))
             || self.has_depot_decision(tx.id)
     }
+}
+
+/// For each entry of `incoming`, the stored transaction (by index and id)
+/// it may be as a possible duplicate, and how sure that is: only for new
+/// entries (`entries`), and only booked transactions of another source than
+/// the entry's that no entry is (`recognised`) and that the import didn't
+/// take otherwise (`taken`); `file` are the new entries of the whole file
+/// into the account, and the part `incoming` is.
+fn possible_duplicates(
+    bookings: &Bookings<'_>,
+    incoming: &[Transaction],
+    entries: &[Entry],
+    recognised: &HashSet<usize>,
+    taken: &HashSet<u64>,
+    (file, part): (&FileEntries, usize),
+) -> Vec<Option<(usize, u64, duplicates::DuplicateConfidence)>> {
+    let mut result = vec![None; incoming.len()];
+    // The entries of a file share their source; any that didn't would be
+    // paired among their own source's.
+    let mut sources: Vec<TransactionSource> = Vec::new();
+    for (tx, _) in incoming.iter().zip(entries).filter(|(_, entry)| **entry == Entry::New) {
+        if !sources.contains(&tx.provenance.source) {
+            sources.push(tx.provenance.source);
+        }
+    }
+    let mut paired: HashSet<u64> = HashSet::new();
+    for source in sources {
+        let stored: Vec<(usize, &Transaction)> = bookings
+            .stored
+            .iter()
+            .copied()
+            .filter(|(index, tx)| {
+                tx.status.is_booked()
+                    && tx.provenance.source != source
+                    && !recognised.contains(index)
+                    && !taken.contains(&tx.id)
+                    && !paired.contains(&tx.id)
+            })
+            .collect();
+        let transactions: Vec<&Transaction> = stored.iter().map(|(_, tx)| *tx).collect();
+        let positions: Vec<usize> = (0..incoming.len())
+            .filter(|&i| entries[i] == Entry::New && incoming[i].provenance.source == source)
+            .collect();
+        let new: Vec<&Transaction> = positions.iter().map(|&i| &incoming[i]).collect();
+        for (position, found) in positions.into_iter().zip(duplicates::pair(&transactions, &new, file, part)) {
+            if let Some((paired_with, confidence)) = found {
+                let (index, tx) = stored[paired_with];
+                paired.insert(tx.id);
+                result[position] = Some((index, tx.id, confidence));
+            }
+        }
+    }
+    result
 }
 
 /// Whether `tx` is a provisional pending entry: one from a bank sync or a

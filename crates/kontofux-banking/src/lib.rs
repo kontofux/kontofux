@@ -34,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod child_log;
 pub mod client;
 pub mod display;
 pub mod error;
@@ -41,14 +42,17 @@ pub mod framing;
 pub mod held;
 pub mod hhd;
 pub mod image;
+pub mod import;
 pub mod log_forward;
 pub mod operation;
 pub mod orders;
+pub mod plugin;
 pub mod prompt;
 pub mod protocol;
 pub mod sandbox;
 pub mod secret;
 pub mod service;
+pub mod sign_in;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod types;
@@ -58,14 +62,17 @@ pub use backend::BankBackend;
 pub use error::{BankError, BankErrorKind, RequestProblem};
 pub use held::{ScheduledTransfer, StandingOrder};
 pub use image::ImageFormat;
+pub use import::{
+    DateOrder, Dialect, DialectCandidate, EncodingSource, FileContent, ImportFileKind, ReadHints, TableRead, TableRow,
+};
 pub use operation::{Approval, Interaction, Interrupted, Operation, WaitEnd};
 pub use orders::{
     FieldConversion, InstantStatus, OrderField, OrderKind, OrderRequest, OrderResult, OrderSummary, PaymentKind,
     PaymentOutcome, PaymentRequest, PreparedOrder, StandingOrderRequest,
 };
 pub use prompt::{
-    Answer, DecoupledPrompt, Event, LeftOut, PayeeCheck, PayeeVerificationPrompt, Progress, Prompt, SecretPrompt,
-    Severity, TanChallenge, TanPrompt,
+    Answer, CredentialPrompt, DecoupledPrompt, Event, LeftOut, LinkPrompt, PayeeCheck, PayeeVerificationPrompt,
+    Progress, Prompt, SecretPrompt, Severity, SignInAnswer, SignInPrompt, TanChallenge, TanPrompt,
 };
 pub use protocol::{Request, Response, SetupRequest, SetupResponse, StateLogin, PROTOCOL_VERSION};
 pub use secret::Secret;

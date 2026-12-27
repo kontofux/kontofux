@@ -97,6 +97,13 @@ pub struct Account {
     /// (`keys::READ_EARLIER_THROUGH`): a later balance replaces only what the
     /// bank said.
     pub extras: BankExtras,
+    /// The account this one is a separate copy of: the same account at the
+    /// bank, kept twice because the user chose so when a second source found
+    /// it. Changed only through [`crate::Database::set_same_as`]; read
+    /// through [`crate::Database::original_of`], which ignores one that is no
+    /// longer valid (a copy of a copy is none). Cleared when either account
+    /// is deleted.
+    pub(crate) same_as: Option<u64>,
 }
 
 /// An account's reference account as stored (see
@@ -132,6 +139,12 @@ impl Account {
     /// user removed: only then may one be preset.
     pub fn reference_unset(&self) -> bool {
         self.reference == ReferenceChoice::Unset
+    }
+
+    /// The id of the account it is a copy of, as stored (see
+    /// [`crate::Database::original_of`] for the validated one).
+    pub fn same_as_id(&self) -> Option<u64> {
+        self.same_as
     }
 }
 
@@ -213,6 +226,10 @@ pub struct AccountLink {
     /// When its electronic statements are fetched with a sync, and the last
     /// attempt.
     pub statement_fetch: StatementFetch,
+    /// The day this connection took over the account from another source,
+    /// if it did: the syncs around it look for bookings both sources have.
+    /// `None` for a link that was the account's first.
+    pub source_start: Option<Date>,
 }
 
 /// File formats a transaction can have been imported from.
@@ -222,6 +239,15 @@ pub enum ImportFormat {
     Camt,
     /// SWIFT MT940/MT942.
     Mt940,
+    /// A table of bookings in text (CSV), read with a mapping of its
+    /// columns.
+    Csv,
+    /// Quicken Interchange Format.
+    Qif,
+    /// Open Financial Exchange (also QFX).
+    Ofx,
+    /// A spreadsheet's table of bookings (XLSX, XLS, ODS), read like CSV.
+    Spreadsheet,
 }
 
 /// Where a [`Transaction`] came from.
@@ -257,6 +283,50 @@ pub struct TransactionProvenance {
     /// Stays when the user moves the transaction to another account, so the
     /// source's next data for that account still recognises it.
     pub origin_account_id: Option<u64>,
+    /// The import ([`crate::ImportBatch`]) that brought it in, if it came
+    /// from a file imported since Kontofux 0.0.8. Stays when that import's
+    /// record is pruned.
+    pub import_batch: Option<ImportedIn>,
+}
+
+/// The import that brought a transaction in, and what since makes it more
+/// than that import's: "Remove Import" (`Database::remove_import`) keeps a
+/// transaction that is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedIn {
+    /// The [`crate::ImportBatch`]'s id.
+    pub batch: u64,
+    /// The user edited it since (`Database::update_transaction`). Edits that
+    /// only add the user's own marks (a category, a transfer mark, the
+    /// reviewed mark, also for many transactions at once) don't set it:
+    /// "Remove Import" sees those on the transaction itself.
+    pub edited: bool,
+    /// A bank sync reported the same booking since: it stands for the
+    /// bank's booking now, which the next sync wouldn't bring back.
+    pub reported_by_bank: bool,
+    /// Later imports whose files hold the same booking (it was recognised,
+    /// or a possible duplicate the user skipped as it), oldest first, at
+    /// most [`ImportedIn::MAX_HOLDERS`]: removing `batch` hands the
+    /// transaction over to the first one whose record is still there, with
+    /// the rest. Empty for most transactions (no allocation).
+    pub also_in: Box<[std::num::NonZeroU64]>,
+}
+
+impl ImportedIn {
+    /// How many later imports [`ImportedIn::also_in`] names at most: a
+    /// further one takes the place of one whose record is gone, else it
+    /// isn't noted (the booking then goes once all of those are removed).
+    pub const MAX_HOLDERS: usize = 4;
+
+    /// A transaction the import `batch` brings in now.
+    pub fn new(batch: u64) -> Self {
+        ImportedIn { batch, edited: false, reported_by_bank: false, also_in: Box::default() }
+    }
+
+    /// `batch`'s transaction now, held also by `also_in`.
+    pub fn handed_over(batch: u64, also_in: Vec<std::num::NonZeroU64>) -> Self {
+        ImportedIn { also_in: also_in.into_boxed_slice(), ..ImportedIn::new(batch) }
+    }
 }
 
 /// A booking from a bank sync or statement file that the user deleted.

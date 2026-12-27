@@ -21,7 +21,7 @@ use kontofux_banking::types::{ConnectionRef, LoginInfo, LoginStatus, RemoteAccou
 use kontofux_banking::{BankError, BankErrorKind, Operation, SetupRequest, SetupResponse};
 use kontofux_fints_banking::blocking::{Bank, Store, Transport};
 use kontofux_fints_banking::{Account, Remedy, TanMediumName, TanMethodId};
-use kontofux_model::{fints, AccountType, ConnectionKind, Currency, FinTsTanMethod};
+use kontofux_model::{fints, AccountType, ConnectionKind, Currency, FinTsPinTan, FinTsTanMethod};
 
 use crate::access::{self, Connector};
 use crate::challenge::Failure;
@@ -78,14 +78,14 @@ fn on_login<'op, C: Connector, T>(
 /// Creates the record of a new login. Offline; refused without a product
 /// registration ([`Connector::registration`]), before any contact.
 fn create<C: Connector>(connector: &C, op: &Operation, kind: &ConnectionKind) -> Result<LoginInfo, BankError> {
-    let ConnectionKind::FinTsPinTan(settings) = kind;
+    let settings = identity::fints_settings(kind)?;
     let access = identity::access_of(settings)?;
     let login = identity::login_ref(&access);
     let setup = access::setup(settings, op.client(), connector.registration())?;
     let store = OperationStore::new(op, access, &login, Checkpoints::Unavailable)?;
     let mut bank = access::open(connector, op, setup, &settings.server_url, store)?;
     bank.save().map_err(|error| bank_error(&error))?;
-    Ok(login_info(&bank, login, kind.clone()))
+    Ok(login_info(&bank, login, settings.clone()))
 }
 
 /// Synchronises the login. A refusal until a TAN method or medium is
@@ -117,10 +117,9 @@ fn select<C: Connector>(
         login.bank.select_tan_medium(name).map_err(|error| bank_error(&error))?;
     }
     login.bank.save().map_err(|error| bank_error(&error))?;
-    let mut info = info(login);
-    let ConnectionKind::FinTsPinTan(settings) = &mut info.kind;
+    let mut settings = login.settings().clone();
     settings.tan_medium = medium.map(str::to_owned);
-    Ok(info)
+    Ok(login_info(&login.bank, login.login().to_owned(), settings))
 }
 
 /// The user's TAN media, for choosing one for the selected method. Media
@@ -167,12 +166,10 @@ fn remote_account(account: &Account, is_depot: bool) -> RemoteAccount {
 
 /// The login as its record has it.
 fn info<C: Connector>(login: &LoginOperation<'_, C>) -> LoginInfo {
-    let kind = ConnectionKind::FinTsPinTan(login.settings().clone());
-    login_info(&login.bank, login.login().to_owned(), kind)
+    login_info(&login.bank, login.login().to_owned(), login.settings().clone())
 }
 
-fn login_info<T: Transport, S: Store>(bank: &Bank<T, S>, backend_ref: String, mut kind: ConnectionKind) -> LoginInfo {
-    let ConnectionKind::FinTsPinTan(settings) = &mut kind;
+fn login_info<T: Transport, S: Store>(bank: &Bank<T, S>, backend_ref: String, mut settings: FinTsPinTan) -> LoginInfo {
     settings.tan_method = bank
         .selected_tan_method()
         .map(|method| FinTsTanMethod { function: u32::from(method.id().get()), name: Some(method.name().to_owned()) });
@@ -185,7 +182,7 @@ fn login_info<T: Transport, S: Store>(bank: &Bank<T, S>, backend_ref: String, mu
             medium_required: method.medium_required(),
         })
         .collect();
-    LoginInfo { backend_ref, kind, tan_methods, status: status(bank) }
+    LoginInfo { backend_ref, kind: ConnectionKind::FinTsPinTan(settings), tan_methods, status: status(bank) }
 }
 
 /// What the login's setup needs next.

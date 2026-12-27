@@ -36,10 +36,16 @@ use kontofux_model::{
 use crate::support::app::{answers, connection, not_sent_kind, statuses, today, tracked, App};
 
 /// The first execution of the mock bank's standing orders: within its
-/// lead days (1 to 360), on a day every month has (31 is no execution day,
-/// so the tests would fail whenever it came up).
+/// lead days (1 to 360).
 fn first_day() -> Date {
-    let date = today().add_days(20);
+    execution_day(20)
+}
+
+/// The date in `days` days, or up to three days earlier: a day every month
+/// has (31 is no execution day, so the tests would fail whenever it came
+/// up).
+fn execution_day(days: i64) -> Date {
+    let date = today().add_days(days);
     Date::new(date.year(), date.month(), date.day().min(28)).unwrap()
 }
 
@@ -244,7 +250,7 @@ fn a_first_execution_outside_the_lead_days_is_refused_before_review() {
     let mut app = App::new(Scenario::new());
     let set_up = app.messages();
 
-    let refused = app.prepare(&OrderRequest::StandingOrder(new_standing_order(1, today().add_days(400)))).unwrap_err();
+    let refused = app.prepare(&OrderRequest::StandingOrder(new_standing_order(1, execution_day(400)))).unwrap_err();
 
     assert_eq!(refused.kind, BankErrorKind::InvalidRequest);
     assert!(matches!(refused.problem, Some(RequestProblem::ExecutionDateNotAllowed { .. })), "{refused:?}");

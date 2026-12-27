@@ -1,0 +1,52 @@
+# Supply chain of the plugin kit and the in-tree plugins (cargo-deny), like
+# the app's deny.toml: licences that fit MIT OR Apache-2.0 plugins, banned
+# and duplicate crates, allowed sources. Plugins run as WebAssembly
+# (wasm32-wasip2); the SDK and the test kit also natively, for tests.
+[graph]
+targets = [
+    "wasm32-wasip2",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+version = 2
+# Permissive only: whatever a plugin links must be usable under the
+# plugin's own MIT OR Apache-2.0.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # A plugin does no TLS and no cryptography of its own for the network:
+    # the plugin host does HTTPS (docs/plugins.md).
+    { crate = "openssl", reason = "the plugin host does the TLS" },
+    { crate = "openssl-sys", reason = "the plugin host does the TLS" },
+    { crate = "native-tls", reason = "the plugin host does the TLS" },
+    { crate = "rustls", reason = "the plugin host does the TLS" },
+    { crate = "ring", reason = "the plugin host does the TLS" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,8 @@
+[request]
+method = "GET"
+url = "https://api.example.com/v1/accounts/acc-2/balance"
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '{"booked": "10000.00", "available": null, "currency": "EUR", "date": "2026-12-19"}'

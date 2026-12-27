@@ -17,8 +17,8 @@ use kontofux_banking::types::{
     RemoteSecurityMovement,
 };
 use kontofux_banking::{
-    AccountData, AccountFetchResult, AccountRef, Balance, DateRange, FileFormat, ImportedAccount, ImportedFile,
-    RemoteTransaction, Response,
+    AccountData, AccountFetchResult, AccountRef, Balance, DateRange, FileContent, FileFormat, ImportedAccount,
+    ImportedFile, RemoteTransaction, Response,
 };
 use kontofux_banking_app::{import, sync};
 use kontofux_core::extras::{keys, ExactAmount, Record};
@@ -115,7 +115,7 @@ fn imported_response() -> ServiceMessage {
         },
     }];
     let file = ImportedFile { format: FileFormat::Camt, accounts };
-    ServiceMessage::Response { request: RequestId(1), outcome: Ok(Response::Imported(file)) }
+    ServiceMessage::Response { request: RequestId(1), outcome: Ok(Response::Imported(FileContent::Statements(file))) }
 }
 
 fn import_into_database(file: ImportedFile) {
@@ -134,7 +134,7 @@ fn import_into_database(file: ImportedFile) {
 fn imported_statements_apply_safely() {
     let payload = framing::encode_message(&imported_response()).unwrap()[HEADER_LEN..].to_vec();
     Campaign::new("imported statements", [payload]).iterations(4_000).max_allocation(FRAME_ALLOCATION).run(|payload| {
-        if let Ok(ServiceMessage::Response { outcome: Ok(Response::Imported(file)), .. }) =
+        if let Ok(ServiceMessage::Response { outcome: Ok(Response::Imported(FileContent::Statements(file))), .. }) =
             framing::decode_message::<ServiceMessage>(payload)
         {
             import_into_database(file);

@@ -37,6 +37,16 @@ compiles its C sources with the SDK's C compiler (no CMake, Go or bindgen on
 x86_64 and aarch64). The bank helper lands in `/app/libexec` (Meson's
 default libexecdir), where the app expects it.
 
+## `build-plugin.sh`
+
+Builds one in-tree plugin for the Meson option `plugins`
+(`plugins/meson.build`): the plugin (`plugins/<name>`) for `wasm32-wasip2`
+in the plugin kit's workspace (`<build>/plugins`), and the plugin
+developer's runner as the app is built, which packs it unsigned with its
+manifest into the bundle Meson installs to `<libdir>/kontofux/plugins`
+(replacing the one of an earlier build). Unsigned plugins run only in dev
+mode ([docs/plugins.md](../docs/plugins.md#dev-mode)).
+
 ## `fetch-kontofux-fints.sh`
 
 Checks out the kontofux-fints library next to this repository
@@ -63,9 +73,12 @@ the script makes. Not part of the build. See
 
 ## `release.py`
 
-The release version: `check [--tag vX.Y.Z]` checks that `Cargo.toml`,
-`meson.build`, the metainfo's newest release and a non-empty CHANGELOG.md
-section state the same version (and the tag, in the release workflow),
+The release version: `check [--release] [--tag vX.Y.Z]` checks that
+`Cargo.toml`, `meson.build`, the metainfo's newest release and a non-empty
+CHANGELOG.md section state the same version (and the tag, in the release
+workflow; with `--release`, which the release workflow and `build.sh
+--release` pass, also that the project's plugin key is built in:
+`PROJECT_PUBLIC_KEY` not `None`, a minisign public key),
 `notes X.Y.Z` prints the CHANGELOG section as release notes, and
 `metainfo-version FILE` the newest release of a metainfo file (`build.sh
 --release` checks the built one). See [docs/releasing.md](../docs/releasing.md).

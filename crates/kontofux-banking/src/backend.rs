@@ -11,12 +11,13 @@ use kontofux_model::BackendId;
 
 use crate::error::BankError;
 use crate::held::{ScheduledTransfer, StandingOrder};
+use crate::import::{FileContent, ImportFileKind};
 use crate::operation::Operation;
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder};
 use crate::protocol::{Request, Response, SetupRequest, SetupResponse};
 use crate::types::{
     AccountRef, AccountStatementsResult, Capabilities, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest,
-    ImportedFile, StatementsRequest,
+    StatementsRequest,
 };
 
 /// A banking backend: the bridge between Kontofux's neutral operations and
@@ -79,10 +80,12 @@ pub trait BankBackend {
         Err(BankError::unsupported("electronic statements"))
     }
 
-    /// Reads a statement file into the accounts it contains, in the format
-    /// it names or one recognised from its content. Offline; gets no
-    /// backend state. The file is untrusted.
-    fn import_file(&mut self, _op: &Operation, _file: &ImportFileRequest) -> Result<ImportedFile, BankError> {
+    /// Reads a file the user imports: a statement file into the accounts
+    /// it contains, in the format it names or one recognised from its
+    /// content; a table file into its cells; a profile file into its
+    /// profile ([`crate::ImportFileKind`]). Offline; gets no backend state.
+    /// The file is untrusted.
+    fn import_file(&mut self, _op: &Operation, _file: &ImportFileRequest) -> Result<FileContent, BankError> {
         Err(BankError::unsupported("reading statement files"))
     }
 
@@ -150,7 +153,16 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
 ) -> Result<Response, BankError> {
     match request {
         Request::Capabilities => backend.capabilities().map(Response::Capabilities),
-        Request::Setup(setup) => backend.setup(op, setup).map(Response::Setup),
+        Request::Setup(setup) => {
+            let response = backend.setup(op, setup).map(Response::Setup)?;
+            if !crate::protocol::ExpectedLogin::fits(request.expected_plugin_login().as_ref(), &response) {
+                return Err(BankError::new(
+                    crate::BankErrorKind::Backend,
+                    "the backend's login is not the one the request named",
+                ));
+            }
+            Ok(response)
+        }
         Request::FetchAccountData { connection, fetch } => {
             let data = backend.fetch_account_data(op, connection, fetch)?;
             if !data.answers(fetch) {
@@ -174,14 +186,11 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
             Ok(Response::Statements(results))
         }
         Request::ImportFile(file) => {
-            let imported = backend.import_file(op, file)?;
-            if file.format.is_some_and(|format| format != imported.format) {
-                return Err(BankError::new(
-                    crate::BankErrorKind::Backend,
-                    "the backend read the file in another format than the one asked for",
-                ));
+            let content = backend.import_file(op, file)?;
+            if let Some(problem) = mismatch(file, &content) {
+                return Err(BankError::new(crate::BankErrorKind::Backend, problem));
             }
-            Ok(Response::Imported(imported))
+            Ok(Response::Imported(content))
         }
         Request::PrepareOrder { connection, order } => {
             backend.prepare_order(op, connection, order).map(Response::Prepared)
@@ -202,6 +211,27 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
         Request::ListScheduledTransfers { connection, account } => {
             backend.list_scheduled_transfers(op, connection, account).map(Response::ScheduledTransfers)
         }
+    }
+}
+
+/// What about `content` doesn't answer `file`: a profile for a statement
+/// file or the other way round, or statements in another format than the
+/// one asked for (which is never read as a table).
+fn mismatch(file: &ImportFileRequest, content: &FileContent) -> Option<&'static str> {
+    match (file.kind, content) {
+        (ImportFileKind::Profile, FileContent::Profile(_)) => None,
+        (ImportFileKind::Profile, _) | (ImportFileKind::Statement, FileContent::Profile(_)) => {
+            Some("the backend read the file as another kind of file than the one asked for")
+        }
+        (ImportFileKind::Statement, FileContent::Statements(imported))
+            if file.format.is_some_and(|format| format != imported.format) =>
+        {
+            Some("the backend read the file in another format than the one asked for")
+        }
+        (ImportFileKind::Statement, FileContent::Table(_)) if file.format.is_some() => {
+            Some("the backend read the file in another format than the one asked for")
+        }
+        (ImportFileKind::Statement, _) => None,
     }
 }
 
@@ -288,6 +318,53 @@ mod tests {
         }
     }
 
+    /// Answers a setup with a login of this reference and the request's
+    /// own kind.
+    struct NamingLogin(&'static str);
+
+    impl BankBackend for NamingLogin {
+        fn id(&self) -> BackendId {
+            BackendId::new("plugin-demo").unwrap()
+        }
+
+        fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+            Answering(|_| vec![]).capabilities()
+        }
+
+        fn setup(&mut self, _op: &Operation, request: &SetupRequest) -> Result<crate::SetupResponse, BankError> {
+            let SetupRequest::CreateLogin { kind, .. } = request else { unreachable!() };
+            Ok(crate::SetupResponse::Login(crate::LoginInfo {
+                backend_ref: self.0.into(),
+                kind: kind.clone(),
+                tan_methods: vec![],
+                status: crate::LoginStatus::Ready,
+            }))
+        }
+    }
+
+    /// The service side never sends a plugin login other than the one the
+    /// app chose: the client's check has a backstop.
+    #[test]
+    fn a_new_plugin_login_must_be_the_one_the_request_chose() {
+        let chosen = "p1.AAECAwQFBgcICQoLDA0ODw";
+        let request = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: ConnectionKind::Plugin(kontofux_model::PluginLogin {
+                plugin: kontofux_model::PluginId::new("demo").unwrap(),
+                signer: kontofux_model::SignerId::from_bytes([1; 32]),
+                settings: kontofux_model::PluginSettings::default(),
+            }),
+            login: Some(chosen.into()),
+        });
+        let run = |backend: &mut NamingLogin| {
+            let op = Operation::new(backend.id(), Box::new(ScriptedInteraction::new()), None);
+            dispatch(backend, &op, &request)
+        };
+        assert!(run(&mut NamingLogin(chosen)).is_ok());
+        let error = run(&mut NamingLogin("p1.BBECAwQFBgcICQoLDA0ODw")).unwrap_err();
+        assert_eq!(error.kind, crate::BankErrorKind::Backend);
+    }
+
     #[test]
     fn account_data_must_answer_each_requested_account_in_order() {
         let mut faithful = Answering(|fetch| fetch.accounts.iter().map(with_transactions).collect());
@@ -302,5 +379,53 @@ mod tests {
         }
         // Transactions nobody asked for.
         assert!(run(&mut faithful, &fetch_request(true)).is_err());
+    }
+
+    #[test]
+    fn what_a_file_is_read_as_must_answer_the_request() {
+        use crate::import::{Dialect, EncodingSource, TableRead};
+        use crate::types::{FileFormat, ImportedFile};
+        use kontofux_model::import_profile::{Delimiter, TextEncoding};
+
+        let statements = |format| FileContent::Statements(ImportedFile { format, accounts: vec![] });
+        let dialect = Dialect { delimiter: Delimiter::Comma, quoted: true };
+        let table = FileContent::Table(TableRead {
+            encoding: TextEncoding::Utf8,
+            encoding_source: EncodingSource::ValidUtf8,
+            dialect,
+            delimiter_requested: false,
+            candidates: vec![],
+            rows: vec![],
+        });
+        let profile = FileContent::Profile(kontofux_model::ImportProfile {
+            name: "x".into(),
+            header: vec!["Datum".into()],
+            preamble_labels: vec![],
+            encoding: None,
+            delimiter: None,
+            date_format: kontofux_model::import_profile::DateFormat::IsoTimestamp,
+            number_format: kontofux_model::import_profile::NumberFormat::DecimalPoint,
+            sign: kontofux_model::import_profile::SignRule::Signed,
+            columns: vec![kontofux_model::import_profile::ColumnRole::BookingDate],
+            status_values: vec![],
+            metadata: vec![],
+        });
+        let any = ImportFileRequest::statement(None, vec![]);
+        let ofx = ImportFileRequest::statement(Some(FileFormat::Ofx), vec![]);
+        let profile_file = ImportFileRequest::profile(vec![]);
+
+        assert_eq!(mismatch(&any, &statements(FileFormat::Qif)), None);
+        assert_eq!(mismatch(&any, &table), None);
+        assert_eq!(mismatch(&ofx, &statements(FileFormat::Ofx)), None);
+        assert_eq!(mismatch(&profile_file, &profile), None);
+        for (request, content) in [
+            (&any, &profile),
+            (&ofx, &statements(FileFormat::Qif)),
+            (&ofx, &table),
+            (&profile_file, &table),
+            (&profile_file, &statements(FileFormat::Camt)),
+        ] {
+            assert!(mismatch(request, content).is_some(), "{request:?} → {content:?}");
+        }
     }
 }

@@ -64,6 +64,7 @@ pub fn transaction_details(database: &Database, tx: &Transaction, context: Detai
     let owner = database.account(tx.account_id).and_then(|account| account.owner.as_deref());
     TransactionDetails {
         payment: [
+            possible_duplicate_row(tx).into_iter().collect(),
             other_side_rows(database, tx, context.transfer),
             bank_details::amount_rows(tx, settings),
             bank_details::return_rows(tx),
@@ -90,6 +91,19 @@ pub fn transaction_details(database: &Database, tx: &Transaction, context: Detai
             .concat(),
         },
     }
+}
+
+/// Why an imported entry is marked as a possible duplicate, and what the
+/// user can do about it; `None` for any other.
+fn possible_duplicate_row(tx: &Transaction) -> Option<DetailTexts> {
+    tx.extras.has(keys::POSSIBLE_DUPLICATE).then(|| {
+        DetailTexts::new(
+            crate::transaction_rows::possible_duplicate_label(),
+            &gettext(
+                "When this entry was imported, the account had a booking from another source that looks the same. If it is the same booking, delete one of them; if not, mark this one reviewed.",
+            ),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -484,6 +498,28 @@ mod tests {
 
     fn other_side(database: &Database, tx: &Transaction, transfer: Option<Transfer>) -> Vec<String> {
         shown(&other_side_rows(database, tx, transfer))
+    }
+
+    /// A possible duplicate says so first, with what to do; the card
+    /// holder of a card account is among the card's rows.
+    #[test]
+    fn a_possible_duplicate_and_the_card_holder_are_shown() {
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.mark(keys::POSSIBLE_DUPLICATE, true).text(keys::CARD_HOLDER, "Erika Mustermann");
+        let tx = Transaction {
+            account_id: 1,
+            amount: eur(-1_250),
+            counterparty: "Café".into(),
+            booking_date: day(16),
+            extras: extras.build(),
+            ..Transaction::default()
+        };
+        let rows = shown(&transaction_details(&Database::default(), &tx, DetailsContext::default()).payment);
+        assert!(rows[0].starts_with("Possible duplicate: When this entry was imported"), "{rows:#?}");
+        assert!(rows.contains(&"Card Holder: Erika Mustermann".to_owned()), "{rows:#?}");
+        let plain = Transaction { extras: kontofux_core::BankExtras::default(), ..tx };
+        let rows = shown(&transaction_details(&Database::default(), &plain, DetailsContext::default()).payment);
+        assert!(rows.iter().all(|row| !row.starts_with("Possible") && !row.starts_with("Card Holder")), "{rows:#?}");
     }
 
     #[test]

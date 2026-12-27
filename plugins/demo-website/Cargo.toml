@@ -1,0 +1,21 @@
+# Dev mode's demo of a website plugin (docs/plugins.md,
+# "Demo plugins"): runs only in `kontofux --dev`.
+[package]
+name = "kontofux-plugin-demo-website"
+description = "Kontofux's demo website plugin: a made-up credit card, signed in through the sign-in window"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kontofux-plugin-sdk.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+kontofux-plugin-testkit.workspace = true

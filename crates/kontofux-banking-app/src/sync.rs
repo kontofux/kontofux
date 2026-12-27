@@ -119,7 +119,8 @@ impl ConnectionPlan {
 }
 
 /// What to fetch for `scope`: one plan per connection that has linked
-/// accounts in scope, with the data `operations` allows and the bank
+/// accounts in scope (for [`SyncScope::All`] no plugin connection: plugins
+/// don't run yet, a sync of one fails on its own), with the data `operations` allows and the bank
 /// offers the account (as its link's services say; everything is tried
 /// while they are unknown), and the statements due by the accounts'
 /// schedules, also where nothing else is to be fetched. A sync for older
@@ -139,7 +140,8 @@ pub fn plan(
         .bank_connections
         .iter()
         .filter(|connection| match scope {
-            SyncScope::All | SyncScope::Account(_) => true,
+            SyncScope::All => connection.kind.plugin().is_none(),
+            SyncScope::Account(_) => true,
             SyncScope::Connection(id) => connection.id == id,
         })
         .filter_map(|connection| {
@@ -210,8 +212,10 @@ fn account_fetch(
     (balances || transactions).then(|| AccountFetch {
         account: account_ref,
         balances,
-        transactions: transactions
-            .then(|| transaction_range(link, database.oldest_synced_pending(link.account_id), options)),
+        transactions: transactions.then(|| {
+            let oldest_pending = database.oldest_synced_pending(link.account_id);
+            transaction_range(link, oldest_pending, database.keeps_bookings_from(link), options)
+        }),
         holdings: false,
         depot_movements: None,
     })
@@ -255,14 +259,14 @@ fn becomes_depot(database: &Database, link: &AccountLink) -> bool {
         && !database.transactions.iter().any(|transaction| transaction.account_id == link.account_id)
 }
 
-pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRef {
-    let kontofux_core::ConnectionKind::FinTsPinTan(settings) = &connection.kind;
+/// How a request names the account of `link`, a link of `connection`.
+pub fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRef {
     AccountRef {
         backend_ref: link.backend_ref.clone(),
         iban: link.iban.clone(),
         account_number: link.account_number.clone(),
         sub_account_id: link.sub_account_id.clone(),
-        bank_code: Some(settings.bank_code.clone()),
+        bank_code: connection.kind.fints().map(|settings| settings.bank_code.clone()),
     }
 }
 
@@ -272,14 +276,28 @@ pub(crate) fn account_ref(connection: &BankConnection, link: &AccountLink) -> Ac
 /// entry, so that gets replaced, as long as that stays within the first
 /// sync's range, and to `history_from` if given. Once after an update that
 /// keeps more of what banks say, it reads the first sync's range again
-/// ([`AccountLink::backfill_due`], until a read is complete).
-pub fn transaction_range(link: &AccountLink, oldest_pending: Option<Date>, options: SyncOptions) -> DateRange {
+/// ([`AccountLink::backfill_due`], until a read is complete). A link that
+/// took its account over from another source goes on as if it had synced
+/// the day before its first one, and never asks for the days before
+/// `keeps_from`, which its syncs leave out
+/// ([`kontofux_core::Database::keeps_bookings_from`]).
+pub fn transaction_range(
+    link: &AccountLink,
+    oldest_pending: Option<Date>,
+    keeps_from: Option<Date>,
+    options: SyncOptions,
+) -> DateRange {
     let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
     let reach_back = match link.backfill_due {
         true => Some(first_sync_from),
         false => oldest_pending.filter(|pending| *pending >= first_sync_from),
     };
-    sync_range(link.synced_through, reach_back, options)
+    let synced_through = link.synced_through.or_else(|| link.source_start.map(|start| start.add_days(-1)));
+    let range = sync_range(synced_through, reach_back, options);
+    match keeps_from {
+        Some(first) => DateRange { from: range.from.max(first).min(options.today), ..range },
+        None => range,
+    }
 }
 
 /// The movements to fetch for a linked depot: from [`OVERLAP_DAYS`] before

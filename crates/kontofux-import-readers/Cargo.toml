@@ -1,0 +1,31 @@
+[package]
+name = "kontofux-import-readers"
+description = "Kontofux's readers of imported files (CSV, QIF, OFX, ZIP bundles, profile files), run in the bank helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The parsers of untrusted import files (docs/architecture.md, "File
+# import"). Only the bank helper links this crate, never the app: the app
+# gets checked text cells and statements over the helper protocol
+# (crates/kontofux-bank-helper/tests/dependencies.rs checks that the app
+# links none of these parsers). Pure and portable: it reads bytes it is
+# given, never a file, and has no network.
+[dependencies]
+kontofux-banking = { path = "../kontofux-banking" }
+kontofux-import = { path = "../kontofux-import" }
+kontofux-model = { path = "../kontofux-model" }
+log.workspace = true
+# Splitting CSV records, without the `csv` crate's serde layer.
+csv-core = "0.1.13"
+# Windows-1252, ISO 8859-15 and UTF-16 decoding.
+encoding_rs = "0.8.44"
+# ZIP archives of statement files: reading and inflating only.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+kontofux-banking = { path = "../kontofux-banking", features = ["testing"] }
+# Mutation tests of the readers (tests/robustness.rs).
+kontofux-fuzz = { path = "../kontofux-fuzz" }

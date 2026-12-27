@@ -114,6 +114,7 @@ pub fn kind_label(kind: BackupKind) -> String {
             BackupReason::BeforeImport => gettext("Before an import"),
             BackupReason::BeforeAccountDeletion => gettext("Before deleting an account"),
             BackupReason::BeforeCategoryDeletion => gettext("Before deleting a category"),
+            BackupReason::BeforeSourceSwitch => gettext("Before an account switched its connection"),
             BackupReason::BeforePasswordChange => gettext("Before a password change"),
             BackupReason::BeforeRestore => gettext("Before a restore"),
             BackupReason::SetAside => gettext("Damaged file, set aside"),
@@ -669,6 +670,7 @@ mod tests {
             BackupReason::BeforeImport,
             BackupReason::BeforeAccountDeletion,
             BackupReason::BeforeCategoryDeletion,
+            BackupReason::BeforeSourceSwitch,
             BackupReason::BeforePasswordChange,
             BackupReason::BeforeRestore,
             BackupReason::SetAside,
@@ -686,7 +688,7 @@ mod tests {
         let mut labels: Vec<String> = kinds.into_iter().map(kind_label).collect();
         labels.sort();
         labels.dedup();
-        assert_eq!(labels.len(), 13);
+        assert_eq!(labels.len(), 14);
     }
 
     #[test]

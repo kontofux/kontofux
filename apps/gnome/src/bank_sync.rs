@@ -34,6 +34,7 @@
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::glib;
 use kontofux_banking_app::sync::{self, SyncOptions, SyncScope};
 use kontofux_core::Date;
 
@@ -175,7 +176,29 @@ fn present(report: &SyncReport, window: &KontofuxWindow) {
             }
         });
     }
+    // The pages where the user renews an ended or ending consent: each
+    // opens only when clicked, in the browser.
+    let several = report.renew.len() > 1;
+    for (index, renew) in report.renew.iter().enumerate() {
+        let response = format!("renew-{index}");
+        let label = kontofux_app::consent::renew_label(several.then_some(renew.connection.as_str()));
+        dialog.add_response(&response, &label);
+        let (weak, link) = (window.downgrade(), renew.link.clone());
+        dialog.connect_response(Some(&response), move |_, _| {
+            open_page(weak.upgrade().map(Cast::upcast), &link);
+        });
+    }
     dialog.set_default_response(Some("close"));
     dialog.set_close_response("close");
     dialog.present(Some(window));
+}
+
+/// Opens `link` (an approved plugin's declared page) in the browser.
+pub(crate) fn open_page(window: Option<gtk::Window>, link: &str) {
+    let link = link.to_owned();
+    glib::spawn_future_local(async move {
+        if let Err(e) = gtk::UriLauncher::new(&link).launch_future(window.as_ref()).await {
+            log::warn!("Could not open the page to renew the access: {e}");
+        }
+    });
 }

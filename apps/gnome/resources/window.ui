@@ -832,6 +832,10 @@
         <attribute name="label" translatable="yes">_Import Transactions from File…</attribute>
         <attribute name="action">win.import-statements</attribute>
       </item>
+      <item>
+        <attribute name="label" translatable="yes">Import _History</attribute>
+        <attribute name="action">win.import-history</attribute>
+      </item>
     </section>
     <section>
       <item>

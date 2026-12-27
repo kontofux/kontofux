@@ -1,0 +1,4 @@
+"Datum","Empfänger","Kontonummer","Transaktionstyp","Verwendungszweck","Betrag (EUR)","Betrag (Fremdwährung)","Fremdwährung","Wechselkurs"
+"2026-12-18","Stadtwerke Musterstadt","DE02120300000000202051","Lastschrift","Abschlag Strom Dezember","-84.0","","",""
+"2026-12-15","Musterfirma GmbH","DE02100100100006820101","Gutschrift","Gehalt Dezember 2026","2345.67","","",""
+"2026-12-12","MUSTER SHOP ONLINE","","MasterCard Zahlung","","-23.04","-25.0","USD","1.085"

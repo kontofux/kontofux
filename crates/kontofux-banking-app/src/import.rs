@@ -11,7 +11,7 @@
 //! database's [`ParsedStatement`]s, through the same conversion as a sync
 //! ([`crate::sync::to_transaction`]), so a file and a sync of the same
 //! bookings produce the same transactions and are recognised as duplicates
-//! of each other. Applied with [`kontofux_core::Database::import_transactions`].
+//! of each other. Applied with [`kontofux_core::Database::import_file`].
 
 use crate::sync::sync_statement;
 use kontofux_core::{ImportFormat, ParsedStatement, TransactionSource};
@@ -19,22 +19,51 @@ use kontofux_core::{ImportFormat, ParsedStatement, TransactionSource};
 use crate::sync::to_transaction;
 use kontofux_banking::protocol::Request;
 use kontofux_banking::types::{FileFormat, ImportFileRequest, ImportedAccount, ImportedFile};
+use kontofux_banking::ReadHints;
 
 /// The request to read `data`, as `format` or in the format the backend
 /// recognises (`None`).
 pub fn request(format: Option<FileFormat>, data: Vec<u8>) -> Request {
-    Request::ImportFile(ImportFileRequest { format, data })
+    Request::ImportFile(ImportFileRequest::statement(format, data))
+}
+
+/// [`request`], read with `hints` where the content leaves a choice (the
+/// user's encoding, delimiter, a QIF file's order of day and month and its
+/// currency).
+pub fn request_with_hints(format: Option<FileFormat>, hints: ReadHints, data: Vec<u8>) -> Request {
+    Request::ImportFile(ImportFileRequest { hints, ..ImportFileRequest::statement(format, data) })
+}
+
+/// The request to read `data` as an import profile someone exported.
+pub fn profile_request(data: Vec<u8>) -> Request {
+    Request::ImportFile(ImportFileRequest::profile(data))
 }
 
 /// What the backend read from a file, as statements to import. MT942
 /// entries are pending (the backend reports them so); every entry is
 /// marked as imported from a file of its format.
 pub fn to_parsed_statements(file: ImportedFile) -> Vec<ParsedStatement> {
-    let format = match file.format {
+    let format = import_format(file.format);
+    file.accounts.into_iter().map(|account| to_parsed_statement(account, format)).collect()
+}
+
+/// How the database names a file format (MT942 is a kind of MT940).
+pub fn import_format(format: FileFormat) -> ImportFormat {
+    match format {
         FileFormat::Camt => ImportFormat::Camt,
         FileFormat::Mt940 | FileFormat::Mt942 => ImportFormat::Mt940,
-    };
-    file.accounts.into_iter().map(|account| to_parsed_statement(account, format)).collect()
+        FileFormat::Ofx => ImportFormat::Ofx,
+        FileFormat::Qif => ImportFormat::Qif,
+    }
+}
+
+/// A table file's bookings, as the app mapped its cells
+/// (`kontofux_import::Mapping::map_table`), as the statement to import:
+/// every entry marked as imported from a table of `format`
+/// ([`ImportFormat::Csv`] or [`ImportFormat::Spreadsheet`]), through the
+/// same conversion as a sync's.
+pub fn table_statement(mapped: ImportedAccount, format: ImportFormat) -> ParsedStatement {
+    to_parsed_statement(mapped, format)
 }
 
 fn to_parsed_statement(imported: ImportedAccount, format: ImportFormat) -> ParsedStatement {
@@ -153,6 +182,15 @@ mod tests {
         };
         assert_eq!(source(FileFormat::Camt), TransactionSource::FileImport(ImportFormat::Camt));
         assert_eq!(source(FileFormat::Mt942), TransactionSource::FileImport(ImportFormat::Mt940));
+    }
+
+    #[test]
+    fn a_mapped_table_becomes_a_statement_of_its_format() {
+        let statement = table_statement(imported(vec![remote("BREF-1", BookingStatus::Pending)]), ImportFormat::Csv);
+        let tx = &statement.transactions[0];
+        assert_eq!(tx.provenance.source, TransactionSource::FileImport(ImportFormat::Csv));
+        assert_eq!(tx.status, BookingStatus::Pending);
+        assert_eq!(statement.closing_balance, Some(Money::from_minor(95_750, Currency::EUR)));
     }
 
     #[test]

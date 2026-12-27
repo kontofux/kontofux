@@ -47,6 +47,7 @@ crates/kontofux-app/src/categorise_dialog.rs
 apps/gnome/src/category_picker.rs
 crates/kontofux-app/src/category_picker.rs
 crates/kontofux-app/src/chart.rs
+crates/kontofux-app/src/consent.rs
 crates/kontofux-app/src/dates.rs
 crates/kontofux-app/src/depot_bank_details.rs
 apps/gnome/src/depot_dialogs.rs
@@ -63,8 +64,15 @@ apps/gnome/src/holdings_view.rs
 apps/gnome/src/i18n.rs
 crates/kontofux-app/src/i18n.rs
 apps/gnome/src/iban_rows.rs
+apps/gnome/src/import_columns.rs
 apps/gnome/src/import_dialog.rs
 crates/kontofux-app/src/import_dialog.rs
+apps/gnome/src/import_duplicates.rs
+apps/gnome/src/import_history.rs
+crates/kontofux-app/src/import_history.rs
+apps/gnome/src/import_profiles.rs
+crates/kontofux-app/src/import_profiles.rs
+crates/kontofux-app/src/import_table.rs
 apps/gnome/src/order_review.rs
 crates/kontofux-app/src/order_review.rs
 apps/gnome/src/overview.rs
@@ -77,6 +85,9 @@ apps/gnome/src/payment_form.rs
 crates/kontofux-app/src/payment_form.rs
 apps/gnome/src/payment_orders_view.rs
 crates/kontofux-app/src/payment_orders_view.rs
+apps/gnome/src/bank_setup/plugin.rs
+crates/kontofux-app/src/plugin_setup.rs
+crates/kontofux-app/src/plugins_page.rs
 apps/gnome/src/recipient_picker.rs
 crates/kontofux-app/src/recipient_picker.rs
 apps/gnome/src/recurring_dialog.rs
@@ -96,6 +107,8 @@ apps/gnome/src/settings_dialog.rs
 crates/kontofux-app/src/settings_dialog.rs
 apps/gnome/src/shortcuts.rs
 crates/kontofux-app/src/sidebar_moves.rs
+crates/kontofux-app/src/sign_in_window.rs
+crates/kontofux-app/src/source_switch.rs
 apps/gnome/src/standing_orders_view.rs
 crates/kontofux-app/src/statement_fetch.rs
 crates/kontofux-app/src/statement_schedule.rs

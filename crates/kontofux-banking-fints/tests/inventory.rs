@@ -93,7 +93,7 @@ impl Said {
     }
 
     fn file(&mut self, document: &[u8]) {
-        let file = read_file(&ImportFileRequest { format: None, data: document.to_vec() }).unwrap();
+        let file = read_file(&ImportFileRequest::statement(None, document.to_vec())).unwrap();
         file.accounts.iter().for_each(|account| self.data(&account.data));
     }
 }
@@ -225,8 +225,10 @@ fn all_a_bank_may_say_is_sent() {
     said.data(&account_data());
     said.data(&depot_data());
 
-    // Only beyond the limits (`payment_details.rs`, `bank_data.rs`).
-    let counts = [keys::PARTS_LEFT_OUT.number(), keys::RECORDS_LEFT_OUT.number()];
+    // Only beyond the limits (`payment_details.rs`, `bank_data.rs`); and
+    // what no FinTS bank says: the card holder of a card account with cards
+    // in several names (a table file's column, a card service's data).
+    let counts = [keys::PARTS_LEFT_OUT.number(), keys::RECORDS_LEFT_OUT.number(), keys::CARD_HOLDER.number()];
     // Of orders and documents (`orders.rs`, `statements.rs`).
     let others = |key: &KeySpec| key.belongs_to(Scope::Order) || key.belongs_to(Scope::Document);
     let sent = keys::ALL.iter().filter(|key| key.comes_from_the_helper() && !counts.contains(&key.number));

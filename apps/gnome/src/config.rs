@@ -52,6 +52,26 @@ pub const BANK_HELPER: &str = match option_env!("KONTOFUX_BANK_HELPER") {
     None => "/usr/local/libexec/kontofux-bank-helper",
 };
 
+/// The plugin host executable (`kontofux-plugin-host`, installed to
+/// libexecdir), which runs plugins in their own process; `None` in a build
+/// without plugin support (meson option `plugin_host`).
+pub const PLUGIN_HOST: Option<&str> = option_env!("KONTOFUX_PLUGIN_HOST");
+
+/// The sign-in window of website plugins (`kontofux-login-window`,
+/// installed to libexecdir); `None` in a build without it (meson option
+/// `login_window`).
+pub const LOGIN_WINDOW: Option<&str> = option_env!("KONTOFUX_LOGIN_WINDOW");
+
+/// Where the build installs its plugins (`<libdir>/kontofux/plugins`);
+/// `None` in a build without plugin support.
+pub const PLUGINS_DIR: Option<&str> = option_env!("KONTOFUX_PLUGINS_DIR");
+
+/// Where plugin extensions are found (meson option `plugin_extensions_dir`;
+/// the Flatpak's `/app/plugins`, its extension point
+/// `io.github.kontofux.Kontofux.Plugin`): each subdirectory holds one
+/// extension's bundles. `None` in a build without them.
+pub const PLUGIN_EXTENSIONS_DIR: Option<&str> = option_env!("KONTOFUX_PLUGIN_EXTENSIONS_DIR");
+
 #[cfg(test)]
 mod tests {
     use super::*;

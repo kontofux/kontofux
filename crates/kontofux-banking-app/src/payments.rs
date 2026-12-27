@@ -298,9 +298,17 @@ pub fn not_sent_reason(kind: BankErrorKind) -> NotSentReason {
         | BankErrorKind::InvalidRequest
         | BankErrorKind::Unsupported
         | BankErrorKind::NotFound => NotSentReason::Refused,
-        BankErrorKind::InvalidState | BankErrorKind::Protocol | BankErrorKind::NotSaved | BankErrorKind::Backend => {
-            NotSentReason::Other
-        }
+        BankErrorKind::InvalidState
+        | BankErrorKind::Protocol
+        | BankErrorKind::NotSaved
+        | BankErrorKind::Backend
+        // Plugins send no orders; should one of these ever come back for
+        // an order, nothing reached the bank.
+        | BankErrorKind::PluginOutdated
+        | BankErrorKind::HumanCheckRequired
+        | BankErrorKind::ConsentExpired
+        | BankErrorKind::RateLimited
+        | BankErrorKind::ServiceUnavailable => NotSentReason::Other,
     }
 }
 

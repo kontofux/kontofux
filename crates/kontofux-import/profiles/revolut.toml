@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Niklas Hoffmann
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Written from documented facts (column names, delimiters, formats), never
+# from another project's profile files: see ../NOTICE. Not yet checked
+# against a real file (no `verified`); the fixture is made up.
+
+# The fee is deducted beside the amount; only completed and pending
+# rows are bookings.
+format = "kontofux-import-profile"
+format_version = 1
+id = "revolut"
+name = "Revolut"
+version = 1
+sources = ["Revolut account statement CSV: column list from public user reports, see NOTICE"]
+encoding = "utf-8"
+delimiter = ","
+date_format = "iso-timestamp"
+number_format = "decimal-point"
+sign = "amount-plus-fee"
+columns = ["booking-text", "ignore", "value-date", "booking-date", "purpose", "amount", "fee", "currency", "status", "balance"]
+
+[match]
+header = ["Type", "Product", "Started Date", "Completed Date", "Description", "Amount", "Fee", "Currency", "State", "Balance"]
+
+[[status]]
+text = "COMPLETED"
+meaning = "booked"
+
+[[status]]
+text = "PENDING"
+meaning = "pending"
+
+[[status]]
+text = "DECLINED"
+meaning = "skip"
+
+[[status]]
+text = "REVERTED"
+meaning = "skip"
+
+[[status]]
+text = "FAILED"
+meaning = "skip"

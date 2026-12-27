@@ -29,9 +29,17 @@ use super::BankMessage;
 use crate::bank_progress::CancelWarning;
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::host::LocalFuture;
+use crate::sign_in_window::{AccessibilityChannel, ScreenReading, SignInCommand, SignInTrust};
 
 /// The user's reply to a [`Question`], once they gave it.
 pub type Answering = Pin<Box<dyn Future<Output = Reply>>>;
+
+/// What [`BankShell::screen_reading`] found out, once it did.
+pub type ScreenReadingFuture = Pin<Box<dyn Future<Output = ScreenReading>>>;
+
+/// How [`BankShell::sign_in_window`] starts the window, once it is ready
+/// to; why not, if it can't.
+pub type SignInWindowFuture = Pin<Box<dyn Future<Output = Result<SignInCommand, String>>>>;
 
 /// The shell's side of bank operations; see the module documentation.
 pub trait BankShell {
@@ -64,6 +72,30 @@ pub trait BankShell {
     /// An operation and its helper have ended: what waited for that (a
     /// window that is closing) may go on.
     fn operation_finished(&self);
+
+    /// How to start the sign-in window of a website plugin
+    /// (`kontofux-login-window`, see [`crate::sign_in_window`]) trusting
+    /// `trust`: natively inside its sandbox
+    /// (`kontofux_sandbox::login_window`). The bank service starts it with
+    /// its standard channels as the protocol (one request, one answer) and
+    /// nothing else of the app. `accessibility` is how the window reaches
+    /// screen readers (see
+    /// [`crate::sign_in_window::accessibility_channel`]): the shell uses a
+    /// socket only if it is one, and for
+    /// [`AccessibilityChannel::ThroughProxy`] starts the filtering proxy
+    /// (the command's [`crate::sign_in_window::Companion`]) and gives the
+    /// window only the proxy's socket; if it can't, the window has none.
+    /// Resolves within a few seconds; why not, if this shell has no sign-in
+    /// window here.
+    fn sign_in_window(&self, trust: SignInTrust, accessibility: Option<AccessibilityChannel>) -> SignInWindowFuture;
+
+    /// Whether the app runs in the Flatpak, else whether the desktop's
+    /// screen reader is on and, only then, the accessibility bus's address
+    /// as the app has it (looked up on the app's own connections, never
+    /// handed to the window) and the session bus's: asked each time a
+    /// sign-in window starts. Off where the shell can't tell; it resolves
+    /// within a few seconds.
+    fn screen_reading(&self) -> ScreenReadingFuture;
 }
 
 /// A question of a bank operation, with what the app itself knows about
@@ -85,6 +117,9 @@ pub struct Question {
     /// (e.g. "Fetching statements for Giro"): what a TAN or approval is
     /// for. `None` where it didn't say.
     pub step: Option<String>,
+    /// For a plugin's [`Prompt::OpenLink`]: the address to open, from the
+    /// plugin's approval (never from the plugin).
+    pub link: Option<String>,
 }
 
 /// The user's reply to a [`Question`].
@@ -157,6 +192,10 @@ pub enum BankNotice {
     /// The bank rejected the stored PIN, which has been deleted (shown
     /// when the operation is over).
     StoredPinRejected,
+    /// The sign-in page of the plugin `plugin` lacked a field its manifest
+    /// declares: the plugin is out of date (shown when the operation is
+    /// over; see `crate::sign_in_window::page_changed_texts`).
+    SignInPageChanged { plugin: String },
     /// The backend's record settled payment orders: `executed_despite`
     /// were recorded as not executed but the bank accepted them (the user
     /// may have sent them again), `accepted` had an unknown outcome.

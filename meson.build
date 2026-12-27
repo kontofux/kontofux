@@ -1,5 +1,5 @@
 project('kontofux', 'rust',
-          version: '0.0.7',
+          version: '0.0.8',
     meson_version: '>= 1.0.0',
   default_options: [ 'warning_level=2', 'werror=false', ],
 )
@@ -26,6 +26,9 @@ gnome = import('gnome')
 add_languages('c', native: false)
 
 subdir('apps/gnome')
+if get_option('plugins').length() > 0
+  subdir('plugins')
+endif
 subdir('po')
 
 gnome.post_install(

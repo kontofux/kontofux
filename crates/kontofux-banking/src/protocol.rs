@@ -23,20 +23,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
 use crate::held::{ScheduledTransfer, StandingOrder};
+use crate::import::{FileContent, ImportFileKind, TableRow};
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder, MAX_SETTLED_ORDERS};
+use crate::plugin::{LoadedPlugin, PluginCode};
 use crate::prompt::{Answer, Event, Prompt};
 use crate::sandbox::SandboxReport;
 use crate::types::{
     validate_new_fints_login, validate_tan_medium, AccountRef, AccountStatementsResult, BankDirectoryEntry,
-    Capabilities, ClientInfo, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest, ImportedFile, LoginInfo,
-    LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest, TanMediumInfo,
+    Capabilities, ClientInfo, ConnectionProtocol, ConnectionRef, FetchRequest, FetchedData, ImportFileRequest,
+    LoginInfo, LoginReport, RemoteAccount, RemoteSecurityMovement, RemoteTransaction, Statement, StatementsRequest,
+    TanMediumInfo,
 };
 use crate::validate::{self, ensure, Validate};
 
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 32;
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -124,7 +127,9 @@ pub enum StateLogin<'a> {
     /// The state of this login (the connection's `backend_ref`), if there is
     /// one; the request may return it updated.
     Existing(&'a str),
-    /// The request creates a login and may return its first state.
+    /// The request creates a login and may return its first state: of
+    /// the login the request names ([`Request::new_login_ref`]) if it
+    /// names one, else of the one the backend makes.
     New,
 }
 
@@ -151,7 +156,7 @@ impl StateGuard {
         let rule = match request.state_login() {
             StateLogin::None => GuardRule::None,
             StateLogin::Existing(login) => GuardRule::Login(login.to_owned()),
-            StateLogin::New => GuardRule::New(None),
+            StateLogin::New => GuardRule::New(request.new_login_ref().map(str::to_owned)),
         };
         Self { rule }
     }
@@ -189,10 +194,16 @@ pub enum SetupRequest {
     /// ISO 3166 alpha-2 code. Offline, needs no backend state; `None` if the
     /// bank is unknown.
     LookupBank { country: String, bank_code: String },
-    /// Creates a new login and returns its first backend state. Offline.
-    /// `name` is a label for the login (e.g. the bank's name). The settings
-    /// must follow the FinTS input rules ([`kontofux_model::fints`]).
-    CreateLogin { name: String, kind: ConnectionKind },
+    /// Creates a new login and returns its first backend state. `name` is
+    /// a label for the login (e.g. the bank's name). A FinTS login's
+    /// settings must follow the FinTS input rules
+    /// ([`kontofux_model::fints`]); it is created offline, and its backend
+    /// chooses its reference (`login` is `None`). A plugin login's
+    /// reference is the app's choice, `login`
+    /// ([`kontofux_model::is_plugin_login_ref`]): the answer and its state
+    /// must name exactly it, so a plugin can never pick the login of
+    /// another connection. Setting up a plugin login reaches its service.
+    CreateLogin { name: String, kind: ConnectionKind, login: Option<String> },
     /// Synchronises the login with the bank: bank parameters, system id,
     /// the TAN methods the login may use. May prompt for PIN and TAN.
     ActivateLogin { connection: ConnectionRef },
@@ -242,10 +253,11 @@ pub enum Request {
         connection: ConnectionRef,
         request: StatementsRequest,
     },
-    /// Reads a statement file (see [`crate::FileFormat`]), in the format it
-    /// names or recognised from its content. Offline, needs no backend
-    /// state: the untrusted file is read in the helper process, never in
-    /// the app.
+    /// Reads a file the user imports: a statement file (see
+    /// [`crate::FileFormat`]) in the format it names or recognised from its
+    /// content, a table file's cells, or a profile file
+    /// ([`crate::ImportFileKind`]). Offline, needs no backend state: the
+    /// untrusted file is read in the helper process, never in the app.
     ImportFile(ImportFileRequest),
     /// Checks an order against the backend's and the bank's rules for the
     /// account and writes it as it would be sent, for the user to review
@@ -348,8 +360,8 @@ impl Request {
         match self {
             Request::Capabilities | Request::ImportFile(_) | Request::PrepareOrder { .. } => false,
             Request::Setup(setup) => match setup {
+                SetupRequest::CreateLogin { kind, .. } => kind.plugin().is_some(),
                 SetupRequest::LookupBank { .. }
-                | SetupRequest::CreateLogin { .. }
                 | SetupRequest::ReadLogin { .. }
                 | SetupRequest::SelectTanMethod { .. } => false,
                 SetupRequest::ActivateLogin { .. }
@@ -382,18 +394,47 @@ impl Request {
         matches!(self, Request::SubmitOrder { .. })
     }
 
+    /// The reference the request chose for the login it creates: a new
+    /// plugin login's ([`SetupRequest::CreateLogin`]); `None` for any other
+    /// request.
+    pub fn new_login_ref(&self) -> Option<&str> {
+        match self {
+            Request::Setup(SetupRequest::CreateLogin { login, .. }) => login.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The reference of the login the request runs on: the connection's, or
+    /// the one chosen for a new plugin login ([`Self::new_login_ref`]).
+    pub fn login_ref(&self) -> Option<&str> {
+        self.new_login_ref().or_else(|| self.connection().and_then(|connection| connection.backend_ref.as_deref()))
+    }
+
+    /// The login a plugin's answer must name exactly, if the request is
+    /// a plugin's and may answer with a login: its own kind (plugin, signer
+    /// and settings: a plugin can't change them) and reference. `None` for
+    /// every other request, and for a plugin request without a reference
+    /// (no answer of it can be a login then).
+    pub fn expected_plugin_login(&self) -> Option<ExpectedLogin> {
+        let kind = self.connection_kind().filter(|kind| kind.plugin().is_some())?;
+        Some(ExpectedLogin { kind: kind.clone(), backend_ref: self.login_ref()?.to_owned() })
+    }
+
+    /// The kind of login this request is for: the connection's, or the new
+    /// login's.
+    pub fn connection_kind(&self) -> Option<&ConnectionKind> {
+        match self {
+            Request::Setup(SetupRequest::CreateLogin { kind, .. }) => Some(kind),
+            other => other.connection().map(|connection| &connection.kind),
+        }
+    }
+
     /// The bank servers (URLs) this request names: the connection's, or
     /// the new login's.
     pub fn server_urls(&self) -> Vec<&str> {
-        let kind = match self {
-            Request::Setup(SetupRequest::CreateLogin { kind, .. }) => Some(kind),
-            other => other.connection().map(|connection| &connection.kind),
-        };
-        kind.into_iter()
-            .map(|kind| match kind {
-                ConnectionKind::FinTsPinTan(settings) => settings.server_url.as_str(),
-            })
-            .collect()
+        // A plugin's hosts are its manifest's, not the request's.
+        let settings = self.connection_kind().and_then(ConnectionKind::fints);
+        settings.map(|settings| settings.server_url.as_str()).into_iter().collect()
     }
 
     /// The TCP ports of the bank servers this request names
@@ -429,21 +470,25 @@ impl Request {
             },
             Request::FetchAccountData { .. } => K::AccountData,
             Request::FetchStatements { .. } => K::Statements,
-            Request::ImportFile(_) => K::Imported,
+            Request::ImportFile(file) => match file.kind {
+                ImportFileKind::Statement => K::Imported,
+                ImportFileKind::Profile => K::ImportedProfile,
+            },
             Request::PrepareOrder { .. } => K::Prepared,
             Request::SubmitOrder { order, .. } => {
-                return ExpectedResponse { kind: K::Order, order_ref: Some(order.order_ref()) }
+                return ExpectedResponse { kind: K::Order, order_ref: Some(order.order_ref()), protocol: None }
             }
             Request::ListStandingOrders { .. } => K::StandingOrders,
             Request::ListScheduledTransfers { .. } => K::ScheduledTransfers,
         };
-        ExpectedResponse { kind, order_ref: None }
+        ExpectedResponse { kind, order_ref: None, protocol: self.connection_kind().map(ConnectionProtocol::of) }
     }
 
     /// Whether `response` answers this request (see
-    /// [`Self::expected_response`]).
+    /// [`Self::expected_response`] and [`Self::expected_plugin_login`]).
     pub fn accepts(&self, response: &Response) -> bool {
         self.expected_response().accepts(response)
+            && ExpectedLogin::fits(self.expected_plugin_login().as_ref(), response)
     }
 
     /// The bank connection this request is about, if any.
@@ -476,7 +521,7 @@ pub enum Response {
     /// One result per requested account, in the request's order.
     Statements(Vec<AccountStatementsResult>),
     /// What an imported file holds.
-    Imported(ImportedFile),
+    Imported(FileContent),
     /// The order as it would be sent, for review.
     Prepared(PreparedOrder),
     /// What became of a submitted order.
@@ -485,14 +530,40 @@ pub enum Response {
     ScheduledTransfers(Vec<ScheduledTransfer>),
 }
 
-/// What answers a request: the [`Response`] variant and, for a submitted
-/// order, the order it is about. Small and `Copy`, so the client can keep it
-/// while the request runs.
+/// What answers a request: the [`Response`] variant, for a submitted order
+/// the order it is about, and for a login the protocol of the request's.
+/// Small and `Copy`, so the client can keep it while the request runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedResponse {
     kind: ResponseKind,
     /// [`OrderResult::order_ref`], for [`Request::SubmitOrder`].
     order_ref: Option<u64>,
+    /// The protocol of the request's login ([`Request::connection_kind`]):
+    /// a login in the answer must be of it, so a service never turns a
+    /// FinTS login into a plugin's (or the other way round).
+    protocol: Option<ConnectionProtocol>,
+}
+
+/// The login a plugin request's answer must name
+/// ([`Request::expected_plugin_login`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedLogin {
+    kind: ConnectionKind,
+    backend_ref: String,
+}
+
+impl ExpectedLogin {
+    /// Whether `response` names no other login than `expected` (where a
+    /// plugin request expects one): a login in it must be exactly that
+    /// one. Every response that holds no login fits.
+    pub fn fits(expected: Option<&ExpectedLogin>, response: &Response) -> bool {
+        match (expected, response) {
+            (Some(expected), Response::Setup(SetupResponse::Login(login))) => {
+                login.kind == expected.kind && login.backend_ref == expected.backend_ref
+            }
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,7 +575,9 @@ enum ResponseKind {
     SetupAccounts,
     AccountData,
     Statements,
+    /// Statements or a table.
     Imported,
+    ImportedProfile,
     Prepared,
     Order,
     StandingOrders,
@@ -517,14 +590,17 @@ impl ExpectedResponse {
         use ResponseKind as K;
         match (self.kind, response) {
             (K::Order, Response::Order(result)) => self.order_ref == Some(result.order_ref),
+            (K::SetupLogin, Response::Setup(SetupResponse::Login(login))) => {
+                self.protocol == Some(ConnectionProtocol::of(&login.kind))
+            }
             (K::Capabilities, Response::Capabilities(_))
             | (K::SetupBank, Response::Setup(SetupResponse::Bank(_)))
-            | (K::SetupLogin, Response::Setup(SetupResponse::Login(_)))
             | (K::SetupTanMedia, Response::Setup(SetupResponse::TanMedia(_)))
             | (K::SetupAccounts, Response::Setup(SetupResponse::Accounts(_)))
             | (K::AccountData, Response::AccountData(_))
             | (K::Statements, Response::Statements(_))
-            | (K::Imported, Response::Imported(_))
+            | (K::Imported, Response::Imported(FileContent::Statements(_) | FileContent::Table(_)))
+            | (K::ImportedProfile, Response::Imported(FileContent::Profile(_)))
             | (K::Prepared, Response::Prepared(_))
             | (K::StandingOrders, Response::StandingOrders(_))
             | (K::ScheduledTransfers, Response::ScheduledTransfers(_)) => true,
@@ -569,6 +645,10 @@ pub enum ClientMessage {
         id: CheckpointId,
         stored: bool,
     },
+    /// The plugin a plugin host is to run: sent once, right after the
+    /// handshake, before the host is ready (only to a plugin host; the bank
+    /// helper refuses it). A frame of its own: the code may be large.
+    LoadPlugin(PluginCode),
 }
 
 /// Service → client.
@@ -582,6 +662,9 @@ pub enum ServiceMessage {
         backend: BackendId,
         /// What the helper's sandbox enforces.
         sandbox: SandboxReport,
+        /// The plugin it runs, if it is a plugin host (which gets it in
+        /// [`ClientMessage::LoadPlugin`]); `None` from the bank helper.
+        plugin: Option<LoadedPlugin>,
     },
     Event {
         request: RequestId,
@@ -668,12 +751,22 @@ pub enum ServiceMessage {
         request: RequestId,
         report: LoginReport,
     },
+    /// Rows of the running request's table ([`FileContent::Table`]), sent
+    /// ahead of the response in batches (at most
+    /// [`validate::MAX_TABLE_ROWS_PER_FRAME`] each) like
+    /// [`ServiceMessage::Transactions`]: the table's rows arrive empty in
+    /// it, and the client appends each batch, in order. Only for
+    /// [`Request::ImportFile`] with a successful response.
+    TableRows {
+        request: RequestId,
+        rows: Vec<TableRow>,
+    },
 }
 
 impl crate::framing::Message for ClientMessage {
     /// [`ClientMessage::Request`], which carries the backend state or a
-    /// file to import.
-    const LARGE_VARIANTS: &'static [u32] = &[0];
+    /// file to import, and [`ClientMessage::LoadPlugin`], a plugin's code.
+    const LARGE_VARIANTS: &'static [u32] = &[0, 5];
 }
 
 impl crate::framing::Message for ServiceMessage {
@@ -704,12 +797,22 @@ impl Validate for SetupRequest {
                 )?;
                 validate::short("setup.bank_code", bank_code)
             }
-            SetupRequest::CreateLogin { name, kind } => {
+            SetupRequest::CreateLogin { name, kind, login } => {
                 ensure(!name.trim().is_empty(), "setup.name", "empty")?;
                 validate::short("setup.name", name)?;
                 kind.validate()?;
                 match kind {
-                    ConnectionKind::FinTsPinTan(settings) => validate_new_fints_login(settings),
+                    ConnectionKind::FinTsPinTan(settings) => {
+                        ensure(login.is_none(), "setup.login", "a FinTS backend chooses its login's reference")?;
+                        validate_new_fints_login(settings)
+                    }
+                    // The settings are checked when decoded, like every
+                    // plugin login's.
+                    ConnectionKind::Plugin(_) => ensure(
+                        login.as_deref().is_some_and(kontofux_model::is_plugin_login_ref),
+                        "setup.login",
+                        "a new plugin login needs the reference the app chose",
+                    ),
                 }
             }
             SetupRequest::ActivateLogin { connection }
@@ -816,6 +919,7 @@ impl Validate for ClientMessage {
                 ensure(request.0 > 0, "checkpoint_done.request", "must be positive")?;
                 checkpoint_id("checkpoint_done.id", *id)
             }
+            ClientMessage::LoadPlugin(code) => code.validate(),
         }
     }
 }
@@ -823,7 +927,10 @@ impl Validate for ClientMessage {
 impl Validate for ServiceMessage {
     fn validate(&self) -> validate::Result {
         match self {
-            ServiceMessage::Ready { sandbox, .. } => sandbox.validate(),
+            ServiceMessage::Ready { sandbox, plugin, .. } => {
+                sandbox.validate()?;
+                plugin.as_ref().map_or(Ok(()), Validate::validate)
+            }
             ServiceMessage::Event { event, .. } => event.validate(),
             ServiceMessage::Prompt { prompt, body, .. } => {
                 ensure(prompt.0 > 0, "prompt.id", "must be positive")?;
@@ -840,7 +947,8 @@ impl Validate for ServiceMessage {
             },
             ServiceMessage::State { state, .. } => validate::state("state", state),
             ServiceMessage::Transactions { account, transactions, .. } => {
-                ensure((*account as usize) < validate::MAX_CHOICES, "transactions.account", "out of range")?;
+                let accounts = validate::MAX_IMPORTED_STATEMENTS;
+                ensure((*account as usize) < accounts, "transactions.account", "out of range")?;
                 ensure(!transactions.is_empty(), "transactions", "empty")?;
                 validate::items("transactions", transactions, validate::MAX_TRANSACTIONS_PER_FRAME)
             }
@@ -851,6 +959,10 @@ impl Validate for ServiceMessage {
             }
             ServiceMessage::Checkpoint { id, .. } => checkpoint_id("checkpoint.id", *id),
             ServiceMessage::LoginReport { report, .. } => report.validate(),
+            ServiceMessage::TableRows { rows, .. } => {
+                ensure(!rows.is_empty(), "table_rows", "empty")?;
+                validate::items("table_rows", rows, validate::MAX_TABLE_ROWS_PER_FRAME)
+            }
         }
     }
 }
@@ -887,13 +999,12 @@ mod tests {
     #[test]
     fn files_are_parsed_without_backend_state_and_within_limits() {
         use crate::types::FileFormat;
-        let file =
-            |len| Request::ImportFile(ImportFileRequest { format: Some(FileFormat::Mt940), data: vec![b':'; len] });
+        let file = |len| Request::ImportFile(ImportFileRequest::statement(Some(FileFormat::Mt940), vec![b':'; len]));
         assert!(!file(1).uses_backend_state());
         assert!(file(1).is_interruptible_without_asking());
         assert!(file(validate::MAX_IMPORT_FILE_LEN).validate().is_ok());
         assert!(file(validate::MAX_IMPORT_FILE_LEN + 1).validate().is_err());
-        let unnamed = Request::ImportFile(ImportFileRequest { format: None, data: vec![b'<'] });
+        let unnamed = Request::ImportFile(ImportFileRequest::statement(None, vec![b'<']));
         assert!(unnamed.validate().is_ok(), "the backend recognises the format");
     }
 
@@ -937,6 +1048,7 @@ mod tests {
         let new_login = Request::Setup(SetupRequest::CreateLogin {
             name: "Bank".into(),
             kind: ConnectionKind::FinTsPinTan(settings("https://fints.example:3000/")),
+            login: None,
         });
         assert_eq!(new_login.server_ports(), [3000]);
         assert!(Request::Capabilities.server_ports().is_empty());
@@ -945,10 +1057,183 @@ mod tests {
         assert!(Request::Capabilities.server_urls().is_empty());
     }
 
+    /// A login in an answer is of the request's protocol: the bank helper
+    /// can't hand back a plugin's login for a FinTS request (which the app
+    /// would then store), nor a plugin host a FinTS one.
+    #[test]
+    fn a_login_answer_is_of_the_requests_protocol() {
+        let fints = ConnectionKind::FinTsPinTan(kontofux_model::FinTsPinTan {
+            bank_code: "12030000".into(),
+            bic: None,
+            server_url: "https://fints.example/".into(),
+            user_id: "user".into(),
+            customer_id: None,
+            tan_method: None,
+            tan_medium: None,
+        });
+        let plugin = ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([7; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        });
+        let login = |kind: &ConnectionKind| {
+            Response::Setup(SetupResponse::Login(LoginInfo {
+                backend_ref: "login".into(),
+                kind: kind.clone(),
+                tan_methods: vec![],
+                status: crate::types::LoginStatus::Ready,
+            }))
+        };
+        for (asked, other) in [(&fints, &plugin), (&plugin, &fints)] {
+            let connection = ConnectionRef { kind: asked.clone(), backend_ref: Some("login".into()) };
+            let chosen = asked.plugin().map(|_| "login".to_owned());
+            let requests = [
+                Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: asked.clone(), login: chosen }),
+                Request::Setup(SetupRequest::ReadLogin { connection: connection.clone() }),
+                Request::Setup(SetupRequest::ActivateLogin { connection: connection.clone() }),
+                Request::Setup(SetupRequest::SelectTanMethod { connection, method: 942, medium: None }),
+            ];
+            for request in requests {
+                assert!(request.accepts(&login(asked)), "{request:?}");
+                assert!(!request.accepts(&login(other)), "{request:?}");
+            }
+        }
+        let lookup = Request::Setup(SetupRequest::LookupBank { country: "DE".into(), bank_code: "12030000".into() });
+        assert!(!lookup.accepts(&login(&fints)));
+    }
+
+    /// A plugin login names no server the bank helper could be let reach.
+    #[test]
+    fn a_plugin_login_names_no_server() {
+        let kind = ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([7; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        });
+        let new_login = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: kind.clone(),
+            login: Some(NEW_PLUGIN_LOGIN.into()),
+        });
+        assert!(new_login.validate().is_ok());
+        assert!(new_login.server_urls().is_empty() && new_login.server_ports().is_empty());
+        let connection = ConnectionRef { kind, backend_ref: Some("p1.x".into()) };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection });
+        assert!(refresh.server_urls().is_empty());
+        assert!(refresh.connection_kind().is_some_and(|kind| kind.plugin().is_some()));
+        assert!(new_login.connection_kind().is_some_and(|kind| kind.plugin().is_some()));
+        assert_eq!(Request::Capabilities.connection_kind(), None);
+    }
+
+    /// A reference of a new plugin login, as the app makes one.
+    const NEW_PLUGIN_LOGIN: &str = "p1.AAECAwQFBgcICQoLDA0ODw";
+
+    fn plugin_kind(signer: u8, user: &str) -> ConnectionKind {
+        use kontofux_model::plugin::PluginSetting;
+        ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([signer; 32]),
+            settings: kontofux_model::PluginSettings::new([PluginSetting { key: "user".into(), value: user.into() }])
+                .unwrap(),
+        })
+    }
+
+    fn login_answer(kind: &ConnectionKind, backend_ref: &str) -> Response {
+        Response::Setup(SetupResponse::Login(LoginInfo {
+            backend_ref: backend_ref.into(),
+            kind: kind.clone(),
+            tan_methods: vec![],
+            status: crate::types::LoginStatus::Ready,
+        }))
+    }
+
+    /// The app chooses a new plugin login's reference; a FinTS backend
+    /// chooses its own.
+    #[test]
+    fn a_new_plugin_login_carries_the_reference_the_app_chose() {
+        let create = |kind: ConnectionKind, login: Option<&str>| {
+            Request::Setup(SetupRequest::CreateLogin { name: "Card".into(), kind, login: login.map(str::to_owned) })
+        };
+        assert!(create(plugin_kind(1, "erika"), Some(NEW_PLUGIN_LOGIN)).validate().is_ok());
+        assert!(create(plugin_kind(1, "erika"), None).validate().is_err(), "a plugin may not choose it");
+        assert!(create(plugin_kind(1, "erika"), Some("login")).validate().is_err(), "not the app's form");
+        let fints = connection_of(None).kind;
+        assert!(create(fints.clone(), None).validate().is_ok());
+        assert!(create(fints, Some(NEW_PLUGIN_LOGIN)).validate().is_err());
+
+        let new_login = create(plugin_kind(1, "erika"), Some(NEW_PLUGIN_LOGIN));
+        assert_eq!(new_login.new_login_ref(), Some(NEW_PLUGIN_LOGIN));
+        assert_eq!(new_login.login_ref(), Some(NEW_PLUGIN_LOGIN));
+        assert_eq!(new_login.state_login(), StateLogin::New);
+        assert!(new_login.contacts_bank() && new_login.may_prompt(), "a plugin's setup reaches its service");
+        let fints_login = create(connection_of(None).kind, None);
+        assert!(!fints_login.contacts_bank(), "a FinTS login is created offline");
+        assert_eq!(fints_login.new_login_ref(), None);
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: connection_of(Some("7")) });
+        assert_eq!(refresh.new_login_ref(), None);
+        assert_eq!(refresh.login_ref(), Some("7"));
+    }
+
+    /// A plugin's answer names exactly the request's login: its reference,
+    /// plugin, signer and settings. A plugin can't hand back another
+    /// connection's login, nor change who signed it or its settings.
+    #[test]
+    fn a_plugin_login_answer_is_exactly_the_requests_login() {
+        let kind = plugin_kind(1, "erika");
+        let create = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: kind.clone(),
+            login: Some(NEW_PLUGIN_LOGIN.into()),
+        });
+        assert!(create.accepts(&login_answer(&kind, NEW_PLUGIN_LOGIN)));
+        for (other_kind, other_ref) in [
+            (&kind, "p1.BBECAwQFBgcICQoLDA0ODw"),
+            (&kind, "7"),
+            (&plugin_kind(2, "erika"), NEW_PLUGIN_LOGIN),
+            (&plugin_kind(1, "max"), NEW_PLUGIN_LOGIN),
+        ] {
+            assert!(!create.accepts(&login_answer(other_kind, other_ref)), "{other_kind:?} {other_ref}");
+        }
+        let connection = ConnectionRef { kind: kind.clone(), backend_ref: Some(NEW_PLUGIN_LOGIN.into()) };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: connection.clone() });
+        assert!(refresh.accepts(&Response::Setup(SetupResponse::Accounts(vec![]))));
+        let read = Request::Setup(SetupRequest::ReadLogin { connection });
+        assert!(read.accepts(&login_answer(&kind, NEW_PLUGIN_LOGIN)));
+        assert!(!read.accepts(&login_answer(&kind, "p1.BBECAwQFBgcICQoLDA0ODw")));
+        assert!(!read.accepts(&login_answer(&plugin_kind(2, "erika"), NEW_PLUGIN_LOGIN)));
+
+        // FinTS logins stay as they were: the backend names them.
+        let fints = connection_of(None).kind;
+        let fints_create =
+            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: fints.clone(), login: None });
+        assert_eq!(fints_create.expected_plugin_login(), None);
+        assert!(fints_create.accepts(&login_answer(&fints, "whatever")));
+    }
+
+    /// A new plugin login's states name the chosen reference from the
+    /// first one on.
+    #[test]
+    fn the_state_guard_of_a_new_plugin_login_admits_only_its_reference() {
+        let create = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: plugin_kind(1, "erika"),
+            login: Some(NEW_PLUGIN_LOGIN.into()),
+        });
+        let mut guard = StateGuard::for_request(&create);
+        assert!(guard.admit("p1.BBECAwQFBgcICQoLDA0ODw").is_err());
+        assert!(guard.admit("7").is_err());
+        assert_eq!(guard.admit(NEW_PLUGIN_LOGIN), Ok(()));
+        assert_eq!(guard.admit(NEW_PLUGIN_LOGIN), Ok(()));
+    }
+
     #[test]
     fn the_sandbox_report_travels_with_ready() {
         use crate::sandbox::{LandlockReport, SandboxReport, SeccompReport, UnixSocketNeed};
-        let ready = |sandbox| ServiceMessage::Ready { backend: BackendId::new("kontofux-fints").unwrap(), sandbox };
+        let ready = |sandbox| ServiceMessage::Ready {
+            backend: BackendId::new("kontofux-fints").unwrap(),
+            sandbox,
+            plugin: None,
+        };
         let report = SandboxReport::Applied {
             landlock: Some(LandlockReport { abi: 6, network: true, scoped: true }),
             seccomp: Some(SeccompReport { unix_sockets_for: vec![UnixSocketNeed::NameResolution] }),
@@ -994,7 +1279,11 @@ mod tests {
         let sync = |login| Request::Setup(SetupRequest::RefreshAccounts { connection: connection_of(login) });
         assert_eq!(sync(Some("7")).state_login(), StateLogin::Existing("7"));
         assert_eq!(sync(None).state_login(), StateLogin::None, "no login yet, so no state");
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection_of(None).kind });
+        let create = Request::Setup(SetupRequest::CreateLogin {
+            name: "Bank".into(),
+            kind: connection_of(None).kind,
+            login: None,
+        });
         assert_eq!(create.state_login(), StateLogin::New);
         let read = Request::Setup(SetupRequest::ReadLogin { connection: connection_of(Some("7")) });
         assert_eq!(read.state_login(), StateLogin::Existing("7"));
@@ -1027,7 +1316,11 @@ mod tests {
         assert_eq!(existing.admit("7"), Ok(()));
         assert!(existing.admit("8").is_err());
 
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection_of(None).kind });
+        let create = Request::Setup(SetupRequest::CreateLogin {
+            name: "Bank".into(),
+            kind: connection_of(None).kind,
+            login: None,
+        });
         let mut new = StateGuard::for_request(&create);
         assert_eq!(new.admit("9"), Ok(()));
         assert_eq!(new.admit("9"), Ok(()));
@@ -1079,9 +1372,9 @@ mod tests {
         };
         let offline = [
             Request::Capabilities,
-            Request::ImportFile(ImportFileRequest { format: Some(crate::FileFormat::Mt940), data: vec![b'x'] }),
+            Request::ImportFile(ImportFileRequest::statement(Some(crate::FileFormat::Mt940), vec![b'x'])),
             Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() }),
-            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind }),
+            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind, login: None }),
             Request::Setup(SetupRequest::ReadLogin { connection: connection() }),
             Request::Setup(SetupRequest::SelectTanMethod { connection: connection(), method: 942, medium: None }),
             Request::PrepareOrder { connection: connection(), order: transfer(1) },

@@ -46,6 +46,79 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    here before the next release.
 3. Recommended: a tag ruleset (Settings → Rules) that lets only
    maintainers create, update or delete tags `v*`.
+4. **The plugin signing key** (done for 0.0.8: the key with the
+   fingerprint `72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`, minisign key id `5192A461E8E6AC51`). Kontofux trusts
+   plugins signed by the project's key without asking: `PROJECT_PUBLIC_KEY`
+   in
+   [`crates/kontofux-app/src/plugins/signature.rs`](../crates/kontofux-app/src/plugins/signature.rs)
+   holds its public key and `PROJECT_KEY_FINGERPRINT` the published
+   fingerprint (a test checks they agree); with `None` no plugin would be
+   trusted by default, and a release refuses that. The key signs only the official plugins, in the release workflow of the plugins
+   repository ([kontofux/kontofux-plugins](https://github.com/kontofux/kontofux-plugins)),
+   never in this repository or a Flatpak build:
+   1. **Make the key pair** on a machine of the maintainer's with
+      [minisign](https://jedisct1.github.io/minisign/):
+      `minisign -G -p kontofux-plugins.pub -s kontofux-plugins.key`, with a
+      strong password (minisign asks for it).
+   2. **Back it up offline**: the secret key file and, apart from it, its
+      password (e.g. an encrypted USB stick and a password manager). Without
+      it no plugin update can be signed with the same key ("Changing the
+      key" below).
+   3. **The environment `plugin-signing`** in kontofux-plugins (Settings →
+      Environments → New environment): as required reviewer the maintainer
+      ("Prevent self-review" off while the maintainer is also the one who
+      tags); "Deployment branches and tags": selected tags only, the
+      plugins' release tags (`*-v*`, e.g. `open-banking-io-v0.1.0`); as
+      environment secrets `PLUGIN_SIGNING_KEY` (the whole content of
+      `kontofux-plugins.key`, both lines) and `PLUGIN_SIGNING_PASSWORD`.
+      Only there, not as repository or organisation secrets: only the
+      signing job uses the environment, and it waits for the reviewer's
+      approval before it gets them. Add a tag ruleset there that lets only
+      maintainers create, update or delete the tags `*-v*`, and require
+      two-factor authentication for the organisation's members (Settings →
+      Authentication security): whoever can tag and approve can publish a
+      plugin every Kontofux trusts (docs/threat-model.md, "Supply chain"). Commit the public key there as
+      `keys/kontofux-plugins.pub`: the workflow checks every signature with
+      it. Then delete the secret key file from the machine it was made on;
+      the offline backup and the environment keep it.
+   4. **Build the public key in here**: the second line of
+      `kontofux-plugins.pub` (the base64 line starting with `RW`) goes into
+      `PROJECT_PUBLIC_KEY` as `Some("RW…")`, and its fingerprint (step 5)
+      into `PROJECT_KEY_FINGERPRINT`, in a pull request like any change.
+      `cargo test -p kontofux-app plugins::signature` checks that it is a
+      valid minisign public key with that fingerprint.
+   5. **Publish its fingerprint**: `sed -n 2p kontofux-plugins.pub | base64
+      -d | sha256sum` prints the SHA-256 of the key's 42 bytes, which
+      Preferences → Plugins shows (in groups of four) for a plugin signed with
+      it. Put it in the release notes and the plugins repository's README,
+      and compare it with what Kontofux shows for the first signed plugin.
+
+   How the plugins repository signs (its `release.yml`): a tag
+   `<id>-v<version>` on a commit of `main` starts it. The build job, without
+   any secret, checks that the tag is the plugin's id and version, builds
+   the component with the pinned Rust release (`--locked`), sets the code's
+   hash in the manifest (`kontofux-plugin-dev manifest`), shows both files'
+   SHA-256 in its summary and uploads them. The signing job then waits for
+   the maintainer's approval of `plugin-signing` (compare the summary's
+   checksums, which it prints again); it neither builds nor runs anything
+   of the plugin:
+   it signs the manifest (`minisign -S -m manifest.toml -t "kontofux-plugin
+   <id> <version>"`, the password given on standard input, the key file
+   0600 and removed when the job ends, also after a failure), checks the
+   signature with the committed public key and uploads only the signature.
+   The last job packs the bundle (`kontofux-plugin-dev pack`, then
+   `check`), writes `SHA256SUMS`, attests the build provenance and creates
+   a draft release, which the maintainer publishes. Kontofux accepts a
+   signature only with exactly that trusted comment, so nothing else the
+   key signs can pass for a plugin; still use the key for plugins only.
+
+   **Changing the key** (lost, or suspected known) makes every plugin signed
+   with the old one a plugin of another signer: users must forget it and
+   set its connections up again (docs/architecture.md, "Plugins"). Make a
+   new key as above, replace `PROJECT_PUBLIC_KEY` and `PROJECT_KEY_FINGERPRINT`
+   in the next release, say
+   so in its CHANGELOG (the compatibility promise's security exception,
+   [plugins](plugins.md#compatibility)) and sign the plugins again.
 
 ## Preparing a release
 
@@ -70,7 +143,16 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    verification), importing and saving files through the file chooser,
    opening statements, locking on suspend; and everything else with
    `--dev`.
-3. Merge the change into `main` through a pull request, and wait for CI.
+3. **Check what only a release needs**: `python3 -I build-aux/release.py
+   check --release` (the version's statements as above, and the project's
+   plugin key built in: it refuses `PROJECT_PUBLIC_KEY = None`, "Once"
+   step 4). The release workflow and `build.sh --release` run the same
+   check and refuse to start without the key; normal CI doesn't ask for it.
+4. Merge the change into `main` through a pull request, and wait for CI.
+
+The official plugins are released from their own repository, after the
+Kontofux release whose SDK they build against (a git dependency on its tag,
+[plugins](plugins.md#the-plugin-kit)); its README describes the steps.
 
 ## Making the release
 
@@ -125,7 +207,7 @@ was not published and is part of the next one.
 
 | Job | What it does |
 |---|---|
-| Version and public key | `build-aux/release.py check --tag` (the tag is `v` + `Cargo.toml`'s version, which `meson.build`, the metainfo's newest release and a non-empty CHANGELOG section state too); `build-aux/flatpak/kontofux.gpg` is there, one public key without secret material, and byte-identical to kontofux.github.io's `flatpak/kontofux.gpg` |
+| Version and public key | `build-aux/release.py check --release --tag` (the tag is `v` + `Cargo.toml`'s version, which `meson.build`, the metainfo's newest release and a non-empty CHANGELOG section state too; the project's plugin key is built in); `build-aux/flatpak/kontofux.gpg` is there, one public key without secret material, and byte-identical to kontofux.github.io's `flatpak/kontofux.gpg` |
 | Checks | all of CI ([`ci.yml`](../.github/workflows/ci.yml)), with the RustSec advisories |
 | Source tarball | `meson dist` |
 | Release Flatpak | environment `release`: writes the FinTS product registration, builds the release bundle (`build-aux/flatpak/build.sh --release X.Y.Z`) in CI's GNOME container, removes the registration and the build |
@@ -138,8 +220,9 @@ build and has no secret.
 ### The release bundle
 
 `build-aux/flatpak/build.sh --release X.Y.Z` builds the bundle the
-contract describes and refuses to start unless the tree is version X.Y.Z,
-the machine is x86_64, and `build-aux/flatpak/kontofux.gpg` and
+contract describes and refuses to start unless the tree is version X.Y.Z
+with the project's plugin key built in (`release.py check --release`), the
+machine is x86_64, and `build-aux/flatpak/kontofux.gpg` and
 `fints-product-id` exist:
 
 - flatpak-builder with `--default-branch=stable`, so the app's ref is

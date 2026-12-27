@@ -17,11 +17,15 @@ compile from source.
 
 | Component | Version |
 |---|---|
-| Rust (cargo, rustc) | ≥ 1.89 (`rust-version` in `Cargo.toml`; via [rustup](https://rustup.rs) where the distribution's is older) |
+| Rust (cargo, rustc) | ≥ 1.89 (`rust-version` in `Cargo.toml`; via [rustup](https://rustup.rs) where the distribution's is older); ≥ 1.95 for the plugin host (`crates/kontofux-plugin-host`) |
+| The `wasm32-wasip2` target | for the plugin host's and the plugin runner's tests (`cargo test --workspace`, and `meson test` without `--suite`), which build a test plugin, the template and the demo plugins (`rustup target add wasm32-wasip2`), and for `-Dplugins=…`; their builds fetch the plugin kit's crates (`wit-bindgen`) the first time |
 | Meson, Ninja | Meson ≥ 1.0 |
 | GTK | ≥ 4.16 |
 | libadwaita | ≥ 1.7 (GNOME 48) |
 | Pango | ≥ 1.56 (GNOME 48; comes with GTK) |
+| WebKitGTK 6.0 | ≥ 2.42, development files (`webkitgtk-6.0`), for the sign-in window of website plugins (`-Dlogin_window=disabled` builds without it) |
+| bubblewrap | `/usr/bin/bwrap`, at run time: the app starts the sign-in window inside it (WebKitGTK needs it anyway); the window also needs Linux 6.7 or later (Landlock network rules) and unprivileged user namespaces, else website plugins can't sign in (Ubuntu 24.04 and later refuse those to programs without an AppArmor profile allowing `userns`: a package for such a system needs one for `kontofux-login-window`; none is shipped) |
+| xdg-dbus-proxy | optional, at run time (`PATH` or `/usr/libexec`): screen readers reach the native sign-in window only through it (Flatpak's publish-only filter, see the threat model §6); without it the window opens without them. WebKitGTK's own sandbox uses it too, so distributions usually install it with WebKitGTK |
 | A C compiler (gcc or clang) | any recent version (aws-lc, the TLS cryptography, compiles C sources) |
 | kontofux-fints | checked out next to this repository, see [below](#the-kontofux-fints-library) |
 | gettext, desktop-file-utils, AppStream | for translations and the metadata checks |
@@ -38,7 +42,7 @@ Debian 13 / Ubuntu (tested in CI on Debian 13):
 ```sh
 sudo apt install build-essential pkg-config meson ninja-build gettext \
     desktop-file-utils appstream libglib2.0-dev libglib2.0-bin \
-    libgtk-4-dev libadwaita-1-dev
+    libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev bubblewrap
 # Debian's Rust is older than some dependencies need: use rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
@@ -47,25 +51,28 @@ Arch Linux (not tested in CI):
 
 ```sh
 sudo pacman -S --needed base-devel rust pkgconf meson ninja gettext \
-    desktop-file-utils appstream gtk4 libadwaita
+    desktop-file-utils appstream gtk4 libadwaita webkitgtk-6.0 bubblewrap
 ```
 
 Fedora (not tested in CI):
 
 ```sh
 sudo dnf install gcc rust cargo pkgconf meson ninja-build gettext \
-    desktop-file-utils appstream gtk4-devel libadwaita-devel
+    desktop-file-utils appstream gtk4-devel libadwaita-devel webkitgtk6.0-devel bubblewrap
 ```
 
 openSUSE Tumbleweed (not tested in CI):
 
 ```sh
 sudo zypper install gcc rust cargo pkg-config meson ninja \
-    gettext-tools desktop-file-utils AppStream gtk4-devel libadwaita-devel
+    gettext-tools desktop-file-utils AppStream gtk4-devel libadwaita-devel webkit2gtk4-devel bubblewrap
 ```
 
-`meson setup` checks for the C compiler; missing GTK or libadwaita
-development files show up when cargo builds (pkg-config names them).
+`meson setup` checks for the C compiler and, for the sign-in window, the
+WebKitGTK 6.0 development files; missing GTK or libadwaita development
+files show up when cargo builds (pkg-config names them). Plain `cargo build
+--workspace` builds the sign-in window too, so it needs WebKitGTK's
+development files as well (or `--exclude kontofux-login-window`).
 
 ### Building and running
 
@@ -84,11 +91,38 @@ profile for development. Every other build type — `release`,
 the optimised release profile of `Cargo.toml` (overflow checks stay on,
 debug information is line tables only). Packagers need nothing special.
 
-Meson installs two programs: the app, `bin/kontofux`, and the bank helper,
-`libexec/kontofux-bank-helper`. The app starts the helper for every online
+Meson installs four programs: the app, `bin/kontofux`, the bank helper,
+`libexec/kontofux-bank-helper`, the plugin host,
+`libexec/kontofux-plugin-host`, and the sign-in window,
+`libexec/kontofux-login-window`. The app starts the helper for every online
 banking operation; the banking library runs only there, never in the app
-(see [architecture](architecture.md), "Bank helper process"). The helper is
-not meant to be run by hand.
+(see [architecture](architecture.md), "Bank helper process"). It starts the
+plugin host for every operation of a connection through a plugin, which
+runs only there, and the sign-in window (inside bubblewrap) whenever a
+website plugin signs in; WebKit runs only there. None is meant to be run
+by hand.
+
+The plugin host can be left out: `meson setup _build -Dplugin_host=disabled`
+builds Kontofux without it (cargo then skips `kontofux-plugin-host` and its
+WebAssembly runtime). Such a build runs no plugin; connections through one
+keep their accounts and transactions but don't sync. `-Dlogin_window=disabled`
+(also implied by `-Dplugin_host=disabled`) builds without the sign-in
+window and WebKitGTK: website plugins then can't sign in. The plugin kit and the
+in-tree plugins (`plugins/`, a cargo workspace of its own) are never part
+of the app's build, and neither is the plugin developer's runner
+(`kontofux-plugin-dev`, which Meson leaves out).
+
+`-Dplugins=demo-website,demo-aggregator` (directories of `plugins/`; none by
+default) builds those plugins for `wasm32-wasip2`, packs them unsigned with
+the runner and installs them to `<libdir>/kontofux/plugins`, where the app
+looks for the build's own plugins. Unsigned plugins run only in dev mode
+(`kontofux --dev`); this is for trying the demo plugins
+([plugins](plugins.md#dev-mode)). It needs the plugin host.
+
+`-Dplugin_extensions_dir=/app/plugins` (an absolute directory; empty by
+default) makes Kontofux also read the bundles in each subdirectory of it:
+the Flatpak's extension point for plugins ([Plugins in the
+Flatpak](#plugins-in-the-flatpak)). Other builds don't need it.
 
 `cargo build --workspace` / `cargo test --workspace` is enough for
 day-to-day work (without `--workspace`, cargo builds only the portable
@@ -325,13 +359,49 @@ The Flatpak asks only for what it needs:
 | `--device=dri` | hardware-accelerated rendering |
 | `--system-talk-name=org.freedesktop.login1` | locking the database before the computer suspends (logind's `PrepareForSleep` signal) |
 
+Plugins, their host and the sign-in window add no permission: plugins
+reach their hosts through the network permission above, and the sign-in
+window's web process uses the portal that every Flatpak app may talk to.
+
 There is no filesystem permission: the app's data lives in its own
 `~/.var/app/io.github.kontofux.Kontofux/`, statement files to import and
 statements to save are chosen through the file chooser portal (the document
 portal grants access to exactly that file), and statements are opened in the
 user's PDF viewer through the OpenURI portal, which passes the viewer the
 temporary decrypted copy. The bank helper runs inside the same sandbox,
-installed as `/app/libexec/kontofux-bank-helper`, and writes no files.
+installed as `/app/libexec/kontofux-bank-helper`, and writes no files; so
+do the plugin host (`/app/libexec/kontofux-plugin-host`) and the sign-in
+window of website plugins (`/app/libexec/kontofux-login-window`, with
+WebKitGTK from the GNOME runtime, whose web process runs in Flatpak's own
+sub-sandbox through the portal). Plugins need no permission of their own.
+
+### Plugins in the Flatpak
+
+The Flatpak contains no plugin: the Rust SDK extension has no
+`wasm32-wasip2` target, so no plugin is compiled in a Flatpak build
+(`-Dplugins=[]`), and `cargo-sources.json` covers only `Cargo.lock` (the
+plugin host's and the sign-in window's crates; `plugins/` has a lockfile of
+its own and isn't built). Plugins come as signed bundles:
+
+- installed by the user with Preferences → Plugins → **Install from File…**
+  (into `~/.var/app/io.github.kontofux.Kontofux/data/kontofux/plugins/`), or
+- as Flatpak extensions of the extension point
+  `io.github.kontofux.Kontofux.Plugin`, mounted at `/app/plugins/<name>/`
+  (the manifest's `add-extensions`; `-Dplugin_extensions_dir=/app/plugins`
+  tells Kontofux to read there). An extension only installs a signed
+  bundle ([plugins](plugins.md#flatpak-extensions)).
+
+To try the plugin parts of a Flatpak build without a real service, build
+the demo plugins natively (`meson setup _build -Dplugins=demo-website,demo-aggregator`,
+`ninja -C _build install`; the unsigned bundles land in
+`_install/lib/<arch>/kontofux/plugins/`), start the Flatpak in dev mode
+(`flatpak run io.github.kontofux.Kontofux --dev`), allow plugins and install
+a demo bundle from that folder with **Install from File…** (unsigned
+bundles are accepted only in dev mode), approve it and add a connection
+with it. The sign-in window then shows the demo login page it serves
+itself; `KONTOFUX_LOG=kontofux::sign_in_window=debug,kontofux_login_window=debug`
+in the environment (`flatpak run --env=…`) logs what the window was denied,
+if it fails.
 
 ### Updating the runtime
 

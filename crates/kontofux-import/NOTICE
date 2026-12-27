@@ -1,0 +1,23 @@
+Kontofux import profiles: references
+====================================
+
+The built-in import profiles in profiles/ are written for Kontofux. What
+they hold about a bank's export (column names, delimiters, encodings, date
+and number formats) are facts, gathered from these references, whose code
+is under the MIT licence; no code or configuration file of them is copied:
+
+- beancount-ing (MIT): the layout of ING Germany's CSV export.
+- beancount-dkb and dkb2homebank (MIT): the layouts of DKB's CSV export,
+  before and since 2023.
+- beancount-n26 (MIT): the layouts of N26's CSV export.
+- A public gist (MIT) listing the columns of the Sparkasse "CSV-CAMT V2"
+  export.
+
+The other profiles (Sparkasse credit card, Deutsche Bank, Consorsbank,
+Revolut, Wise, PayPal) follow public user reports of the exports' columns.
+
+Firefly III's import configurations (CC BY-SA 4.0) were not used.
+
+The sample files in tests/fixtures/ are made up: names (Mustermann),
+amounts and references are invented, and the IBANs are published example
+IBANs with valid check digits.

@@ -62,12 +62,11 @@ pub mod tracked;
 
 use kontofux_banking::types::{
     AccountRef, AccountStatementsResult, Capabilities, ComponentVersion, ConnectionProtocol, ConnectionRef,
-    FetchRequest, FetchedData, ImportFileRequest, ImportedFile, StatementsRequest, SupportedOperations,
-    SupportedTanKinds,
+    FetchRequest, FetchedData, ImportFileRequest, StatementsRequest, SupportedOperations, SupportedTanKinds,
 };
 use kontofux_banking::{
-    BankBackend, BankError, Operation, OrderRequest, OrderResult, PreparedOrder, ScheduledTransfer, SetupRequest,
-    SetupResponse, StandingOrder,
+    BankBackend, BankError, FileContent, ImportFileKind, Operation, OrderRequest, OrderResult, PreparedOrder,
+    ScheduledTransfer, SetupRequest, SetupResponse, StandingOrder,
 };
 use kontofux_model::BackendId;
 
@@ -154,8 +153,11 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
         documents::fetch_statements(&self.connector, op, connection, request)
     }
 
-    fn import_file(&mut self, _op: &Operation, file: &ImportFileRequest) -> Result<ImportedFile, BankError> {
-        import::read_file(file)
+    fn import_file(&mut self, _op: &Operation, file: &ImportFileRequest) -> Result<FileContent, BankError> {
+        if file.kind != ImportFileKind::Statement {
+            return Err(BankError::unsupported("reading profile files"));
+        }
+        import::read_file(file).map(FileContent::Statements)
     }
 
     fn prepare_order(

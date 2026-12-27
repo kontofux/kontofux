@@ -11,7 +11,8 @@
 //! it over its standard input and output with the protocol of
 //! `kontofux-banking`. It is the composition root of online banking: the
 //! only place that picks the concrete banking backend. Replacing the
-//! backend means replacing the adapter constructed in [`main`]. Dev mode's
+//! backend means replacing the adapter constructed in [`main`]. The readers
+//! of imported files (`kontofux-import-readers`) wrap it. Dev mode's
 //! offline demo backend (`--demo-offline`) runs instead of it only with no
 //! network at all.
 //!
@@ -24,8 +25,6 @@
 
 mod args;
 mod clock;
-mod fds;
-mod logging;
 mod sandbox;
 
 use std::fs::File;
@@ -33,12 +32,16 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
+use kontofux_banking::child_log;
 use kontofux_banking::sandbox::SandboxReport;
 use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::BankBackend;
 use kontofux_banking_demo::DemoBackend;
 use kontofux_banking_fints::demo::MAX_CA_LEN;
 use kontofux_banking_fints::{DemoBank, FintsBackend, HttpsConnector};
+use kontofux_import_readers::WithFileReaders;
+use kontofux_sandbox::policy::{BANK_HELPER, BANK_HELPER_SANDBOX_SWITCH};
+use kontofux_sandbox::stdio;
 
 use crate::args::{Args, Backend, USAGE};
 
@@ -48,7 +51,7 @@ const EXIT_SETUP: u8 = 3;
 const EXIT_SESSION: u8 = 4;
 
 fn main() -> ExitCode {
-    if fds::is_terminal(libc::STDIN_FILENO) || fds::is_terminal(libc::STDOUT_FILENO) {
+    if stdio::is_terminal(libc::STDIN_FILENO) || stdio::is_terminal(libc::STDOUT_FILENO) {
         eprintln!("kontofux-bank-helper is started by Kontofux and can't be used on a terminal.\n{USAGE}");
         return ExitCode::from(EXIT_USAGE);
     }
@@ -59,15 +62,15 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_SETUP);
     }
     // First of all, so nothing can write into the protocol stream.
-    let channels = match fds::take_over() {
+    let channels = match stdio::take_over() {
         Ok(channels) => channels,
         Err(e) => {
             eprintln!("kontofux-bank-helper: can't set up its file descriptors: {e}");
             return ExitCode::from(EXIT_SETUP);
         }
     };
-    logging::init(channels.log);
-    if let Err(e) = sandbox::harden_process() {
+    child_log::install(channels.log);
+    if let Err(e) = kontofux_sandbox::harden_process(BANK_HELPER.limits) {
         log::error!("{e}");
         return ExitCode::from(EXIT_SETUP);
     }
@@ -80,18 +83,16 @@ fn main() -> ExitCode {
         }
     };
 
-    if let Some(name) = sandbox::trust_store_override(|name| std::env::var_os(name).is_some()) {
+    if let Some(name) = BANK_HELPER.environment.refused_variable(|name| std::env::var_os(name).is_some()) {
         log::error!("refusing to run with {name} set: only the system's trusted certificates are used");
         return ExitCode::from(EXIT_SETUP);
     }
 
     match &args.backend {
-        Backend::Banks => run(FintsBackend::new(HttpsConnector::Banks), &args, channels.input, channels.output),
+        Backend::Banks => run(banks(HttpsConnector::Banks), &args, channels.input, channels.output),
         // Before the sandbox, which hides where the certificate may be.
         Backend::DemoBank(path) => match demo_bank(path) {
-            Ok(demo_bank) => {
-                run(FintsBackend::new(HttpsConnector::Demo(demo_bank)), &args, channels.input, channels.output)
-            }
+            Ok(demo_bank) => run(banks(HttpsConnector::Demo(demo_bank)), &args, channels.input, channels.output),
             Err(e) => {
                 log::error!("can't use the demo bank's certificate: {e}");
                 ExitCode::from(EXIT_SETUP)
@@ -105,11 +106,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// The backend for banks: the kontofux-fints backend, with the readers of
+/// imported files around it (its own statement formats stay its own).
+fn banks(connector: HttpsConnector) -> WithFileReaders<FintsBackend> {
+    WithFileReaders::new(FintsBackend::new(connector))
+}
+
 /// Sandboxes the helper as `args` allow and serves `backend` on the
 /// protocol channels until the app ends the session.
 fn run<B: BankBackend>(backend: B, args: &Args, input: File, output: File) -> ExitCode {
-    let sandbox = if sandbox::disabled_by(std::env::var(sandbox::SANDBOX_ENV_VAR).ok().as_deref()) {
-        log::warn!("sandbox: Landlock and seccomp turned off by {}", sandbox::SANDBOX_ENV_VAR);
+    let sandbox = if BANK_HELPER.environment.sandbox_turned_off(|name| std::env::var(name).ok()) {
+        log::warn!("sandbox: Landlock and seccomp turned off by {BANK_HELPER_SANDBOX_SWITCH}");
         SandboxReport::TurnedOff
     } else {
         let reach = args.reach();

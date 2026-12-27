@@ -26,9 +26,12 @@ pub use self::driver::{
 // The tests' way of running helpers in-process (`BankService::with_launcher`);
 // the app always starts the installed one (`PlatformLauncher`).
 #[cfg(any(test, feature = "test-support"))]
-pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess};
+pub use self::launcher::{HelperChannels, HelperLauncher, HelperProcess, WindowLauncher};
 pub use self::progress::ProgressHold;
-pub use self::shell::{Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply};
+pub use self::shell::{
+    Answering, BankNotice, BankShell, InlineStatus, ProgressView, Question, Reply, ScreenReadingFuture,
+    SignInWindowFuture,
+};
 
 use std::ffi::OsString;
 use std::fmt;
@@ -70,6 +73,10 @@ pub enum BankFailure {
     /// An order was to be sent without the recorder of its outcome (only
     /// `BankService::run_recording` sends one): nothing was started.
     UnrecordedOrder,
+    /// The request breaks the bank service protocol's rules (e.g. a fetch
+    /// of no account), so no helper would take it: nothing was started.
+    /// The detail is for the log.
+    InvalidRequest(String),
     /// The request's connection was set up with another banking backend
     /// than the helper runs: only that one can read its login, so it was
     /// not sent (docs/architecture.md §10). Set the connection up again.
@@ -77,6 +84,24 @@ pub enum BankFailure {
     /// The login state the app holds doesn't fit the request; it was not
     /// sent. The detail is for the log.
     StateMismatch(String),
+    /// The connection is a plugin's, and this build runs no plugins:
+    /// nothing was started. Its accounts and transactions stay.
+    NoPluginHost,
+    /// Plugins only read accounts: the request (an order, statements,
+    /// securities) was refused before anything started.
+    NotForPlugins,
+    /// "Allow Plugins" is off: nothing was started.
+    PluginsOff,
+    /// The connection's plugin is switched off: nothing was started.
+    PluginOff,
+    /// The connection's plugin is not installed: nothing was started.
+    PluginMissing,
+    /// The connection's plugin isn't approved, changed since it was, or its
+    /// signer is no longer trusted: nothing was started.
+    PluginNeedsApproval,
+    /// The connection was set up with a plugin of another signer than the
+    /// approved one: nothing was started; it must be set up again.
+    PluginSignerChanged,
     /// The helper stopped or broke the protocol during the operation; its
     /// outcome is unknown.
     Interrupted(String),
@@ -103,8 +128,18 @@ impl fmt::Display for BankFailure {
             }
             BankFailure::CancelledBeforeStart => f.write_str("cancelled before the request was sent"),
             BankFailure::UnrecordedOrder => f.write_str("an order is sent only with its outcome recorder; not sent"),
+            BankFailure::InvalidRequest(detail) => write!(f, "the request breaks the protocol, not sent: {detail}"),
             BankFailure::OtherBackend => f.write_str("the connection belongs to another banking backend"),
             BankFailure::StateMismatch(detail) => write!(f, "the login state doesn't fit the request: {detail}"),
+            BankFailure::NoPluginHost => f.write_str("the connection uses a plugin, and this build runs no plugins"),
+            BankFailure::NotForPlugins => f.write_str("plugins only read accounts; the request was refused"),
+            BankFailure::PluginsOff => f.write_str("plugins are not allowed"),
+            BankFailure::PluginOff => f.write_str("the connection's plugin is switched off"),
+            BankFailure::PluginMissing => f.write_str("the connection's plugin is not installed"),
+            BankFailure::PluginNeedsApproval => f.write_str("the connection's plugin is not the approved one"),
+            BankFailure::PluginSignerChanged => {
+                f.write_str("the connection was set up with a plugin of another signer than the approved one")
+            }
             BankFailure::Interrupted(detail) => write!(f, "bank operation interrupted: {detail}"),
             BankFailure::NotResponding => f.write_str("the bank helper stopped responding"),
             BankFailure::Bank(error) => write!(f, "{error}"),
@@ -112,9 +147,37 @@ impl fmt::Display for BankFailure {
     }
 }
 
+/// Who refused a connection's login, for the wording of its failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counterpart {
+    /// The user's bank (FinTS, the demo banks).
+    Bank,
+    /// The website or account-information service a plugin reads.
+    Provider,
+}
+
+impl Counterpart {
+    /// Who a connection of `kind` talks to.
+    pub fn of(kind: &ConnectionKind) -> Self {
+        if kind.plugin().is_some() {
+            Counterpart::Provider
+        } else {
+            Counterpart::Bank
+        }
+    }
+}
+
 impl BankFailure {
-    /// A message for the user (translated, without technical details).
+    /// A message for the user (translated, without technical details),
+    /// worded for a bank's connection: for a failure that may come from a
+    /// plugin's connection, see [`Self::user_message_for`].
     pub fn user_message(&self) -> String {
+        self.user_message_for(Counterpart::Bank)
+    }
+
+    /// A message for the user about a connection to `counterpart`: a
+    /// refused login or a blocked access names the bank or the provider.
+    pub fn user_message_for(&self, counterpart: Counterpart) -> String {
         match self {
             BankFailure::Busy => gettext("Another bank operation is still running."),
             BankFailure::Locked => gettext("Unlock your database first."),
@@ -132,12 +195,34 @@ impl BankFailure {
             ),
             BankFailure::CancelledBeforeStart => gettext("The operation was cancelled."),
             BankFailure::UnrecordedOrder => gettext("The order could not be stored, so it was not sent."),
+            BankFailure::InvalidRequest(_) => gettext("Kontofux could not make this request, so nothing was sent."),
             BankFailure::OtherBackend => gettext(
                 "This bank connection was set up with another online banking component than Kontofux uses now. Remove the connection and set it up again; your accounts and transactions stay.",
             ),
             BankFailure::StateMismatch(_) => {
                 gettext("The online banking data in your database could not be used.")
             }
+            BankFailure::NoPluginHost => gettext(
+                "This bank connection uses a plugin, and this version of Kontofux can't run plugins. Its accounts and transactions stay.",
+            ),
+            BankFailure::NotForPlugins => {
+                gettext("Plugin connections only read accounts and transactions. This can't be done with them.")
+            }
+            BankFailure::PluginsOff => gettext(
+                "Plugins are turned off. Turn on “Allow Plugins” in Preferences → Plugins to use this connection. Its accounts and transactions stay.",
+            ),
+            BankFailure::PluginOff => gettext(
+                "The plugin of this connection is turned off. Turn it on in Preferences → Plugins to use the connection. Its accounts and transactions stay.",
+            ),
+            BankFailure::PluginMissing => gettext(
+                "The plugin of this connection is not installed. Install it again to use the connection. Its accounts and transactions stay.",
+            ),
+            BankFailure::PluginNeedsApproval => gettext(
+                "The plugin of this connection has changed or is not approved. Check it in Preferences → Plugins.",
+            ),
+            BankFailure::PluginSignerChanged => gettext(
+                "This connection was set up with a plugin from another author than the approved one. Set up the connection again; its accounts and transactions stay.",
+            ),
             BankFailure::Interrupted(_) => gettext("The connection to the bank helper was lost unexpectedly."),
             BankFailure::NotResponding => {
                 gettext("The bank helper stopped responding, so the operation was stopped. Please try again.")
@@ -155,10 +240,18 @@ impl BankFailure {
                 BankErrorKind::Security => {
                     gettext("The bank's server could not be verified, so no connection was made.")
                 }
-                BankErrorKind::BadCredentials => gettext("The bank did not accept the login name or PIN."),
-                BankErrorKind::AccessBlocked => {
-                    gettext("The bank has blocked access for this login. Only your bank can unblock it.")
-                }
+                BankErrorKind::BadCredentials => match counterpart {
+                    Counterpart::Bank => gettext("The bank did not accept the login name or PIN."),
+                    Counterpart::Provider => gettext("The provider did not accept the login or the credentials."),
+                },
+                BankErrorKind::AccessBlocked => match counterpart {
+                    Counterpart::Bank => {
+                        gettext("The bank has blocked access for this login. Only your bank can unblock it.")
+                    }
+                    Counterpart::Provider => {
+                        gettext("The provider has blocked access for this login. Only the provider can unblock it.")
+                    }
+                },
                 BankErrorKind::ProductNotRegistered => gettext(
                     "This build of Kontofux has no FinTS registration, so it does not connect to banks: they only admit finance software registered with the German banking industry. The builds the Kontofux project publishes are registered.",
                 ),
@@ -187,6 +280,21 @@ impl BankFailure {
                     "Kontofux could not save your data, so nothing was sent to the bank. Make sure there is free disk space, then try again.",
                 ),
                 BankErrorKind::Backend => gettext("The banking backend reported an error."),
+                BankErrorKind::PluginOutdated => gettext(
+                    "The website has changed and the plugin can't read it any more. Update the plugin, or import a file from the website meanwhile.",
+                ),
+                BankErrorKind::HumanCheckRequired => gettext(
+                    "The website asked for a check that Kontofux can't answer automatically. Try again later, or import a file from the website.",
+                ),
+                BankErrorKind::ConsentExpired => gettext(
+                    "Your access at the provider has expired. Renew it on the provider's website, then sync again.",
+                ),
+                BankErrorKind::RateLimited => {
+                    gettext("The provider is receiving too many requests right now. Try again later.")
+                }
+                BankErrorKind::ServiceUnavailable => {
+                    gettext("The provider's service is not available right now. Try again later.")
+                }
             },
         }
     }
@@ -247,7 +355,10 @@ pub fn request_problem_text(problem: RequestProblem) -> String {
                 .replace("{part}", &standing_order_part_text(part))
         }
         RequestProblem::UnknownFormat => {
-            gettext("The file's format isn't recognised. It must be a camt, MT940 or MT942 statement.")
+            gettext("The file's format isn't recognised. Kontofux reads camt, MT940, MT942, OFX and QIF statements.")
+        }
+        RequestProblem::AmbiguousDateOrder => {
+            gettext("The file's dates can be read with the day or with the month first. Choose which one is right.")
         }
     }
 }
@@ -281,8 +392,16 @@ impl BankFailure {
             | BankFailure::NoSandbox
             | BankFailure::CancelledBeforeStart
             | BankFailure::UnrecordedOrder
+            | BankFailure::InvalidRequest(_)
             | BankFailure::OtherBackend
-            | BankFailure::StateMismatch(_) => true,
+            | BankFailure::StateMismatch(_)
+            | BankFailure::NoPluginHost
+            | BankFailure::NotForPlugins
+            | BankFailure::PluginsOff
+            | BankFailure::PluginOff
+            | BankFailure::PluginMissing
+            | BankFailure::PluginNeedsApproval
+            | BankFailure::PluginSignerChanged => true,
             BankFailure::Interrupted(_) | BankFailure::NotResponding | BankFailure::Bank(_) => false,
         }
     }
@@ -313,18 +432,22 @@ pub fn connection_name(database: &Database, connection: &ConnectionRef) -> Optio
 }
 
 /// The stored bank connections `connection` names: its login (backend
-/// reference, bank code and user id).
-fn stored_connections<'a>(
+/// reference, bank code and user id; for a plugin's, the plugin, its signer
+/// and the login's settings).
+pub(crate) fn stored_connections<'a>(
     database: &'a Database,
     connection: &'a ConnectionRef,
 ) -> impl Iterator<Item = &'a BankConnection> + Clone {
-    let ConnectionKind::FinTsPinTan(wanted) = &connection.kind;
+    let same_login = |stored: &ConnectionKind| match (stored, &connection.kind) {
+        (ConnectionKind::FinTsPinTan(login), ConnectionKind::FinTsPinTan(wanted)) => {
+            login.bank_code == wanted.bank_code && login.user_id == wanted.user_id
+        }
+        (ConnectionKind::Plugin(login), ConnectionKind::Plugin(wanted)) => login == wanted,
+        (ConnectionKind::FinTsPinTan(_), ConnectionKind::Plugin(_))
+        | (ConnectionKind::Plugin(_), ConnectionKind::FinTsPinTan(_)) => false,
+    };
     database.bank_connections.iter().filter(move |stored| {
-        let ConnectionKind::FinTsPinTan(login) = &stored.kind;
-        stored.backend_ref.is_some()
-            && stored.backend_ref == connection.backend_ref
-            && login.bank_code == wanted.bank_code
-            && login.user_id == wanted.user_id
+        stored.backend_ref.is_some() && stored.backend_ref == connection.backend_ref && same_login(&stored.kind)
     })
 }
 
@@ -400,7 +523,9 @@ pub fn sandbox_verdict(protection: Protection, already_told: bool) -> SandboxVer
 /// tokens, bus, agent or p11-kit server addresses, no paths, no trust-store
 /// overrides (`SSL_CERT_FILE`, `SSL_CERT_DIR`, which the helper refuses),
 /// no variables that change the libraries' behaviour (`SSLKEYLOGFILE`,
-/// `LD_*`, `TMPDIR`).
+/// `LD_*`, `TMPDIR`). The helper's sandbox policy (`kontofux-sandbox`,
+/// Linux only) names the same variables; a test of the GNOME app keeps the
+/// two equal.
 const HELPER_ENVIRONMENT: &[&str] = &["KONTOFUX_LOG", "KONTOFUX_BANK_HELPER_SANDBOX", "LANG", "LANGUAGE", "TZ"];
 
 /// The helper's environment (name and value) from the app's.
@@ -449,6 +574,10 @@ pub enum HelperMode {
     /// Dev mode: the offline demo backend, for the demo connection; no
     /// network at all.
     OfflineDemo,
+    /// The plugin host, running the plugin whose connections have
+    /// `backend` (`plugin-<id>`); `demo` in dev mode (demo plugins, and the
+    /// plugin reaches only the loopback test server or nothing).
+    Plugin { backend: BackendId, demo: bool },
 }
 
 /// The helper mode of `request`, whose connection belongs to `backend` as
@@ -456,12 +585,18 @@ pub enum HelperMode {
 /// connection of the offline demo backend runs in it, only in dev mode
 /// (outside it the request fails before any helper starts); every other
 /// request as [`demo_bank_for`] says, with the certificate `ca` in dev mode.
+/// A plugin's login is never the bank helper's: its requests fail before
+/// any helper starts ([`BankFailure::NoPluginHost`]), so nothing of them
+/// reaches it.
 pub fn helper_mode(
     request: &Request,
     backend: Option<&BackendId>,
     dev_mode: bool,
     ca: Option<PathBuf>,
 ) -> Result<HelperMode, BankFailure> {
+    if request.connection_kind().is_some_and(|kind| kind.plugin().is_some()) {
+        return Err(BankFailure::NoPluginHost);
+    }
     match backend {
         Some(backend) if is_offline_demo(backend) => {
             if dev_mode {
@@ -477,14 +612,18 @@ pub fn helper_mode(
 /// Whether a helper started in `mode` runs the backend that mode is for:
 /// the offline demo backend exactly when it was asked for.
 pub fn runs_expected_backend(mode: &HelperMode, backend: &BackendId) -> bool {
-    is_offline_demo(backend) == (*mode == HelperMode::OfflineDemo)
+    match mode {
+        HelperMode::Plugin { backend: expected, .. } => backend == expected,
+        _ => is_offline_demo(backend) == (*mode == HelperMode::OfflineDemo),
+    }
 }
 
 /// The helper's arguments besides the program: protocol, what its sandbox
 /// lets it reach (nothing for a request that never talks to the bank, else
 /// the request's bank server ports) and, in dev mode, the demo bank's
 /// certificate; for the offline demo backend only that (no network at
-/// all).
+/// all). The plugin host gets the protocol, `--offline` for a request
+/// that never reaches the service and `--demo` in dev mode.
 pub fn helper_arguments(request: &Request, mode: &HelperMode) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["--protocol".into(), PROTOCOL_VERSION.to_string().into()];
     let demo_bank = match mode {
@@ -492,6 +631,15 @@ pub fn helper_arguments(request: &Request, mode: &HelperMode) -> Vec<OsString> {
         HelperMode::DemoBank(ca) => Some(ca.as_path()),
         HelperMode::OfflineDemo => {
             args.push("--demo-offline".into());
+            return args;
+        }
+        HelperMode::Plugin { demo, .. } => {
+            if !request.contacts_bank() {
+                args.push("--offline".into());
+            }
+            if *demo {
+                args.push("--demo".into());
+            }
             return args;
         }
     };
@@ -560,6 +708,11 @@ mod tests {
             BankErrorKind::Protocol,
             BankErrorKind::NotSaved,
             BankErrorKind::Backend,
+            BankErrorKind::PluginOutdated,
+            BankErrorKind::HumanCheckRequired,
+            BankErrorKind::ConsentExpired,
+            BankErrorKind::RateLimited,
+            BankErrorKind::ServiceUnavailable,
         ];
         for kind in kinds {
             let failure = BankFailure::Bank(BankError::new(kind, "secret detail"));
@@ -575,12 +728,57 @@ mod tests {
             BankFailure::NoSandbox,
             BankFailure::CancelledBeforeStart,
             BankFailure::UnrecordedOrder,
+            BankFailure::InvalidRequest("detail".into()),
             BankFailure::OtherBackend,
             BankFailure::StateMismatch("detail".into()),
+            BankFailure::NoPluginHost,
+            BankFailure::NotForPlugins,
+            BankFailure::PluginsOff,
+            BankFailure::PluginOff,
+            BankFailure::PluginMissing,
+            BankFailure::PluginNeedsApproval,
+            BankFailure::PluginSignerChanged,
             BankFailure::Interrupted("detail".into()),
             BankFailure::NotResponding,
         ] {
             assert!(!failure.user_message().contains("detail"));
+        }
+    }
+
+    /// A refused login or a blocked access names who refused it: the bank
+    /// of a FinTS connection (its words unchanged), the provider of a
+    /// plugin's; every other failure reads the same for both.
+    #[test]
+    fn a_refused_login_names_the_bank_or_the_provider_by_the_connection_s_kind() {
+        let fints = ConnectionKind::FinTsPinTan(login("https://bank.example/fints"));
+        let plugin = ConnectionKind::Plugin(kontofux_core::plugin::PluginLogin {
+            plugin: kontofux_core::plugin::PluginId::new("card").unwrap(),
+            signer: kontofux_core::plugin::SignerId::from_bytes([1; 32]),
+            settings: kontofux_core::plugin::PluginSettings::default(),
+        });
+        assert_eq!(Counterpart::of(&fints), Counterpart::Bank);
+        assert_eq!(Counterpart::of(&plugin), Counterpart::Provider);
+        let text = |kind, counterpart| BankFailure::Bank(BankError::new(kind, "x")).user_message_for(counterpart);
+        assert_eq!(
+            text(BankErrorKind::BadCredentials, Counterpart::Bank),
+            "The bank did not accept the login name or PIN."
+        );
+        assert_eq!(
+            text(BankErrorKind::AccessBlocked, Counterpart::Bank),
+            "The bank has blocked access for this login. Only your bank can unblock it."
+        );
+        assert_eq!(
+            text(BankErrorKind::BadCredentials, Counterpart::Provider),
+            "The provider did not accept the login or the credentials."
+        );
+        assert_eq!(
+            text(BankErrorKind::AccessBlocked, Counterpart::Provider),
+            "The provider has blocked access for this login. Only the provider can unblock it."
+        );
+        let failure = BankFailure::Bank(BankError::new(BankErrorKind::BadCredentials, "x"));
+        assert_eq!(failure.user_message(), failure.user_message_for(Counterpart::Bank), "a bank's by default");
+        for kind in [BankErrorKind::Network, BankErrorKind::ConsentExpired, BankErrorKind::NotFound] {
+            assert_eq!(text(kind, Counterpart::Bank), text(kind, Counterpart::Provider), "{kind:?}");
         }
     }
 
@@ -648,11 +846,36 @@ mod tests {
     }
 
     #[test]
+    fn the_plugin_host_is_told_only_what_reaches_and_dev_mode() {
+        let version = PROTOCOL_VERSION.to_string();
+        let backend = BackendId::new("plugin-card").unwrap();
+        let mode = |demo| HelperMode::Plugin { backend: backend.clone(), demo };
+        let login = kontofux_core::plugin::PluginLogin {
+            plugin: kontofux_core::plugin::PluginId::new("card").unwrap(),
+            signer: kontofux_core::plugin::SignerId::from_bytes([1; 32]),
+            settings: kontofux_core::plugin::PluginSettings::default(),
+        };
+        let refresh = kontofux_banking::Request::Setup(kontofux_banking::SetupRequest::RefreshAccounts {
+            connection: ConnectionRef {
+                kind: kontofux_core::ConnectionKind::Plugin(login),
+                backend_ref: Some("p1.AAECAwQFBgcICQoLDA0ODw".into()),
+            },
+        });
+        assert_eq!(helper_arguments(&refresh, &mode(false)), ["--protocol", &version].map(OsString::from));
+        assert_eq!(helper_arguments(&refresh, &mode(true)), ["--protocol", &version, "--demo"].map(OsString::from));
+        assert_eq!(
+            helper_arguments(&Request::Capabilities, &mode(true)),
+            ["--protocol", &version, "--offline", "--demo"].map(OsString::from)
+        );
+    }
+
+    #[test]
     fn a_request_that_never_talks_to_the_bank_gets_no_network() {
         let version = PROTOCOL_VERSION.to_string();
         let create = kontofux_banking::Request::Setup(kontofux_banking::SetupRequest::CreateLogin {
             name: "Bank".into(),
             kind: kontofux_core::ConnectionKind::FinTsPinTan(login("https://fints.example:8443/")),
+            login: None,
         });
         assert_eq!(
             helper_arguments(&create, &HelperMode::Banks),
@@ -728,6 +951,61 @@ mod tests {
         Request::Setup(SetupRequest::RefreshAccounts { connection })
     }
 
+    fn plugin_login() -> ConnectionKind {
+        plugin_login_of(1, "erika")
+    }
+
+    fn plugin_login_of(signer: u8, user: &str) -> ConnectionKind {
+        use kontofux_core::plugin::{PluginId, PluginLogin, PluginSetting, PluginSettings, SignerId};
+        ConnectionKind::Plugin(PluginLogin {
+            plugin: PluginId::new("demo").unwrap(),
+            signer: SignerId::from_bytes([signer; 32]),
+            settings: PluginSettings::new([PluginSetting { key: "user".into(), value: user.into() }]).unwrap(),
+        })
+    }
+
+    /// A plugin connection is found only by exactly its login: the same
+    /// reference with another signer or other settings, or a FinTS login,
+    /// names none.
+    #[test]
+    fn a_plugin_connection_is_found_by_exactly_its_login() {
+        let plugin = BackendId::new("plugin-demo").unwrap();
+        let mut database = Database::default();
+        database.add_bank_connection("Card".into(), plugin_login(), plugin.clone(), Some("p1.a".into()));
+        let named = |kind: ConnectionKind| ConnectionRef { kind, backend_ref: Some("p1.a".into()) };
+        assert_eq!(stored_backend(&database, &named(plugin_login())), Some(&plugin));
+        assert_eq!(connection_name(&database, &named(plugin_login())).as_deref(), Some("Card"));
+        let fints = ConnectionKind::FinTsPinTan(login("https://fints.example/"));
+        for other in [plugin_login_of(2, "erika"), plugin_login_of(1, "max"), fints] {
+            assert_eq!(stored_backend(&database, &named(other.clone())), None, "{other:?}");
+        }
+    }
+
+    /// Whatever the database says the connection's backend is, in either
+    /// mode: no bank helper starts for a plugin's login.
+    #[test]
+    fn a_plugin_login_never_starts_the_bank_helper() {
+        let plugin = BackendId::new("plugin-demo").unwrap();
+        let fints = BackendId::new("kontofux-fints").unwrap();
+        let demo = BackendId::new(offline_demo::BACKEND_ID).unwrap();
+        let connection = ConnectionRef { kind: plugin_login(), backend_ref: Some("p1.x".into()) };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection });
+        let create = Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: plugin_login(),
+            login: Some("p1.AAECAwQFBgcICQoLDA0ODw".into()),
+        });
+        for request in [refresh, create] {
+            for backend in [None, Some(&plugin), Some(&fints), Some(&demo)] {
+                for dev_mode in [false, true] {
+                    let ca = dev_mode.then(|| PathBuf::from("/srv/demobank/ca.der"));
+                    let mode = helper_mode(&request, backend, dev_mode, ca);
+                    assert_eq!(mode, Err(BankFailure::NoPluginHost), "{backend:?} {dev_mode}");
+                }
+            }
+        }
+    }
+
     /// The demo connection runs in the offline demo backend, only in dev
     /// mode; everything else as before, in both modes.
     #[test]
@@ -775,6 +1053,11 @@ mod tests {
         assert!(!runs_expected_backend(&HelperMode::OfflineDemo, &fints));
         assert!(!runs_expected_backend(&HelperMode::Banks, &demo));
         assert!(!runs_expected_backend(&HelperMode::DemoBank("/ca.der".into()), &demo));
+        let plugin = BackendId::new("plugin-card").unwrap();
+        let mode = HelperMode::Plugin { backend: plugin.clone(), demo: false };
+        assert!(runs_expected_backend(&mode, &plugin));
+        assert!(!runs_expected_backend(&mode, &BackendId::new("plugin-other").unwrap()));
+        assert!(!runs_expected_backend(&mode, &fints) && !runs_expected_backend(&mode, &demo));
     }
 
     /// The backend of a request's connection comes from the database; a

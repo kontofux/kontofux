@@ -679,4 +679,25 @@ keys! {
 
     /// Like [`ADDRESS`], of [`INITIATING_PARTY`].
     INITIATING_ADDRESS = 240: Text in [Transaction, BatchPart, Entry];
+
+    // What the app notes about plugin connections and their bookings.
+
+    /// Of a connection through an account-information service: the last day
+    /// the access the user granted there is valid, as the service last said.
+    /// Added by the app only.
+    CONSENT_VALID_UNTIL = 241: Date in [];
+    /// Of a plugin connection: the version of the plugin that last served
+    /// it. Added by the app only.
+    PLUGIN_VERSION = 242: Text in [];
+    /// Of a transaction: it may be a booking its account has from another
+    /// source as well. An import brought it while a booking of another
+    /// source looked the same and nobody decided whether it is, or it came
+    /// from a new source of its account in the days before the source took
+    /// over and no booking of the old source matched it. Added by the app
+    /// only.
+    POSSIBLE_DUPLICATE = 243: Flag in [];
+    /// Of a transaction: the name of the card holder it was paid by, where
+    /// an account has cards in several names (an import file's card holder
+    /// column, a card service's data; no FinTS bank says it).
+    CARD_HOLDER = 244: Text in [Transaction];
 }

@@ -1,0 +1,7 @@
+Kontonummer;DE89370400440532013000
+Kontostand;1.234,56 EUR
+
+Buchung;Valuta;Sender / Empfänger;Buchungstext;Verwendungszweck;Betrag
+18.12.2026;18.12.2026;Stadtwerke Musterstadt;Lastschrift;Abschlag Strom Dezember;-84,00
+15.12.2026;15.12.2026;Musterfirma GmbH;Gutschrift;Gehalt Dezember 2026;2.345,67
+10.12.2026;10.12.2026;Erika Mustermann;Überweisung;Miete Januar;-750,00

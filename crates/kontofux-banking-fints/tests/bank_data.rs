@@ -20,7 +20,7 @@ const BANK_DATA: &str = include_str!("fixtures/bank-data.camt.xml");
 /// The only account of `document`, which must be within the protocol's
 /// limits.
 fn read(document: &str) -> ImportedAccount {
-    let file = read_file(&ImportFileRequest { format: None, data: document.as_bytes().to_vec() }).unwrap();
+    let file = read_file(&ImportFileRequest::statement(None, document.as_bytes().to_vec())).unwrap();
     assert_eq!(file.validate(), Ok(()));
     let ImportedFile { accounts, .. } = file;
     let [account] = <[_; 1]>::try_from(accounts).unwrap();
@@ -323,7 +323,7 @@ fn bookings_arrive_also_where_what_is_said_about_them_is_too_much() {
     let document = format!(
         r#"<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt>{statements}</BkToCstmrStmt></Document>"#
     );
-    let file = read_file(&ImportFileRequest { format: Some(FileFormat::Camt), data: document.into() }).unwrap();
+    let file = read_file(&ImportFileRequest::statement(Some(FileFormat::Camt), document.into())).unwrap();
 
     assert_eq!(file.validate(), Ok(()));
     assert!(file.accounts.iter().all(|account| transactions(account).len() == 1));

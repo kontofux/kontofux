@@ -28,6 +28,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::date::Timestamp;
+use crate::plugin::PluginLogin;
 
 /// Identifies a banking backend: the component that implements the
 /// connection to banks behind Kontofux's backend-neutral boundary (see
@@ -106,6 +107,35 @@ impl std::error::Error for BackendIdError {}
 pub enum ConnectionKind {
     /// FinTS (formerly HBCI) with PIN/TAN authentication.
     FinTsPinTan(FinTsPinTan),
+    /// A login through a plugin (see [`crate::plugin`]); never served by the
+    /// bank helper.
+    Plugin(PluginLogin),
+}
+
+impl ConnectionKind {
+    /// The FinTS settings, if this is a FinTS login.
+    pub fn fints(&self) -> Option<&FinTsPinTan> {
+        match self {
+            ConnectionKind::FinTsPinTan(settings) => Some(settings),
+            ConnectionKind::Plugin(_) => None,
+        }
+    }
+
+    /// Like [`Self::fints`], for changing them.
+    pub fn fints_mut(&mut self) -> Option<&mut FinTsPinTan> {
+        match self {
+            ConnectionKind::FinTsPinTan(settings) => Some(settings),
+            ConnectionKind::Plugin(_) => None,
+        }
+    }
+
+    /// The plugin login, if this is one.
+    pub fn plugin(&self) -> Option<&PluginLogin> {
+        match self {
+            ConnectionKind::Plugin(login) => Some(login),
+            ConnectionKind::FinTsPinTan(_) => None,
+        }
+    }
 }
 
 /// A FinTS TAN method ("Zwei-Schritt-Verfahren") of a login.

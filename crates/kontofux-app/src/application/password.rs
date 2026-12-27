@@ -160,7 +160,20 @@ impl App {
             })
             .await;
             match opened {
-                Ok((Ok(unlocked), _)) => Ok(app.start_session_if(unlocked, Opened::Unlocked, still_wanted)),
+                Ok((Ok(unlocked), _)) => {
+                    let started = app.start_session_if(unlocked, Opened::Unlocked, still_wanted);
+                    let allowed = app.with_database(|database| database.plugins().allowed()).unwrap_or(false);
+                    if started.is_some() && allowed {
+                        // Updates of approved plugins that need no one's
+                        // say; the bundles are read on a worker. Nothing
+                        // is read while plugins aren't allowed.
+                        let refreshing = app.clone();
+                        app.host().spawn(Box::pin(async move {
+                            crate::plugins::refresh(&refreshing).await;
+                        }));
+                    }
+                    Ok(started)
+                }
                 Ok((Err(e), schema)) => {
                     match schema {
                         Some(schema) => log::warn!("Failed to unlock database (schema version {schema}): {e}"),
@@ -196,7 +209,14 @@ impl App {
             })
             .await;
             match created {
-                Ok(Ok(unlocked)) => Ok(app.start_session_if(unlocked, Opened::Created, still_wanted)),
+                Ok(Ok(unlocked)) => {
+                    let started = app.start_session_if(unlocked, Opened::Created, still_wanted);
+                    if started.is_some() {
+                        // Dev mode only: the demo plugins (nothing otherwise).
+                        crate::plugins::dev_seed::seed_new_dev_database(&app).await;
+                    }
+                    Ok(started)
+                }
                 Ok(Err(DatabaseError::Locked)) => Err(CreateError::AlreadyOpen),
                 Ok(Err(DatabaseError::LeftoversExist)) => {
                     log::warn!("Did not create a database: backups or documents of an earlier one are next to it");

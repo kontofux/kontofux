@@ -8,8 +8,9 @@
 //! What the Kontofux app needs from the operating system beyond Rust's
 //! standard library, written once for every system: the local date and
 //! time ([`time`]; `std` knows no time zones), private copies of opened
-//! documents ([`documents`]), starting the bank helper ([`helper`]) and
-//! the free space on a disk ([`disk`]).
+//! documents ([`documents`]), starting the bank helper ([`helper`]), the
+//! free space on a disk ([`disk`]) and opening only regular files
+//! ([`files`]).
 //!
 //! Each function has one implementation per system, chosen at compile time;
 //! a system without one gets an answer that says so (`None`, an
@@ -23,5 +24,6 @@
 
 pub mod disk;
 pub mod documents;
+pub mod files;
 pub mod helper;
 pub mod time;

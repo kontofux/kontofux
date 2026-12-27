@@ -1,0 +1,4 @@
+"Date","Payee","Account number","Transaction type","Payment reference","Category","Amount (EUR)","Amount (Foreign Currency)","Type Foreign Currency","Exchange Rate"
+"2026-12-18","Stadtwerke Musterstadt","DE02120300000000202051","Direct Debit","Abschlag Strom Dezember","Household & Utilities","-84.0","","",""
+"2026-12-15","Musterfirma GmbH","DE02100100100006820101","Income","Gehalt Dezember 2026","Income","2345.67","","",""
+"2026-12-12","MUSTER SHOP ONLINE","","MasterCard Payment","","Shopping","-23.04","-25.0","USD","1.085"

@@ -93,6 +93,7 @@ fn switcher_condition(pages: usize) -> adw::BreakpointCondition {
 /// Window actions that need the unlocked database.
 const SESSION_ACTIONS: &[&str] = &[
     "import-statements",
+    "import-history",
     "bank-connections",
     "add-bank-connection",
     "synchronize",
@@ -506,6 +507,9 @@ impl KontofuxWindow {
         let import_action = gio::ActionEntry::builder("import-statements")
             .activate(move |win: &Self, _, _| crate::import_dialog::present(win))
             .build();
+        let import_history_action = gio::ActionEntry::builder("import-history")
+            .activate(move |win: &Self, _, _| crate::import_history::present(win))
+            .build();
         let bank_connections_action = gio::ActionEntry::builder("bank-connections")
             .activate(move |win: &Self, _, _| crate::bank_connections::present(&win.app(), win))
             .build();
@@ -574,6 +578,7 @@ impl KontofuxWindow {
             .build();
         self.add_action_entries([
             import_action,
+            import_history_action,
             bank_connections_action,
             add_bank_connection_action,
             synchronize_action,
@@ -658,10 +663,10 @@ impl KontofuxWindow {
         let weak = self.downgrade();
         let on_reviewed_changed = Box::new(move |id, reviewed| {
             if let Some(win) = weak.upgrade() {
+                // Also confirms a possible duplicate (see
+                // `Database::set_transactions_reviewed`).
                 win.app().core().mutate(Change::TransactionMarks.on([id]), |db| {
-                    if let Some(tx) = db.transaction_mut(id) {
-                        tx.checkmark = reviewed;
-                    }
+                    db.set_transactions_reviewed(&std::iter::once(id).collect(), reviewed);
                 });
             }
         });

@@ -1,0 +1,21 @@
+# Dev mode's demo of an account-information service (docs/plugins.md,
+# "Demo plugins"): runs only in `kontofux --dev`.
+[package]
+name = "kontofux-plugin-demo-aggregator"
+description = "Kontofux's demo aggregator plugin: made-up accounts, any credential, a consent that ends"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kontofux-plugin-sdk.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+kontofux-plugin-testkit.workspace = true

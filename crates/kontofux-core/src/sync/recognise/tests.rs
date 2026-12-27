@@ -198,7 +198,7 @@ fn the_same_bookings_are_recognised_as_by_0_0_2() {
             stored: database.transactions.iter().enumerate().collect(),
             dismissed: database.dismissed_bookings.iter().collect(),
         };
-        let entries = recognise(&bookings, &incoming, None);
+        let entries = recognise(&bookings, &incoming, None).entries;
 
         let stored = database.transactions.iter().map(Old::stored);
         let old: Vec<Old> = stored.chain(database.dismissed_bookings.iter().map(Old::deleted)).collect();
@@ -225,15 +225,15 @@ fn what_an_entry_is_is_only_said_where_it_is_clear() {
     prepare(&mut stored, 1);
     let once = stored.clone();
     let is = Entry::Is { index: 0, text_lost: false };
-    assert_eq!(recognise(&bookings(&once), &once, None), [is]);
+    assert_eq!(recognise(&bookings(&once), &once, None).entries, [is]);
 
     // The same booking twice in the batch, once by its reference, once by
     // its content.
     let mut twice = vec![once[0].clone(), once[0].clone()];
     twice[1].provenance.bank_ref = None;
-    assert_eq!(recognise(&bookings(&once), &twice, None), [Entry::Known; 2]);
+    assert_eq!(recognise(&bookings(&once), &twice, None).entries, [Entry::Known; 2]);
 
     // Stored twice.
     let two = [once[0].clone(), once[0].clone()];
-    assert_eq!(recognise(&bookings(&two), &once, None), [Entry::Known]);
+    assert_eq!(recognise(&bookings(&two), &once, None).entries, [Entry::Known]);
 }

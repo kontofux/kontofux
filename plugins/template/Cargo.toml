@@ -1,0 +1,28 @@
+# A plugin to start from: copy this directory, rename the crate and the
+# manifest's id, and replace the made-up "Example Bank API" with the real
+# service (docs/plugins.md).
+[package]
+name = "kontofux-plugin-template"
+description = "A Kontofux plugin to start from: reads a made-up bank API"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the WebAssembly component (`--target wasm32-wasip2`); rlib: the
+# native tests in tests/ against the test kit.
+crate-type = ["cdylib", "rlib"]
+
+# Outside this repository, as a git dependency on a tagged release:
+#   kontofux-plugin-sdk = { git = "https://github.com/kontofux/kontofux", tag = "v0.0.8" }
+#   kontofux-plugin-testkit = { git = "https://github.com/kontofux/kontofux", tag = "v0.0.8" }
+[dependencies]
+kontofux-plugin-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+kontofux-plugin-testkit.workspace = true

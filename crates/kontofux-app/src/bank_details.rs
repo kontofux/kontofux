@@ -323,8 +323,17 @@ pub(crate) fn card_rows(extras: &BankExtras) -> Vec<DetailTexts> {
     let paid = extras.get(keys::PAID_AT).map(format_moment);
     let number = extras.text(keys::CARD_NUMBER).map(card_number);
     let card = joined(extras.text(keys::CARD_BRAND).map(str::to_owned).into_iter().chain(number));
-    // Translators: the day (and time) a payment was made, e.g. with a card.
-    [row(gettext("Paid On"), paid.as_deref()), row(gettext("Card"), card.as_deref())].into_iter().flatten().collect()
+    [
+        // Translators: the day (and time) a payment was made, e.g. with a card.
+        row(gettext("Paid On"), paid.as_deref()),
+        row(gettext("Card"), card.as_deref()),
+        // Translators: the person whose card paid, where an account has
+        // cards in several names.
+        plain_row(gettext("Card Holder"), extras.text(keys::CARD_HOLDER)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// A card number the bank masked, as its last digits: "•••• 4321".

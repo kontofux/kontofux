@@ -1,0 +1,15 @@
+[request]
+method = "GET"
+url = "https://api.example.com/v1/accounts/acc-1/transactions?from=2026-11-19&to=2026-12-19&page=2"
+
+[response]
+status = 200
+headers = [["content-type", "application/json"]]
+body = '''
+{"transactions": [
+  {"id": "tx-3", "booked": "2026-12-18", "amount": "-12.34", "currency": "EUR", "pending": false,
+   "counterparty": "Example Bakery", "purpose": "Card payment"},
+  {"id": "tmp-9", "booked": "2026-12-19", "amount": "-4.50", "currency": "EUR", "pending": true,
+   "counterparty": "Example Cafe", "purpose": "Card payment"}
+], "next_page": null}
+'''

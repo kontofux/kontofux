@@ -30,16 +30,25 @@
 //! connection (likewise the bank's verdict on a PIN). So a helper taken over
 //! e.g. by an imported file can't put a PIN dialog in front of the user
 //! during an offline request or stack dialogs.
+//!
+//! A plugin host's session ([`ClientSession::for_plugin`]) gets the plugin
+//! the app approved right after the handshake
+//! ([`ClientSession::load_plugin`]), must name exactly it in its `Ready`,
+//! serves only requests of that plugin, and may ask each request at most
+//! what a [`PromptBudget`] allows. A bank helper's session refuses plugin
+//! requests.
 
 use std::fmt;
 
 use kontofux_model::{BackendId, BackendState};
 
 use crate::error::BankError;
+use crate::import::{FileContent, TableRow, TableSize};
+use crate::plugin::{LoadedPlugin, PluginCode, PromptBudget, PromptClass};
 use crate::prompt::{Answer, DecoupledPrompt, Event, Prompt, TanPrompt};
 use crate::protocol::{
-    CheckpointId, ClientMessage, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request, RequestId, Response,
-    ServiceMessage, StateGuard, StateLogin, PROTOCOL_VERSION,
+    CheckpointId, ClientMessage, ExpectedLogin, ExpectedResponse, Handshake, HandshakeReply, PromptId, Request,
+    RequestId, Response, ServiceMessage, StateGuard, StateLogin, PROTOCOL_VERSION,
 };
 use crate::sandbox::SandboxReport;
 use crate::types::{ClientInfo, LoginReport, RemoteSecurityMovement, RemoteTransaction, Statement};
@@ -61,6 +70,9 @@ pub enum ClientError {
     WrongBackend,
     /// The state given for the request is not the state of its login.
     WrongLogin,
+    /// The request is for another plugin than the session's (or for a
+    /// plugin, in a bank helper's session, or the other way round).
+    WrongPlugin,
 }
 
 impl fmt::Display for ClientError {
@@ -74,6 +86,7 @@ impl fmt::Display for ClientError {
             ClientError::NotReady => f.write_str("the bank helper session can't take a request now"),
             ClientError::WrongBackend => f.write_str("the backend state belongs to another backend"),
             ClientError::WrongLogin => f.write_str("the backend state belongs to another login"),
+            ClientError::WrongPlugin => f.write_str("the request is not for the plugin the session runs"),
         }
     }
 }
@@ -146,6 +159,12 @@ struct Running {
     /// Whether it carries an existing login's state, the only requests
     /// with a login report ([`ServiceMessage::LoginReport`]).
     may_report: bool,
+    /// Whether it reads a file, the only request whose response may be a
+    /// table ([`ServiceMessage::TableRows`]).
+    reads_file: bool,
+    /// Whether it is a plugin login's, the only requests that may ask for a
+    /// credential bundle ([`Prompt::Credential`]).
+    plugin: bool,
 }
 
 /// The request a service message belongs to (`None` for `Ready`).
@@ -158,6 +177,7 @@ fn request_of(message: &ServiceMessage) -> Option<RequestId> {
         | ServiceMessage::Statement { request, .. }
         | ServiceMessage::Transactions { request, .. }
         | ServiceMessage::DepotMovements { request, .. }
+        | ServiceMessage::TableRows { request, .. }
         | ServiceMessage::State { request, .. }
         | ServiceMessage::LoginReport { request, .. }
         | ServiceMessage::Checkpoint { request, .. }
@@ -248,6 +268,9 @@ struct Ahead {
     movements: Batches<RemoteSecurityMovement>,
     /// The size of the extras of all of them.
     extras: usize,
+    /// A table's rows ([`ServiceMessage::TableRows`]), with their size.
+    rows: Vec<TableRow>,
+    table: TableSize,
 }
 
 impl Ahead {
@@ -259,6 +282,15 @@ impl Ahead {
     fn add_movements(&mut self, account: u32, batch: Vec<RemoteSecurityMovement>) -> Result<(), ClientError> {
         self.add_extras(batch.iter().map(RemoteSecurityMovement::extras_size).sum())?;
         self.movements.add(account, batch, validate::MAX_DEPOT_MOVEMENTS, "too many depot movements")
+    }
+
+    /// Bounded as they arrive, like the extras.
+    fn add_rows(&mut self, rows: Vec<TableRow>) -> Result<(), ClientError> {
+        for row in &rows {
+            self.table.add(row).map_err(ClientError::Protocol)?;
+        }
+        self.rows.extend(rows);
+        Ok(())
     }
 
     /// Checked as they arrive, not only with the response: a helper taken
@@ -274,13 +306,26 @@ impl Ahead {
     /// Puts the lists back into the response they belong to. An error
     /// response drops them: the service sends one in place of a response
     /// it couldn't send.
-    fn merge_into(self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
-        if self.transactions.received.is_empty() && self.movements.received.is_empty() {
+    fn merge_into(mut self, outcome: &mut Result<Response, BankError>) -> Result<(), ClientError> {
+        if let Ok(Response::Imported(FileContent::Table(table))) = &mut *outcome {
+            // Its rows travel ahead of it, only there are they bounded as
+            // they arrive.
+            if !table.rows.is_empty() {
+                return Err(ClientError::Protocol("table rows in the response itself"));
+            }
+            table.rows = std::mem::take(&mut self.rows);
+            table.validate().map_err(|_| ClientError::Protocol("invalid table with its rows"))?;
+            table.check_runs().map_err(|_| ClientError::Protocol("a table whose runs lie beyond its rows"))?;
+        }
+        if self.transactions.received.is_empty() && self.movements.received.is_empty() && self.rows.is_empty() {
             return Ok(());
         }
         let Ok(response) = outcome else {
             return Ok(());
         };
+        if !self.rows.is_empty() {
+            return Err(ClientError::Protocol("table rows without a table"));
+        }
         for (account, batch) in self.transactions.received {
             let list = match &mut *response {
                 Response::AccountData(data) => data
@@ -288,7 +333,7 @@ impl Ahead {
                     .get_mut(account as usize)
                     .and_then(|result| result.outcome.as_mut().ok())
                     .and_then(|data| data.transactions.as_mut()),
-                Response::Imported(file) => {
+                Response::Imported(FileContent::Statements(file)) => {
                     file.accounts.get_mut(account as usize).and_then(|account| account.data.transactions.as_mut())
                 }
                 _ => return Err(ClientError::Protocol("transactions without an account data or import response")),
@@ -331,9 +376,13 @@ pub struct ClientSession {
     /// The user answered a payee warning of the running request with
     /// "send anyway".
     payee_warning_approved: bool,
-    /// The running request's connection's login (its backend reference),
-    /// the only one a PIN prompt or verdict may name.
+    /// The running request's login (its backend reference, see
+    /// [`Request::login_ref`]), the only one a PIN or credential prompt or
+    /// a verdict may name.
     login: Option<String>,
+    /// The login a plugin request's answer must name, if it may answer
+    /// with one ([`Request::expected_plugin_login`]).
+    plugin_login: Option<ExpectedLogin>,
     documents: Documents,
     ahead: Ahead,
     /// Which login's states the running request may return.
@@ -347,6 +396,13 @@ pub struct ClientSession {
     last_checkpoint: u32,
     /// The checkpoint waiting for the app's answer, if any.
     open_checkpoint: Option<CheckpointId>,
+    /// The plugin a plugin host's session runs ([`Self::for_plugin`]);
+    /// `None` for the bank helper.
+    plugin: Option<LoadedPlugin>,
+    /// Whether the plugin was sent ([`Self::load_plugin`]).
+    plugin_sent: bool,
+    /// What the running request of a plugin may still ask.
+    budget: PromptBudget,
 }
 
 impl Default for ClientSession {
@@ -367,6 +423,7 @@ impl ClientSession {
             payee_prompt_open: false,
             payee_warning_approved: false,
             login: None,
+            plugin_login: None,
             documents: Documents::default(),
             ahead: Ahead::default(),
             state_guard: StateGuard::for_request(&Request::Capabilities),
@@ -374,6 +431,40 @@ impl ClientSession {
             report: None,
             last_checkpoint: 0,
             open_checkpoint: None,
+            plugin: None,
+            plugin_sent: false,
+            budget: PromptBudget::default(),
+        }
+    }
+
+    /// A session with a plugin host that is to run `plugin` (see the module
+    /// documentation).
+    pub fn for_plugin(plugin: LoadedPlugin) -> Self {
+        Self { plugin: Some(plugin), ..Self::new() }
+    }
+
+    /// The message sending the plugin host its plugin, once, after the
+    /// handshake: only `code` of exactly the session's plugin.
+    pub fn load_plugin(&mut self, code: PluginCode) -> Result<ClientMessage, ClientError> {
+        if self.phase != Phase::AwaitingReady || self.plugin_sent {
+            return Err(ClientError::NotReady);
+        }
+        if self.plugin.as_ref() != Some(&code.loaded()) {
+            return Err(ClientError::WrongPlugin);
+        }
+        self.plugin_sent = true;
+        Ok(ClientMessage::LoadPlugin(code))
+    }
+
+    /// Whether `request` may run in this session: in a plugin host's only
+    /// its plugin's (or its capabilities), in the bank helper's none of a
+    /// plugin.
+    fn serves(&self, request: &Request) -> bool {
+        let login = request.connection_kind().and_then(|kind| kind.plugin());
+        match (&self.plugin, login) {
+            (None, login) => login.is_none(),
+            (Some(_), None) => matches!(request, Request::Capabilities),
+            (Some(plugin), Some(login)) => login.plugin == plugin.plugin && login.signer == plugin.signer,
         }
     }
 
@@ -411,6 +502,7 @@ impl ClientSession {
     fn end_request(&mut self) {
         self.close_prompt();
         self.login = None;
+        self.plugin_login = None;
         self.documents = Documents::default();
         self.ahead = Ahead::default();
         self.state_guard = StateGuard::for_request(&Request::Capabilities);
@@ -451,6 +543,12 @@ impl ClientSession {
                 Some(login) if Some(login) != self.login.as_ref() => Some("a PIN prompt for another login"),
                 _ => None,
             },
+            Prompt::Credential(_) if !running.plugin => Some("a credential prompt during a request of no plugin"),
+            Prompt::OpenLink(_) if !running.plugin => Some("a link prompt during a request of no plugin"),
+            Prompt::SignIn(_) if !running.plugin => Some("a sign-in during a request of no plugin"),
+            Prompt::Credential(credential) if Some(&credential.login) != self.login.as_ref() => {
+                Some("a credential prompt for another login")
+            }
             _ => None,
         }
     }
@@ -476,7 +574,16 @@ impl ClientSession {
     /// Checks a (decoded, validated) service message against the session.
     pub fn receive(&mut self, message: ServiceMessage) -> Result<ClientEvent, ClientError> {
         let handled = match (self.phase, message) {
-            (Phase::AwaitingReady, ServiceMessage::Ready { backend, sandbox }) => {
+            (Phase::AwaitingReady, ServiceMessage::Ready { backend, sandbox, plugin }) => {
+                let expected = match &self.plugin {
+                    None => plugin.is_none(),
+                    Some(expected) => {
+                        self.plugin_sent && plugin.as_ref() == Some(expected) && backend == expected.plugin.backend_id()
+                    }
+                };
+                if !expected {
+                    return self.fail(ClientError::Protocol("the service runs another plugin than it was sent"));
+                }
                 self.backend = Some(backend.clone());
                 self.sandbox = Some(sandbox);
                 self.phase = Phase::Idle;
@@ -494,7 +601,7 @@ impl ClientSession {
     /// A message for the running request (see [`ClientSession::receive`]).
     fn receive_running(&mut self, running: Running, message: ServiceMessage) -> Result<ClientEvent, ClientError> {
         match message {
-            ServiceMessage::Event { event, .. } => self.event(event),
+            ServiceMessage::Event { event, .. } => self.event(running, event),
             ServiceMessage::Prompt { prompt, body, .. } => self.prompt(running, prompt, body),
             ServiceMessage::PromptClosed { prompt, .. } => self.prompt_closed(prompt),
             ServiceMessage::Statement { account, statement, .. } => {
@@ -506,6 +613,12 @@ impl ClientSession {
             ServiceMessage::DepotMovements { account, movements, .. } => {
                 self.ahead.add_movements(account, movements).map(|()| ClientEvent::Received)
             }
+            ServiceMessage::TableRows { rows, .. } if running.reads_file => {
+                self.ahead.add_rows(rows).map(|()| ClientEvent::Received)
+            }
+            ServiceMessage::TableRows { .. } => {
+                Err(ClientError::Protocol("table rows for a request that reads no file"))
+            }
             ServiceMessage::State { state, .. } => self.state(state),
             ServiceMessage::LoginReport { report, .. } => self.login_report(running, report),
             ServiceMessage::Checkpoint { id, .. } => self.checkpoint(running, id),
@@ -514,11 +627,14 @@ impl ClientSession {
         }
     }
 
-    fn event(&self, event: Event) -> Result<ClientEvent, ClientError> {
+    fn event(&self, running: Running, event: Event) -> Result<ClientEvent, ClientError> {
         if let Event::PinChecked { login, .. } = &event {
             if Some(login) != self.login.as_ref() {
                 return Err(ClientError::Protocol("a PIN verdict for another login"));
             }
+        }
+        if matches!(event, Event::ConsentExpires { .. }) && !running.plugin {
+            return Err(ClientError::Protocol("a consent's end during a request of no plugin"));
         }
         Ok(ClientEvent::Event(event))
     }
@@ -529,6 +645,9 @@ impl ClientSession {
         }
         if let Some(problem) = self.refuse_prompt(&body, &running) {
             return Err(ClientError::Protocol(problem));
+        }
+        if self.plugin.is_some() && !PromptClass::of(&body).is_some_and(|class| self.budget.admit(class)) {
+            return Err(ClientError::Protocol("more prompts than a plugin may ask in one operation"));
         }
         self.last_prompt = prompt.0;
         self.open_prompt = Some(prompt);
@@ -594,6 +713,9 @@ impl ClientSession {
         if outcome.as_ref().is_ok_and(|response| !running.expects.accepts(response)) {
             return Err(ClientError::Protocol("a response that doesn't answer the request"));
         }
+        if outcome.as_ref().is_ok_and(|response| !ExpectedLogin::fits(self.plugin_login.as_ref(), response)) {
+            return Err(ClientError::Protocol("a plugin login other than the request's"));
+        }
         if !self.documents.received.is_empty() {
             return Err(ClientError::Protocol("statement documents no checkpoint stored"));
         }
@@ -619,6 +741,9 @@ impl ClientSession {
         if self.phase != Phase::Idle {
             return Err(ClientError::NotReady);
         }
+        if !self.serves(&request) {
+            return Err(ClientError::WrongPlugin);
+        }
         if let Some(state) = &state {
             if Some(&state.backend) != self.backend.as_ref() {
                 return Err(ClientError::WrongBackend);
@@ -637,12 +762,16 @@ impl ClientSession {
             may_checkpoint: request.may_checkpoint(),
             may_skip: request.may_skip(),
             may_report: matches!(request.state_login(), StateLogin::Existing(_)),
+            reads_file: matches!(request, Request::ImportFile(_)),
+            plugin: request.connection_kind().is_some_and(|kind| kind.plugin().is_some()),
         });
         self.end_request();
         self.state_guard = StateGuard::for_request(&request);
         self.documents = Documents::for_request(&request);
-        self.login = request.connection().and_then(|connection| connection.backend_ref.clone());
+        self.login = request.login_ref().map(str::to_owned);
+        self.plugin_login = request.expected_plugin_login();
         self.payee_warning_approved = false;
+        self.budget = PromptBudget::default();
         Ok(ClientMessage::Request { id, state, settled, client, request })
     }
 
@@ -722,7 +851,7 @@ mod tests {
         let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
         session.receive_handshake(&reply).unwrap();
         assert_eq!(session.sandbox(), None);
-        let ready = ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff };
+        let ready = ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff, plugin: None };
         assert_eq!(session.receive(ready), Ok(ClientEvent::Ready(backend())));
         assert_eq!(session.sandbox(), Some(&SandboxReport::TurnedOff));
         session
@@ -743,7 +872,11 @@ mod tests {
     }
 
     fn running_request(request: Request) -> (ClientSession, RequestId) {
-        let mut session = ready();
+        let login = request.connection_kind().and_then(|kind| kind.plugin());
+        let mut session = match login {
+            Some(login) => ready_plugin(loaded(login.signer.as_bytes()[0])),
+            None => ready(),
+        };
         let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap()
         else {
             panic!("not a request")
@@ -922,7 +1055,11 @@ mod tests {
         };
         assert!(matches!(session.receive(event), Err(ClientError::Protocol(_))));
         assert_eq!(
-            session.receive(ServiceMessage::Ready { backend: backend(), sandbox: SandboxReport::TurnedOff }),
+            session.receive(ServiceMessage::Ready {
+                backend: backend(),
+                sandbox: SandboxReport::TurnedOff,
+                plugin: None
+            }),
             Err(ClientError::NotReady)
         );
     }
@@ -985,10 +1122,10 @@ mod tests {
     /// other offline request) could ask for a PIN or TAN.
     #[test]
     fn offline_requests_get_no_prompts() {
-        let import = Request::ImportFile(crate::types::ImportFileRequest {
-            format: Some(crate::types::FileFormat::Mt940),
-            data: b":20:x".to_vec(),
-        });
+        let import = Request::ImportFile(crate::types::ImportFileRequest::statement(
+            Some(crate::types::FileFormat::Mt940),
+            b":20:x".to_vec(),
+        ));
         let read = Request::Setup(SetupRequest::ReadLogin { connection: connection() });
         for request in [import, Request::Capabilities, read] {
             let (mut session, id) = running_request(request);
@@ -1193,7 +1330,8 @@ mod tests {
         assert_eq!(session.receive(foreign), Err(ClientError::Protocol("the backend state of another login")));
 
         // A new login: whichever it is, but always the same one.
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind });
+        let create =
+            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind, login: None });
         let (mut session, id) = running_request(create);
         session.receive(ServiceMessage::State { request: id, state: login_state("9", &[1]) }).unwrap();
         session.receive(ServiceMessage::State { request: id, state: login_state("9", &[2]) }).unwrap();
@@ -1235,7 +1373,8 @@ mod tests {
     #[test]
     fn a_login_report_is_refused_without_a_login_and_twice() {
         let lookup = Request::Setup(SetupRequest::LookupBank { country: "de".into(), bank_code: "12030000".into() });
-        let create = Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind });
+        let create =
+            Request::Setup(SetupRequest::CreateLogin { name: "Bank".into(), kind: connection().kind, login: None });
         for request in [lookup, create] {
             let (mut session, id) = running_request(request);
             let message = ServiceMessage::LoginReport { request: id, report: report() };
@@ -1675,5 +1814,427 @@ mod tests {
         let (session, id) = running();
         assert_eq!(session.cancel(), Some(ClientMessage::Cancel { request: id }));
         assert_eq!(ready().cancel(), None);
+    }
+
+    fn table(rows: Vec<crate::TableRow>) -> crate::TableRead {
+        let dialect = crate::Dialect { delimiter: kontofux_model::import_profile::Delimiter::Comma, quoted: true };
+        crate::TableRead {
+            encoding: kontofux_model::import_profile::TextEncoding::Utf8,
+            encoding_source: crate::EncodingSource::ValidUtf8,
+            dialect,
+            delimiter_requested: false,
+            candidates: vec![],
+            rows,
+        }
+    }
+
+    fn reading_a_file() -> (ClientSession, RequestId) {
+        running_request(Request::ImportFile(crate::ImportFileRequest::statement(None, b"a,b".to_vec())))
+    }
+
+    fn rows(cells: &[&str]) -> Vec<crate::TableRow> {
+        cells.iter().map(|cell| crate::TableRow::from_cells([*cell, "x"])).collect()
+    }
+
+    #[test]
+    fn table_rows_are_put_back_into_the_table_in_order() {
+        let (mut session, id) = reading_a_file();
+        for batch in [rows(&["1", "2"]), rows(&["3"])] {
+            assert_eq!(
+                session.receive(ServiceMessage::TableRows { request: id, rows: batch }),
+                Ok(ClientEvent::Received)
+            );
+        }
+        let response = Ok(Response::Imported(crate::FileContent::Table(table(vec![]))));
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::Imported(crate::FileContent::Table(table))), .. }) =
+            session.receive(ServiceMessage::Response { request: id, outcome: response })
+        else {
+            panic!("not finished")
+        };
+        let first: Vec<_> = table.rows.iter().map(|row| row.cell(0).unwrap()).collect();
+        assert_eq!(first, ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn table_rows_come_only_with_a_file_read_into_a_table() {
+        // Not with another request.
+        let (mut session, id) = running();
+        let refused = session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) });
+        assert_eq!(refused, Err(ClientError::Protocol("table rows for a request that reads no file")));
+
+        // Not with statements.
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) }).unwrap();
+        let statements = crate::types::ImportedFile { format: crate::FileFormat::Camt, accounts: vec![] };
+        let response = Ok(Response::Imported(crate::FileContent::Statements(statements)));
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+        assert_eq!(finished, Err(ClientError::Protocol("table rows without a table")));
+
+        // An error in place of the response drops them.
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: Err(BankError::cancelled()) });
+        assert!(matches!(finished, Ok(ClientEvent::Finished { outcome: Err(_), .. })));
+    }
+
+    /// Counted as they arrive: a helper can't fill the memory with rows
+    /// before its response is checked.
+    #[test]
+    fn table_rows_are_bounded_as_they_arrive() {
+        let mut ahead = Ahead::default();
+        ahead.table.rows = validate::MAX_TABLE_ROWS - 1;
+        assert!(ahead.add_rows(rows(&["1"])).is_ok());
+        assert!(ahead.add_rows(rows(&["2"])).is_err());
+
+        let (mut session, id) = reading_a_file();
+        session.ahead.table.text = validate::MAX_TABLE_TEXT;
+        let refused = session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1"]) });
+        assert_eq!(refused, Err(ClientError::Protocol("the table holds too much text")));
+    }
+
+    #[test]
+    fn a_table_s_rows_come_only_ahead_of_it_and_its_runs_lie_within_them() {
+        // Rows in the response itself are refused, ahead of it or not.
+        let (mut session, id) = reading_a_file();
+        let response = Ok(Response::Imported(crate::FileContent::Table(table(rows(&["1"])))));
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+        assert_eq!(finished, Err(ClientError::Protocol("table rows in the response itself")));
+
+        let run = |run_len| {
+            let mut read = table(vec![]);
+            read.candidates =
+                vec![crate::DialectCandidate { dialect: read.dialect, score: 1000, columns: 2, run_start: 0, run_len }];
+            Ok(Response::Imported(crate::FileContent::Table(read)))
+        };
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1", "2"]) }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: run(3) });
+        assert_eq!(finished, Err(ClientError::Protocol("a table whose runs lie beyond its rows")));
+        let (mut session, id) = reading_a_file();
+        session.receive(ServiceMessage::TableRows { request: id, rows: rows(&["1", "2"]) }).unwrap();
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: run(2) });
+        assert!(matches!(finished, Ok(ClientEvent::Finished { outcome: Ok(_), .. })), "{finished:?}");
+    }
+
+    #[test]
+    fn a_profile_file_gets_a_profile_and_a_statement_file_anything_else() {
+        let profile = kontofux_model::ImportProfile {
+            name: "Musterbank".into(),
+            header: vec!["Datum".into()],
+            preamble_labels: vec![],
+            encoding: None,
+            delimiter: None,
+            date_format: kontofux_model::import_profile::DateFormat::IsoTimestamp,
+            number_format: kontofux_model::import_profile::NumberFormat::DecimalPoint,
+            sign: kontofux_model::import_profile::SignRule::Signed,
+            columns: vec![kontofux_model::import_profile::ColumnRole::BookingDate],
+            status_values: vec![],
+            metadata: vec![],
+        };
+        let profile = Response::Imported(crate::FileContent::Profile(profile));
+        let table = Response::Imported(crate::FileContent::Table(table(vec![])));
+        let statements = Response::Imported(crate::FileContent::Statements(crate::types::ImportedFile {
+            format: crate::FileFormat::Qif,
+            accounts: vec![],
+        }));
+        let profile_file = Request::ImportFile(crate::ImportFileRequest::profile(b"name = 'x'".to_vec()));
+        let statement_file = Request::ImportFile(crate::ImportFileRequest::statement(None, b"x".to_vec()));
+        assert!(profile_file.accepts(&profile));
+        assert!(!profile_file.accepts(&table) && !profile_file.accepts(&statements));
+        assert!(statement_file.accepts(&table) && statement_file.accepts(&statements));
+        assert!(!statement_file.accepts(&profile));
+    }
+
+    /// A reference of a new plugin login, as the app makes one.
+    const PLUGIN_LOGIN: &str = "p1.AAECAwQFBgcICQoLDA0ODw";
+
+    fn plugin_kind(signer: u8) -> kontofux_model::ConnectionKind {
+        kontofux_model::ConnectionKind::Plugin(kontofux_model::PluginLogin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([signer; 32]),
+            settings: kontofux_model::PluginSettings::default(),
+        })
+    }
+
+    fn plugin_connection() -> crate::types::ConnectionRef {
+        crate::types::ConnectionRef { kind: plugin_kind(1), backend_ref: Some(PLUGIN_LOGIN.into()) }
+    }
+
+    fn credential_prompt(login: &str) -> Prompt {
+        Prompt::Credential(crate::prompt::CredentialPrompt { message: String::new(), login: login.into() })
+    }
+
+    fn loaded(signer: u8) -> LoadedPlugin {
+        LoadedPlugin {
+            plugin: kontofux_model::PluginId::new("demo").unwrap(),
+            signer: kontofux_model::SignerId::from_bytes([signer; 32]),
+            version: kontofux_model::PluginVersion { major: 1, minor: 2, patch: 3 },
+            api: crate::plugin::PLUGIN_API,
+        }
+    }
+
+    fn code(plugin: &LoadedPlugin) -> PluginCode {
+        PluginCode {
+            plugin: plugin.plugin.clone(),
+            signer: plugin.signer,
+            version: plugin.version,
+            api: plugin.api,
+            grant: crate::plugin::PluginGrant {
+                kind: kontofux_model::PluginKind::Aggregator,
+                hosts: vec!["api.example.com".into()],
+                credentials: kontofux_model::PluginCredentials::CredentialBundle,
+                logins: vec![],
+                links: vec![],
+            },
+            code: vec![0, 0x61, 0x73, 0x6d],
+        }
+    }
+
+    /// A plugin host's session after the handshake, before `Ready`.
+    fn handshaken_plugin(plugin: LoadedPlugin) -> ClientSession {
+        let mut session = ClientSession::for_plugin(plugin);
+        let reply = HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode();
+        session.receive_handshake(&reply).unwrap();
+        session
+    }
+
+    fn plugin_ready(plugin: &LoadedPlugin) -> ServiceMessage {
+        ServiceMessage::Ready {
+            backend: plugin.plugin.backend_id(),
+            sandbox: SandboxReport::TurnedOff,
+            plugin: Some(plugin.clone()),
+        }
+    }
+
+    fn ready_plugin(plugin: LoadedPlugin) -> ClientSession {
+        let mut session = handshaken_plugin(plugin.clone());
+        assert!(matches!(session.load_plugin(code(&plugin)), Ok(ClientMessage::LoadPlugin(_))));
+        assert_eq!(session.receive(plugin_ready(&plugin)), Ok(ClientEvent::Ready(plugin.plugin.backend_id())));
+        session
+    }
+
+    /// A plugin host gets its plugin once, only the session's own, and must
+    /// name exactly it when ready.
+    #[test]
+    fn a_plugin_host_runs_exactly_the_plugin_it_was_sent() {
+        let plugin = loaded(1);
+        let mut session = handshaken_plugin(plugin.clone());
+        assert_eq!(session.load_plugin(code(&loaded(2))), Err(ClientError::WrongPlugin), "another signer");
+        let newer =
+            LoadedPlugin { version: kontofux_model::PluginVersion { major: 9, minor: 0, patch: 0 }, ..loaded(1) };
+        assert_eq!(session.load_plugin(code(&newer)), Err(ClientError::WrongPlugin), "another version");
+        assert!(session.load_plugin(code(&plugin)).is_ok());
+        assert_eq!(session.load_plugin(code(&plugin)), Err(ClientError::NotReady), "only once");
+
+        let not_loaded = |ready: ServiceMessage| {
+            let mut session = handshaken_plugin(plugin.clone());
+            session.load_plugin(code(&plugin)).unwrap();
+            session.receive(ready)
+        };
+        let ServiceMessage::Ready { backend, sandbox, .. } = plugin_ready(&plugin) else { unreachable!() };
+        let wrong = [
+            ServiceMessage::Ready { backend: backend.clone(), sandbox: sandbox.clone(), plugin: None },
+            ServiceMessage::Ready { backend: backend.clone(), sandbox: sandbox.clone(), plugin: Some(loaded(2)) },
+            ServiceMessage::Ready {
+                backend: BackendId::new("plugin-other").unwrap(),
+                sandbox,
+                plugin: Some(plugin.clone()),
+            },
+        ];
+        for ready in wrong {
+            assert!(matches!(not_loaded(ready), Err(ClientError::Protocol(_))));
+        }
+        // Ready before the plugin was sent.
+        let mut early = handshaken_plugin(plugin.clone());
+        assert!(matches!(early.receive(plugin_ready(&plugin)), Err(ClientError::Protocol(_))));
+        // A bank helper that claims a plugin.
+        let mut bank = ClientSession::new();
+        bank.receive_handshake(&HandshakeReply { version: PROTOCOL_VERSION, accepted: true }.encode()).unwrap();
+        assert_eq!(bank.load_plugin(code(&plugin)), Err(ClientError::WrongPlugin));
+        assert!(matches!(bank.receive(plugin_ready(&plugin)), Err(ClientError::Protocol(_))));
+    }
+
+    /// A plugin host serves only its plugin's requests; the bank helper
+    /// none of a plugin.
+    #[test]
+    fn requests_go_only_to_their_own_kind_of_service() {
+        let start = |session: &mut ClientSession, request| session.start(request, None, vec![], ClientInfo::default());
+        let mut plugin = ready_plugin(loaded(1));
+        let other_signer = crate::types::ConnectionRef { kind: plugin_kind(2), backend_ref: Some(PLUGIN_LOGIN.into()) };
+        let refresh = |connection| Request::Setup(SetupRequest::RefreshAccounts { connection });
+        assert_eq!(start(&mut plugin, refresh(other_signer)), Err(ClientError::WrongPlugin));
+        assert_eq!(start(&mut plugin, refresh(connection())), Err(ClientError::WrongPlugin), "a FinTS request");
+        assert!(start(&mut plugin, Request::Capabilities).is_ok());
+
+        let mut bank = ready();
+        assert_eq!(start(&mut bank, refresh(plugin_connection())), Err(ClientError::WrongPlugin));
+        assert_eq!(start(&mut bank, create_plugin_login()), Err(ClientError::WrongPlugin));
+    }
+
+    /// A plugin's operation may ask only so much: the fourth secret ask ends
+    /// the session, and a fresh request starts with a fresh budget.
+    #[test]
+    fn a_plugin_asks_at_most_its_budget_per_operation() {
+        let ask = |session: &mut ClientSession, id, prompt: u64, body: Prompt| {
+            let result = session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(prompt), body });
+            if result.is_ok() {
+                session.answer(PromptId(prompt), Answer::Cancel).unwrap();
+            }
+            result
+        };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh.clone());
+        for prompt in 1..=3 {
+            assert!(ask(&mut session, id, prompt, credential_prompt(PLUGIN_LOGIN)).is_ok(), "{prompt}");
+        }
+        assert_eq!(
+            ask(&mut session, id, 4, credential_prompt(PLUGIN_LOGIN)),
+            Err(ClientError::Protocol("more prompts than a plugin may ask in one operation"))
+        );
+
+        let (mut session, id) = running_request(refresh.clone());
+        for prompt in 1..=3 {
+            assert!(ask(&mut session, id, prompt, Prompt::Decoupled(decoupled_prompt())).is_ok());
+        }
+        assert!(ask(&mut session, id, 4, Prompt::Decoupled(decoupled_prompt())).is_err());
+
+        // The bank helper's requests count nothing.
+        let (mut bank, id) = running();
+        for prompt in 1..=8 {
+            assert!(ask(&mut bank, id, prompt, Prompt::Decoupled(decoupled_prompt())).is_ok(), "{prompt}");
+        }
+    }
+
+    fn create_plugin_login() -> Request {
+        Request::Setup(SetupRequest::CreateLogin {
+            name: "Card".into(),
+            kind: plugin_kind(1),
+            login: Some(PLUGIN_LOGIN.into()),
+        })
+    }
+
+    /// Only a plugin's request may ask for a credential bundle, and only for
+    /// its own login: a bank helper can never ask for one, and a plugin
+    /// never for another connection's.
+    #[test]
+    fn a_credential_prompt_comes_only_from_a_plugin_for_its_own_login() {
+        let fetch = |connection| Request::FetchAccountData {
+            connection,
+            fetch: crate::types::FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false },
+        };
+        for request in [fetch(plugin_connection()), create_plugin_login()] {
+            let (mut session, id) = running_request(request.clone());
+            let asked =
+                ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: credential_prompt(PLUGIN_LOGIN) };
+            assert!(matches!(session.receive(asked), Ok(ClientEvent::Prompt { .. })), "{request:?}");
+
+            let (mut session, id) = running_request(request);
+            let other = credential_prompt("p1.BBECAwQFBgcICQoLDA0ODw");
+            let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: other };
+            assert_eq!(session.receive(asked), Err(ClientError::Protocol("a credential prompt for another login")));
+        }
+        let (mut session, id) = running_request(fetch(connection()));
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: credential_prompt("1") };
+        assert_eq!(
+            session.receive(asked),
+            Err(ClientError::Protocol("a credential prompt during a request of no plugin"))
+        );
+    }
+
+    /// Only a plugin's request may ask to open a page: never the bank
+    /// helper's.
+    #[test]
+    fn a_link_prompt_comes_only_from_a_plugin() {
+        let link = || Prompt::OpenLink(crate::prompt::LinkPrompt { link: crate::plugin::PluginLink::Renew });
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh);
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: link() };
+        assert!(matches!(session.receive(asked), Ok(ClientEvent::Prompt { .. })));
+
+        let (mut bank, id) = running();
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: link() };
+        assert_eq!(bank.receive(asked), Err(ClientError::Protocol("a link prompt during a request of no plugin")));
+    }
+
+    /// Only a plugin's request may say when a consent ends: never the bank
+    /// helper's.
+    #[test]
+    fn a_consent_s_end_comes_only_from_a_plugin() {
+        let until = kontofux_model::Date::new(2026, 12, 30).unwrap();
+        let said = |id| ServiceMessage::Event { request: id, event: Event::ConsentExpires { until } };
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh);
+        assert_eq!(session.receive(said(id)), Ok(ClientEvent::Event(Event::ConsentExpires { until })));
+
+        let (mut bank, id) = running();
+        assert_eq!(bank.receive(said(id)), Err(ClientError::Protocol("a consent's end during a request of no plugin")));
+    }
+
+    /// Only a plugin's request may open the sign-in window.
+    #[test]
+    fn a_sign_in_comes_only_from_a_plugin() {
+        let sign_in = || Prompt::SignIn(crate::prompt::SignInPrompt { login: "main".into() });
+        let refresh = Request::Setup(SetupRequest::RefreshAccounts { connection: plugin_connection() });
+        let (mut session, id) = running_request(refresh);
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: sign_in() };
+        assert!(matches!(session.receive(asked), Ok(ClientEvent::Prompt { .. })));
+
+        let (mut bank, id) = running();
+        let asked = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: sign_in() };
+        assert_eq!(bank.receive(asked), Err(ClientError::Protocol("a sign-in during a request of no plugin")));
+    }
+
+    /// The answer to a plugin's setup names exactly the login the app chose
+    /// and asked for; anything else is a protocol violation, so the app
+    /// never stores it.
+    #[test]
+    fn a_plugin_login_other_than_the_requests_is_refused() {
+        let login = |kind, backend_ref: &str| {
+            Ok(Response::Setup(SetupResponse::Login(crate::types::LoginInfo {
+                backend_ref: backend_ref.into(),
+                kind,
+                tan_methods: vec![],
+                status: crate::types::LoginStatus::Ready,
+            })))
+        };
+        let (mut session, id) = running_request(create_plugin_login());
+        let answer = ServiceMessage::Response { request: id, outcome: login(plugin_kind(1), PLUGIN_LOGIN) };
+        assert!(matches!(session.receive(answer), Ok(ClientEvent::Finished { outcome: Ok(_), .. })));
+
+        for (kind, backend_ref) in [
+            (plugin_kind(1), "p1.BBECAwQFBgcICQoLDA0ODw"),
+            (plugin_kind(2), PLUGIN_LOGIN),
+            (connection().kind, PLUGIN_LOGIN),
+        ] {
+            let (mut session, id) = running_request(create_plugin_login());
+            let answer = ServiceMessage::Response { request: id, outcome: login(kind.clone(), backend_ref) };
+            assert!(matches!(session.receive(answer), Err(ClientError::Protocol(_))), "{kind:?} {backend_ref}");
+        }
+        // The state of a new plugin login is the chosen one's from the start.
+        let (mut session, id) = running_request(create_plugin_login());
+        let plugin_state =
+            |login: &str| BackendState { backend: loaded(1).plugin.backend_id(), ..login_state(login, &[1]) };
+        let stray = ServiceMessage::State { request: id, state: plugin_state("p1.BBECAwQFBgcICQoLDA0ODw") };
+        assert!(matches!(session.receive(stray), Err(ClientError::Protocol(_))));
+        let (mut session, id) = running_request(create_plugin_login());
+        let own = ServiceMessage::State { request: id, state: plugin_state(PLUGIN_LOGIN) };
+        assert_eq!(session.receive(own), Ok(ClientEvent::Received));
+    }
+
+    /// A bank helper can't answer a FinTS request with a plugin's login,
+    /// which the app would then store as a plugin connection.
+    #[test]
+    fn a_bank_helper_returning_a_plugin_login_is_refused() {
+        let (mut session, id) = running_request(Request::Setup(SetupRequest::ReadLogin { connection: connection() }));
+        let answer = ServiceMessage::Response {
+            request: id,
+            outcome: Ok(Response::Setup(SetupResponse::Login(crate::types::LoginInfo {
+                backend_ref: "1".into(),
+                kind: plugin_kind(1),
+                tan_methods: vec![],
+                status: crate::types::LoginStatus::Ready,
+            }))),
+        };
+        assert!(matches!(session.receive(answer), Err(ClientError::Protocol(_))));
     }
 }

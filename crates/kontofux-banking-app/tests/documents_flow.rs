@@ -21,9 +21,9 @@ use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::testing::duplex_pipe;
 use kontofux_banking::{
     AccountData, AccountRef, AccountStatements, AccountStatementsResult, Answer, Balance, BankBackend, BankError,
-    BankErrorKind, Capabilities, ClientInfo, ConnectionRef, FileFormat, ImportFileRequest, ImportedAccount,
-    ImportedFile, Operation, Prompt, RemoteTransaction, Request, RequestProblem, Response, Secret, SecretPrompt,
-    Statement, StatementsRequest, SupportedOperations,
+    BankErrorKind, Capabilities, ClientInfo, ConnectionRef, FileContent, FileFormat, ImportFileRequest,
+    ImportedAccount, ImportedFile, Operation, Prompt, RemoteTransaction, Request, RequestProblem, Response, Secret,
+    SecretPrompt, Statement, StatementsRequest, SupportedOperations,
 };
 use kontofux_banking_app::import;
 use kontofux_banking_app::statements::{self, StatementScope};
@@ -102,7 +102,7 @@ impl BankBackend for FakeBackend {
             .collect())
     }
 
-    fn import_file(&mut self, op: &Operation, file: &ImportFileRequest) -> Result<ImportedFile, BankError> {
+    fn import_file(&mut self, op: &Operation, file: &ImportFileRequest) -> Result<FileContent, BankError> {
         assert!(op.backend_state().is_none(), "files are parsed without the bank login data");
         let unknown = || BankError::invalid_request(RequestProblem::UnknownFormat, "unknown format");
         let format = file.format.unwrap_or(FileFormat::Mt940);
@@ -155,7 +155,7 @@ impl BankBackend for FakeBackend {
                 ..AccountData::default()
             },
         };
-        Ok(ImportedFile { format, accounts: vec![account] })
+        Ok(FileContent::Statements(ImportedFile { format, accounts: vec![account] }))
     }
 }
 
@@ -314,7 +314,9 @@ fn a_read_file_is_matched_previewed_and_imported_without_duplicates() {
     let file = b"DE02120300000000202051;-1250;REF-1\nDE02120300000000202051;9900;REF-2\n".to_vec();
 
     let first = run(import::request(None, file.clone()), PIN);
-    let Ok(Response::Imported(imported)) = first.outcome else { panic!("{:?}", first.outcome) };
+    let Ok(Response::Imported(FileContent::Statements(imported))) = first.outcome else {
+        panic!("{:?}", first.outcome)
+    };
     assert_eq!(imported.format, FileFormat::Mt940, "the backend recognised it");
     let statements = import::to_parsed_statements(imported);
 
@@ -331,7 +333,7 @@ fn a_read_file_is_matched_previewed_and_imported_without_duplicates() {
     assert_eq!(db.account(giro).unwrap().balance, Money::from_minor(1_000, Currency::EUR));
 
     let again = run(import::request(Some(FileFormat::Mt940), file), PIN);
-    let Ok(Response::Imported(imported)) = again.outcome else { panic!() };
+    let Ok(Response::Imported(FileContent::Statements(imported))) = again.outcome else { panic!() };
     let summary =
         db.import_transactions(&import::to_parsed_statements(imported)[0], giro, TODAY, kontofux_core::Timestamp(0));
     assert_eq!((summary.imported, summary.skipped_duplicates), (0, 2));

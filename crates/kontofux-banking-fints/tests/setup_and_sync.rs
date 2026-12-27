@@ -85,7 +85,11 @@ impl App {
     }
 
     fn create(&mut self) -> LoginInfo {
-        let request = SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()) };
+        let request = SetupRequest::CreateLogin {
+            name: "Bank".into(),
+            kind: ConnectionKind::FinTsPinTan(settings()),
+            login: None,
+        };
         self.login(&[], request).unwrap()
     }
 
@@ -193,7 +197,7 @@ fn a_whole_setup_leads_to_the_accounts_and_two_syncs() {
     assert!(app.prompts.is_empty() && mock.ledger().messages().is_empty(), "offline");
 
     let (login, account) = set_up(&mut app);
-    let ConnectionKind::FinTsPinTan(chosen) = &login.kind;
+    let chosen = login.kind.fints().unwrap();
     assert_eq!(chosen.tan_method.as_ref().map(|method| method.function), Some(u32::from(fixtures::TAN_METHOD)));
     assert_eq!(account.reference.iban.as_deref(), Some(fixtures::IBAN));
     assert_eq!(account.owner.as_deref(), Some(fixtures::HOLDER));
@@ -323,7 +327,7 @@ fn a_method_that_needs_a_medium_lists_the_media_to_choose_from() {
 
     let chosen = app.login(&[], select(&activated, Some(fixtures::TAN_MEDIUM))).unwrap();
     assert_eq!(chosen.status, LoginStatus::Ready);
-    let ConnectionKind::FinTsPinTan(settings) = &chosen.kind;
+    let settings = chosen.kind.fints().unwrap();
     assert_eq!(settings.tan_medium.as_deref(), Some(fixtures::TAN_MEDIUM));
     let accounts = app.setup(
         &[fixtures::PIN, fixtures::TAN, fixtures::TAN],
@@ -355,7 +359,8 @@ fn a_refused_system_id_is_replaced_once_and_the_sync_goes_on() {
 fn without_a_product_registration_nothing_is_created_and_nothing_sent() {
     let mock = MockBank::new(bank());
     let mut backend = FintsBackend::new(UnregisteredConnector(mock.clone()));
-    let create = SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()) };
+    let create =
+        SetupRequest::CreateLogin { name: "Bank".into(), kind: ConnectionKind::FinTsPinTan(settings()), login: None };
     let op = Operation::for_client(backend.id(), Box::new(ScriptedInteraction::new()), None, client());
 
     let refused = backend.setup(&op, &create).unwrap_err();
@@ -518,7 +523,7 @@ fn a_file_and_a_sync_of_the_same_bookings_give_the_same_transactions() {
         let synced = results[0].as_ref().unwrap();
         assert_eq!(synced.validate(), Ok(()));
 
-        let file = kontofux_banking::ImportFileRequest { format: None, data: document };
+        let file = kontofux_banking::ImportFileRequest::statement(None, document);
         let imported = kontofux_banking_fints::import::read_file(&file).unwrap().accounts.remove(0);
 
         assert!(!synced.transactions.as_ref().unwrap().is_empty());

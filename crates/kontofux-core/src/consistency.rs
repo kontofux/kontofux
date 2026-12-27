@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use crate::depot::PaymentLink;
+use crate::import::ProfileUsed;
 use crate::reports::RuleCondition;
 use crate::{Database, IdCounters};
 
@@ -45,10 +46,12 @@ pub enum Entity {
     Security,
     SecurityEntry,
     Contact,
+    ImportBatch,
+    ImportProfile,
 }
 
 impl Entity {
-    const ALL: [Entity; 13] = [
+    const ALL: [Entity; 15] = [
         Entity::Group,
         Entity::Account,
         Entity::Transaction,
@@ -62,6 +65,8 @@ impl Entity {
         Entity::Security,
         Entity::SecurityEntry,
         Entity::Contact,
+        Entity::ImportBatch,
+        Entity::ImportProfile,
     ];
 }
 
@@ -76,6 +81,8 @@ pub enum Reference {
     TransactionOrigin,
     /// An account's reference account.
     AccountReference,
+    /// The account an account is a copy of.
+    AccountSameAs,
     /// The account of a link to the bank.
     LinkAccount,
     /// The connection of a link to the bank.
@@ -118,6 +125,10 @@ pub enum Reference {
     SecurityEntrySecurity,
     /// The transaction that paid for a security entry.
     SecurityEntryPayment,
+    /// An account an import's record names.
+    ImportBatchAccount,
+    /// The account an import profile preselects.
+    ImportProfileAccount,
 }
 
 /// One way a database does not hold together.
@@ -129,6 +140,8 @@ pub enum Inconsistency {
     CounterBehind(Entity),
     /// This field refers to an entity that does not exist.
     Dangling(Reference),
+    /// An account is recorded as a copy of itself or of another copy.
+    SameAsChain,
 }
 
 /// What [`Database::consistency_report`] found: how often each
@@ -221,6 +234,8 @@ fn counter_mut(counters: &mut IdCounters, entity: Entity) -> &mut u64 {
         Entity::Security => &mut counters.security,
         Entity::SecurityEntry => &mut counters.security_entry,
         Entity::Contact => &mut counters.contact,
+        Entity::ImportBatch => &mut counters.import_batch,
+        Entity::ImportProfile => &mut counters.import_profile,
     }
 }
 
@@ -250,7 +265,35 @@ impl Database {
             Entity::Security => Box::new(self.securities.iter().map(|security| security.id)),
             Entity::SecurityEntry => Box::new(self.security_entries.iter().map(|entry| entry.id)),
             Entity::Contact => Box::new(self.contacts.iter().map(|contact| contact.id)),
+            Entity::ImportBatch => Box::new(self.import_batches.iter().map(|batch| batch.id)),
+            Entity::ImportProfile => Box::new(self.import_profiles.iter().map(|saved| saved.id)),
         }
+    }
+
+    /// The ids of `entity` that something still names after the entity
+    /// itself is gone, by design: a pruned import record's transactions, a
+    /// deleted import profile's records. They count as handed out, so the
+    /// counter never hands one out again.
+    pub(crate) fn ids_still_named(&self, entity: Entity) -> Box<dyn Iterator<Item = u64> + '_> {
+        match entity {
+            // Also the later imports transactions would be handed over to.
+            Entity::ImportBatch => {
+                Box::new(self.transactions.iter().filter_map(|tx| tx.provenance.import_batch.as_ref()).flat_map(
+                    |imported| std::iter::once(imported.batch).chain(imported.also_in.iter().map(|later| later.get())),
+                ))
+            }
+            Entity::ImportProfile => Box::new(self.import_batches.iter().filter_map(|batch| match batch.profile {
+                Some(ProfileUsed::Saved(id)) => Some(id),
+                Some(ProfileUsed::BuiltIn { .. }) | None => None,
+            })),
+            _ => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// The highest id of `entity` that counts as handed out: in use or
+    /// still named ([`Self::ids_still_named`]).
+    pub(crate) fn highest_id_taken(&self, entity: Entity) -> Option<u64> {
+        self.ids_of(entity).chain(self.ids_still_named(entity)).max()
     }
 
     /// Moves every counter that is behind the ids in use
@@ -263,7 +306,7 @@ impl Database {
     pub(crate) fn raise_counters_behind(&mut self) -> usize {
         let mut raised = 0;
         for entity in Entity::ALL {
-            let Some(max) = self.ids_of(entity).max() else { continue };
+            let Some(max) = self.highest_id_taken(entity) else { continue };
             let counter = counter_mut(&mut self.next_ids, entity);
             // At `u64::MAX` it stays behind: `allocate_id` copes with that.
             if is_behind(*counter, Some(max)) && max < u64::MAX {
@@ -283,7 +326,7 @@ impl Database {
             Entity::ALL.into_iter().map(|entity| (entity, Ids::of(self.ids_of(entity)))).collect();
         for (&entity, ids) in &ids {
             report.add(Inconsistency::DuplicateId(entity), ids.duplicates);
-            let behind = is_behind(counter(self.next_ids, entity), ids.ids.iter().copied().max());
+            let behind = is_behind(counter(self.next_ids, entity), self.highest_id_taken(entity));
             report.add(Inconsistency::CounterBehind(entity), usize::from(behind));
         }
         let [accounts, transactions, categories, connections, securities] =
@@ -304,6 +347,10 @@ impl Database {
             Reference::AccountReference,
             accounts.missing(self.accounts().filter_map(|account| account.reference_account_id())),
         );
+        let same_as = accounts.missing(self.accounts().filter_map(|account| account.same_as_id()));
+        dangling(Reference::AccountSameAs, same_as);
+        report.add(Inconsistency::SameAsChain, self.invalid_same_as().len().saturating_sub(same_as));
+        let mut dangling = |reference, count| report.add(Inconsistency::Dangling(reference), count);
         dangling(Reference::LinkAccount, accounts.missing(self.account_links.iter().map(|link| link.account_id)));
         dangling(
             Reference::LinkConnection,
@@ -383,6 +430,14 @@ impl Database {
                 PaymentLink::Matched(id) | PaymentLink::Chosen(id) => Some(id),
                 PaymentLink::Open | PaymentLink::Removed => None,
             })),
+        );
+        dangling(
+            Reference::ImportBatchAccount,
+            accounts.missing(self.import_batches.iter().flat_map(|batch| batch.accounts.iter().copied())),
+        );
+        dangling(
+            Reference::ImportProfileAccount,
+            accounts.missing(self.import_profiles.iter().filter_map(|saved| saved.last_account)),
         );
         report
     }
@@ -491,7 +546,7 @@ mod tests {
     #[test]
     fn every_dangling_reference_is_reported_as_what_it_is() {
         type Change = fn(&mut Database);
-        let cases: [(Reference, Change); 25] = [
+        let cases: [(Reference, Change); 28] = [
             (Reference::TransactionAccount, |db| db.transactions.make_mut(0).account_id = NOWHERE),
             (Reference::TransactionCategory, |db| db.transactions.make_mut(0).category_id = Some(NOWHERE)),
             (Reference::TransactionOrigin, |db| {
@@ -500,6 +555,10 @@ mod tests {
             (Reference::AccountReference, |db| {
                 let account = db.account_groups[0].accounts.first_mut().unwrap();
                 account.reference = crate::model::ReferenceChoice::Account(NOWHERE);
+            }),
+            (Reference::AccountSameAs, |db| {
+                let copy = db.account_groups[0].accounts.iter_mut().find(|a| a.same_as.is_some()).unwrap();
+                copy.same_as = Some(NOWHERE);
             }),
             (Reference::LinkAccount, |db| db.account_links[0].account_id = NOWHERE),
             (Reference::LinkConnection, |db| db.account_links[0].connection_id = NOWHERE),
@@ -530,6 +589,8 @@ mod tests {
             (Reference::SecurityEntryAccount, |db| db.security_entries[0].account_id = NOWHERE),
             (Reference::SecurityEntrySecurity, |db| db.security_entries[0].security_id = NOWHERE),
             (Reference::SecurityEntryPayment, |db| db.security_entries[0].payment = PaymentLink::Chosen(NOWHERE)),
+            (Reference::ImportBatchAccount, |db| db.import_batches[0].accounts.push(NOWHERE)),
+            (Reference::ImportProfileAccount, |db| db.import_profiles[0].last_account = Some(NOWHERE)),
         ];
         for (reference, change) in cases {
             assert_eq!(reported(change), only(Inconsistency::Dangling(reference), 1), "{reference:?}");
@@ -538,6 +599,19 @@ mod tests {
 
     /// The deletions keep up every reference the report checks: each one
     /// applied to the sample (which refers to everything) leaves it clean.
+    /// A copy of a copy, of itself, or a cycle: each account with such a
+    /// link counts once.
+    #[test]
+    fn copies_that_chain_are_reported() {
+        let copy = |db: &mut Database, id: u64, of: u64| db.account_mut(id).unwrap().same_as = Some(of);
+        assert_eq!(reported(|db| copy(db, 3, 3)), only(Inconsistency::SameAsChain, 1));
+        // The sample's account 2 is a copy of account 1.
+        assert_eq!(reported(|db| copy(db, 3, 2)), only(Inconsistency::SameAsChain, 1));
+        assert_eq!(reported(|db| copy(db, 1, 2)), only(Inconsistency::SameAsChain, 2));
+        // Making the original a copy breaks its copy's link too.
+        assert_eq!(reported(|db| copy(db, 1, 3)), only(Inconsistency::SameAsChain, 1));
+    }
+
     #[test]
     fn deletions_leave_the_database_consistent() {
         let mut database = sample();

@@ -30,6 +30,7 @@ user's TAN device.
 | Library state per login (access state: FinTS system id, bank and user parameters, TAN method, account list; a pending challenge; the order record: orders about to be sent and accepted ones) | one record per login inside the encrypted database; sent to the helper with a request on that login and held there in memory only, returned as bytes (durably at checkpoints before an order leaves) | needed to talk to the bank; reveals bank relationships; the order record keeps a payment from being sent twice |
 | Payment integrity | payment orders in the database; requests to the helper | a wrong payee, amount or a payment sent twice costs money |
 | The user's other files | home directory | a compromised helper must not reach them |
+| Plugin access: a website's remembered password (only if the user turns on "Remember Password"), an account service's access credentials, the sessions and other state a plugin keeps | inside the encrypted database on the connection; handed only to that connection's plugin host (the credentials, as the answer to its prompt) or, for the password, only to the sign-in window | access to the user's accounts at that website or service |
 | Kontofux's FinTS product registration number | built into the bank helper, obfuscated (docs/building.md); sent to the bank in every dialog | not to be published: banks admit software by it; it is sent in the clear, so obfuscation, no secrecy, and never shown or logged (scrubbed from bank texts) |
 
 ## 3. Attackers
@@ -38,8 +39,9 @@ user's TAN device.
    to get past TLS (e.g. a mis-issued certificate): sends crafted FinTS
    responses, e-statements, TAN challenges (flicker codes, images) and
    texts.
-2. **A crafted statement file** (CAMT, MT940/MT942) the user imports, e.g.
-   from a phishing mail.
+2. **A crafted file** the user imports (a statement in CAMT, MT940/MT942,
+   OFX or QIF, a ZIP archive of statements, a CSV table, an import
+   profile), e.g. from a phishing mail.
 3. **A local attacker with file access but not running as the user**
    (stolen laptop, backup, cloud sync of the home directory): sees the
    database file, attachment blobs and `settings.xml`.
@@ -49,6 +51,11 @@ user's TAN device.
    (aws-lc, glibc).
 6. **The user's own mistakes**: a wrong IBAN, a payee whose name doesn't
    match, a payment retried after an unclear outcome.
+7. **A plugin, or the website or service it talks to**: a plugin is code
+   nobody reviewed for this machine, even when its developer is trusted; a
+   forged, tampered or swapped plugin file tries to pass for an approved
+   one; a website or service sends crafted answers, like a bank server
+   (attacker 1).
 
 ## 4. Components and trust boundaries
 
@@ -78,10 +85,14 @@ reaches the helper and what is decided about its messages doesn't depend
 on the toolkit.
 
 - **B1 – files the user opens**: statement files (CAMT 052/053/054,
-  MT940/MT942). The app reads the file and sends its bytes to a helper
-  started offline (no network at all, no backend state, no prompts), which
-  parses it with the library's formats crate; the app never parses a
-  statement file itself.
+  MT940/MT942, OFX, QIF, ZIP archives of statements), table files (CSV)
+  and import profiles. The app reads the file and sends its bytes to a
+  helper started offline (no network at all, no backend state, no
+  prompts), which parses it (camt and MT94x with the library's formats
+  crate, the rest with `kontofux-import-readers`, bounded in size, nesting,
+  unpacked bytes and table cells) and returns checked values: statements,
+  plain text cells or a profile. The app never parses an imported file's
+  bytes itself; it maps a table's validated cells.
 - **B2 – app ↔ helper**: each side treats the other as untrusted. The
   helper is the more exposed one (it parses bank data and files and runs
   TLS), so the app must survive a compromised helper with at most a failed
@@ -93,6 +104,16 @@ on the toolkit.
   used depends on the bank's server.
 - **B4 – disk**: the database and blobs are encrypted and authenticated;
   `settings.xml` is plain and holds nothing secret.
+- **B5 – app ↔ plugin host ↔ provider**: plugins are optional and off by
+  default. A plugin file is used only if its signature is valid with a key
+  the user trusts and the user approved exactly its permissions (the hosts
+  it reaches, its sign-in pages, the kinds of accounts, the secret it
+  keeps); its code runs in the plugin host, a sandboxed process of its own
+  per operation (§6), which gives it its own connection's data only and
+  treats everything it returns like the helper treats a bank's answer:
+  validated, bounded, plain text. The app checks the host's answers again
+  (B2's rules). A website plugin signs in only in the sign-in window, a
+  process of its own with no Kontofux data (§6).
 
 ## 5. Threats and mitigations
 
@@ -102,7 +123,7 @@ on the toolkit.
 |---|---|
 | A bug in the FinTS parsing (Rust) or memory corruption in aws-lc (C/assembly) triggered by a crafted response | Parsed only in the helper process, one per operation, sandboxed (§6): it can read only system libraries, resolver configuration and trust stores, write nothing, connect only to the bank's server and DNS, start no programs, trace or signal no other process, and use no risky kernel interfaces. It only sees the state of the login in use. |
 | Crafted data crossing to the app (huge or malformed messages) | Frames: `u32` length ≤ 64 MiB, refused before reading; the payload buffer grows with the data actually received; only messages whose size is a byte string (backend state, a statement document) may exceed 8 MiB, and only by that string (what a bank says about a document must fit into 8 MiB beside it, read from the fields in front of the document); anything else larger is refused before decoding, so a frame of tiny transactions, or of tiny parts beside a document, can't decode into gigabytes (≤ about 250 MiB, tested); postcard decoding allocates only for lengths the payload can back, trailing bytes refused; every message validated (lengths, counts, ranges, shown text plain). What a bank says beyond the fields (`BankExtras`) has only known keys with their type, limited in number, length and total, and no nested lists, so decoding never recurses. An account number or bank code among them may be the text of an invalid IBAN or BIC: it is only shown, never used for a payment. Mutation-tested (§7). |
-| A taken-over helper asking the user for secrets | The protocol has no prompt for any secret but a login's PIN, and no free-text, question or choice prompt a helper could word itself: it can't ask for "your Kontofux password" in a dialog of Kontofux's. Every dialog (PIN, TAN, approval, payee check) has Kontofux's own heading and instructions; the backend's text only appears below them as its message. The app accepts prompts only during requests that may ask the user (never during a file import, a capabilities query, a bank lookup or other offline steps), one at a time, a payee warning only while an order is sent, and a PIN prompt (and the bank's verdict on a PIN) only for the login of the request's own connection; anything else ends the session. The PIN dialog names the connection from the app's own data. What the backend reports during an operation (lists it left part of, an answer that didn't reach the bank) are typed events the app words itself; only the bank's own text is shown as given. |
+| A taken-over helper asking the user for secrets | The protocol has no prompt for any secret but a login's PIN (and, during a plugin's request only, its own login's credential bundle, answered only from what the user stored with that connection), and no free-text, question or choice prompt a helper could word itself: it can't ask for "your Kontofux password" in a dialog of Kontofux's. Every dialog (PIN, TAN, approval, payee check) has Kontofux's own heading and instructions; the backend's text only appears below them as its message. The app accepts prompts only during requests that may ask the user (never during a file import, a capabilities query, a bank lookup or other offline steps), one at a time, a payee warning only while an order is sent, and a PIN prompt (and the bank's verdict on a PIN) only for the login of the request's own connection; anything else ends the session. The PIN dialog names the connection from the app's own data. What the backend reports during an operation (lists it left part of, an answer that didn't reach the bank) are typed events the app words itself; only the bank's own text is shown as given. |
 | A taken-over helper persisting a backend state of its choosing | The app accepts a returned state only from a request it sent the state with (`Request::uses_backend_state`); one from a file import or a capabilities query ends the session as a protocol violation. |
 | A taken-over helper reaching the app's files | It can't read or write anything outside its read allow list (§6): not the database, the decrypted documents, the user's files or temporary directories. |
 | A taken-over helper sending data elsewhere | TCP only to the request's bank server port, 443 and DNS (Landlock ABI 4); requests that never talk to the bank (file import, capabilities, bank lookup, preparing an order, reading a login, choosing a TAN method) run in a helper without any socket. |
@@ -113,7 +134,7 @@ on the toolkit.
 | Crafted depot statements (MT 535 holdings, MT 536 movements) | Read like every other bank answer: over the TLS connection of the sync, by the library's formats crate, in the sandboxed helper, so no new arguments, files or network and no change to the sandbox; the app only ever gets validated neutral values (exact decimals of at most 18 places, ISIN with its check digit and WKN checked when decoded, names ≤ 256 bytes, texts ≤ 1 KiB, ≤ 5 000 positions per depot and 10 000 per response, ≤ 20 000 movements per response, in frames of their own), and the database checks them once more (positive quantities, known securities' quantity kinds, its own caps on securities, entries and snapshot positions). What else the bank says travels as bounded `BankExtras` like a booking's, and is only shown, as plain text: no figure is computed from it. What can't be represented is counted and kept as a record, never rounded; an incomplete answer never advances the sync (movements left out as unusable don't hold it back: they would be left out again every time), and an automatic sync never asks for movements from further back than a first sync, nor for movements the bank wants a TAN for. ISINs, quantities and amounts are not logged. Mutation-tested (§7): the statements a mock bank sends in a sync, mutated, read by the library and mapped by the adapter (`kontofux-banking-fints/tests/robustness.rs`). |
 | Huge or numerous e-statements | ≤ 16 MiB each (one frame each), ≤ 256 MiB and ≤ 4096 per checkpoint, ≤ 1 GiB per request (sizes with what the bank says about each, which goes into the database), ≤ 256 checkpoints per request, checked by the helper and again by the app while collecting them, whether they were asked for by hand or come along with a sync; blobs encrypted on arrival; what is left out is reported to the user. |
 | Statements fetched with a sync (automatic fetching) causing a TAN or an approval the user doesn't expect, or costing the sync its data | Every sync is started by the user with its window open, which names each step ("Fetching statements for Giro"); a TAN or approval for statements is asked there like any other, for the step it names, and nothing is approved without the user. The user may skip it: the challenge is cancelled, which for an account's statements sends nothing (skipping the login's TAN of a sync that came only for statements ends that dialog), and the statements are asked again on another day; an approval that runs out of checks or a prompt nobody answers in time counts the same, never as a cancel. Only a request that fetches statements along with a sync may offer to skip (`Request::may_skip`, checked by the client), so a helper can't offer it for an order's TAN. The account data of all accounts is read first, so a skip, failure, cancellation or refusal over statements leaves it intact; if the helper dies over statements, they count as failed for that day so the next sync gets the data without them. Documents go through the same limits and checkpoints as those fetched by hand (row below). |
-| TLS downgrade or certificate problems | rustls (TLS 1.2 and 1.3 only) with the platform verifier and the system's trusted certificates, read from the system's PEM files; the hybrid post-quantum key exchange X25519MLKEM768 is offered first and used where the bank's server supports it (against recording traffic now to decrypt it once quantum computers can); a trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) makes the helper refuse to run, and the app never passes one. Kontofux never offers "accept anyway". Dev mode trusts only the local demo bank's certificate authority and only loopback servers. |
+| TLS downgrade or certificate problems | rustls (TLS 1.2 and 1.3 only) with the platform verifier and the system's trusted certificates, read from the system's PEM files; the hybrid post-quantum key exchange X25519MLKEM768 is offered first and used where the bank's server supports it (against recording traffic now to decrypt it once quantum computers can); a trust-store override (`SSL_CERT_FILE`, `SSL_CERT_DIR`) makes the helper refuse to run, and the app never passes one. Kontofux never offers "accept anyway". Dev mode trusts only the local demo bank's certificate authority and only loopback servers. The one exception to rustls: a website plugin's sign-in window uses WebKit's own TLS (GnuTLS, the system's trust store), with the same "no accept anyway" (§6, "The sign-in window"). |
 
 ### Statement files (attacker 2)
 
@@ -154,6 +175,8 @@ on the toolkit.
 |---|---|
 | Vulnerable or malicious crates | Few, widely used dependencies; versions pinned in `Cargo.lock`, built with `--locked`; `cargo deny check` in CI (`deny.toml`; RustSec advisories weekly and before every release, the rest on every change): advisories (incl. unmaintained, yanked), licenses compatible with GPL-3.0-or-later, crates.io only (the kontofux-fints library is a path dependency, pinned to a commit in the Flatpak), no second TLS stack or crypto provider (OpenSSL, native-tls, ring banned), duplicates reported. Third-party GitHub Actions are pinned to commit ids. The library, rustls and aws-lc are linked into the helper only (`crates/kontofux-bank-helper/tests/dependencies.rs`). The Flatpak builds offline from the locked, checksummed crates. |
 | Vulnerable C code | aws-lc (compiled from the locked `aws-lc-sys` sources) runs in the sandboxed helper only; glibc's resolver and name service modules come with distribution / Flatpak runtime updates (GTK in the app is outside this model). |
+| A forged, tampered or swapped plugin file (also from a Flatpak extension) | A bundle's signature is checked with the key it carries over the manifest's raw bytes before the manifest is parsed, and its trusted comment must name that manifest's id and version; only the project's built-in key and keys the user added by fingerprint are trusted (minisign's key id is never an identity), and another signer's bundle is listed by file name and fingerprint only, unparsed. A plugin is its id *and* signer: a bundle of the same id by another signer is a conflict, never an update, until the user forgets the approved one (which removes its connections' states and secrets). The manifest names the code's SHA-256; before each start the bundle is read again and must be the approved manifest with exactly that code. A newer version asking for more, an older one, or the same version with other content needs the user's approval again. Only regular `*.kfxplugin` files are read, never through a symlink; **Install from File** reads the chosen file bounded, checks it like the catalog, and copies it as a new owner-only file under a name of its own (`<id>-<version>-<hash>.kfxplugin`), never replacing a file. A Flatpak extension is only another directory of bundles, checked the same way. Unsigned bundles are read only in dev mode. |
+| The project's plugin signing key misused: taken from where it is kept, or a maintainer's account taken over | The key is a secret only of the environment `plugin-signing` of the plugins repository (and in the maintainer's offline backup): only its signing job gets it, only for a plugin's release tag, after a maintainer approved the run as required reviewer; a tag ruleset lets only maintainers create release tags, and the organisation requires two-factor authentication. The signing job builds and runs nothing of the plugin: it signs the manifest the job without secrets built and checks the signature with the committed public key; the release is a draft until a maintainer publishes it, with checksums and a build-provenance attestation (docs/releasing.md). **Remaining risk**: whoever controls a maintainer's account (or GitHub itself) can tag, approve and publish a malicious plugin that every Kontofux trusts without asking; an update of an approved plugin that asks for no new permission is approved by itself, also as a Flatpak extension. It still reaches only the hosts and data its approval allowed, inside the plugin host's sandbox; an update asking for more asks the user. If the key is suspected known, a release replaces `PROJECT_PUBLIC_KEY`, which makes every bundle signed with the old key untrusted. |
 | A tampered or forged release, updates from a forged repository | Releases are built only by the release workflow on a GitHub-hosted runner, from a tag the maintainer signs, after the checks and the maintainer's approval (environment `release`); every release file has a `SHA256SUMS` line and a build-provenance attestation of that workflow and tag, which the publishing repository verifies before it signs the bundle into the Flatpak repository. Each bundle carries the repository's public key, so the update source it adds checks signatures. The FinTS product registration exists only as that environment's secret and in the release bundle (docs/releasing.md). |
 
 ### User mistakes (attacker 6)
@@ -170,7 +193,9 @@ on the toolkit.
 
 Applied in `kontofux-bank-helper` (`src/sandbox.rs`, whose module
 documentation lists what the helper legitimately needs once restricted) with
-`kontofux-sandbox`, before the first request is read and before any thread
+`kontofux-sandbox`, whose `policy` module holds the helper's policy
+(`BANK_HELPER`: limits, read allow list, TCP ports, socket families,
+environment), before the first request is read and before any thread
 starts. The helper derives nothing itself: the app starts it
 (`kontofux_platform::helper`, one process per operation) with
 `--protocol`, either `--offline` (the request never talks to the bank) or
@@ -282,6 +307,191 @@ the app, which says so once per run) for systems where the helper needs
 something the sandbox denies (e.g. libraries or trusted certificates outside
 the allow list). The process hardening above it always applies.
 
+**The plugin host.** `kontofux-plugin-host` runs code nobody reviewed for
+this machine: a plugin, a WebAssembly component. Its first layer is the
+runtime: the plugin gets no system calls, files, sockets or environment,
+only the interfaces the host provides (its WASI subset and a released
+plugin world, exactly the one its approved manifest names; any other
+import, and a later world than the host knows, is refused before the
+plugin runs, so no plugin runs half linked), memory and
+computing time bounded per call, a fresh instance each time, and the
+operation as a whole bounded in wall time (but for the time the user takes
+to answer its prompts), so slow requests can't keep it going either. Its HTTPS
+goes through the host, only to the hosts the user's approval grants, on
+443, to addresses that are globally routable (resolved once, every address
+checked, the connection made to exactly a checked one, so DNS rebinding
+can't reach this machine or the local network), with rustls and the
+platform verifier. Prompts come in fixed kinds, bounded per operation, and
+a plugin's secret only of the kind its approval declares (a website
+plugin's password never reaches it); the app checks the same rules on its
+side. A plugin's own text about a failure goes only to its log, never into
+the error the app shows or logs. That log is dropped unless `KONTOFUX_LOG`
+names the plugin, and every secret handed out is replaced first, also
+after invisible characters are stripped, and before a line is cut (a best
+effort: a plugin can transform a secret; secrets shorter than four bytes
+aren't replaced, as replacing every such string would mangle the text). The second layer is the host's own sandbox, `PLUGIN_HOST`, applied
+before it reads anything, like the helper's: the system's libraries, the
+resolver configuration and trust stores readable, nothing writable, TCP only
+to 443 and 53 (none for an offline operation; in dev mode only the test
+server's port), seccomp with no Unix sockets at all, unlike the bank helper
+(Landlock doesn't restrict connecting to a socket file; names are then
+resolved through DNS, so on a system whose name service works only through
+a local socket plugins can't resolve their hosts). It has no switch to turn
+the sandbox off, and it loads no plugin where neither Landlock nor seccomp
+applies. In dev mode it runs demo and unsigned plugins, and its HTTP sends
+every request to the loopback test server's address (or nowhere); Landlock
+limits it to that server's port, not its address. Outside dev mode it
+refuses demo and unsigned plugins and the test server's variables.
+
+**The plugin developer's runner** (`kontofux-plugin-dev`) is a developer's
+tool, not part of Kontofux: the app never starts it, and it uses no
+database or account data of Kontofux. It runs a plugin in the plugin host's
+library, on a thread that restricts itself with `PLUGIN_HOST` where the
+kernel can, in the same process as the thread that reads the terminal and
+writes the developer's files (a second layer behind wasmtime's, weaker than
+the plugin host's process boundary). It refuses Kontofux's data directories
+for its state and fixtures, keeps the state only when asked (owner-only, not
+encrypted, said so), and writes recorded fixtures only after scrubbing, a
+review and the developer's confirmation. Its hook between a request's
+checks and the network (`egress::Tap`, replay and recording) exists only in
+the library; the plugin host binary never sets one.
+
+**The sign-in window.** A website plugin signs in only in
+`kontofux-login-window`, a program of its own with WebKitGTK (the app's
+process links no WebKit; a test checks the crate graph). It gets nothing of
+the app but one request on its standard input, built by the app from the
+**approved, signed manifest** and the connection, never from the plugin:
+the login's addresses, its form's field selectors, the hosts, the user
+name and, only if the user chose to remember it, the password. It answers
+once, with the cookies of the declared hosts, which the app checks again
+before the plugin gets them; the plugin never gets the password.
+
+It is two processes: the **launcher**, which the app starts, and the
+**window** (GTK and WebKit), which the launcher starts. Both fail closed:
+without Landlock with network rules (Linux 6.7 or later) nothing runs, and
+the sign-in is "unavailable" ("needs Linux 6.7 or later" in the log),
+natively and in the Flatpak alike; likewise natively where unprivileged
+user namespaces are refused (bubblewrap and the window's own network
+namespace need them). On Ubuntu 24.04 and later AppArmor refuses them to
+programs without a profile allowing it
+(`kernel.apparmor_restrict_unprivileged_userns`), so the native sign-in
+window is unavailable there: a distribution package would ship an
+AppArmor profile for `kontofux-login-window` with `userns,` (as
+bubblewrap-using browsers do); Kontofux doesn't ship one now. The Flatpak
+isn't affected.
+
+- The **launcher** runs the checking proxy and, in dev mode, the demo
+  page, each in threads with their own Landlock domain and seccomp filter
+  (the proxy: system files readable, nothing writable, TCP only to 443
+  and 53 or dev mode's port; seccomp lets it accept on its socket, never
+  bind or listen). The proxy listens on a Unix socket in the window's
+  private directory, allows only `CONNECT` to a declared host on port
+  443, resolves the name itself and connects only if every address it got
+  is public (`is_public_address`). Once it started the window, the
+  launcher restricts its own main thread (no file, no network, no
+  socket); it ends with the window, and the window with it.
+- The **window**'s Landlock domain (scoped from ABI 6: no signals to, and
+  no abstract Unix sockets of, processes outside it) lets it connect by
+  TCP only to its forwarder's port and bind nowhere, and keeps it from
+  tracing or reading the memory (`/proc/<pid>/mem`, `ptrace`) of any
+  process outside it, the app's included (tested in each mode). WebKit's
+  network and web processes inherit it. The forwarder (a thread with its
+  own stricter domain and seccomp filter) hands WebKit's proxy connections,
+  unread, to the proxy's socket.
+- **The page**: navigations only to https on port 443 of a declared host,
+  and a content filter that blocks every other load; no other windows,
+  downloads, permissions, file choosers, context menus, full screen,
+  WebRTC or media capture; its address is always shown. Certificate errors
+  end the sign-in; there is no "proceed anyway".
+- The **fill function** is the one script Kontofux runs in a page: a fixed
+  function in an isolated script world, with the selectors and values as
+  its arguments, never as code, so nothing in them can become script. It
+  runs only on the declared fill page of the top frame, sets the fields
+  only if each selector names exactly one `input` (the password one of
+  type `password`), fires `input` and `change`, and returns only "filled",
+  "missing" or "moved". Kontofux never submits the form and reads nothing
+  of the page; at the success address it reads the cookies. The window
+  says whether the form page loaded again after the fill (the site refused
+  what was filled in) and whether the user edited the filled-in password
+  (the fill function listens for real input on that field and reports
+  only that yes or no, through a message handler only its world can
+  reach): a password the user typed is stored only if neither. A site that
+  shows its error without loading the form page again, then accepts a
+  password the user typed into a field of its own, can still make a
+  mistyped password be stored (it is then rejected and replaced the next
+  time the plugin reports it wrong). A page can also keep the edit signal
+  from arriving (stopping the input event in its capture phase, or
+  replacing the field with one of its own), with the same outcome: a
+  mistyped password may be stored.
+- **TLS** is WebKit's own (GnuTLS through glib-networking, the system's
+  trust store): a documented exception to "rustls only" (§5). Dev mode
+  reaches only the window's own demo page (on loopback, its certificate
+  made per run and pinned) or the loopback test server, whose certificate
+  authority the window then trusts alone (natively only).
+
+What the window can reach, per mode:
+
+| | Natively (inside bubblewrap) | In the Flatpak |
+|---|---|---|
+| Files | what bubblewrap shows: `/usr`, the allow-listed parts of `/etc` and `/sys`, the GPU, the display's socket, its private `/tmp`; no home directory, no Kontofux data, no `/run` | Landlock's allow list: `/usr` and `/app` (with their programs), `/etc`, `/sys`, `/proc`, `/run/host` (the host's fonts and icons), `/run/udev`, `/tmp`, `/dev/shm`, its private directory, the GPU; nothing of the home directory, where Kontofux's data is, nor of the rest of `/run`: not the runtime directory with Kontofux's decrypted copies of opened documents, not the document portal's files (tested in the Flatpak-like mode; not yet in a Flatpak build). Connecting to the display's and the bus's sockets needs no read right |
+| Network | a network namespace of its own: only its own loopback, so no address, no UDP, none of the host's abstract Unix sockets; the proxy only over its Unix socket | the app's network: TCP only to its forwarder's port, but to **any address** on that port number, and **UDP unrestricted** (Landlock has no UDP rules) |
+| Unix sockets | pathname sockets it can see: the display's, the proxy's | pathname sockets it can see, **the session bus among them** (WebKit needs it for the Flatpak portal that sandboxes its web processes): it can talk to the portals and to the app's own bus name as the app; actions activated over the bus do nothing in Kontofux |
+| Other processes | none outside its PID namespace; Landlock: no ptrace, no memory reading, no signals (ABI 6) | the app and its other processes are visible; Landlock: no ptrace, no memory reading, no signals (ABI 6) |
+| Display | the display's socket: on **X11** any client can read other windows' contents and every keystroke and inject input (an X11 property, not Kontofux's), on **Wayland** only its own window | the same |
+| Accessibility | only while GNOME's screen reader is on: its own accessibility proxy's socket, filtered so that it can only publish its own contents (see below); never the desktop's accessibility bus itself | always the Flatpak's filtered accessibility channel (`/run/flatpak/at-spi-bus`), the same filter |
+
+**Screen readers.** Screen readers read a window through the desktop's
+accessibility bus (AT-SPI), a D-Bus bus of its own beside the session bus,
+on which, unfiltered, every program may call and watch every other. The
+window never gets that bus itself: only a **filtered channel** on which it
+can publish its own accessible contents and nothing else, with the rules
+Flatpak gives its applications (`ACCESSIBILITY_PROXY_RULES`): register its
+contents with the registry (`Embed`, `Unembed`), ask which events and keys
+are listened for, tell the registry about its own key events, and hear the
+registry's listener changes. It can't call, watch or hear any other
+program, the screen reader included; the screen reader still calls the
+window (a filtering proxy lets calls to its client through). In the
+**Flatpak** that channel is the Flatpak's own (`/run/flatpak/at-spi-bus`,
+which the window could connect to anyway); the window always gets it (the
+screen reader setting can't be read there). **Natively** the window gets
+it only while GNOME's screen reader is on (`screen-reader-enabled` of
+`org.gnome.desktop.a11y.applications`, read as each sign-in window
+starts; `kontofux_app::sign_in_window::accessibility_channel` decides).
+The app looks the bus's address up itself (`AT_SPI_BUS_ADDRESS`, else
+`org.a11y.Bus` on its own session-bus connection; only a Unix socket by
+path, never the session bus's: not by any path its address names nor the
+runtime directory's `bus`, compared as files, so not through a link or
+another name either) and starts `xdg-dbus-proxy` toward it for
+this window only, with those rules, in a bubblewrap sandbox of its own
+(it reads what the window sends: new namespaces, `/usr` read-only, the
+bus's socket and its own directory only, no environment); the window gets
+only the proxy's socket, bound into its private runtime directory and
+named in `AT_SPI_BUS_ADDRESS`. The proxy ends with the window and with
+the app (bubblewrap's `--die-with-parent`, tested; it is started from the
+app's main thread, since the kernel's parent-death signal belongs to the
+thread that starts a process). Without xdg-dbus-proxy, or if it doesn't start, the window has
+no accessibility channel ("install xdg-dbus-proxy for screen readers" in
+the log). Everything else stays as without it (tested: bubblewrap's
+arguments and environment, the proxy's rules, and the isolation probe,
+which reaches the proxy's socket, through it the bus, and still nothing
+else).
+
+What a **compromised window** can still do through the filtered channel:
+learn which programs listen for which events and keys (not the keys
+themselves), send the screen reader key events as if typed in its own
+window (so it could trigger the screen reader's own commands), and make
+the screen reader say whatever it likes about its own window (as any page
+can show whatever it likes). Without the filter it could have read what
+screen readers read in every accessible program (Kontofux's main window
+with its accounts and transactions among them), probably the keys typed
+in some, and operated them as the user, and so left its sandbox: that is
+why the desktop's bus itself is never passed. Whether screen readers can
+read the web page itself through the filter natively isn't known yet:
+WebKit joins the page's accessible contents to the window's by a call from
+the window to its web process, which the filter allows only to names the
+Flatpak gives sub-sandboxes (`<app id>.Sandboxed.*`); natively WebKit's web
+process may own no such name.
+
 **The app.** The GTK app only disables core dumps. It stays dumpable: a
 non-dumpable process's `/proc/<pid>` entries belong to root, and the desktop
 portals identify Flatpak apps through `/proc/<pid>/root` (file chooser,
@@ -339,6 +549,11 @@ Wiped when no longer needed (`zeroize`):
   plaintext before decoding; decrypted attachments.
 - PINs held for one operation in the helper (`Secret`, and the library's own
   wiped credentials).
+- A website's remembered password on its way to the sign-in window: in
+  the request's wiped frame, and in the window's memory (wiped) until the
+  form was filled once, the window ended or was killed. The cookies the
+  window hands over are wiped in the app and the plugin host once passed
+  on (the plugin's copies are its own).
 - A remembered PIN (`LoginSecret`): every copy (the connection in the
   database model, the setup assistant's, the answer sent to the helper)
   lives in wiped memory; `Debug` prints `<redacted>`; it is never logged
@@ -355,6 +570,18 @@ Not wiped, by design or out of reach (residual):
 - Copies inside GTK and accessibility (input methods, AT-SPI), and TLS
   buffers with the PIN inside rustls: the helper exits after each
   operation, which returns its memory to the kernel.
+- In the sign-in window, the password's copies inside GLib (the fill
+  function's arguments), WebKit and the page (that is where it goes, as if
+  typed), and the cookies' copies in WebKit's session and in the plugin's
+  memory: the window exits after each sign-in, and the plugin's state keeps
+  the cookies (encrypted in the database).
+- In an account service's plugin (the open-banking.io plugin), copies of
+  its credentials outside its wiped buffers: the decoded private key's DER
+  bytes inside the copied open-banking-io code (`load_private_key`), the
+  API key in the plugin kit's HTTP client (a default header) and in each
+  request the plugin host sends, and JSON parsing's own buffers. The plugin
+  runs in its own process for one operation, which returns its memory to
+  the kernel; the key itself lives in p256's wiped `SecretKey`.
 - Swap: memory isn't locked (`mlock`); use encrypted swap.
 - A secret that fails to decode half-way (a malformed frame) is dropped by
   the decoder without wiping.
@@ -417,6 +644,49 @@ Not wiped, by design or out of reach (residual):
   a stored PIN (harmless) or keep one the bank rejected (it is still sent
   at most once per operation).
 
+- The sign-in window runs WebKit, a large engine, with the website's
+  scripts. Web content is sandboxed by WebKit; a compromised UI or network
+  process can read the password being filled in and the session's cookies,
+  and reaches what the table in §6 lists. On X11 that includes reading
+  other windows, logging keystrokes and injecting input (any X client
+  can); on Wayland only its own window. In the Flatpak it can also send
+  data to any address on its forwarder's port number and by UDP, and use
+  the session bus as the app (the portals; Kontofux's own actions ignore
+  remote activation, all but Quit, which GNOME Shell's menu sends and which
+  only ends Kontofux as closing its window would). The file-system allow
+  list there is untested in a Flatpak build.
+- In the Flatpak the window is not yet started in a sandbox of its own
+  (`flatpak-spawn --sandbox --no-network`): whether WebKit's own portal
+  sandbox still works inside one is untested.
+- An approved plugin can send its connection's data, and what it reads, to
+  the hosts the user approved for it: that is what it is for. A plugin of a
+  trusted developer that turns malicious reaches nothing else (no other
+  connection, no file, no other host), but its own connection's accounts
+  and transactions it can misreport or leak there.
+- An account service's plugin (the open-banking.io plugin) relies on the
+  service: the service receives the user's bank data from the bank under
+  the consent the user gave it there, and keeps amounts, names and texts
+  encrypted to the user's key, which only the user's credentials file
+  holds. Kontofux keeps that file in the encrypted database and hands it
+  only to that plugin, in the plugin host; the plugin sends the service
+  only the API key and its requests, and decrypts the answers in the host.
+  The service, its terms and what it keeps are outside Kontofux's control.
+- A website plugin gets the session's cookies, with which it can do on the
+  site whatever the user could while the session lasts; it never gets the
+  password. The site receives the remembered password through the fill
+  function exactly as if the user typed it; a sign-in page its owner
+  changed to send it elsewhere can't be told apart (as with any browser's
+  password manager).
+- The sign-in window reaches screen readers only through a filtered
+  accessibility channel (natively its own proxy, only while the screen
+  reader is on; in the Flatpak the Flatpak's): a compromised window can
+  then learn which programs listen for keys, send the screen reader key
+  events of its own window and make it say things about its own window,
+  nothing more (§6). Natively it needs xdg-dbus-proxy, and whether the web
+  page is read there is still to be checked.
+- Copies of the password in GLib (the fill function's arguments, a
+  `GVariant`), in JavaScriptCore and in the page are not wiped (§8).
+
 ## 10. What users should know
 
 - Choose a strong database password: the database file is only as safe as
@@ -440,6 +710,16 @@ Not wiped, by design or out of reach (residual):
   you think an old password became known, delete the backups that still
   open with it ("Delete Backups With Another Password…") and your copies.
   Keep copies outside the computer somewhere safe.
+- Plugins are off until you allow them. Install plugins only from
+  developers you trust, and take a developer's fingerprint from the
+  developer (their website), never from the plugin file or a message. Read
+  what a plugin asks for before approving it: it can send its
+  connection's data to the hosts it lists. Plugins by the Kontofux project
+  are trusted without asking.
+- A plugin's sign-in window shows the website's own page and its address:
+  check the address before you type anything. Kontofux fills in only what
+  you chose to remember there. For screen readers the window can only
+  publish its own contents, never read or operate other programs.
 - Keep the system (or the Flatpak runtime) and Kontofux updated: the
   trusted certificates, glibc and the kernel (Landlock, seccomp) are part
   of the protection.
