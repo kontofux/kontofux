@@ -111,9 +111,9 @@ impl Database {
 
     /// The first day `link`'s syncs read, if it took its account over from
     /// another source: while [`Self::in_source_overlap`], every sync reads
-    /// all the days compared with the account's bookings again, and
-    /// [`SOURCE_OVERLAP_MARGIN_DAYS`] before them; after that, never the
-    /// days before its first one.
+    /// all the days compared with the account's bookings again, and six
+    /// before them, so that the comparison can be sure; after that, never
+    /// the days before its first one.
     pub fn reads_bookings_from(&self, link: &AccountLink) -> Option<Date> {
         let first = self.keeps_bookings_from(link)?;
         Some(if self.in_source_overlap(link) { first.add_days(-SOURCE_OVERLAP_MARGIN_DAYS) } else { first })

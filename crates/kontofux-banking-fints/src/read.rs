@@ -29,7 +29,7 @@
 //!
 //! Only counts are logged, never what a depot holds or a transaction says.
 //! One line per account says how many entries the bank sent, and whether it
-//! sent a document of pending ones at all ([`ReadCounts`]): the answer to
+//! sent a document of pending ones at all (`ReadCounts`): the answer to
 //! "my bank's app shows pending transactions, Kontofux doesn't"
 //! (docs/development.md, "Logging").
 

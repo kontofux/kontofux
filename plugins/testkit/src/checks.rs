@@ -116,6 +116,7 @@ const KONTOFUX_ONLY: &[&str] = &[
     "consent-valid-until",
     "plugin-version",
     "possible-duplicate",
+    "also-reported-as",
 ];
 
 /// Whether `c` is invisible formatting the plugin host refuses in a text
