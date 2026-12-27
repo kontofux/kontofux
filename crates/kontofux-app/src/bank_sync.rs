@@ -73,7 +73,7 @@ impl App {
             Ok(_) => Err(BankFailure::Interrupted("unexpected response to a fetch request".into())),
             Err(failure) => Err(failure),
         };
-        let applied = data.and_then(|FetchedData { accounts, statements }| {
+        let applied = data.and_then(|FetchedData { accounts, statements, .. }| {
             // First: account data that don't answer the plan are no reason
             // to fetch the statements again.
             self.note_statements(plan, statements, today, report);
@@ -154,7 +154,12 @@ impl App {
         let statements = plan.statements.iter().map(|planned| statements_step(&self.account_name(planned.account_id)));
         let logging_in =
             plan.accounts.is_empty().then(|| bank_statements_step(&self.connection_name(plan.connection_id)));
-        StepNames { account_data: account_data.collect(), statements: statements.collect(), logging_in }
+        StepNames {
+            account_data: account_data.collect(),
+            statements: statements.collect(),
+            logging_in,
+            ..StepNames::default()
+        }
     }
 
     /// Keeps and reports what became of the statements of `plan`.

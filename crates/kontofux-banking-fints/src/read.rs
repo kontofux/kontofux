@@ -28,8 +28,9 @@
 //! Whatever becomes of it is said beside them ([`PendingReport`]) and never
 //! fails the account ([`LoginOperation::list_failed`]).
 //!
-//! Electronic statements, if the request wants some, come last, when all of
-//! that is read ([`documents::fetch_with_sync`]). Each account's turn is
+//! The lists of the orders the bank holds come after all of that
+//! ([`listed::fetch_with_sync`]), and electronic statements last
+//! ([`documents::fetch_with_sync`]), as the request wants them. Each account's turn is
 //! reported ([`Progress`]), so the app can name what it is waiting for.
 //!
 //! Only counts are logged, never what a depot holds or a transaction says.
@@ -54,16 +55,16 @@ use kontofux_model::{BookingStatus, PendingListFailure, PendingReport};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
-use crate::documents;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
 use crate::mapping::transactions::Mapped;
 use crate::mapping::{self, bank_date, money, Budget};
-use crate::services;
 use crate::store::Checkpoints;
+use crate::{documents, listed, services};
 
 /// Fetches what `fetch` asks for: first one result per requested account in
-/// its order, then the statements, which can't take any of them away.
+/// its order, then the lists of held orders and the statements, which can't
+/// take any of them away.
 ///
 /// # Errors
 ///
@@ -79,31 +80,31 @@ pub fn fetch_account_data<C: Connector>(
     // before it ends.
     let checkpoints = if fetch.statements.is_empty() { Checkpoints::Unavailable } else { Checkpoints::Available };
     let mut login = LoginOperation::open(connector, op, connection, checkpoints)?;
-    let result = fetch_data_and_statements(&mut login, fetch);
+    let result = fetch_in(&mut login, fetch);
     login.finish();
     result
 }
 
-fn fetch_data_and_statements<C: Connector>(
-    login: &mut LoginOperation<'_, C>,
-    fetch: &FetchRequest,
-) -> Result<FetchedData, BankError> {
+fn fetch_in<C: Connector>(login: &mut LoginOperation<'_, C>, fetch: &FetchRequest) -> Result<FetchedData, BankError> {
     if fetch.accounts.is_empty() {
         let statements = documents::fetch_alone_with_sync(login, &fetch.statements)?;
-        return Ok(FetchedData { accounts: Vec::new(), statements });
+        return Ok(FetchedData { statements, ..FetchedData::default() });
     }
     login.op().emit(Event::Progress(Progress::LoggingIn));
     let mut accounts = fetch_all(login, fetch)?;
-    let mut statements = Vec::new();
-    if !fetch.statements.is_empty() {
+    let (mut held_orders, mut statements) = (Vec::new(), Vec::new());
+    if !fetch.held_orders.is_empty() || !fetch.statements.is_empty() {
         // Listed already for the account data.
-        let listed = login.accounts()?;
-        statements = documents::fetch_with_sync(login, &listed, &fetch.statements);
+        let known = login.accounts()?;
+        held_orders = listed::fetch_with_sync(login, &known, &fetch.held_orders);
+        if !fetch.statements.is_empty() {
+            statements = documents::fetch_with_sync(login, &known, &fetch.statements);
+        }
     }
     if login.login_refused_after_list() {
         note_refused_login(&mut accounts);
     }
-    Ok(FetchedData { accounts, statements })
+    Ok(FetchedData { accounts, held_orders, statements })
 }
 
 /// Notes at the account whose list of pending transactions cost the dialog that

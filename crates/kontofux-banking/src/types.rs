@@ -20,12 +20,13 @@ use kontofux_model::fints;
 use kontofux_model::sepa;
 use kontofux_model::{
     AccountServices, AccountType, BackendId, BankAccount, BankExtras, BookingStatus, ConnectionKind, Currency, Date,
-    FinTsPinTan, Isin, Money, PayeeVerification, PendingListFailure, PendingReport, Quantity, SecurityPrice,
-    StandingOrderPeriod, StandingOrderSchedule, TrackedOrder, Wkn,
+    FinTsPinTan, Isin, Money, MoreServices, PayeeVerification, PendingListFailure, PendingReport, Quantity,
+    SecurityPrice, StandingOrderPeriod, StandingOrderSchedule, TrackedOrder, Wkn,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
+use crate::held::{AccountHeldOrders, HeldOrdersFetch};
 use crate::import::{ImportFileKind, ReadHints};
 use crate::validate::{self, ensure, Validate};
 
@@ -319,7 +320,11 @@ pub struct AccountFetch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchRequest {
     pub accounts: Vec<AccountFetch>,
-    /// Then, after all of `accounts`, the new electronic statements of these
+    /// Then, after all of `accounts`, the lists of the orders the bank holds
+    /// for these; only along with account data. They never make the bank or
+    /// the user be asked for a TAN ([`crate::SyncHeldOrders`]).
+    pub held_orders: Vec<HeldOrdersFetch>,
+    /// Then the new electronic statements of these
     /// (as [`StatementsRequest`] does): they come along with a sync, by the
     /// accounts' schedules. A TAN or approval for them the user may skip
     /// ([`crate::Prompt::is_skippable`]). Their documents name an account by
@@ -335,14 +340,16 @@ pub struct FetchRequest {
 pub struct FetchedData {
     /// One result per account of [`FetchRequest::accounts`], in its order.
     pub accounts: Vec<AccountFetchResult>,
+    /// One result per entry of [`FetchRequest::held_orders`], in its order.
+    pub held_orders: Vec<AccountHeldOrders>,
     /// One result per account of [`FetchRequest::statements`], in its order.
     pub statements: Vec<SyncStatementsResult>,
 }
 
 impl From<Vec<AccountFetchResult>> for FetchedData {
-    /// The data of a request without statements.
+    /// The data of a request for nothing else.
     fn from(accounts: Vec<AccountFetchResult>) -> Self {
-        Self { accounts, statements: Vec::new() }
+        Self { accounts, ..Self::default() }
     }
 }
 
@@ -352,6 +359,8 @@ impl FetchedData {
     pub fn answers(&self, request: &FetchRequest) -> bool {
         self.accounts.len() == request.accounts.len()
             && self.accounts.iter().zip(&request.accounts).all(|(result, asked)| result.answers(asked))
+            && self.held_orders.len() == request.held_orders.len()
+            && self.held_orders.iter().zip(&request.held_orders).all(|(result, asked)| result.answers(asked))
             && self.statements.len() == request.statements.len()
             && self.statements.iter().zip(&request.statements).all(|(result, asked)| result.account == *asked)
     }
@@ -867,6 +876,9 @@ impl Validate for TanMediumInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginReport {
     pub accounts: Vec<AccountServicesReport>,
+    /// What the bank offers for the login itself
+    /// ([`kontofux_model::BankService`] from 16 on).
+    pub services: MoreServices,
     pub tracked_orders: Vec<TrackedOrder>,
 }
 
@@ -979,6 +991,12 @@ impl Validate for FetchRequest {
     fn validate(&self) -> validate::Result {
         ensure(!self.accounts.is_empty() || !self.statements.is_empty(), "fetch.accounts", "empty")?;
         validate::items("fetch.accounts", &self.accounts, validate::MAX_CHOICES)?;
+        ensure(
+            self.held_orders.is_empty() || !self.accounts.is_empty(),
+            "fetch.held_orders",
+            "only along with account data",
+        )?;
+        validate::items("fetch.held_orders", &self.held_orders, validate::MAX_CHOICES)?;
         validate::items("fetch.statements", &self.statements, validate::MAX_CHOICES)
     }
 }
@@ -987,6 +1005,9 @@ impl Validate for FetchedData {
     fn validate(&self) -> validate::Result {
         validate::items("account_data", &self.accounts, validate::MAX_CHOICES)?;
         validate_account_data_totals(&self.accounts)?;
+        validate::items("account_data.held_orders", &self.held_orders, validate::MAX_CHOICES)?;
+        let held: usize = self.held_orders.iter().map(AccountHeldOrders::len).sum();
+        ensure(held <= validate::MAX_HELD_ORDERS_TOTAL, "account_data.held_orders", "too many orders")?;
         validate::items("account_data.documents", &self.statements, validate::MAX_CHOICES)
     }
 }
@@ -1709,6 +1730,7 @@ mod tests {
             more: Default::default(),
         };
         let report = |min, max| LoginReport {
+            services: Default::default(),
             accounts: vec![AccountServicesReport { account: AccountRef::default(), services: services(min, max) }],
             tracked_orders: vec![],
         };
@@ -1726,6 +1748,7 @@ mod tests {
             recorded_at: kontofux_model::Timestamp(0),
         };
         let report = |entries: Vec<u64>| LoginReport {
+            services: Default::default(),
             accounts: vec![],
             tracked_orders: entries.into_iter().map(tracked).collect(),
         };

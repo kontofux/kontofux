@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(delivery_of(Err(BankFailure::NotResponding)), (Delivery::Failed, None), "the outcome stays unknown");
         // A cancelled operation may have reached the bank.
         assert_eq!(delivery_of(Err(BankFailure::Bank(BankError::cancelled()))), (Delivery::Failed, None));
-        let response = Response::StandingOrders(vec![]);
+        let response = Response::StandingOrders(kontofux_banking::HeldListing::all(vec![]));
         assert_eq!(delivery_of(Ok(response.clone())), (Delivery::Answered(response), None));
     }
 

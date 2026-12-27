@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::date::Date;
 use crate::extras::BankExtras;
 use crate::money::Money;
-use crate::payment::{HeldPayment, StandingOrderSchedule, StandingOrderSuspension};
+use crate::payment::{HeldPayment, HeldStandingOrder, HeldTransfer, StandingOrderSchedule, StandingOrderSuspension};
 use crate::services::Availability;
 
 /// A standing order as the bank lists it.
@@ -35,8 +35,10 @@ pub struct ListedStandingOrder {
     pub change: Availability,
     pub suspend: Availability,
     pub delete: Availability,
-    /// The backend's reference of the order. A kept list has none: an order
-    /// is found again in a fresh list before anything is done with it.
+    /// The backend's reference of the order (opaque); `None` if the bank
+    /// listed it without an id: such an order can't be changed, suspended
+    /// or deleted. A kept list has none: an order is found again in a fresh
+    /// list before anything is done with it.
     pub backend_ref: Option<String>,
     /// What else the bank said about it.
     pub extras: BankExtras,
@@ -68,6 +70,30 @@ pub struct ListedTransfer {
     pub backend_ref: Option<String>,
     /// What else the bank said about it.
     pub extras: BankExtras,
+}
+
+impl ListedStandingOrder {
+    /// The order as a change, suspension or deletion names it; `None`
+    /// without the backend's reference.
+    pub fn held(&self) -> Option<HeldStandingOrder> {
+        Some(HeldStandingOrder {
+            backend_ref: self.backend_ref.clone()?,
+            payment: self.payment.clone(),
+            schedule: self.schedule.clone(),
+        })
+    }
+}
+
+impl ListedTransfer {
+    /// The transfer as a change or deletion names it; `None` without the
+    /// backend's reference.
+    pub fn held(&self) -> Option<HeldTransfer> {
+        Some(HeldTransfer {
+            backend_ref: self.backend_ref.clone()?,
+            payment: self.payment.clone(),
+            execution_date: self.execution_date,
+        })
+    }
 }
 
 impl fmt::Debug for ListedStandingOrder {

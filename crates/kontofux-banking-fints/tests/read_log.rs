@@ -114,7 +114,12 @@ fn logged_with(scenario: Scenario, pending_list: bool) -> (Vec<String>, usize) {
         pending_list,
         depot_movements: None,
     };
-    let fetch = FetchRequest { accounts: vec![wanted], movements_without_tan: false, statements: Vec::new() };
+    let fetch = FetchRequest {
+        held_orders: vec![],
+        accounts: vec![wanted],
+        movements_without_tan: false,
+        statements: Vec::new(),
+    };
     let fetched = app.run(
         |script| answers(script, &[fixtures::PIN]),
         |backend, op| backend.fetch_account_data(op, &connection(), &fetch),

@@ -313,6 +313,11 @@ pub enum Progress {
     /// The balances, transactions or securities of account `account` of
     /// [`crate::FetchRequest::accounts`].
     AccountData { account: u32 },
+    /// The standing orders the bank holds for account `account` of
+    /// [`crate::FetchRequest::held_orders`].
+    StandingOrders { account: u32 },
+    /// The transfers on a later date it holds for that account.
+    ScheduledTransfers { account: u32 },
     /// The new electronic statements of account `account` of
     /// [`crate::FetchRequest::statements`] or
     /// [`crate::StatementsRequest::accounts`].

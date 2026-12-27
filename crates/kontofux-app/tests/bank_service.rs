@@ -319,7 +319,7 @@ impl BankBackend for TestBackend {
                 Err(error) => SyncStatements::Failed(error),
             },
         });
-        Ok(FetchedData { accounts, statements: statements.collect() })
+        Ok(FetchedData { accounts, statements: statements.collect(), ..FetchedData::default() })
     }
 
     fn fetch_statements(
@@ -1328,7 +1328,8 @@ fn a_request_the_protocol_refuses_fails_at_once_and_starts_nothing() {
 
     let (banking, host) = banking_with_plugin_host("bank-plugin-invalid-request", PluginBehaviour::Answers);
     let connection = install_test_plugin(&banking);
-    let fetch = FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false };
+    let fetch =
+        FetchRequest { held_orders: vec![], accounts: vec![], statements: vec![], movements_without_tan: false };
     let failure = banking.run(Request::FetchAccountData { connection, fetch }).unwrap_err();
     assert!(matches!(failure, BankFailure::InvalidRequest(_)), "{failure:?}");
     assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty(), "no plugin host started");
@@ -1901,7 +1902,12 @@ fn no_plugin_request_starts_anything() {
             Request::Setup(SetupRequest::RefreshAccounts { connection: connection.clone() }),
             Request::FetchAccountData {
                 connection: connection.clone(),
-                fetch: FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false },
+                fetch: FetchRequest {
+                    held_orders: vec![],
+                    accounts: vec![],
+                    statements: vec![],
+                    movements_without_tan: false,
+                },
             },
             Request::FetchStatements {
                 connection: connection.clone(),
@@ -2028,12 +2034,12 @@ impl BankBackend for InProcessPlugin {
                 return Err(BankError::new(BankErrorKind::ServiceUnavailable, "the service is away"));
             }
         }
-        let accounts = fetch
+        let accounts: Vec<_> = fetch
             .accounts
             .iter()
             .map(|asked| AccountFetchResult { account: asked.account.clone(), outcome: Ok(AccountData::default()) })
             .collect();
-        Ok(FetchedData { accounts, statements: vec![] })
+        Ok(FetchedData::from(accounts))
     }
 
     fn capabilities(&mut self) -> Result<Capabilities, BankError> {
@@ -2580,7 +2586,12 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
         };
         Request::FetchAccountData {
             connection: connection.clone(),
-            fetch: FetchRequest { accounts: vec![asked], statements: vec![], movements_without_tan: false },
+            fetch: FetchRequest {
+                held_orders: vec![],
+                accounts: vec![asked],
+                statements: vec![],
+                movements_without_tan: false,
+            },
         }
     };
     let says = |until, then_fails| PluginBehaviour::SaysConsentEnds { until, then_fails };

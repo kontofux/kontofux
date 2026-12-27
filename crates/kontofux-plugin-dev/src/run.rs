@@ -383,6 +383,7 @@ fn work(work: Work, to_main: Sender<ToMain>, answers: Receiver<Answer>) {
     }
     if let Some(Ok(accounts)) = &report.accounts {
         let fetch = FetchRequest {
+            held_orders: vec![],
             accounts: accounts
                 .iter()
                 .map(|account| AccountFetch {

@@ -65,10 +65,10 @@ use kontofux_banking::types::{
     FetchRequest, FetchedData, ImportFileRequest, StatementsRequest, SupportedOperations, SupportedTanKinds,
 };
 use kontofux_banking::{
-    BankBackend, BankError, FileContent, ImportFileKind, Operation, OrderRequest, OrderResult, PreparedOrder,
-    ScheduledTransfer, SetupRequest, SetupResponse, StandingOrder,
+    BankBackend, BankError, FileContent, HeldListing, ImportFileKind, Operation, OrderRequest, OrderResult,
+    PreparedOrder, SetupRequest, SetupResponse,
 };
-use kontofux_model::BackendId;
+use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer};
 
 pub use crate::access::{Connector, HttpsConnector};
 pub use crate::demo::DemoBank;
@@ -184,7 +184,7 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
         op: &Operation,
         connection: &ConnectionRef,
         account: &AccountRef,
-    ) -> Result<Vec<StandingOrder>, BankError> {
+    ) -> Result<HeldListing<ListedStandingOrder>, BankError> {
         listed::standing_orders(&self.connector, op, connection, account)
     }
 
@@ -193,7 +193,7 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
         op: &Operation,
         connection: &ConnectionRef,
         account: &AccountRef,
-    ) -> Result<Vec<ScheduledTransfer>, BankError> {
+    ) -> Result<HeldListing<ListedTransfer>, BankError> {
         listed::scheduled_transfers(&self.connector, op, connection, account)
     }
 }

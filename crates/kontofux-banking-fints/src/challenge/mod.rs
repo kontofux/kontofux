@@ -34,7 +34,9 @@
 //! statements fetched along with a sync), its TAN and approval prompts offer
 //! to skip it. A skipped challenge is cancelled like a declined one, but the
 //! operation goes on: the call fails with [`Failure::Skipped`], and the
-//! library keeps the dialog open for the next call.
+//! library keeps the dialog open for the next call. Where nobody is to be
+//! asked at all ([`Asking::Never`]: the lists of held orders read along with
+//! a sync), every challenge is given up that way without a prompt.
 
 mod decoupled;
 mod payee;
@@ -79,7 +81,8 @@ pub enum Failure {
     /// or the PIN was refused earlier.
     Stopped(BankError),
     /// The user skipped the TAN or approval the bank asked for in a call
-    /// they may skip ([`Asking::Skippable`]). The challenge was cancelled:
+    /// they may skip ([`Asking::Skippable`]), or nobody was asked for it
+    /// ([`Asking::Never`]). The challenge was cancelled:
     /// nothing was sent for it, and the dialog stays open.
     Skipped,
 }
@@ -93,6 +96,8 @@ pub enum Asking {
     /// The user may go on without the call: its TAN and approval prompts
     /// can be skipped ([`kontofux_banking::Answer::Skip`]).
     Skippable,
+    /// Nobody is asked: a challenge is given up unseen.
+    Never,
 }
 
 impl From<BankError> for Failure {
@@ -167,6 +172,9 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
 
     /// Answers `challenge` and resumes the call with the answer.
     fn answer<O: Request + Call>(&mut self, challenge: Challenge<O>) -> Result<Stepped<O::Value, O>, Failure> {
+        if self.asking == Asking::Never {
+            return self.give_up(challenge.cancel(), false);
+        }
         if challenge.not_sent().is_some() {
             // The answer never reached the bank: nothing is lost.
             self.op.emit(Event::AnswerNotDelivered);
@@ -190,7 +198,8 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
     /// Gives up the challenge `cancel` resumes; `user_cancelled` if the user
     /// cancelled (the prompt or the whole operation). In a call the user may
     /// skip, any other end skips it, like the user's Skip: a prompt
-    /// unanswered in time, an approval the bank allows no further check of.
+    /// unanswered in time, an approval the bank allows no further check of,
+    /// a challenge nobody is asked about.
     /// The call then fails with [`Failure::Skipped`]; otherwise it goes on
     /// as the library says (a cancelled call, an order in doubt).
     fn give_up<O: Request + Call>(
@@ -200,7 +209,7 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
     ) -> Result<Stepped<O::Value, O>, Failure> {
         let step = self.resume(cancel)?;
         match step {
-            Err(Error::Cancelled) if self.skippable() && !user_cancelled => {
+            Err(Error::Cancelled) if self.asking != Asking::Required && !user_cancelled => {
                 log::info!("a TAN or approval was skipped; the operation goes on");
                 Err(Failure::Skipped)
             }

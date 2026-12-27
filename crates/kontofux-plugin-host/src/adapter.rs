@@ -21,7 +21,10 @@ use kontofux_banking::types::{
     SupportedOperations, SupportedTanKinds,
 };
 use kontofux_banking::validate::Validate;
-use kontofux_banking::{AccountRef, BankBackend, BankError, BankErrorKind, Operation, SetupRequest, SetupResponse};
+use kontofux_banking::{
+    AccountHeldOrders, AccountRef, BankBackend, BankError, BankErrorKind, Operation, SetupRequest, SetupResponse,
+    SyncHeldOrders,
+};
 use kontofux_model::extras::{keys, ExactAmount};
 use kontofux_model::{
     AccountType, BackendId, BankExtras, BookingStatus, ConnectionKind, Currency, Date, Money, PluginLogin,
@@ -377,7 +380,17 @@ impl BankBackend for PluginBackend {
             accounts.push(AccountFetchResult { account: asked.account.clone(), outcome });
         }
         tally.log();
-        Ok(FetchedData::from(accounts))
+        // Plugins have no lists of held orders.
+        let held_orders = fetch
+            .held_orders
+            .iter()
+            .map(|asked| AccountHeldOrders {
+                account: asked.account.clone(),
+                standing_orders: asked.standing_orders.then_some(SyncHeldOrders::NotOffered),
+                scheduled_transfers: asked.scheduled_transfers.then_some(SyncHeldOrders::NotOffered),
+            })
+            .collect();
+        Ok(FetchedData { held_orders, ..FetchedData::from(accounts) })
     }
 }
 

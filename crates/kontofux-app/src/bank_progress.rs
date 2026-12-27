@@ -48,6 +48,9 @@ pub fn log_line(event: &Event) -> Option<(Severity, String)> {
 pub struct StepNames {
     /// By the index of the request's accounts to fetch data for.
     pub account_data: Vec<String>,
+    /// By the index of the request's accounts to fetch held orders for.
+    pub standing_orders: Vec<String>,
+    pub scheduled_transfers: Vec<String>,
     /// By the index of the request's accounts to fetch statements for.
     pub statements: Vec<String>,
     /// While logging in, if the login is for something to name (it is for
@@ -62,6 +65,8 @@ impl StepNames {
         let (names, account) = match step {
             Progress::LoggingIn => return self.logging_in.as_deref(),
             Progress::AccountData { account } => (&self.account_data, account),
+            Progress::StandingOrders { account } => (&self.standing_orders, account),
+            Progress::ScheduledTransfers { account } => (&self.scheduled_transfers, account),
             Progress::Statements { account } => (&self.statements, account),
         };
         names.get(usize::try_from(account).ok()?).map(String::as_str)
@@ -79,6 +84,20 @@ pub fn transactions_step(account: &str) -> String {
 pub fn securities_step(account: &str) -> String {
     // Translators: {account} is the name of a securities account.
     gettext("Fetching securities for {account}").replace("{account}", account)
+}
+
+/// The step of fetching the list of the standing orders the bank holds for an
+/// account.
+pub fn standing_orders_step(account: &str) -> String {
+    // Translators: {account} is the name of an account.
+    gettext("Fetching standing orders for {account}").replace("{account}", account)
+}
+
+/// The step of fetching the list of the transfers on a later date the bank
+/// holds for an account.
+pub fn scheduled_transfers_step(account: &str) -> String {
+    // Translators: {account} is the name of an account.
+    gettext("Fetching scheduled transfers for {account}").replace("{account}", account)
 }
 
 /// The step of fetching an account's electronic statements.
@@ -286,11 +305,18 @@ mod tests {
     fn a_fetch_s_steps_are_named_by_the_app_s_own_accounts() {
         let names = StepNames {
             account_data: vec![transactions_step("Giro"), securities_step("Depot")],
+            standing_orders: vec![standing_orders_step("Giro")],
+            scheduled_transfers: vec![scheduled_transfers_step("Giro")],
             statements: vec![statements_step("Giro")],
             logging_in: None,
         };
         assert_eq!(names.of(Progress::AccountData { account: 0 }), Some("Fetching transactions for Giro"));
         assert_eq!(names.of(Progress::AccountData { account: 1 }), Some("Fetching securities for Depot"));
+        assert_eq!(names.of(Progress::StandingOrders { account: 0 }), Some("Fetching standing orders for Giro"));
+        assert_eq!(
+            names.of(Progress::ScheduledTransfers { account: 0 }),
+            Some("Fetching scheduled transfers for Giro")
+        );
         assert_eq!(names.of(Progress::Statements { account: 0 }), Some("Fetching statements for Giro"));
         assert_eq!(names.of(Progress::Statements { account: 1 }), None, "not in the request");
         assert_eq!(names.of(Progress::AccountData { account: u32::MAX }), None);

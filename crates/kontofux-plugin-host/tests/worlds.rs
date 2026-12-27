@@ -328,6 +328,7 @@ fn the_1_0_plugin_s_accounts_and_data_arrive_whole() {
         depot_movements: None,
     };
     let fetch = FetchRequest {
+        held_orders: vec![],
         accounts: vec![account("card-1"), account("gone")],
         statements: vec![],
         movements_without_tan: false,

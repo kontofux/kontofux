@@ -65,6 +65,7 @@ fn request() -> FetchRequest {
         depot_movements: None,
     };
     FetchRequest {
+        held_orders: vec![],
         accounts: ibans.map(fetch).into(),
         statements: ibans.map(account).into(),
         movements_without_tan: true,

@@ -37,6 +37,7 @@ use kontofux_model::BackendState;
 use crate::backend::{dispatch, BankBackend};
 use crate::error::{BankError, BankErrorKind};
 use crate::framing::{self, FrameError};
+use crate::held::{HeldListing, HeldOrdersBatch, SyncHeldOrders};
 use crate::import::{FileContent, TableRow};
 use crate::operation::{Interaction, Interrupted, Operation};
 use crate::plugin::{LoadedPlugin, PluginCode};
@@ -597,16 +598,19 @@ const TRANSACTION_BATCH_LEN: usize = framing::MAX_MESSAGE_LEN / 2;
 struct Ahead {
     transactions: Vec<(u32, Vec<RemoteTransaction>)>,
     movements: Vec<(u32, Vec<RemoteSecurityMovement>)>,
+    /// Of a sync, or the one list asked for ([`ServiceMessage::HeldOrders`]).
+    held_orders: Vec<(u32, HeldOrdersBatch)>,
     /// A table's rows ([`ServiceMessage::TableRows`]).
     rows: Vec<Vec<TableRow>>,
 }
 
-/// Takes the transactions and depot movements out of a successful account
-/// data or import response: they are sent ahead of it in batches (see
-/// [`ServiceMessage::Transactions`], [`ServiceMessage::DepotMovements`]).
-/// An account's lists stay in the response, empty, so the client knows
-/// where they belong (and `None` stays `None`).
+/// Takes the transactions, depot movements and held orders out of a
+/// successful response: they are sent ahead of it in batches (see
+/// [`ServiceMessage::Transactions`], [`ServiceMessage::DepotMovements`],
+/// [`ServiceMessage::HeldOrders`]). An account's lists stay in the response,
+/// empty, so the client knows where they belong (and `None` stays `None`).
 fn take_ahead(outcome: &mut Result<Response, BankError>) -> Ahead {
+    let held_orders = take_held_orders(outcome);
     // By the index of the result (imported account) they belong to.
     let data: Vec<(usize, &mut AccountData)> = match outcome {
         Ok(Response::AccountData(data)) => data
@@ -622,9 +626,9 @@ fn take_ahead(outcome: &mut Result<Response, BankError>) -> Ahead {
             let rows = batch(std::mem::take(&mut table.rows), validate::MAX_TABLE_ROWS_PER_FRAME);
             return Ahead { rows, ..Ahead::default() };
         }
-        _ => return Ahead::default(),
+        _ => return Ahead { held_orders, ..Ahead::default() },
     };
-    let mut ahead = Ahead::default();
+    let mut ahead = Ahead { held_orders, ..Ahead::default() };
     for (index, data) in data {
         // At most MAX_CHOICES accounts (validated), so the index fits.
         let index = u32::try_from(index).expect("validated account count");
@@ -636,6 +640,37 @@ fn take_ahead(outcome: &mut Result<Response, BankError>) -> Ahead {
             let batches = batch(std::mem::take(&mut movements.entries), validate::MAX_MOVEMENTS_PER_FRAME);
             ahead.movements.extend(batches.into_iter().map(|batch| (index, batch)));
         }
+    }
+    ahead
+}
+
+/// Takes the held orders out of a successful response, for [`take_ahead`].
+fn take_held_orders(outcome: &mut Result<Response, BankError>) -> Vec<(u32, HeldOrdersBatch)> {
+    fn split<T: serde::Serialize>(
+        index: u32,
+        listing: &mut HeldListing<T>,
+        of: fn(Vec<T>) -> HeldOrdersBatch,
+    ) -> impl Iterator<Item = (u32, HeldOrdersBatch)> {
+        let batches = batch(std::mem::take(&mut listing.orders), validate::MAX_HELD_ORDERS);
+        batches.into_iter().map(move |orders| (index, of(orders)))
+    }
+    let mut ahead = Vec::new();
+    match outcome {
+        Ok(Response::StandingOrders(listing)) => ahead.extend(split(0, listing, HeldOrdersBatch::StandingOrders)),
+        Ok(Response::ScheduledTransfers(listing)) => {
+            ahead.extend(split(0, listing, HeldOrdersBatch::ScheduledTransfers));
+        }
+        Ok(Response::AccountData(data)) => {
+            for (index, held) in (0..).zip(&mut data.held_orders) {
+                if let Some(listing) = held.standing_orders.as_mut().and_then(SyncHeldOrders::listing_mut) {
+                    ahead.extend(split(index, listing, HeldOrdersBatch::StandingOrders));
+                }
+                if let Some(listing) = held.scheduled_transfers.as_mut().and_then(SyncHeldOrders::listing_mut) {
+                    ahead.extend(split(index, listing, HeldOrdersBatch::ScheduledTransfers));
+                }
+            }
+        }
+        _ => {}
     }
     ahead
 }
@@ -670,7 +705,7 @@ fn batch<T: serde::Serialize>(items: Vec<T>, max_items: usize) -> Vec<Vec<T>> {
 /// registrations. Such a response is replaced by an error response.
 fn respond<W: Write>(session: &Session<W>, id: RequestId, mut outcome: Result<Response, BankError>, finish: Finish) {
     let Finish { state, report } = finish;
-    let Ahead { transactions, movements, rows } = take_ahead(&mut outcome);
+    let Ahead { transactions, movements, held_orders, rows } = take_ahead(&mut outcome);
     let mut out = lock(&session.outbox);
     out.busy = None;
     // Each item was validated with the response, so it fits a frame;
@@ -686,7 +721,9 @@ fn respond<W: Write>(session: &Session<W>, id: RequestId, mut outcome: Result<Re
         movements,
     });
     let rows = rows.into_iter().map(|rows| ServiceMessage::TableRows { request: id, rows });
-    let parts = transactions.chain(movements).chain(rows);
+    let held_orders =
+        held_orders.into_iter().map(|(account, orders)| ServiceMessage::HeldOrders { request: id, account, orders });
+    let parts = transactions.chain(movements).chain(held_orders).chain(rows);
     for part in parts {
         if let Err(e) = out.send(&part) {
             drop(out);

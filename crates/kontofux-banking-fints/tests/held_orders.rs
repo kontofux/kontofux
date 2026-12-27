@@ -19,18 +19,19 @@ mod support;
 
 use kontofux_banking::types::AccountRef;
 use kontofux_banking::{
-    BankBackend, BankError, BankErrorKind, Event, LeftOut, OrderKind, OrderRequest, PaymentKind, PaymentOutcome,
-    PaymentRequest, PreparedOrder, RequestProblem, ScheduledTransfer, StandingOrder, StandingOrderRequest,
+    BankBackend, BankError, BankErrorKind, Event, HeldListing, LeftOut, OrderKind, OrderRequest, PaymentKind,
+    PaymentOutcome, PaymentRequest, PreparedOrder, RequestProblem, StandingOrderRequest,
 };
 use kontofux_banking_fints::held_ref::HELD_REF_PREFIX;
 use kontofux_banking_fints::mapping::bank_date;
 use kontofux_fints_banking::ops::StandingOrderSchedule as BankSchedule;
 use kontofux_fints_banking::transport::Delivery;
-use kontofux_fints_testkit::bank::{At, Fault, MockStandingOrder, Scenario, Transaction};
+use kontofux_fints_banking::{ReturnCode, SegmentId};
+use kontofux_fints_testkit::bank::{At, Fault, MockStandingOrder, Reshape, Scenario, Target, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::{
-    Availability, Currency, Date, DoubtReason, Money, StandingOrderPeriod, StandingOrderSchedule,
-    StandingOrderSuspension, TrackedStatus,
+    Availability, Currency, Date, DoubtReason, ListedStandingOrder, ListedSuspension, ListedTransfer, Money,
+    StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, TrackedStatus,
 };
 
 use crate::support::app::{answers, connection, not_sent_kind, statuses, today, tracked, App};
@@ -73,22 +74,32 @@ fn eur(minor: i64) -> Money {
     Money::from_minor(minor, Currency::EUR)
 }
 
-fn list_standing_orders(app: &mut App) -> Result<Vec<StandingOrder>, BankError> {
+fn listed_standing_orders(app: &mut App) -> Result<HeldListing<ListedStandingOrder>, BankError> {
     app.run(
         |script| answers(script, &[fixtures::PIN, fixtures::TAN]),
         |backend, op| backend.list_standing_orders(op, &connection(), &account()),
     )
 }
 
-fn list_scheduled_transfers(app: &mut App) -> Result<Vec<ScheduledTransfer>, BankError> {
-    app.run(
+/// The standing orders of a list that isn't cut short.
+fn list_standing_orders(app: &mut App) -> Result<Vec<ListedStandingOrder>, BankError> {
+    let listing = listed_standing_orders(app)?;
+    assert!(!listing.cut_short);
+    Ok(listing.orders)
+}
+
+/// The transfers of a list with every one of them.
+fn list_scheduled_transfers(app: &mut App) -> Result<Vec<ListedTransfer>, BankError> {
+    let listing = app.run(
         |script| answers(script, &[fixtures::PIN, fixtures::TAN]),
         |backend, op| backend.list_scheduled_transfers(op, &connection(), &account()),
-    )
+    )?;
+    assert_eq!((listing.cut_short, listing.left_out), (false, 0));
+    Ok(listing.orders)
 }
 
 /// The one standing order the bank lists.
-fn the_standing_order(app: &mut App) -> StandingOrder {
+fn the_standing_order(app: &mut App) -> ListedStandingOrder {
     let listed = list_standing_orders(app).unwrap();
     let [order] = listed.as_slice() else { panic!("{listed:?}") };
     order.clone()
@@ -117,12 +128,12 @@ fn new_standing_order(order_ref: u64, first: Date) -> StandingOrderRequest {
 
 /// `listed` changed to `amount` from its next execution, keeping
 /// everything else.
-fn changed(listed: &StandingOrder, order_ref: u64, amount: Money) -> OrderRequest {
+fn changed(listed: &ListedStandingOrder, order_ref: u64, amount: Money) -> OrderRequest {
     changed_from(listed, order_ref, amount, None)
 }
 
 /// `listed` changed to `amount` from `effective` on.
-fn changed_from(listed: &StandingOrder, order_ref: u64, amount: Money, effective: Option<Date>) -> OrderRequest {
+fn changed_from(listed: &ListedStandingOrder, order_ref: u64, amount: Money, effective: Option<Date>) -> OrderRequest {
     let held = listed.held().expect("the backend's reference");
     let payment = &held.payment;
     OrderRequest::ChangeStandingOrder {
@@ -142,17 +153,17 @@ fn changed_from(listed: &StandingOrder, order_ref: u64, amount: Money, effective
     }
 }
 
-fn deletion(listed: &StandingOrder, order_ref: u64) -> OrderRequest {
+fn deletion(listed: &ListedStandingOrder, order_ref: u64) -> OrderRequest {
     deletion_from(listed, order_ref, None)
 }
 
-fn deletion_from(listed: &StandingOrder, order_ref: u64, effective: Option<Date>) -> OrderRequest {
+fn deletion_from(listed: &ListedStandingOrder, order_ref: u64, effective: Option<Date>) -> OrderRequest {
     OrderRequest::DeleteStandingOrder { order_ref, account: account(), held: listed.held().unwrap(), effective }
 }
 
 /// The listed order's first execution: a day it is executed on, within
 /// the bank's lead days.
-fn its_first_execution(listed: &StandingOrder) -> Date {
+fn its_first_execution(listed: &ListedStandingOrder) -> Date {
     listed.schedule.first_execution.unwrap()
 }
 
@@ -186,7 +197,7 @@ fn standing_orders_are_listed_across_pages_with_what_they_pay() {
         (order.change, order.suspend, order.delete),
         (Availability::Offered, Availability::Offered, Availability::Offered)
     );
-    assert!(!order.suspended);
+    assert!(order.suspension.is_none());
 }
 
 #[test]
@@ -199,11 +210,33 @@ fn an_order_kontofux_cant_read_is_left_out_with_a_warning() {
     );
     let mut app = App::new(Scenario::new().standing_order(rent("STO-1")).standing_order(unreadable));
 
-    let listed = list_standing_orders(&mut app).unwrap();
+    let listed = listed_standing_orders(&mut app).unwrap();
 
-    assert_eq!(listed.len(), 1);
+    assert_eq!((listed.orders.len(), listed.left_out), (1, 1));
+    assert!(!listed.cut_short, "every page came");
     // Worded by the app, in the user's language.
-    assert!(app.script.events().contains(&Event::LeftOut(LeftOut::UnreadableOrders { count: 1 })));
+    assert_eq!(left_out(&app), [LeftOut::UnreadableOrders { count: 1 }]);
+}
+
+/// The kinds of missing orders are told apart: only a list the bank cut may
+/// hide orders nobody can name.
+#[test]
+fn a_list_the_bank_cut_is_told_from_one_with_unreadable_orders() {
+    let hkcdb = SegmentId::from_static("HKCDB");
+    let cut = Reshape::add(Target::Segment(hkcdb), ReturnCode::TOUCHDOWN);
+    let scenario = Scenario::new().standing_order(rent("STO-1"));
+    let mut app = App::new(scenario.reshape(At::Transaction(Transaction::StandingOrders), [cut]));
+
+    let listed = listed_standing_orders(&mut app).unwrap();
+
+    assert_eq!((listed.orders.len(), listed.cut_short, listed.left_out), (1, true, 0), "what was read is shown");
+    assert_eq!(left_out(&app), [LeftOut::OrdersCutShort]);
+}
+
+/// What the app was told is missing.
+fn left_out(app: &App) -> Vec<LeftOut> {
+    let events = app.script.events().into_iter();
+    events.filter_map(|event| if let Event::LeftOut(what) = event { Some(what) } else { None }).collect()
 }
 
 #[test]
@@ -499,7 +532,7 @@ type Expected = fn(&PaymentOutcome) -> bool;
 /// order, through every point where it can fail: what the user is told
 /// matches what the bank executed, and only an order in doubt stays
 /// tracked.
-fn every_failure_point(transaction: Transaction, order: fn(&StandingOrder) -> OrderRequest) {
+fn every_failure_point(transaction: Transaction, order: fn(&ListedStandingOrder) -> OrderRequest) {
     let lost = Fault::ConnectionLost(Delivery::Unknown);
     let not_sent = Fault::ConnectionLost(Delivery::NotSent);
     let at = At::Transaction(transaction);
@@ -615,7 +648,9 @@ fn a_suspension_names_the_listed_order() {
     assert_eq!(result.outcome, PaymentOutcome::Accepted);
     assert_eq!(executed(&app, Transaction::SuspendStandingOrder), 1);
     assert_eq!(statuses(&app), [tracked(17, TrackedStatus::Accepted)]);
-    assert!(the_standing_order(&mut app).suspended, "the bank lists the suspension");
+    let end = Some(StandingOrderSuspension::Executions(2));
+    let listed = ListedSuspension { yearly: false, from: None, end, amount: None };
+    assert_eq!(the_standing_order(&mut app).suspension, Some(listed), "the bank lists the suspension");
 }
 
 // -- Transfers on a later date ---------------------------------------------------------
@@ -636,7 +671,7 @@ fn dated_transfer(order_ref: u64, date: Date, minor: i64) -> PaymentRequest {
 
 /// A login whose bank holds one transfer for in a week; that transfer as
 /// listed.
-fn holding_a_dated_transfer(scenario: Scenario) -> (App, ScheduledTransfer) {
+fn holding_a_dated_transfer(scenario: Scenario) -> (App, ListedTransfer) {
     let mut app = App::new(scenario);
     let result = app.send(&OrderRequest::Transfer(dated_transfer(1, today().add_days(7), 4_200)));
     assert_eq!(result.outcome, PaymentOutcome::Accepted);

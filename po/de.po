@@ -2501,7 +2501,17 @@ msgid "Fetching securities for {account}"
 msgstr "Wertpapiere für {account} werden abgerufen"
 
 #. Translators: {account} is the name of an account.
-#: crates/kontofux-app/src/bank_progress.rs:87
+#: crates/kontofux-app/src/bank_progress.rs:93
+msgid "Fetching standing orders for {account}"
+msgstr "Daueraufträge für {account} werden abgerufen"
+
+#. Translators: {account} is the name of an account.
+#: crates/kontofux-app/src/bank_progress.rs:100
+msgid "Fetching scheduled transfers for {account}"
+msgstr "Terminüberweisungen für {account} werden abgerufen"
+
+#. Translators: {account} is the name of an account.
+#: crates/kontofux-app/src/bank_progress.rs:106
 msgid "Fetching statements for {account}"
 msgstr "Kontoauszüge für {account} werden abgerufen"
 

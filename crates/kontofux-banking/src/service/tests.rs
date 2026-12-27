@@ -1011,7 +1011,12 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
     };
     let request = Request::FetchAccountData {
         connection: connection(),
-        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false, statements: vec![] },
+        fetch: FetchRequest {
+            held_orders: vec![],
+            accounts: vec![fetch],
+            movements_without_tan: false,
+            statements: vec![],
+        },
     };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
@@ -1107,7 +1112,12 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
     };
     let request = Request::FetchAccountData {
         connection: connection(),
-        fetch: FetchRequest { accounts: vec![fetch], movements_without_tan: false, statements: vec![] },
+        fetch: FetchRequest {
+            held_orders: vec![],
+            accounts: vec![fetch],
+            movements_without_tan: false,
+            statements: vec![],
+        },
     };
     let ClientMessage::Request { id, .. } = session.start(request, None, vec![], ClientInfo::default()).unwrap() else {
         panic!("not a request")
@@ -1129,11 +1139,10 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
     assert_eq!(outcome, original);
 }
 
-/// The most positions a response may carry, each as large as the protocol
-/// allows, fit in the response's frame.
-#[test]
-fn the_most_positions_fit_one_response() {
-    use crate::types::{AccountData, AccountFetchResult, AccountRef, RemoteHoldings, RemotePosition};
+/// A depot's holdings with the positions `range`, each as large as the
+/// protocol allows.
+fn largest_holdings(range: std::ops::Range<usize>) -> crate::types::RemoteHoldings {
+    use crate::types::{RemoteHoldings, RemotePosition};
 
     let euros = |minor| kontofux_model::Money::from_minor(minor, kontofux_model::Currency::EUR);
     let largest = kontofux_model::Decimal::new(i64::MIN + 1, 18).unwrap();
@@ -1156,23 +1165,31 @@ fn the_most_positions_fit_one_response() {
         purchase_date: Some(kontofux_model::Date::MAX),
         extras: kontofux_model::BankExtras::default(),
     };
-    let depot = |range: std::ops::Range<usize>| AccountData {
-        holdings: Some(RemoteHoldings {
-            as_of: Some(kontofux_model::Date::MAX),
-            as_of_minutes: Some(1439),
-            total_value: Some(euros(i64::MIN + 1)),
-            positions: range.map(position).collect(),
-            incomplete: true,
-            skipped: u32::MAX,
-            extras: kontofux_model::BankExtras::default(),
-        }),
-        ..AccountData::default()
-    };
+    RemoteHoldings {
+        as_of: Some(kontofux_model::Date::MAX),
+        as_of_minutes: Some(1439),
+        total_value: Some(euros(i64::MIN + 1)),
+        positions: range.map(position).collect(),
+        incomplete: true,
+        skipped: u32::MAX,
+        extras: kontofux_model::BankExtras::default(),
+    }
+}
+
+/// The most positions a response may carry, each as large as the protocol
+/// allows, fit in the response's frame.
+#[test]
+fn the_most_positions_fit_one_response() {
+    use crate::types::{AccountData, AccountFetchResult, AccountRef};
+
     let per_depot = validate::MAX_DEPOT_POSITIONS;
     let results: Vec<_> = (0..validate::MAX_POSITIONS_TOTAL / per_depot)
         .map(|depot_index| AccountFetchResult {
             account: AccountRef { account_number: Some(format!("99{depot_index:08}")), ..AccountRef::default() },
-            outcome: Ok(depot(depot_index * per_depot..(depot_index + 1) * per_depot)),
+            outcome: Ok(AccountData {
+                holdings: Some(largest_holdings(depot_index * per_depot..(depot_index + 1) * per_depot)),
+                ..AccountData::default()
+            }),
         })
         .collect();
     let response = Response::AccountData(results.into());
@@ -1407,4 +1424,204 @@ fn the_bank_helper_refuses_a_plugin() {
     let mut client = Client::connected(|_| Err(BankError::cancelled()));
     client.send(&ClientMessage::LoadPlugin(plugin_code(1)));
     assert!(matches!(client.service.take().unwrap().join().unwrap(), Err(ServiceError::Protocol(_))));
+}
+
+/// A backend whose sync and list of standing orders are given.
+struct HeldBackend {
+    sync: crate::types::FetchedData,
+    listing: HeldListing<kontofux_model::ListedStandingOrder>,
+}
+
+impl BankBackend for HeldBackend {
+    fn id(&self) -> BackendId {
+        fake_id()
+    }
+
+    fn capabilities(&mut self) -> Result<Capabilities, BankError> {
+        Err(BankError::unsupported("capabilities"))
+    }
+
+    fn fetch_account_data(
+        &mut self,
+        _op: &Operation,
+        _connection: &crate::types::ConnectionRef,
+        _fetch: &crate::types::FetchRequest,
+    ) -> Result<crate::types::FetchedData, BankError> {
+        Ok(self.sync.clone())
+    }
+
+    fn list_standing_orders(
+        &mut self,
+        _op: &Operation,
+        _connection: &crate::types::ConnectionRef,
+        _account: &crate::types::AccountRef,
+    ) -> Result<HeldListing<kontofux_model::ListedStandingOrder>, BankError> {
+        Ok(self.listing.clone())
+    }
+}
+
+/// Runs `request` on `backend` through the service and the app's session,
+/// over a pipe; its response and in how many frames held orders came.
+fn run_through(backend: HeldBackend, request: Request) -> (Result<Response, BankError>, usize) {
+    use crate::client::{ClientEvent, ClientSession};
+
+    let (mut client, service) = duplex_pipe().unwrap();
+    let serving = thread::spawn(move || {
+        let (input, output) = service.into_split();
+        serve(backend, input, output, config())
+    });
+    let mut session = ClientSession::new();
+    client.write_all(&framing::frame_bytes(&ClientSession::handshake()).unwrap()).unwrap();
+    session.receive_handshake(&framing::read_frame(&mut client).unwrap()).unwrap();
+    session.receive(framing::read_message(&mut client).unwrap()).unwrap();
+    let message = session.start(request, None, vec![], ClientInfo::default()).unwrap();
+    framing::write_message(&mut client, &message).unwrap();
+    let mut frames = 0;
+    let outcome = loop {
+        let message = framing::read_message(&mut client).unwrap();
+        frames += usize::from(matches!(message, ServiceMessage::HeldOrders { .. }));
+        if let ClientEvent::Finished { outcome, .. } = session.receive(message).unwrap() {
+            break outcome;
+        }
+    };
+    framing::write_message(&mut client, &ClientMessage::Shutdown).unwrap();
+    serving.join().unwrap().unwrap();
+    (outcome, frames)
+}
+
+/// A listed standing order as large as the protocol allows, the `n`th.
+fn largest_order(n: usize, reference: Option<String>) -> kontofux_model::ListedStandingOrder {
+    let text = || format!("{n:06}{}", "x".repeat(validate::MAX_SHORT_TEXT - 6));
+    let largest = kontofux_model::Money::from_minor(i64::MAX, kontofux_model::Currency::EUR);
+    kontofux_model::ListedStandingOrder {
+        payment: kontofux_model::HeldPayment {
+            payee_name: text(),
+            payee_iban: text(),
+            payee_bic: Some(text()),
+            amount: largest,
+            purpose: text(),
+            end_to_end_reference: Some(text()),
+        },
+        schedule: kontofux_model::StandingOrderSchedule {
+            period: kontofux_model::StandingOrderPeriod::Monthly,
+            cycle: 99,
+            execution_day: 99,
+            first_execution: Some(kontofux_model::Date::MAX),
+            last_execution: Some(kontofux_model::Date::MAX),
+        },
+        suspension: Some(kontofux_model::ListedSuspension {
+            yearly: true,
+            from: Some(kontofux_model::Date::MAX),
+            end: Some(kontofux_model::StandingOrderSuspension::Until(kontofux_model::Date::MAX)),
+            amount: Some(largest),
+        }),
+        change: kontofux_model::Availability::BankDecides,
+        suspend: kontofux_model::Availability::BankDecides,
+        delete: kontofux_model::Availability::BankDecides,
+        backend_ref: reference,
+        extras: kontofux_model::BankExtras::default(),
+    }
+}
+
+/// The largest list the user can ask for, each order with the longest
+/// reference: far more than a frame holds.
+#[test]
+fn a_full_list_of_held_orders_with_references_arrives_complete() {
+    let reference = |n| Some(format!("{n:06}{}", "r".repeat(validate::MAX_HELD_REF_LEN - 6)));
+    let orders = (0..validate::MAX_HELD_ORDERS).map(|n| largest_order(n, reference(n))).collect();
+    let listing = HeldListing { orders, cut_short: true, left_out: u32::MAX };
+    let whole =
+        ServiceMessage::Response { request: RequestId(1), outcome: Ok(Response::StandingOrders(listing.clone())) };
+    assert!(matches!(framing::encode_message(&whole), Err(FrameError::Encode)), "more than one frame");
+
+    let backend = HeldBackend { sync: crate::types::FetchedData::default(), listing: listing.clone() };
+    let request = Request::ListStandingOrders { connection: connection(), account: Default::default() };
+    let (outcome, frames) = run_through(backend, request);
+
+    assert!(outcome == Ok(Response::StandingOrders(listing)), "changed on the way");
+    assert!(frames > 1);
+}
+
+/// A sync with everything it may carry at its maximum still brings all of
+/// it: the lists of held orders never cost the account data their frame.
+#[test]
+fn a_sync_with_everything_at_its_maximum_arrives_complete() {
+    use crate::held::{AccountHeldOrders, HeldOrdersFetch};
+    use crate::types::{
+        AccountData, AccountFetch, AccountFetchResult, AccountRef, FetchRequest, FetchedData, SyncStatements,
+        SyncStatementsResult,
+    };
+
+    let accounts = 0..validate::MAX_CHOICES;
+    // As long as the backend's references are in practice.
+    let account = |n: usize| AccountRef {
+        backend_ref: Some(format!("a1.{n:0125}")),
+        iban: Some(format!("DE{n:020}")),
+        account_number: Some(format!("{n:010}")),
+        sub_account_id: None,
+        bank_code: Some("12030000".into()),
+    };
+    let per_depot = validate::MAX_DEPOT_POSITIONS;
+    let depots = validate::MAX_POSITIONS_TOTAL / per_depot;
+    let refused = || {
+        let error = BankError::new(BankErrorKind::Rejected, "d".repeat(validate::MAX_SHORT_TEXT));
+        error.with_bank_message(&"m".repeat(crate::display::MAX_MESSAGE))
+    };
+    let full = validate::MAX_HELD_ORDERS_TOTAL / validate::MAX_HELD_ORDERS;
+    let data = |n: usize| AccountData {
+        holdings: (n < depots).then(|| largest_holdings(n * per_depot..(n + 1) * per_depot)),
+        ..AccountData::default()
+    };
+    let sync = FetchedData {
+        accounts: accounts.clone().map(|n| AccountFetchResult { account: account(n), outcome: Ok(data(n)) }).collect(),
+        held_orders: accounts
+            .clone()
+            .map(|n| AccountHeldOrders {
+                account: account(n),
+                standing_orders: Some(if n < full {
+                    let orders = (0..validate::MAX_HELD_ORDERS).map(|order| largest_order(order, None)).collect();
+                    SyncHeldOrders::Read(HeldListing { orders, cut_short: true, left_out: u32::MAX })
+                } else {
+                    SyncHeldOrders::failed(refused())
+                }),
+                scheduled_transfers: Some(SyncHeldOrders::failed(refused())),
+            })
+            .collect(),
+        statements: accounts
+            .clone()
+            .map(|n| SyncStatementsResult { account: account(n), outcome: SyncStatements::Skipped })
+            .collect(),
+    };
+    let fetch = FetchRequest {
+        accounts: accounts
+            .clone()
+            .map(|n| AccountFetch {
+                account: account(n),
+                balances: true,
+                transactions: None,
+                pending_list: false,
+                holdings: true,
+                depot_movements: None,
+            })
+            .collect(),
+        held_orders: accounts
+            .clone()
+            .map(|n| HeldOrdersFetch { account: account(n), standing_orders: true, scheduled_transfers: true })
+            .collect(),
+        statements: accounts.map(account).collect(),
+        movements_without_tan: false,
+    };
+    let mut outcome = Ok(Response::AccountData(sync.clone()));
+    assert_eq!(
+        take_ahead(&mut outcome).held_orders.iter().map(|(_, orders)| orders.len()).sum::<usize>(),
+        full * 1_000
+    );
+    let frame = framing::encode_message(&ServiceMessage::Response { request: RequestId(1), outcome }).unwrap();
+    assert!(frame.len() + validate::MAX_EXTRAS_IN_RESPONSE < framing::MAX_MESSAGE_LEN, "{}", frame.len());
+
+    let backend = HeldBackend { sync: sync.clone(), listing: HeldListing::all(vec![]) };
+    let (outcome, frames) = run_through(backend, Request::FetchAccountData { connection: connection(), fetch });
+
+    assert!(outcome == Ok(Response::AccountData(sync)), "changed on the way");
+    assert!(frames > full);
 }

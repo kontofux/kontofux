@@ -43,12 +43,12 @@ use kontofux_banking::types::{
     SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::{
-    AccountData, BankBackend, BankError, BankErrorKind, Event, LoginInfo, LoginStatus, Operation, OrderRequest,
-    OrderResult, PreparedOrder, Progress, RemoteAccount, ScheduledTransfer, SecretPrompt, SetupRequest, SetupResponse,
-    StandingOrder, TanMethodInfo,
+    AccountData, AccountHeldOrders, BankBackend, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch,
+    LoginInfo, LoginStatus, Operation, OrderRequest, OrderResult, PreparedOrder, Progress, RemoteAccount, SecretPrompt,
+    SetupRequest, SetupResponse, SyncHeldOrders, TanMethodInfo,
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
-use kontofux_model::{Availability, BackendId, Currency, Date};
+use kontofux_model::{Availability, BackendId, BankExtras, Currency, Date, ListedStandingOrder, ListedTransfer};
 
 /// What the capabilities call the backend.
 pub const BACKEND_NAME: &str = "Demo bank (offline, sends nothing)";
@@ -140,21 +140,49 @@ pub(crate) const RENT_ORDER: &str = "rent";
 /// The standing orders the bank holds for `account`: the main account's
 /// rent (as the demo data books it), executed next on the 3rd after
 /// `today`.
-pub(crate) fn standing_orders(account: &DemoAccount, today: Date) -> Vec<StandingOrder> {
+pub(crate) fn standing_orders(account: &DemoAccount, today: Date) -> Vec<ListedStandingOrder> {
     if account.iban != offline_demo::ACCOUNTS[0].iban {
         return Vec::new();
     }
     let (payment, schedule) = offline_demo::rent_order(today);
-    vec![StandingOrder {
-        account: AccountRef { iban: Some(account.iban.into()), ..AccountRef::default() },
-        backend_ref: Some(RENT_ORDER.into()),
+    vec![ListedStandingOrder {
         payment,
         schedule,
-        suspended: false,
+        suspension: None,
         change: Availability::Offered,
         suspend: Availability::Offered,
         delete: Availability::Offered,
+        backend_ref: Some(RENT_ORDER.into()),
+        extras: BankExtras::default(),
     }]
+}
+
+/// The lists of the orders the bank holds that a sync asks for: the standing
+/// orders without the references a request of the user brings, and no
+/// transfers on a later date.
+fn held_orders(op: &Operation, index: u32, asked: &HeldOrdersFetch, today: Date) -> AccountHeldOrders {
+    let account = demo_account(&asked.account);
+    AccountHeldOrders {
+        account: asked.account.clone(),
+        standing_orders: asked.standing_orders.then(|| {
+            op.emit(Event::Progress(Progress::StandingOrders { account: index }));
+            match &account {
+                Ok(account) => {
+                    let unnamed = |order| ListedStandingOrder { backend_ref: None, ..order };
+                    let orders = standing_orders(account, today).into_iter().map(unnamed).collect();
+                    SyncHeldOrders::Read(HeldListing::all(orders))
+                }
+                Err(error) => SyncHeldOrders::failed(error.clone()),
+            }
+        }),
+        scheduled_transfers: asked.scheduled_transfers.then(|| {
+            op.emit(Event::Progress(Progress::ScheduledTransfers { account: index }));
+            match &account {
+                Ok(_) => SyncHeldOrders::Read(HeldListing::all(Vec::new())),
+                Err(error) => SyncHeldOrders::failed(error.clone()),
+            }
+        }),
+    }
 }
 
 impl BankBackend for DemoBackend {
@@ -247,6 +275,8 @@ impl BankBackend for DemoBackend {
                 }
             })
             .collect();
+        let held_orders =
+            (0..).zip(&fetch.held_orders).map(|(index, asked)| held_orders(op, index, asked, self.today)).collect();
         let statements = (0..)
             .zip(&fetch.statements)
             .map(|(index, account)| {
@@ -260,7 +290,7 @@ impl BankBackend for DemoBackend {
                 }
             })
             .collect();
-        Ok(FetchedData { accounts, statements })
+        Ok(FetchedData { accounts, held_orders, statements })
     }
 
     fn fetch_statements(
@@ -307,14 +337,11 @@ impl BankBackend for DemoBackend {
         op: &Operation,
         connection: &ConnectionRef,
         account: &AccountRef,
-    ) -> Result<Vec<StandingOrder>, BankError> {
+    ) -> Result<HeldListing<ListedStandingOrder>, BankError> {
         serves(connection)?;
         let demo = demo_account(account)?;
         log_in(op)?;
-        Ok(standing_orders(demo, self.today)
-            .into_iter()
-            .map(|order| StandingOrder { account: account.clone(), ..order })
-            .collect())
+        Ok(HeldListing::all(standing_orders(demo, self.today)))
     }
 
     fn list_scheduled_transfers(
@@ -322,18 +349,18 @@ impl BankBackend for DemoBackend {
         op: &Operation,
         connection: &ConnectionRef,
         account: &AccountRef,
-    ) -> Result<Vec<ScheduledTransfer>, BankError> {
+    ) -> Result<HeldListing<ListedTransfer>, BankError> {
         serves(connection)?;
         demo_account(account)?;
         log_in(op)?;
-        Ok(Vec::new())
+        Ok(HeldListing::all(Vec::new()))
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use kontofux_banking::testing::ScriptedInteraction;
-    use kontofux_banking::{AccountFetch, Answer, DateRange, Prompt, Secret};
+    use kontofux_banking::{AccountFetch, Answer, DateRange, Prompt, Secret, Validate};
 
     use super::*;
 
@@ -383,7 +410,12 @@ pub(crate) mod tests {
         for other in [other_login, real_bank] {
             assert_eq!(serves(&other).unwrap_err().kind, BankErrorKind::NotFound);
             let script = ScriptedInteraction::new();
-            let fetch = FetchRequest { accounts: vec![], movements_without_tan: false, statements: vec![] };
+            let fetch = FetchRequest {
+                held_orders: vec![],
+                accounts: vec![],
+                movements_without_tan: false,
+                statements: vec![],
+            };
             let error = backend.fetch_account_data(&operation(&script), &other, &fetch).unwrap_err();
             assert_eq!(error.kind, BankErrorKind::NotFound);
             assert!(script.prompts().is_empty(), "refused before anything is asked");
@@ -405,6 +437,7 @@ pub(crate) mod tests {
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
         let fetch = FetchRequest {
+            held_orders: vec![],
             accounts: vec![asked(account(0)), asked(stranger)],
             movements_without_tan: false,
             statements: vec![],
@@ -462,18 +495,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sync_brings_the_lists_asked_for_after_the_account_data() {
+        let script = ScriptedInteraction::new();
+        script.answer(pin());
+        let data = AccountFetch {
+            account: account(0),
+            balances: true,
+            transactions: None,
+            holdings: false,
+            pending_list: false,
+            depot_movements: None,
+        };
+        let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
+        let both = |account| HeldOrdersFetch { account, standing_orders: true, scheduled_transfers: true };
+        let fetch = FetchRequest {
+            accounts: vec![data],
+            held_orders: vec![both(account(0)), both(stranger)],
+            movements_without_tan: false,
+            statements: vec![account(0)],
+        };
+
+        let fetched = DemoBackend::on(today()).fetch_account_data(&operation(&script), &connection(), &fetch).unwrap();
+
+        assert!(fetched.answers(&fetch));
+        assert_eq!(fetched.validate(), Ok(()), "no reference among them");
+        let [own, other] = &fetched.held_orders[..] else { panic!("{fetched:?}") };
+        let rent = own.standing_orders.as_ref().and_then(SyncHeldOrders::listing).unwrap();
+        assert_eq!((rent.orders.len(), rent.cut_short), (1, false));
+        assert_eq!(own.scheduled_transfers, Some(SyncHeldOrders::Read(HeldListing::all(vec![]))));
+        assert!(matches!(other.standing_orders, Some(SyncHeldOrders::Failed(_))));
+        let steps: Vec<_> = script.events().into_iter().filter(|event| matches!(event, Event::Progress(_))).collect();
+        let step = |step| Event::Progress(step);
+        assert_eq!(
+            steps[..3],
+            [
+                step(Progress::AccountData { account: 0 }),
+                step(Progress::StandingOrders { account: 0 }),
+                step(Progress::ScheduledTransfers { account: 0 }),
+            ]
+        );
+        assert_eq!(steps.last(), Some(&step(Progress::Statements { account: 0 })));
+    }
+
+    #[test]
     fn the_main_account_holds_the_rent_standing_order() {
         let mut backend = DemoBackend::on(today());
         let script = ScriptedInteraction::new();
         script.answer(pin());
         script.answer(pin());
-        let main = backend.list_standing_orders(&operation(&script), &connection(), &account(0)).unwrap();
+        let main = backend.list_standing_orders(&operation(&script), &connection(), &account(0)).unwrap().orders;
         let savings = backend.list_standing_orders(&operation(&script), &connection(), &account(3)).unwrap();
         assert_eq!(main.len(), 1);
-        assert_eq!(main[0].account, account(0), "answers for the account asked");
         assert_eq!(main[0].schedule.first_execution, Date::new(2027, 1, 3), "next on the 3rd");
         assert!(main[0].held().is_some());
-        assert!(savings.is_empty());
+        assert_eq!(savings, HeldListing::all(vec![]));
         let next = |today| standing_orders(&offline_demo::ACCOUNTS[0], today)[0].schedule.first_execution;
         assert_eq!(next(Date::new(2026, 1, 2).unwrap()), Date::new(2026, 1, 3));
         assert_eq!(next(Date::new(2026, 1, 31).unwrap()), Date::new(2026, 2, 3));

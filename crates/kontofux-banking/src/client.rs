@@ -43,6 +43,7 @@ use std::fmt;
 use kontofux_model::{BackendId, BackendState};
 
 use crate::error::BankError;
+use crate::held::HeldOrdersBatch;
 use crate::import::{FileContent, TableRow, TableSize};
 use crate::plugin::{LoadedPlugin, PluginCode, PromptBudget, PromptClass};
 use crate::prompt::{Answer, DecoupledPrompt, Event, Prompt, TanPrompt};
@@ -178,6 +179,7 @@ fn request_of(message: &ServiceMessage) -> Option<RequestId> {
         | ServiceMessage::Transactions { request, .. }
         | ServiceMessage::DepotMovements { request, .. }
         | ServiceMessage::TableRows { request, .. }
+        | ServiceMessage::HeldOrders { request, .. }
         | ServiceMessage::State { request, .. }
         | ServiceMessage::LoginReport { request, .. }
         | ServiceMessage::Checkpoint { request, .. }
@@ -259,9 +261,9 @@ impl<T> Batches<T> {
     }
 }
 
-/// Transactions and depot movements received ahead of the running
-/// request's response (see [`ServiceMessage::Transactions`],
-/// [`ServiceMessage::DepotMovements`]).
+/// Transactions, depot movements and held orders received ahead of the
+/// running request's response (see [`ServiceMessage::Transactions`],
+/// [`ServiceMessage::DepotMovements`], [`ServiceMessage::HeldOrders`]).
 #[derive(Debug, Default)]
 struct Ahead {
     transactions: Batches<RemoteTransaction>,
@@ -271,6 +273,11 @@ struct Ahead {
     /// A table's rows ([`ServiceMessage::TableRows`]), with their size.
     rows: Vec<TableRow>,
     table: TableSize,
+    /// Held orders by the index of their result, how many they are and the
+    /// size of their references.
+    held_orders: Vec<(u32, HeldOrdersBatch)>,
+    held_count: usize,
+    held_references: usize,
 }
 
 impl Ahead {
@@ -290,6 +297,17 @@ impl Ahead {
             self.table.add(row).map_err(ClientError::Protocol)?;
         }
         self.rows.extend(rows);
+        Ok(())
+    }
+
+    /// Bounded as they arrive, like the extras.
+    fn add_held_orders(&mut self, account: u32, orders: HeldOrdersBatch) -> Result<(), ClientError> {
+        self.held_count = self.held_count.saturating_add(orders.len());
+        self.held_references = self.held_references.saturating_add(orders.references_size());
+        if self.held_count > validate::MAX_HELD_ORDERS_TOTAL || self.held_references > validate::MAX_HELD_REFS_TOTAL {
+            return Err(ClientError::Protocol("too many held orders"));
+        }
+        self.held_orders.push((account, orders));
         Ok(())
     }
 
@@ -317,7 +335,11 @@ impl Ahead {
             table.validate().map_err(|_| ClientError::Protocol("invalid table with its rows"))?;
             table.check_runs().map_err(|_| ClientError::Protocol("a table whose runs lie beyond its rows"))?;
         }
-        if self.transactions.received.is_empty() && self.movements.received.is_empty() && self.rows.is_empty() {
+        if self.transactions.received.is_empty()
+            && self.movements.received.is_empty()
+            && self.rows.is_empty()
+            && self.held_orders.is_empty()
+        {
             return Ok(());
         }
         let Ok(response) = outcome else {
@@ -357,8 +379,36 @@ impl Ahead {
                 None => return Err(ClientError::Protocol("depot movements for no account")),
             }
         }
+        for (account, batch) in self.held_orders {
+            merge_held_orders(response, account as usize, batch)?;
+        }
         response.validate().map_err(|_| ClientError::Protocol("invalid response with its transactions"))
     }
+}
+
+/// Puts a batch of held orders back into the list of `response` it belongs
+/// to: that of result `account` of a sync, or the one list asked for.
+fn merge_held_orders(response: &mut Response, account: usize, batch: HeldOrdersBatch) -> Result<(), ClientError> {
+    let merged = match (response, batch) {
+        (Response::AccountData(data), batch) => data.held_orders.get_mut(account).and_then(|held| match batch {
+            HeldOrdersBatch::StandingOrders(orders) => {
+                held.standing_orders.as_mut()?.listing_mut().map(|listing| listing.orders.extend(orders))
+            }
+            HeldOrdersBatch::ScheduledTransfers(transfers) => {
+                held.scheduled_transfers.as_mut()?.listing_mut().map(|listing| listing.orders.extend(transfers))
+            }
+        }),
+        (Response::StandingOrders(listing), HeldOrdersBatch::StandingOrders(orders)) if account == 0 => {
+            listing.orders.extend(orders);
+            Some(())
+        }
+        (Response::ScheduledTransfers(listing), HeldOrdersBatch::ScheduledTransfers(transfers)) if account == 0 => {
+            listing.orders.extend(transfers);
+            Some(())
+        }
+        _ => None,
+    };
+    merged.ok_or(ClientError::Protocol("held orders for no list"))
 }
 
 /// The state of one connection to the bank service.
@@ -614,6 +664,9 @@ impl ClientSession {
             ServiceMessage::DepotMovements { account, movements, .. } => {
                 self.ahead.add_movements(account, movements).map(|()| ClientEvent::Received)
             }
+            ServiceMessage::HeldOrders { account, orders, .. } => {
+                self.ahead.add_held_orders(account, orders).map(|()| ClientEvent::Received)
+            }
             ServiceMessage::TableRows { rows, .. } if running.reads_file => {
                 self.ahead.add_rows(rows).map(|()| ClientEvent::Received)
             }
@@ -838,6 +891,7 @@ mod tests {
 
     use super::*;
     use crate::error::BankErrorKind;
+    use crate::held::{AccountHeldOrders, HeldListing, HeldOrdersFetch, SyncHeldOrders};
     use crate::prompt::Severity;
     use crate::protocol::{SetupRequest, SetupResponse};
     use crate::types::{AccountStatements, AccountStatementsResult};
@@ -964,7 +1018,8 @@ mod tests {
     #[test]
     fn a_response_must_answer_its_request() {
         let (mut session, id) = running();
-        let wrong = ServiceMessage::Response { request: id, outcome: Ok(Response::StandingOrders(vec![])) };
+        let wrong =
+            ServiceMessage::Response { request: id, outcome: Ok(Response::StandingOrders(HeldListing::all(vec![]))) };
         assert_eq!(session.receive(wrong), Err(ClientError::Protocol("a response that doesn't answer the request")));
 
         let sending = || running_request(submitting(5));
@@ -1228,6 +1283,7 @@ mod tests {
         let sync = |statements| Request::FetchAccountData {
             connection: connection(),
             fetch: crate::types::FetchRequest {
+                held_orders: vec![],
                 accounts: vec![],
                 statements: vec![crate::types::AccountRef::default(); statements],
                 movements_without_tan: false,
@@ -1633,6 +1689,7 @@ mod tests {
         let request = Request::FetchAccountData {
             connection: connection(),
             fetch: crate::types::FetchRequest {
+                held_orders: vec![],
                 accounts: vec![fetch],
                 movements_without_tan: false,
                 statements: vec![],
@@ -1823,6 +1880,132 @@ mod tests {
         assert!(ahead.add_movements(0, vec![movement("1"); 2]).is_err());
         assert!(ahead.add_movements(0, vec![movement("1")]).is_ok());
         assert!(ahead.add_movements(0, vec![movement("2")]).is_err());
+    }
+
+    fn listed_order(reference: Option<&str>) -> kontofux_model::ListedStandingOrder {
+        kontofux_model::ListedStandingOrder {
+            payment: kontofux_model::HeldPayment {
+                payee_name: "Erika Mustermann".into(),
+                payee_iban: "DE02120300000000202051".into(),
+                payee_bic: None,
+                amount: kontofux_model::Money::from_minor(100, kontofux_model::Currency::EUR),
+                purpose: "Miete".into(),
+                end_to_end_reference: None,
+            },
+            schedule: kontofux_model::StandingOrderSchedule {
+                period: kontofux_model::StandingOrderPeriod::Monthly,
+                cycle: 1,
+                execution_day: 1,
+                first_execution: None,
+                last_execution: None,
+            },
+            suspension: None,
+            change: kontofux_model::Availability::Offered,
+            suspend: kontofux_model::Availability::Offered,
+            delete: kontofux_model::Availability::Offered,
+            backend_ref: reference.map(str::to_owned),
+            extras: kontofux_model::BankExtras::default(),
+        }
+    }
+
+    fn held(count: usize, reference: Option<&str>) -> HeldOrdersBatch {
+        HeldOrdersBatch::StandingOrders(vec![listed_order(reference); count])
+    }
+
+    /// A running sync that asks for the standing orders of two accounts, and
+    /// its response with an (empty) list for the second one only.
+    fn fetching_held_orders() -> (ClientSession, RequestId, Result<Response, BankError>) {
+        let (_, _, mut response) = fetching_account_data();
+        let account = crate::types::AccountRef::default();
+        let fetch = crate::types::FetchRequest {
+            accounts: vec![crate::types::AccountFetch {
+                account: account.clone(),
+                balances: true,
+                transactions: None,
+                pending_list: false,
+                holdings: false,
+                depot_movements: None,
+            }],
+            held_orders: vec![
+                HeldOrdersFetch {
+                    account: account.clone(),
+                    standing_orders: true,
+                    scheduled_transfers: false
+                };
+                2
+            ],
+            statements: vec![],
+            movements_without_tan: false,
+        };
+        let (session, id) = running_request(Request::FetchAccountData { connection: connection(), fetch });
+        if let Ok(Response::AccountData(data)) = &mut response {
+            data.held_orders = [SyncHeldOrders::NeedsTan, SyncHeldOrders::Read(HeldListing::all(vec![]))]
+                .map(|outcome| AccountHeldOrders {
+                    account: account.clone(),
+                    standing_orders: Some(outcome),
+                    scheduled_transfers: None,
+                })
+                .into();
+        }
+        (session, id, response)
+    }
+
+    #[test]
+    fn held_orders_are_put_back_into_their_list() {
+        let (mut session, id, response) = fetching_held_orders();
+        for count in [2, 1] {
+            let message = ServiceMessage::HeldOrders { request: id, account: 1, orders: held(count, None) };
+            assert_eq!(session.receive(message), Ok(ClientEvent::Received));
+        }
+        let finished = session.receive(ServiceMessage::Response { request: id, outcome: response }).unwrap();
+        let ClientEvent::Finished { outcome: Ok(Response::AccountData(data)), .. } = finished else {
+            panic!("not finished")
+        };
+        assert_eq!(data.held_orders[0].standing_orders, Some(SyncHeldOrders::NeedsTan));
+        let listing = data.held_orders[1].standing_orders.as_ref().and_then(SyncHeldOrders::listing).unwrap();
+        assert_eq!(listing.orders, vec![listed_order(None); 3]);
+    }
+
+    #[test]
+    fn held_orders_must_belong_to_a_list_of_the_response() {
+        let transfers = HeldOrdersBatch::ScheduledTransfers(vec![]);
+        for (account, orders) in [(0, held(1, None)), (2, held(1, None)), (1, transfers)] {
+            let (mut session, id, response) = fetching_held_orders();
+            session.receive(ServiceMessage::HeldOrders { request: id, account, orders }).unwrap();
+            let finished = session.receive(ServiceMessage::Response { request: id, outcome: response });
+            assert_eq!(finished, Err(ClientError::Protocol("held orders for no list")), "{account}");
+        }
+        let request = || Request::ListStandingOrders { connection: connection(), account: Default::default() };
+        for (account, fits) in [(0, true), (1, false)] {
+            let (mut session, id) = running_request(request());
+            session
+                .receive(ServiceMessage::HeldOrders { request: id, account, orders: held(1, Some("STO-1")) })
+                .unwrap();
+            let outcome = Ok(Response::StandingOrders(HeldListing::all(vec![])));
+            assert_eq!(session.receive(ServiceMessage::Response { request: id, outcome }).is_ok(), fits, "{account}");
+        }
+    }
+
+    /// A reference names an order to change or delete: a sync's list is for
+    /// looking at.
+    #[test]
+    fn a_sync_brings_no_references_of_held_orders() {
+        let (mut session, id, response) = fetching_held_orders();
+        session
+            .receive(ServiceMessage::HeldOrders { request: id, account: 1, orders: held(1, Some("STO-1")) })
+            .unwrap();
+        assert!(session.receive(ServiceMessage::Response { request: id, outcome: response }).is_err());
+    }
+
+    #[test]
+    fn held_orders_are_bounded_as_they_arrive() {
+        let mut ahead = Ahead { held_count: validate::MAX_HELD_ORDERS_TOTAL - 1, ..Ahead::default() };
+        assert!(ahead.add_held_orders(0, held(1, None)).is_ok());
+        assert!(ahead.add_held_orders(0, held(1, None)).is_err());
+
+        let mut ahead = Ahead { held_references: validate::MAX_HELD_REFS_TOTAL - 5, ..Ahead::default() };
+        assert!(ahead.add_held_orders(0, held(1, Some("STO-1"))).is_ok());
+        assert!(ahead.add_held_orders(0, held(1, Some("1"))).is_err());
     }
 
     #[test]
@@ -2136,7 +2319,12 @@ mod tests {
     fn a_credential_prompt_comes_only_from_a_plugin_for_its_own_login() {
         let fetch = |connection| Request::FetchAccountData {
             connection,
-            fetch: crate::types::FetchRequest { accounts: vec![], statements: vec![], movements_without_tan: false },
+            fetch: crate::types::FetchRequest {
+                held_orders: vec![],
+                accounts: vec![],
+                statements: vec![],
+                movements_without_tan: false,
+            },
         };
         for request in [fetch(plugin_connection()), create_plugin_login()] {
             let (mut session, id) = running_request(request.clone());

@@ -140,10 +140,22 @@ const _: () = assert!(MAX_IMPORTED_STATEMENTS >= MAX_CHOICES);
 /// Most orders a bank may list as held for one account (standing orders,
 /// transfers on a later date).
 pub const MAX_HELD_ORDERS: usize = 1_000;
+/// Most held orders of one response, over all its accounts and lists. They
+/// travel in frames of their own ahead of it
+/// ([`crate::protocol::ServiceMessage::HeldOrders`]), so this bounds memory,
+/// not a frame. A backend leaves out what is beyond.
+pub const MAX_HELD_ORDERS_TOTAL: usize = 10_000;
 /// Longest backend reference of a held order, in bytes: it may carry the
-/// order as the bank listed it (a single payment is a few KiB). With
-/// [`MAX_HELD_ORDERS`] a listing stays well within a frame.
+/// order as the bank listed it (a single payment is a few KiB).
 pub const MAX_HELD_REF_LEN: usize = 16 << 10;
+/// Longest detail and longest text of the bank's in why a sync couldn't read
+/// one list of held orders, in bytes ([`crate::SyncHeldOrders::failed`]):
+/// there may be two lists for each account, and they must
+/// leave the response's frame to the account data.
+pub const MAX_HELD_FAILURE_TEXT: usize = 256;
+/// Largest total size of the references of one response: a full list's.
+/// Only a list the user asked for has any.
+pub const MAX_HELD_REFS_TOTAL: usize = MAX_HELD_ORDERS * MAX_HELD_REF_LEN;
 
 /// A message that broke one of the protocol's rules.
 #[derive(Debug, Clone, PartialEq, Eq)]

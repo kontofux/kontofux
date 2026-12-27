@@ -20,10 +20,10 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{Request, Response, StandingOrder};
+use kontofux_banking::{Request, Response};
 use kontofux_core::{
-    AccountServices, HeldStandingOrder, PaymentOrder, PaymentOrderKind, PaymentRules, StandingOrderSuspension,
-    Timestamp, MAX_SUSPENDED_EXECUTIONS,
+    AccountServices, HeldStandingOrder, ListedStandingOrder, PaymentOrder, PaymentOrderKind, PaymentRules,
+    StandingOrderSuspension, Timestamp, MAX_SUSPENDED_EXECUTIONS,
 };
 
 use crate::date_row::DateRow;
@@ -111,7 +111,7 @@ fn effective_date_group(
 
 struct View {
     base: Rc<HeldOrdersView>,
-    orders: RefCell<Vec<StandingOrder>>,
+    orders: RefCell<Vec<ListedStandingOrder>>,
 }
 
 impl View {
@@ -131,7 +131,7 @@ impl View {
         };
         match self.base.fetch(request).await {
             Some(Response::StandingOrders(orders)) => {
-                self.orders.replace(orders);
+                self.orders.replace(orders.orders);
                 self.refresh();
             }
             Some(_) => self.base.show_fetch_failure(&kontofux_app::bank_service::BankFailure::Interrupted(
@@ -147,10 +147,14 @@ impl View {
         self.base.show_rows(rows);
     }
 
-    fn row(self: &Rc<Self>, app: &crate::application::KontofuxApplication, order: &StandingOrder) -> adw::ActionRow {
+    fn row(
+        self: &Rc<Self>,
+        app: &crate::application::KontofuxApplication,
+        order: &ListedStandingOrder,
+    ) -> adw::ActionRow {
         let mut subtitle =
             format!("{} · {}", format_amount(app.settings(), order.payment.amount), schedule_text(&order.schedule));
-        if order.suspended {
+        if order.suspension.is_some() {
             subtitle = format!("{subtitle} · {}", gettext("Suspended"));
         }
         let row = plain_text::action_row(&order.payment.payee_name, &subtitle);
@@ -191,7 +195,7 @@ impl View {
 
     // -- Create and change ----------------------------------------------------
 
-    fn open_form(self: &Rc<Self>, existing: Option<StandingOrder>) {
+    fn open_form(self: &Rc<Self>, existing: Option<ListedStandingOrder>) {
         let Some(app) = self.base.app.upgrade() else { return };
         let values = existing
             .as_ref()
@@ -301,7 +305,7 @@ impl View {
 
     // -- Suspend and delete -----------------------------------------------------
 
-    fn open_suspension(self: &Rc<Self>, order: StandingOrder) {
+    fn open_suspension(self: &Rc<Self>, order: ListedStandingOrder) {
         let Some(held) = order.held() else { return };
         let how = plain_text::combo_row(&gettext("Skip"));
         how.set_model(Some(&gtk::StringList::new(&[&gettext("Next Executions"), &gettext("Until a Date")])));
@@ -355,7 +359,7 @@ impl View {
         });
     }
 
-    fn delete(self: &Rc<Self>, order: StandingOrder) {
+    fn delete(self: &Rc<Self>, order: ListedStandingOrder) {
         let Some(held) = order.held() else { return };
         if self.services().is_none_or(|services| services.standing_order_dated_deletions.is_none()) {
             let view = Rc::clone(self);

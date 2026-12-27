@@ -18,11 +18,11 @@
 //! sending. The `Debug` output of requests and responses contains account
 //! data: don't log it.
 
-use kontofux_model::{BackendId, BackendState, ConnectionKind};
+use kontofux_model::{BackendId, BackendState, ConnectionKind, ListedStandingOrder, ListedTransfer};
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
-use crate::held::{ScheduledTransfer, StandingOrder};
+use crate::held::{HeldListing, HeldOrdersBatch};
 use crate::import::{FileContent, ImportFileKind, TableRow};
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder, MAX_SETTLED_ORDERS};
 use crate::plugin::{LoadedPlugin, PluginCode};
@@ -39,7 +39,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -241,9 +241,10 @@ pub enum Request {
     /// What the backend can do. Needs no backend state.
     Capabilities,
     Setup(SetupRequest),
-    /// Fetches balances and transactions, and then the new electronic
-    /// statements of some accounts if asked to. May prompt for PIN and TAN;
-    /// a TAN for the statements the user may skip ([`Request::may_skip`]).
+    /// Fetches balances and transactions, and then the lists of held orders
+    /// and the new electronic statements of some accounts if asked to. May
+    /// prompt for PIN and TAN; a TAN for the statements the user may skip
+    /// ([`Request::may_skip`]).
     FetchAccountData {
         connection: ConnectionRef,
         fetch: FetchRequest,
@@ -322,7 +323,9 @@ impl Request {
     /// Whether the backend may offer to skip a TAN or approval
     /// ([`Prompt::is_skippable`]): only for the statements fetched along
     /// with a sync, which another day's sync fetches again. Whatever else a
-    /// request asks a TAN for is what the user started it for.
+    /// request asks a TAN for is what the user started it for; the lists of
+    /// held orders a sync brings along never ask for one
+    /// ([`crate::SyncHeldOrders`]).
     pub fn may_skip(&self) -> bool {
         matches!(self, Request::FetchAccountData { fetch, .. } if !fetch.statements.is_empty())
     }
@@ -526,8 +529,8 @@ pub enum Response {
     Prepared(PreparedOrder),
     /// What became of a submitted order.
     Order(OrderResult),
-    StandingOrders(Vec<StandingOrder>),
-    ScheduledTransfers(Vec<ScheduledTransfer>),
+    StandingOrders(HeldListing<ListedStandingOrder>),
+    ScheduledTransfers(HeldListing<ListedTransfer>),
 }
 
 /// What answers a request: the [`Response`] variant, for a submitted order
@@ -761,6 +764,18 @@ pub enum ServiceMessage {
         request: RequestId,
         rows: Vec<TableRow>,
     },
+    /// Held orders of one list of the running request's response, sent ahead
+    /// of it in batches like [`ServiceMessage::Transactions`]: the lists
+    /// arrive empty in it. Only for [`Request::FetchAccountData`], where
+    /// `account` indexes the response's held orders, and for
+    /// [`Request::ListStandingOrders`] and
+    /// [`Request::ListScheduledTransfers`], where it is 0; each with a
+    /// successful response.
+    HeldOrders {
+        request: RequestId,
+        account: u32,
+        orders: HeldOrdersBatch,
+    },
 }
 
 impl crate::framing::Message for ClientMessage {
@@ -881,10 +896,8 @@ impl Validate for Response {
             Response::Imported(file) => file.validate(),
             Response::Prepared(prepared) => prepared.validate(),
             Response::Order(result) => result.validate(),
-            Response::StandingOrders(orders) => validate::items("standing_orders", orders, validate::MAX_HELD_ORDERS),
-            Response::ScheduledTransfers(transfers) => {
-                validate::items("scheduled_transfers", transfers, validate::MAX_HELD_ORDERS)
-            }
+            Response::StandingOrders(listing) => listing.validate(),
+            Response::ScheduledTransfers(listing) => listing.validate(),
         }
     }
 }
@@ -962,6 +975,10 @@ impl Validate for ServiceMessage {
             ServiceMessage::TableRows { rows, .. } => {
                 ensure(!rows.is_empty(), "table_rows", "empty")?;
                 validate::items("table_rows", rows, validate::MAX_TABLE_ROWS_PER_FRAME)
+            }
+            ServiceMessage::HeldOrders { account, orders, .. } => {
+                ensure((*account as usize) < validate::MAX_CHOICES, "held_orders.account", "out of range")?;
+                orders.validate()
             }
         }
     }
@@ -1336,7 +1353,7 @@ mod tests {
         assert!(Request::FetchStatements { connection: connection(), request: statements }.may_checkpoint());
         let sync = |statements| Request::FetchAccountData {
             connection: connection(),
-            fetch: FetchRequest { accounts: vec![], statements, movements_without_tan: true },
+            fetch: FetchRequest { held_orders: vec![], accounts: vec![], statements, movements_without_tan: true },
         };
         assert!(sync(vec![AccountRef::default()]).may_checkpoint());
         assert!(!sync(vec![]).may_checkpoint(), "a sync that brings no documents never waits for the database");
@@ -1391,6 +1408,7 @@ mod tests {
             Request::FetchAccountData {
                 connection: connection(),
                 fetch: crate::types::FetchRequest {
+                    held_orders: vec![],
                     accounts: vec![],
                     movements_without_tan: false,
                     statements: vec![],

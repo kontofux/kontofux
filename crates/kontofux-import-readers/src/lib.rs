@@ -41,11 +41,11 @@ use kontofux_banking::types::{
     StatementsRequest,
 };
 use kontofux_banking::{
-    BankBackend, BankError, BankErrorKind, FileContent, FileFormat, ImportFileKind, ImportFileRequest, Operation,
-    OrderRequest, OrderResult, PreparedOrder, RequestProblem, ScheduledTransfer, SetupRequest, SetupResponse,
-    StandingOrder, TableRead, Validate,
+    BankBackend, BankError, BankErrorKind, FileContent, FileFormat, HeldListing, ImportFileKind, ImportFileRequest,
+    Operation, OrderRequest, OrderResult, PreparedOrder, RequestProblem, SetupRequest, SetupResponse, TableRead,
+    Validate,
 };
-use kontofux_model::BackendId;
+use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer};
 
 use crate::table::TableError;
 
@@ -136,7 +136,7 @@ impl<B: BankBackend> BankBackend for WithFileReaders<B> {
         op: &Operation,
         connection: &ConnectionRef,
         account: &AccountRef,
-    ) -> Result<Vec<StandingOrder>, BankError> {
+    ) -> Result<HeldListing<ListedStandingOrder>, BankError> {
         self.inner.list_standing_orders(op, connection, account)
     }
 
@@ -145,7 +145,7 @@ impl<B: BankBackend> BankBackend for WithFileReaders<B> {
         op: &Operation,
         connection: &ConnectionRef,
         account: &AccountRef,
-    ) -> Result<Vec<ScheduledTransfer>, BankError> {
+    ) -> Result<HeldListing<ListedTransfer>, BankError> {
         self.inner.list_scheduled_transfers(op, connection, account)
     }
 }

@@ -12,24 +12,45 @@
 //! What each pays is what the library read from the pain.001 document the
 //! bank lists it with. An order Kontofux can't read (an unknown schedule, a
 //! document the library couldn't read, an amount not in euro cents) is
-//! left out with a warning rather than shown wrong; so are orders beyond
-//! what one answer may carry. Each order comes with its reference
+//! left out and counted rather than shown wrong; so are orders beyond
+//! what one answer may carry. That is not the same as a list the bank cut
+//! ([`HeldListing::cut_short`]): then orders are missing that nobody can
+//! name. Each order comes with its reference
 //! ([`crate::held_ref`]), which names it in a later change, suspension or
 //! deletion; one the bank listed without an id has none and can't be acted
 //! on. Where the bank doesn't say whether an order may be changed,
 //! suspended or deleted, it decides when asked.
+//!
+//! The user asks for one list ([`standing_orders`],
+//! [`scheduled_transfers`]). A sync brings those of several accounts along
+//! ([`fetch_with_sync`]), in its dialog and after all account data, and
+//! whatever goes wrong with one is only its own result. Nobody is asked for
+//! a TAN for them: a list the bank announces one for isn't asked for, and a
+//! challenge that comes all the same is given up unseen. Nor do they log in
+//! again where something before them ended the dialog.
+//!
+//! Only counts and times are logged, never what an order says.
+
+use std::time::Instant;
 
 use kontofux_banking::types::{AccountRef, ConnectionRef};
-use kontofux_banking::validate::MAX_HELD_ORDERS;
-use kontofux_banking::{BankError, Event, LeftOut, Operation, ScheduledTransfer, StandingOrder};
-use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding};
-use kontofux_fints_banking::{Account, Error, Listed, Payment};
-use kontofux_model::{Availability, HeldPayment};
+use kontofux_banking::validate::{MAX_HELD_ORDERS, MAX_HELD_ORDERS_TOTAL};
+use kontofux_banking::{
+    AccountHeldOrders, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch, LeftOut, Operation, Progress,
+    SyncHeldOrders,
+};
+use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
+use kontofux_fints_banking::{Account, Error, Gap, Listed, Payment, Reply};
+use kontofux_model::{
+    Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer,
+    StandingOrderSuspension,
+};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
-use crate::login::LoginOperation;
+use crate::login::{LoginOperation, Turn};
 use crate::orders::listed_schedule;
+use crate::services::{self, HeldList};
 use crate::store::Checkpoints;
 use crate::{held_ref, identity, mapping};
 
@@ -45,14 +66,8 @@ pub fn standing_orders<C: Connector>(
     op: &Operation,
     connection: &ConnectionRef,
     account: &AccountRef,
-) -> Result<Vec<StandingOrder>, BankError> {
-    list(connector, op, connection, account, |login, account| {
-        let listed = login.session().run(|bank, credentials| bank.standing_orders(credentials, account));
-        Ok(partial(login.op(), listed)?
-            .iter()
-            .map(|order| standing_order(order, &identity::account_ref(account)))
-            .collect())
-    })
+) -> Result<HeldListing<ListedStandingOrder>, BankError> {
+    list(connector, op, connection, account, read_standing_orders)
 }
 
 /// The transfers on a later date the bank holds for `account`, not
@@ -66,69 +81,242 @@ pub fn scheduled_transfers<C: Connector>(
     op: &Operation,
     connection: &ConnectionRef,
     account: &AccountRef,
-) -> Result<Vec<ScheduledTransfer>, BankError> {
-    list(connector, op, connection, account, |login, account| {
-        let listed = login.session().run(|bank, credentials| bank.scheduled_transfers(credentials, account));
-        let account = identity::account_ref(account);
-        Ok(partial(login.op(), listed)?.iter().map(|pending| scheduled_transfer(pending, &account)).collect())
-    })
+) -> Result<HeldListing<ListedTransfer>, BankError> {
+    list(connector, op, connection, account, read_scheduled_transfers)
 }
 
 /// Lists with `read` what the bank holds for `wanted`, in one operation;
-/// leaves out what can't be read, with a warning.
+/// says what is missing in the list.
 fn list<C: Connector, T>(
     connector: &C,
     op: &Operation,
     connection: &ConnectionRef,
     wanted: &AccountRef,
-    read: impl FnOnce(&mut LoginOperation<'_, C>, &Account) -> Result<Vec<Option<T>>, Failure>,
-) -> Result<Vec<T>, BankError> {
+    read: impl FnOnce(&mut LoginOperation<'_, C>, &Account) -> Result<Read<T>, Failure>,
+) -> Result<HeldListing<T>, BankError> {
     let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
-    let listed = list_in(&mut login, wanted, read);
+    let read = list_in(&mut login, wanted, read);
     login.finish();
-    let listed = listed?;
-    let read_count = listed.iter().filter(|order| order.is_some()).count();
-    let unreadable = listed.len() - read_count;
-    let mut orders: Vec<T> = listed.into_iter().flatten().collect();
-    if orders.len() > MAX_HELD_ORDERS {
-        let count = u32::try_from(orders.len() - MAX_HELD_ORDERS).unwrap_or(u32::MAX);
-        orders.truncate(MAX_HELD_ORDERS);
-        op.emit(Event::LeftOut(LeftOut::OrdersBeyondLimit { count }));
+    let read = read?;
+    if read.cut_short {
+        op.emit(Event::LeftOut(LeftOut::OrdersCutShort));
     }
-    if unreadable > 0 {
-        let count = u32::try_from(unreadable).unwrap_or(u32::MAX);
-        op.emit(Event::LeftOut(LeftOut::UnreadableOrders { count }));
+    let beyond = read.beyond(MAX_HELD_ORDERS);
+    if beyond > 0 {
+        op.emit(Event::LeftOut(LeftOut::OrdersBeyondLimit { count: beyond }));
     }
-    Ok(orders)
+    if read.unreadable > 0 {
+        op.emit(Event::LeftOut(LeftOut::UnreadableOrders { count: read.unreadable }));
+    }
+    Ok(read.up_to(MAX_HELD_ORDERS))
 }
 
 fn list_in<C: Connector, T>(
     login: &mut LoginOperation<'_, C>,
     wanted: &AccountRef,
-    read: impl FnOnce(&mut LoginOperation<'_, C>, &Account) -> Result<Vec<Option<T>>, Failure>,
-) -> Result<Vec<Option<T>>, BankError> {
+    read: impl FnOnce(&mut LoginOperation<'_, C>, &Account) -> Result<Read<T>, Failure>,
+) -> Result<Read<T>, BankError> {
     login.log_in()?;
     let accounts = login.accounts()?;
     let account = identity::resolve_account(&accounts, wanted)?.clone();
     Ok(read(login, &account)?)
 }
 
-/// The orders of a listing, or those of a listing cut short (with a
-/// warning).
-fn partial<V: 'static>(
-    op: &Operation,
-    listed: Result<kontofux_fints_banking::Reply<Vec<V>>, Failure>,
-) -> Result<Vec<V>, Failure> {
-    match listed {
-        Ok(reply) => Ok(reply.into_value()),
-        Err(Failure::Bank(Error::Incomplete(incomplete))) => match incomplete.into_partial::<Vec<V>>() {
-            Ok(partial) => {
-                op.emit(Event::LeftOut(LeftOut::OrdersCutShort));
-                Ok(partial.into_value())
+/// Reads the lists `wanted` names of those of the login's `accounts`, in the
+/// open dialog of `login`; one result per entry, in its order. The orders
+/// come without references, and at most as many as a response may carry.
+pub fn fetch_with_sync<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    accounts: &[Account],
+    wanted: &[HeldOrdersFetch],
+) -> Vec<AccountHeldOrders> {
+    let mut room = Room(MAX_HELD_ORDERS_TOTAL);
+    login.without_asking(|login| {
+        (0_u32..)
+            .zip(wanted)
+            .map(|(account, fetch)| AccountHeldOrders {
+                account: fetch.account.clone(),
+                standing_orders: fetch.standing_orders.then(|| {
+                    read_along(login, accounts, &fetch.account, HeldList::StandingOrders, &mut room, |login, known| {
+                        login.op().emit(Event::Progress(Progress::StandingOrders { account }));
+                        let mut read = read_standing_orders(login, known)?;
+                        read.orders.iter_mut().for_each(|order| order.backend_ref = None);
+                        Ok(read)
+                    })
+                }),
+                scheduled_transfers: fetch.scheduled_transfers.then(|| {
+                    read_along(
+                        login,
+                        accounts,
+                        &fetch.account,
+                        HeldList::ScheduledTransfers,
+                        &mut room,
+                        |login, known| {
+                            login.op().emit(Event::Progress(Progress::ScheduledTransfers { account }));
+                            let mut read = read_scheduled_transfers(login, known)?;
+                            read.orders.iter_mut().for_each(|transfer| transfer.backend_ref = None);
+                            Ok(read)
+                        },
+                    )
+                }),
+            })
+            .collect()
+    })
+}
+
+/// Reads one `list` of the account `wanted` with `read` along with a sync,
+/// where the bank offers it without a TAN; as many orders as there is `room`
+/// for.
+fn read_along<C: Connector, T>(
+    login: &mut LoginOperation<'_, C>,
+    accounts: &[Account],
+    wanted: &AccountRef,
+    list: HeldList,
+    room: &mut Room,
+    mut read: impl FnMut(&mut LoginOperation<'_, C>, &Account) -> Result<Read<T>, Failure>,
+) -> SyncHeldOrders<T> {
+    if login.needs_new_dialog() {
+        return SyncHeldOrders::NotTried;
+    }
+    let started = Instant::now();
+    let mut turns = login.each_account(
+        accounts,
+        std::slice::from_ref(wanted),
+        |account| account,
+        |login, _, _, account| {
+            let (offer, needs_tan) = services::held_list(&login.bank.capabilities(), account, list);
+            match offer {
+                Availability::NotOffered => Ok(SyncHeldOrders::NotOffered),
+                _ if needs_tan => Ok(SyncHeldOrders::NeedsTan),
+                _ => match read(login, account) {
+                    Ok(read) => Ok(SyncHeldOrders::Read(room.take(read))),
+                    Err(Failure::Bank(Error::NotOffered(_))) => Ok(SyncHeldOrders::NotOffered),
+                    Err(Failure::Skipped) => Ok(SyncHeldOrders::Skipped),
+                    Err(failure) => Err(failure),
+                },
             }
-            Err(incomplete) => Err(Failure::Bank(Error::Incomplete(incomplete))),
         },
-        Err(failure) => Err(failure),
+    );
+    let result = match turns.pop() {
+        Some(Turn::Taken(Ok(result))) => result,
+        Some(Turn::Taken(Err(error))) if error.kind != BankErrorKind::Cancelled => SyncHeldOrders::failed(error),
+        // The operation ended, or the user cancelled it meanwhile.
+        _ => SyncHeldOrders::NotTried,
+    };
+    log::info!("{list}: {} in {} ms", outcome_text(&result), started.elapsed().as_millis());
+    result
+}
+
+/// How many orders the response may still carry, over all its lists.
+struct Room(usize);
+
+impl Room {
+    /// The list `read` as far as there is room for it.
+    fn take<T>(&mut self, read: Read<T>) -> HeldListing<T> {
+        let listing = read.up_to(MAX_HELD_ORDERS.min(self.0));
+        self.0 -= listing.orders.len();
+        listing
+    }
+}
+
+/// What became of a list, for the log.
+fn outcome_text<T>(result: &SyncHeldOrders<T>) -> String {
+    match result {
+        SyncHeldOrders::Read(listing) => format!(
+            "read {} ({} left out{})",
+            listing.orders.len(),
+            listing.left_out,
+            if listing.cut_short { ", cut short" } else { "" }
+        ),
+        SyncHeldOrders::NotOffered => "not offered".into(),
+        SyncHeldOrders::NeedsTan => "not asked for, needs a TAN".into(),
+        SyncHeldOrders::Skipped => "given up, the bank asked for a TAN".into(),
+        SyncHeldOrders::Failed(error) => format!("failed ({:?})", error.kind),
+        SyncHeldOrders::NotTried => "not read, the operation ended".into(),
+    }
+}
+
+/// A list as it was read.
+#[derive(Debug, PartialEq, Eq)]
+struct Read<T> {
+    orders: Vec<T>,
+    /// The bank cut it: others are missing.
+    cut_short: bool,
+    /// How many of its orders can't be read.
+    unreadable: u32,
+}
+
+impl<T> Read<T> {
+    /// How many orders are beyond the first `most`.
+    fn beyond(&self, most: usize) -> u32 {
+        u32::try_from(self.orders.len().saturating_sub(most)).unwrap_or(u32::MAX)
+    }
+
+    /// The list with its first `most` orders; the others count as left out.
+    fn up_to(mut self, most: usize) -> HeldListing<T> {
+        let left_out = self.unreadable.saturating_add(self.beyond(most));
+        self.orders.truncate(most);
+        HeldListing { orders: self.orders, cut_short: self.cut_short, left_out }
+    }
+}
+
+fn read_standing_orders<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    account: &Account,
+) -> Result<Read<ListedStandingOrder>, Failure> {
+    let listed = login.session().run(|bank, credentials| bank.standing_orders(credentials, account));
+    read(listed, standing_order)
+}
+
+fn read_scheduled_transfers<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    account: &Account,
+) -> Result<Read<ListedTransfer>, Failure> {
+    let listed = login.session().run(|bank, credentials| bank.scheduled_transfers(credentials, account));
+    read(listed, scheduled_transfer)
+}
+
+/// The orders the bank `listed` in the app's form (`order`), also those of an
+/// incomplete list.
+fn read<V: 'static, T>(
+    listed: Result<Reply<Vec<V>>, Failure>,
+    order: impl Fn(&V) -> Option<T>,
+) -> Result<Read<T>, Failure> {
+    let (listed, missing) = match listed {
+        Ok(reply) => (reply.into_value(), Missing::default()),
+        Err(Failure::Bank(Error::Incomplete(incomplete))) => {
+            let missing = Missing::of(incomplete.gaps());
+            match incomplete.into_partial::<Vec<V>>() {
+                Ok(partial) => (partial.into_value(), missing),
+                Err(incomplete) => return Err(Failure::Bank(Error::Incomplete(incomplete))),
+            }
+        }
+        Err(failure) => return Err(failure),
+    };
+    let orders: Vec<T> = listed.iter().filter_map(order).collect();
+    let unreadable = u32::try_from(listed.len() - orders.len()).unwrap_or(u32::MAX);
+    Ok(Read { orders, cut_short: missing.cut_short, unreadable: missing.unreadable.saturating_add(unreadable) })
+}
+
+/// What the library says is missing in a list.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Missing {
+    cut_short: bool,
+    unreadable: u32,
+}
+
+impl Missing {
+    /// Only entries that came and couldn't be read leave the list whole;
+    /// anything else, also what this version doesn't know, may hide orders.
+    fn of(gaps: &[Gap]) -> Self {
+        let mut missing = Self { cut_short: gaps.is_empty(), unreadable: 0 };
+        for gap in gaps {
+            match gap {
+                Gap::EntriesLeftOut { count } => missing.unreadable = missing.unreadable.saturating_add(*count),
+                _ => missing.cut_short = true,
+            }
+        }
+        missing
     }
 }
 
@@ -142,41 +330,60 @@ fn availability(allowed: Option<bool>) -> Availability {
 }
 
 /// The app's form of a listed standing order; `None` if it can't be read.
-fn standing_order(listed: &Listed<BankStanding>, account: &AccountRef) -> Option<StandingOrder> {
+fn standing_order(listed: &Listed<BankStanding>) -> Option<ListedStandingOrder> {
     let order = listed.order();
     let schedule = listed_schedule(order.schedule())?;
     let payment = held_payment(listed)?;
     let backend_ref = held_ref::of_standing_order(order);
     let named = |allowed| if backend_ref.is_some() { availability(allowed) } else { Availability::NotOffered };
-    Some(StandingOrder {
-        account: account.clone(),
+    Some(ListedStandingOrder {
         payment,
         schedule: schedule.schedule,
-        suspended: order.suspension().is_some(),
+        suspension: order.suspension().map(suspension),
         // A change names a new schedule in the app's terms: one Kontofux can
         // only approximate (31 April) can't be changed.
         change: if schedule.exact { named(order.changeable()) } else { Availability::NotOffered },
         suspend: named(order.suspendable()),
         delete: named(order.deletable()),
         backend_ref,
+        extras: BankExtras::default(),
     })
+}
+
+/// The app's form of a listed suspension. Without an end where a part of it
+/// can't be read: the order then counts as executed.
+fn suspension(listed: &Suspension) -> ListedSuspension {
+    let from = listed.from().map(mapping::date);
+    let amount = listed.amount().map(mapping::money);
+    let readable = from != Some(None) && amount != Some(None);
+    let end = match (listed.count(), listed.until()) {
+        (Some(count), None) => Some(StandingOrderSuspension::Executions(count)),
+        (None, Some(until)) => mapping::date(until).map(StandingOrderSuspension::Until),
+        _ => None,
+    };
+    ListedSuspension {
+        yearly: listed.is_yearly(),
+        from: from.flatten(),
+        end: end.filter(|end| readable && end.is_valid()),
+        amount: amount.flatten(),
+    }
 }
 
 /// The app's form of a listed transfer on a later date; `None` if it can't
 /// be read or names no date.
-fn scheduled_transfer(listed: &Listed<PendingTransfer>, account: &AccountRef) -> Option<ScheduledTransfer> {
+fn scheduled_transfer(listed: &Listed<PendingTransfer>) -> Option<ListedTransfer> {
     let order = listed.order();
     let execution_date = listed.execution_date().and_then(mapping::date)?;
     let payment = held_payment(listed)?;
     let backend_ref = held_ref::of_scheduled_transfer(order);
     let named = |allowed| if backend_ref.is_some() { availability(allowed) } else { Availability::NotOffered };
-    Some(ScheduledTransfer {
-        account: account.clone(),
+    Some(ListedTransfer {
         payment,
         execution_date,
         change: named(order.changeable()),
         delete: named(order.deletable()),
         backend_ref,
+        extras: BankExtras::default(),
     })
 }
 
@@ -204,4 +411,73 @@ fn paid(payment: &Payment) -> Option<HeldPayment> {
         purpose: payment.purpose().unwrap_or_default().to_owned(),
         end_to_end_reference: payment.end_to_end_id().map(str::to_owned),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_fints_banking::Amount;
+    use kontofux_model::{Currency, Date, Money};
+
+    use super::*;
+
+    #[test]
+    fn only_entries_that_came_unreadable_leave_a_list_whole() {
+        let left_out = |count| Gap::EntriesLeftOut { count };
+        let whole = Missing { cut_short: false, unreadable: 3 };
+        assert_eq!(Missing::of(&[left_out(1), left_out(2)]), whole);
+        for other in [Gap::CutWithoutContinuation, Gap::Other, Gap::UnreadableEntries { count: 1 }] {
+            assert_eq!(Missing::of(std::slice::from_ref(&other)), Missing { cut_short: true, unreadable: 0 });
+            assert_eq!(Missing::of(&[left_out(3), other]), Missing { cut_short: true, unreadable: 3 });
+        }
+        assert!(Missing::of(&[]).cut_short, "no reason given");
+    }
+
+    #[test]
+    fn what_is_beyond_the_limit_is_counted_with_the_unreadable() {
+        let read = || Read { orders: vec![1, 2, 3], cut_short: false, unreadable: 2 };
+        assert_eq!(read().up_to(3), HeldListing { orders: vec![1, 2, 3], cut_short: false, left_out: 2 });
+        assert_eq!(read().up_to(1), HeldListing { orders: vec![1], cut_short: false, left_out: 4 });
+        assert_eq!(read().up_to(0), HeldListing { orders: vec![], cut_short: false, left_out: 5 });
+    }
+
+    #[test]
+    fn a_response_takes_no_more_than_its_room_and_counts_the_rest() {
+        let read = |count| Read { orders: vec![(); count], cut_short: false, unreadable: 0 };
+        let mut room = Room(MAX_HELD_ORDERS_TOTAL);
+        let full = MAX_HELD_ORDERS_TOTAL / MAX_HELD_ORDERS;
+        for _ in 1..full {
+            let listing = room.take(read(MAX_HELD_ORDERS + 1));
+            assert_eq!((listing.orders.len(), listing.left_out), (MAX_HELD_ORDERS, 1));
+        }
+        assert_eq!(room.take(read(MAX_HELD_ORDERS - 1)).left_out, 0);
+        let last = room.take(read(5));
+        assert_eq!((last.orders.len(), last.left_out), (1, 4));
+        assert_eq!(room.take(read(5)).left_out, 5);
+    }
+
+    #[test]
+    fn a_suspension_keeps_what_the_bank_says_of_it() {
+        let day = |month| Date::new(2027, month, 1).unwrap();
+        let bank = |month| mapping::bank_date(day(month)).unwrap();
+        let plain = ListedSuspension {
+            yearly: false,
+            from: None,
+            end: Some(StandingOrderSuspension::Executions(3)),
+            amount: None,
+        };
+        assert_eq!(suspension(&Suspension::times(3).unwrap()), plain);
+        let paying = Suspension::up_to(bank(4)).starting(bank(2)).every_year().paying(Amount::eur("12.50").unwrap());
+        assert_eq!(
+            suspension(&paying),
+            ListedSuspension {
+                yearly: true,
+                from: Some(day(2)),
+                end: Some(StandingOrderSuspension::Until(day(4))),
+                amount: Some(Money::from_minor(1_250, Currency::EUR)),
+            }
+        );
+        // More than the currency's cents: not known what is paid meanwhile.
+        let odd = suspension(&Suspension::times(3).unwrap().paying(Amount::eur("12.505").unwrap()));
+        assert_eq!((odd.end, odd.amount), (None, None));
+    }
 }

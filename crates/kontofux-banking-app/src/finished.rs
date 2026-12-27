@@ -197,7 +197,8 @@ mod tests {
             status: TrackedStatus::Accepted,
             recorded_at: Timestamp(0),
         };
-        let report = LoginReport { accounts: vec![], tracked_orders: vec![tracked.clone()] };
+        let report =
+            LoginReport { services: Default::default(), accounts: vec![], tracked_orders: vec![tracked.clone()] };
 
         let backend = backend();
         let applied =
@@ -212,7 +213,7 @@ mod tests {
     #[test]
     fn a_report_of_a_login_without_a_connection_changes_no_connection() {
         let mut db = Database::default();
-        let report = LoginReport { accounts: vec![], tracked_orders: vec![] };
+        let report = LoginReport { services: Default::default(), accounts: vec![], tracked_orders: vec![] };
         let backend = backend();
         let applied = apply(&mut db, finished(&backend, Some("9"), None, Some(report)), Timestamp(1));
         assert_eq!(applied, Applied::default());

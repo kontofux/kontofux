@@ -84,8 +84,12 @@ impl App {
     /// Synchronizes both accounts with the PIN and, where the bank wants one,
     /// TANs.
     fn sync(&mut self, statements: Vec<AccountRef>) -> Result<FetchedData, BankError> {
-        let request =
-            FetchRequest { accounts: IBANS.map(transactions_of).into(), movements_without_tan: true, statements };
+        let request = FetchRequest {
+            held_orders: vec![],
+            accounts: IBANS.map(transactions_of).into(),
+            movements_without_tan: true,
+            statements,
+        };
         let result = self.run(
             |script| answers(script, &[fixtures::PIN, fixtures::TAN, fixtures::TAN]),
             |backend, op| backend.fetch_account_data(op, &connection(), &request),
@@ -175,7 +179,12 @@ fn a_list_counts_where_the_range_reaches_the_banks_today() {
         let mut app = App::new(bank());
         let range = DateRange { from: day(1), to };
         let wanted = AccountFetch { transactions: Some(range), ..transactions_of(fixtures::IBAN) };
-        let request = FetchRequest { accounts: vec![wanted], movements_without_tan: false, statements: Vec::new() };
+        let request = FetchRequest {
+            held_orders: vec![],
+            accounts: vec![wanted],
+            movements_without_tan: false,
+            statements: Vec::new(),
+        };
         let fetched = app.run(
             |script| answers(script, &[fixtures::PIN]),
             |backend, op| backend.fetch_account_data(op, &connection(), &request),
@@ -190,6 +199,7 @@ fn a_list_counts_where_the_range_reaches_the_banks_today() {
 fn a_list_without_items_says_that_there_are_none() {
     let mut app = App::new(Scenario::new().not_offered(Request::StatementCamt).statement(statement(fixtures::IBAN)));
     let request = FetchRequest {
+        held_orders: vec![],
         accounts: vec![transactions_of(fixtures::IBAN)],
         movements_without_tan: false,
         statements: Vec::new(),
@@ -386,6 +396,7 @@ fn a_sync_cancelled_at_the_list_does_not_count_against_it() {
     let mut backend = FintsBackend::new(CancelsAtTheList(app.mock.clone(), script.clone()));
     let op = Operation::new(backend.id(), Box::new(script), app.state.clone());
     let request = FetchRequest {
+        held_orders: vec![],
         accounts: IBANS.map(transactions_of).into(),
         movements_without_tan: true,
         statements: Vec::new(),
@@ -405,7 +416,12 @@ fn a_sync_cancelled_at_the_list_does_not_count_against_it() {
 fn a_list_the_app_does_not_want_is_not_asked_for() {
     let mut app = App::new(bank());
     let accounts = IBANS.map(|iban| AccountFetch { pending_list: false, ..transactions_of(iban) });
-    let request = FetchRequest { accounts: accounts.into(), movements_without_tan: true, statements: Vec::new() };
+    let request = FetchRequest {
+        held_orders: vec![],
+        accounts: accounts.into(),
+        movements_without_tan: true,
+        statements: Vec::new(),
+    };
     let fetched = app.run(
         |script| answers(script, &[fixtures::PIN]),
         |backend, op| backend.fetch_account_data(op, &connection(), &request),
@@ -462,6 +478,7 @@ fn sync_into(db: &mut Database, account_id: u64, scenario: Scenario, today: Date
         movements_without_tan: true,
     };
     let fetch = FetchRequest {
+        held_orders: vec![],
         accounts: vec![transactions_of(fixtures::IBAN)],
         movements_without_tan: true,
         statements: Vec::new(),

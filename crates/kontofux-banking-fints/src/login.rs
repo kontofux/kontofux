@@ -157,6 +157,22 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         self.asking = Asking::Skippable;
     }
 
+    /// Runs `calls` without asking the user anything: a call the bank wants a
+    /// TAN or approval for fails with [`Failure::Skipped`], and the dialog
+    /// goes on.
+    pub fn without_asking<T>(&mut self, calls: impl FnOnce(&mut Self) -> T) -> T {
+        let asking = std::mem::replace(&mut self.asking, Asking::Never);
+        let result = calls(self);
+        self.asking = asking;
+        result
+    }
+
+    /// Whether the next call would log in again first
+    /// ([`Self::resume_dialog`]).
+    pub fn needs_new_dialog(&self) -> bool {
+        self.dialog_lost
+    }
+
     /// Opens the dialog. Where the bank wants the login synchronised first
     /// (a new system id, fresh parameter data, or a record never
     /// synchronised), synchronises once and logs in again.

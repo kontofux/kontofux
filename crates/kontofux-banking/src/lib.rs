@@ -60,7 +60,7 @@ pub mod validate;
 
 pub use backend::BankBackend;
 pub use error::{BankError, BankErrorKind, RequestProblem};
-pub use held::{ScheduledTransfer, StandingOrder};
+pub use held::{AccountHeldOrders, HeldListing, HeldOrdersBatch, HeldOrdersFetch, SyncHeldOrders};
 pub use image::ImageFormat;
 pub use import::{
     DateOrder, Dialect, DialectCandidate, EncodingSource, FileContent, ImportFileKind, ReadHints, TableRead, TableRow,

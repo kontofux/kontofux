@@ -27,12 +27,14 @@
 //! TAN is asked like any other, and the app says so where the schedule is
 //! set.
 
+use std::fmt;
+
 use kontofux_banking::types::{AccountServicesReport, LoginReport};
 use kontofux_fints_banking::{
     Account, Availability as Offer, Capabilities, Permission, SegmentId, Service, StandingOrderChanges,
     StatementFormat, TanNeed,
 };
-use kontofux_model::{AccountServices, Availability, LeadDays, StandingOrderChangeRules};
+use kontofux_model::{AccountServices, Availability, BankService, LeadDays, MoreServices, StandingOrderChangeRules};
 
 use crate::identity;
 
@@ -45,7 +47,19 @@ pub fn report(capabilities: &Capabilities<'_>, accounts: &[Account]) -> LoginRep
             services: of_account(capabilities, account),
         })
         .collect();
-    LoginReport { accounts, tracked_orders: Vec::new() }
+    LoginReport { accounts, tracked_orders: Vec::new(), services: of_login(capabilities) }
+}
+
+/// What the bank offers for the login itself, of what the library can do.
+fn of_login(capabilities: &Capabilities<'_>) -> MoreServices {
+    let mut services = MoreServices::default();
+    note(&mut services, BankService::PinChange, capabilities.service(Service::PinChange, None));
+    services
+}
+
+/// Notes the bank's `offer` of `service`.
+fn note(services: &mut MoreServices, service: BankService, offer: Offer) {
+    services.set(service, availability(offer), matches!(offer, Offer::Offered { tan: TanNeed::Required }));
 }
 
 /// What the bank offers `account`.
@@ -81,8 +95,73 @@ pub fn of_account(capabilities: &Capabilities<'_>, account: &Account) -> Account
         holdings_tan_required: matches!(securities, Offer::Offered { tan: TanNeed::Required }),
         depot_movements: service(Service::SecuritiesTransactions),
         statements_tan_required: statements_need_tan(capabilities),
-        more: Default::default(),
+        more: more(capabilities, account),
     }
+}
+
+/// The services added to [`AccountServices`] since, of what the library can
+/// do.
+fn more(capabilities: &Capabilities<'_>, account: &Account) -> MoreServices {
+    let mut services = MoreServices::default();
+    let orders = [
+        (BankService::CollectiveTransfer, Service::BatchTransfer),
+        (BankService::CollectiveInstantTransfer, Service::InstantBatchTransfer),
+        (BankService::InstantTransferStatus, Service::InstantStatus),
+    ];
+    for (service, order) in orders {
+        note(&mut services, service, capabilities.service(order, Some(account)));
+    }
+    let lists = [
+        (BankService::ScheduledTransferList, HeldList::ScheduledTransfers),
+        (BankService::StandingOrderList, HeldList::StandingOrders),
+    ];
+    for (service, list) in lists {
+        let (offer, needs_tan) = held_list(capabilities, account, list);
+        services.set(service, offer, needs_tan);
+    }
+    services
+}
+
+/// A list of the orders a bank holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldList {
+    StandingOrders,
+    ScheduledTransfers,
+}
+
+impl HeldList {
+    /// The request segment.
+    fn segment(self) -> SegmentId {
+        SegmentId::from_static(match self {
+            Self::StandingOrders => "HKCDB",
+            Self::ScheduledTransfers => "HKCSB",
+        })
+    }
+}
+
+/// For the log.
+impl fmt::Display for HeldList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::StandingOrders => "standing orders",
+            Self::ScheduledTransfers => "transfers on a later date",
+        })
+    }
+}
+
+/// Whether the bank lists `list` for `account`, and whether it requires a TAN
+/// each time. The parameters name every order the bank takes with PIN and TAN
+/// (`HIPINS`); whether in a version the library knows shows only when it is
+/// asked for.
+pub fn held_list(capabilities: &Capabilities<'_>, account: &Account, list: HeldList) -> (Availability, bool) {
+    let need = capabilities.segment_tan_need(list.segment());
+    let offer = match account.permission(list.segment()) {
+        _ if need == TanNeed::Unknown => Availability::NotOffered,
+        Permission::NotPermitted => Availability::NotOffered,
+        Permission::Permitted => Availability::Offered,
+        _ => Availability::BankDecides,
+    };
+    (offer, offer.is_usable() && need == TanNeed::Required)
 }
 
 /// The request segment of a depot's movements.

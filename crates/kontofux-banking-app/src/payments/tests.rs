@@ -391,9 +391,11 @@ fn the_backends_answer_decides_the_state() {
 
 #[test]
 fn anything_but_a_fitting_answer_leaves_the_outcome_unknown() {
-    for delivery in
-        [Delivery::Failed, result(999, PaymentOutcome::Accepted), Delivery::Answered(Response::StandingOrders(vec![]))]
-    {
+    for delivery in [
+        Delivery::Failed,
+        result(999, PaymentOutcome::Accepted),
+        Delivery::Answered(Response::StandingOrders(kontofux_banking::HeldListing::all(vec![]))),
+    ] {
         let mut db = database();
         let id = sent(&mut db);
         assert_eq!(

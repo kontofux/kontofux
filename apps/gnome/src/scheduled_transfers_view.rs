@@ -18,8 +18,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{Request, Response, ScheduledTransfer};
-use kontofux_core::{PaymentOrder, PaymentOrderKind, PaymentRules, Timestamp};
+use kontofux_banking::{Request, Response};
+use kontofux_core::{ListedTransfer, PaymentOrder, PaymentOrderKind, PaymentRules, Timestamp};
 
 use crate::application::KontofuxApplication;
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
@@ -79,7 +79,7 @@ fn texts() -> ViewTexts {
 
 struct View {
     base: Rc<HeldOrdersView>,
-    transfers: RefCell<Vec<ScheduledTransfer>>,
+    transfers: RefCell<Vec<ListedTransfer>>,
 }
 
 impl View {
@@ -90,7 +90,7 @@ impl View {
         };
         match self.base.fetch(request).await {
             Some(Response::ScheduledTransfers(transfers)) => {
-                self.transfers.replace(transfers);
+                self.transfers.replace(transfers.orders);
                 self.refresh();
             }
             Some(_) => self.base.show_fetch_failure(&kontofux_app::bank_service::BankFailure::Interrupted(
@@ -106,7 +106,7 @@ impl View {
         self.base.show_rows(rows);
     }
 
-    fn row(self: &Rc<Self>, app: &KontofuxApplication, transfer: &ScheduledTransfer) -> adw::ActionRow {
+    fn row(self: &Rc<Self>, app: &KontofuxApplication, transfer: &ListedTransfer) -> adw::ActionRow {
         let subtitle = format!(
             "{} · {}",
             format_amount(app.settings(), transfer.payment.amount),
@@ -138,7 +138,7 @@ impl View {
         row
     }
 
-    fn open_form(self: &Rc<Self>, transfer: ScheduledTransfer) {
+    fn open_form(self: &Rc<Self>, transfer: ListedTransfer) {
         let (Some(app), Some(held)) = (self.base.app.upgrade(), transfer.held()) else { return };
         let payment = &transfer.payment;
         let fields = PayeeFields::new(
@@ -210,7 +210,7 @@ impl View {
         self.base.review(order, &gettext("Transfer Not Changed")).await;
     }
 
-    fn delete(self: &Rc<Self>, transfer: ScheduledTransfer) {
+    fn delete(self: &Rc<Self>, transfer: ListedTransfer) {
         let Some(held) = transfer.held() else { return };
         let kind = PaymentOrderKind::ScheduledTransferDeletion { held };
         match PaymentOrder::for_held_order(self.base.account_id, kind, kontofux_app::dates::today(), Timestamp::now()) {

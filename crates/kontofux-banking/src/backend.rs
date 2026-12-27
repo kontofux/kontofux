@@ -7,10 +7,10 @@
 
 //! The interface every banking backend implements.
 
-use kontofux_model::BackendId;
+use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer};
 
 use crate::error::BankError;
-use crate::held::{ScheduledTransfer, StandingOrder};
+use crate::held::HeldListing;
 use crate::import::{FileContent, ImportFileKind};
 use crate::operation::Operation;
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder};
@@ -56,7 +56,9 @@ pub trait BankBackend {
     /// Balances and/or transactions of accounts. Returns one result per
     /// requested account, in order; an account that fails gets its error
     /// there, without failing the others. Only a failure that affects all
-    /// accounts (e.g. a rejected PIN) fails the whole operation.
+    /// accounts (e.g. a rejected PIN) fails the whole operation. The lists
+    /// of held orders and the statements come after all account data and
+    /// never cost them.
     fn fetch_account_data(
         &mut self,
         _op: &Operation,
@@ -129,7 +131,7 @@ pub trait BankBackend {
         _op: &Operation,
         _connection: &ConnectionRef,
         _account: &AccountRef,
-    ) -> Result<Vec<StandingOrder>, BankError> {
+    ) -> Result<HeldListing<ListedStandingOrder>, BankError> {
         Err(BankError::unsupported("standing orders"))
     }
 
@@ -140,7 +142,7 @@ pub trait BankBackend {
         _op: &Operation,
         _connection: &ConnectionRef,
         _account: &AccountRef,
-    ) -> Result<Vec<ScheduledTransfer>, BankError> {
+    ) -> Result<HeldListing<ListedTransfer>, BankError> {
         Err(BankError::unsupported("transfers on a later date"))
     }
 }
@@ -296,6 +298,7 @@ mod tests {
                 backend_ref: Some("1".into()),
             },
             fetch: FetchRequest {
+                held_orders: vec![],
                 accounts: vec![account("a"), account("b")],
                 movements_without_tan: false,
                 statements: vec![],

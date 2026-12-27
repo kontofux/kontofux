@@ -38,6 +38,7 @@ use kontofux_banking::{
     PaymentRequest, PreparedOrder, Prompt, RemoteTransaction, Request, Response, Secret, SecretPrompt, SetupRequest,
     SupportedOperations, SupportedTanKinds, SyncStatements, TanChallenge, TanPrompt, PROTOCOL_VERSION,
 };
+use kontofux_banking::{AccountHeldOrders, HeldListing, HeldOrdersBatch, HeldOrdersFetch, SyncHeldOrders};
 use kontofux_banking::{
     DateOrder, Dialect, DialectCandidate, EncodingSource, FileContent, ReadHints, TableRead, TableRow,
 };
@@ -351,6 +352,35 @@ fn schedule() -> kontofux_model::StandingOrderSchedule {
     }
 }
 
+fn listed_standing_order(backend_ref: Option<&str>) -> kontofux_model::ListedStandingOrder {
+    kontofux_model::ListedStandingOrder {
+        payment: held_payment(),
+        schedule: schedule(),
+        suspension: Some(kontofux_model::ListedSuspension {
+            yearly: true,
+            from: Some(DAY),
+            end: Some(kontofux_model::StandingOrderSuspension::Executions(2)),
+            amount: Some(Money::from_minor(500, Currency::EUR)),
+        }),
+        change: kontofux_model::Availability::Offered,
+        suspend: kontofux_model::Availability::BankDecides,
+        delete: kontofux_model::Availability::NotOffered,
+        backend_ref: backend_ref.map(str::to_owned),
+        extras: BankExtras::default(),
+    }
+}
+
+fn listed_transfer() -> kontofux_model::ListedTransfer {
+    kontofux_model::ListedTransfer {
+        payment: held_payment(),
+        execution_date: DAY,
+        change: kontofux_model::Availability::Offered,
+        delete: kontofux_model::Availability::Offered,
+        backend_ref: None,
+        extras: BankExtras::default(),
+    }
+}
+
 fn held_standing_order() -> kontofux_model::HeldStandingOrder {
     kontofux_model::HeldStandingOrder { backend_ref: "STO-1".into(), payment: held_payment(), schedule: schedule() }
 }
@@ -424,6 +454,11 @@ fn client_messages() -> Vec<ClientMessage> {
             Request::FetchAccountData {
                 connection: connection(),
                 fetch: FetchRequest {
+                    held_orders: vec![HeldOrdersFetch {
+                        account: account(),
+                        standing_orders: true,
+                        scheduled_transfers: false,
+                    }],
                     accounts: vec![
                         AccountFetch {
                             account: account(),
@@ -507,6 +542,7 @@ fn service_messages() -> Vec<ServiceMessage> {
         ServiceMessage::LoginReport {
             request: RequestId(1),
             report: kontofux_banking::LoginReport {
+                services: kontofux_model::MoreServices { offered: 1 << 24, bank_decides: 0, needs_tan: 1 << 63 },
                 accounts: vec![],
                 tracked_orders: vec![kontofux_model::TrackedOrder {
                     entry: "3".into(),
@@ -585,6 +621,28 @@ fn service_messages() -> Vec<ServiceMessage> {
                 kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(account_data()) },
                 kontofux_banking::AccountFetchResult { account: account(), outcome: Ok(depot_data()) },
             ],
+            held_orders: vec![
+                AccountHeldOrders {
+                    account: account(),
+                    standing_orders: Some(SyncHeldOrders::Read(HeldListing::all(vec![listed_standing_order(None)]))),
+                    scheduled_transfers: Some(SyncHeldOrders::NeedsTan),
+                },
+                AccountHeldOrders {
+                    account: account(),
+                    standing_orders: Some(SyncHeldOrders::Failed(BankError::cancelled())),
+                    scheduled_transfers: None,
+                },
+                AccountHeldOrders {
+                    account: account(),
+                    standing_orders: Some(SyncHeldOrders::NotOffered),
+                    scheduled_transfers: Some(SyncHeldOrders::Skipped),
+                },
+                AccountHeldOrders {
+                    account: account(),
+                    standing_orders: None,
+                    scheduled_transfers: Some(SyncHeldOrders::NotTried),
+                },
+            ],
             statements: [
                 SyncStatements::Fetched(kontofux_banking::AccountStatements { left_at_bank: 2 }),
                 SyncStatements::Skipped,
@@ -613,24 +671,22 @@ fn service_messages() -> Vec<ServiceMessage> {
         response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::AmbiguousDateOrder, "dates"))),
         response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::UnknownFormat, "unknown format"))),
         response(Ok(Response::Prepared(prepared()))),
-        response(Ok(Response::StandingOrders(vec![kontofux_banking::StandingOrder {
-            account: account(),
-            backend_ref: Some("STO-1".into()),
-            payment: held_payment(),
-            schedule: schedule(),
-            suspended: true,
-            change: kontofux_model::Availability::Offered,
-            suspend: kontofux_model::Availability::BankDecides,
-            delete: kontofux_model::Availability::NotOffered,
-        }]))),
-        response(Ok(Response::ScheduledTransfers(vec![kontofux_banking::ScheduledTransfer {
-            account: account(),
-            backend_ref: None,
-            payment: held_payment(),
-            execution_date: DAY,
-            change: kontofux_model::Availability::Offered,
-            delete: kontofux_model::Availability::Offered,
-        }]))),
+        response(Ok(Response::StandingOrders(HeldListing::all(vec![listed_standing_order(Some("STO-1"))])))),
+        response(Ok(Response::ScheduledTransfers(HeldListing {
+            orders: vec![listed_transfer()],
+            cut_short: true,
+            left_out: 3,
+        }))),
+        ServiceMessage::HeldOrders {
+            request: RequestId(1),
+            account: 0,
+            orders: HeldOrdersBatch::StandingOrders(vec![listed_standing_order(Some("STO-1"))]),
+        },
+        ServiceMessage::HeldOrders {
+            request: RequestId(1),
+            account: 1,
+            orders: HeldOrdersBatch::ScheduledTransfers(vec![listed_transfer()]),
+        },
         response(Ok(Response::Order(OrderResult {
             order_ref: 9,
             outcome: PaymentOutcome::Accepted,

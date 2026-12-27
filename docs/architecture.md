@@ -457,6 +457,22 @@ complete, current list without orders. A failed attempt is recorded beside the
 last list and doesn't change it. A kept order has no backend reference: an
 order is found again in a fresh list before anything is done with it.
 
+A list that was read replaces the last one (`store_held_orders`), also where
+orders that came were left out (unreadable, or beyond the limit): they are
+counted, and the list isn't complete. A list the bank cut short is different:
+orders are missing that nobody can name, so it takes the place of none or of
+an incomplete one only; a complete one stays, marked outdated, and the attempt
+counts as failed. An order that may change a list (a new, changed, suspended
+or deleted standing order; a transfer on a later date, its change or deletion)
+marks it outdated in the same change that stores the order as being sent, and
+again where it turns out to be accepted or in doubt; the list itself is never
+changed by guess, and a refusal doesn't take the mark back.
+
+A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
+it failed (so a helper that dies over it can't cost the next sync its data),
+for a week not after it failed on three days, and not after the bank wanted a
+TAN it hadn't announced, until the user has fetched the list by hand.
+
 A list belongs to the link between an account and its bank and goes with it,
 whichever way it ends (`Database::end_links`: the account or the connection is
 removed, the bank account is skipped or linked to another account, the account
@@ -2510,7 +2526,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (45). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (46). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2535,7 +2551,7 @@ stored data has (§6).
 - **Session**: `ClientMessage::{Request, Answer, Cancel, Shutdown,
   CheckpointDone}`, `ServiceMessage::{Ready, Event, Prompt, PromptClosed,
   Statement, Response, State, Transactions, DepotMovements, Checkpoint,
-  LoginReport}`.
+  LoginReport, HeldOrders}`.
   Request and prompt ids strictly increase; one request at a time. A
   request carries the state of its own login only (`Request::state_login`:
   none, an existing login, or a new one for `CreateLogin`) and, for an
@@ -2551,7 +2567,11 @@ stored data has (§6).
   (`DepotMovements`, ≤ 5 000 per frame, ≤ 20 000 per response); its
   holdings stay in the response (≤ 5 000 positions per depot, ≤ 10 000 per
   response: with names ≤ 256 and type codes ≤ 35 bytes and at most four
-  market values they fit its frame). Depot data is validated like the
+  market values they fit its frame). The orders a bank holds travel the same
+  way too (`HeldOrders`), both those of a list the user asked for, whose
+  references (≤ 16 KiB each) alone can be larger than a frame, and those of a
+  sync (≤ 1 000 per list, ≤ 10 000 per response, without references: one there
+  refuses the response). Depot data is validated like the
   rest: decimals with at most 18 places and never an `i64::MIN` mantissa,
   ISIN (check digit) and WKN checked when decoded, currencies, a movement's
   text ≤ 1 KiB, at least one date per movement, ranges that lie within the
@@ -3927,8 +3947,9 @@ as delivered that the app hasn't stored:
   were left at the bank (`AccountStatements { left_at_bank }`, the most of
   one fetch).
 - With a sync (`FetchRequest::statements`, answered by `FetchedData {
-  accounts, statements }`): the same, in the sync's dialog, after the data of
-  all accounts (`documents::fetch_with_sync`). The backend reports each
+  accounts, held_orders, statements }`): the same, in the sync's dialog, after
+  the data of all accounts and the lists of held orders
+  (`documents::fetch_with_sync`). The backend reports each
   account's turn (`Event::Progress`: `AccountData { account }`, then
   `Statements { account }`, by the index in the request; `LoggingIn` before
   the login), which the app names
@@ -4048,13 +4069,31 @@ schedule runs (`sepa::scheduled_date_near` proposes the nearest).
 rhythms and days of `HICDES`/`HICDNS`, which parts of a standing order may
 change, dated changes) when it prepares.
 
+**Held orders with a sync.** `FetchRequest::held_orders` names accounts and
+which of their two lists to read (only along with account data; the answer is
+`FetchedData::held_orders`). The adapter reads them (`listed::fetch_with_sync`)
+in the sync's dialog, after the data of all accounts and before the
+statements, and reports each (`Progress::{StandingOrders,
+ScheduledTransfers}`). Nobody is asked for a TAN for them: where `HIPINS`
+demands one for `HKCDB` or `HKCSB` the bank isn't asked at all (`NeedsTan`),
+and a challenge that comes all the same is cancelled without a prompt
+(`Asking::Never`, `Skipped`; the library keeps the dialog). After a dialog
+lost over the pending transactions they don't log in again (`NotTried`). What
+goes wrong is that list's own result (`Read`, `NotOffered`, `NeedsTan`,
+`Skipped`, `Failed`, `NotTried`); a failure that ends the dialog leaves later
+lists and the statements `NotTried`, never the account data. Of a sync's
+orders the references are removed: they are for looking at. The log says how
+many orders a list has and how long it took, nothing else.
+
 **Kinds.** `OrderRequest::{Transfer(PaymentRequest { kind:
 PaymentKind::{Standard, Instant, Scheduled(date)} }), StandingOrder,
 ChangeStandingOrder { held, order, effective }, SuspendStandingOrder,
 DeleteStandingOrder { held, effective }, ChangeScheduled { held, order },
 DeleteScheduled}`. Standing orders and scheduled transfers are listed on
-request (`ListStandingOrders`, `ListScheduledTransfers`; not stored, ≤ 1000
-per answer, each with `change/suspend/delete: Availability`). An order on a
+request (`ListStandingOrders`, `ListScheduledTransfers`: a `HeldListing`, ≤ 1000
+orders, each with `change/suspend/delete: Availability`, with how many were
+left out and whether the bank cut the list, which the adapter tells by the
+library's `Gap`s: only `EntriesLeftOut` leaves a list whole). An order on a
 held order names it by `backend_ref`, an opaque reference the adapter
 writes (`held_ref.rs`: `h1.` + base64url postcard of the bank's id, the
 exact listed schedule and the listed document, ≤ 16 KiB; read fail closed),
@@ -4369,7 +4408,9 @@ earlier one stays in "Payment Orders".
   NotOffered, BankDecides}`, payee verification, lead days, standing order
   change rules and dated changes/deletions, retention days of the format
   read, statements of holdings with their TAN need and depot movements,
-  whether electronic statements always need a TAN)
+  whether electronic statements always need a TAN; the services added since
+  as `MoreServices`, an account's and in `LoginReport::services` the login's,
+  kept with the connection)
   replaces any knowledge of library or bank versions.
 - A depot's holdings and movements (`mapping/securities.rs`): the
   library's decimals are the model's `Decimal` one to one (scale kept),
@@ -4471,7 +4512,7 @@ state, no record of orders):
   seconds; declining anything cancels the order (nothing was sent);
 - the main account lists one standing order (the demo data's rent) to
   try changing, suspending and deleting; there are no transfers on a later
-  date.
+  date. A sync brings both lists along.
 
 What the demo database and the backend share (backend id
 `kontofux-demo`, the server `https://demo.invalid/`, the login, the

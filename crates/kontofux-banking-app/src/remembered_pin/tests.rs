@@ -297,7 +297,7 @@ fn backend() -> BackendId {
 fn fetch(connection: ConnectionRef) -> Request {
     Request::FetchAccountData {
         connection,
-        fetch: FetchRequest { accounts: vec![], movements_without_tan: false, statements: vec![] },
+        fetch: FetchRequest { held_orders: vec![], accounts: vec![], movements_without_tan: false, statements: vec![] },
     }
 }
 
@@ -422,7 +422,7 @@ fn a_payment_not_sent_for_a_refused_login_counts_as_a_failed_login() {
     assert!(login_outcome(&payment(PaymentOutcome::Unknown)).is_err(), "not a success");
     let wrong_pin = PaymentOutcome::NotSent(BankError::new(BankErrorKind::BadCredentials, "9942"));
     assert_eq!(login_outcome(&payment(wrong_pin)), Err(BankErrorKind::BadCredentials));
-    assert_eq!(login_outcome(&Ok(Response::StandingOrders(vec![]))), Ok(()));
+    assert_eq!(login_outcome(&Ok(Response::StandingOrders(kontofux_banking::HeldListing::all(vec![])))), Ok(()));
     assert_eq!(login_outcome(&Err(BankError::cancelled())), Err(BankErrorKind::Cancelled));
 
     // The stored PIN goes; a PIN typed with "Remember PIN" isn't stored.
