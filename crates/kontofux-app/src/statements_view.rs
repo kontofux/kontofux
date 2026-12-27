@@ -26,7 +26,7 @@ use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
 
 /// How a statement is listed: by number, else period, else the day it was
-/// made, else the name its file came with, else arrival.
+/// made or its period ended, else the name its file came with, else arrival.
 pub fn statement_title(info: Option<&StatementInfo>, received: Timestamp) -> String {
     let info = info.cloned().unwrap_or_default();
     match (info.number, info.year, info.period_start, info.period_end) {
@@ -43,7 +43,7 @@ pub fn statement_title(info: Option<&StatementInfo>, received: Timestamp) -> Str
                 .replace("{end}", &format_date(end))
         }
         _ => {
-            let created = info.extras.get(keys::CREATED_ON).map(format_date);
+            let created = info.extras.get(keys::CREATED_ON).or(info.period_end).map(format_date);
             if let (None, Some(name)) = (&created, info.extras.text(keys::FILE_NAME)) {
                 return name.to_owned();
             }
@@ -517,6 +517,7 @@ mod tests {
             statement_title(Some(&info), Timestamp(1_780_000_000))
         };
         assert_eq!(named(None), "Auszug.pdf");
+        assert_eq!(statement_title(Some(&until(2026, 5, 31)), Timestamp(0)), "Statement of 2026-05-31");
         assert_eq!(named(kontofux_core::Date::new(2026, 6, 1)), "Statement of 2026-06-01");
     }
 }

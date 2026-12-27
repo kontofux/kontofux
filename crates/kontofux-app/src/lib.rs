@@ -99,6 +99,7 @@ pub mod sign_in_window;
 pub mod source_switch;
 pub mod statement_export;
 pub mod statement_fetch;
+pub mod statement_import;
 pub mod statement_schedule;
 pub mod statements_view;
 pub mod tan_image;

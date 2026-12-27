@@ -11,7 +11,9 @@
 // statements are over a thousand. A statement opens in the default viewer
 // or is saved as a copy; what the bank has to tell with it has a button of
 // its own. "Fetch New" downloads new ones (see
-// `kontofux_banking_app::statements`). Documents are stored encrypted
+// `kontofux_banking_app::statements`), "Export All…" and "Import…" write and
+// read PDF files (see `crate::statement_export` and
+// `crate::statement_import`). Documents are stored encrypted
 // (`kontofux_core::BlobStore`); encryption, decryption and file I/O run on
 // worker threads. New statements are marked until opened or saved.
 //
@@ -52,6 +54,8 @@ pub(crate) enum StatementsAction {
     Automatic,
     /// Save copies of all statements shown in a folder.
     ExportAll,
+    /// Import PDF files into the account selected.
+    Import(u64),
     /// Open the statement with this attachment id in the default viewer.
     Open(u64),
     /// Save a copy of it.
@@ -70,12 +74,13 @@ pub(crate) struct StatementsView {
     fetch_button: gtk::Button,
     automatic_button: gtk::Button,
     export_button: gtk::Button,
+    import_button: gtk::Button,
     /// What is set for automatic fetching.
     automatic: gtk::Label,
     store: gio::ListStore,
     scrolled: gtk::ScrolledWindow,
     /// The selection the list shows: another one is shown from its top.
-    shown: Cell<Option<AccountFilter>>,
+    shown: Rc<Cell<Option<AccountFilter>>>,
     /// The date format the statements' periods are shown in.
     date_style: Cell<Option<DateStyle>>,
 }
@@ -103,8 +108,17 @@ impl StatementsView {
         export_button.set_tooltip_text(Some(&gettext("Save the statements shown as PDF files in a folder")));
         let on_export = Rc::clone(&handler);
         export_button.connect_clicked(move |_| on_export(StatementsAction::ExportAll));
+        let import_button = gtk::Button::with_mnemonic(&gettext("_Import…"));
+        import_button.set_tooltip_text(Some(&gettext("Add statements from PDF files to this account")));
+        let shown: Rc<Cell<Option<AccountFilter>>> = Rc::default();
+        let (on_import, selected) = (Rc::clone(&handler), Rc::clone(&shown));
+        import_button.connect_clicked(move |_| {
+            if let Some(AccountFilter::Account(id)) = selected.get() {
+                on_import(StatementsAction::Import(id));
+            }
+        });
         // Their words stay whole in the least window, also with large text.
-        for button in [&fetch_button, &automatic_button, &export_button] {
+        for button in [&fetch_button, &automatic_button, &export_button, &import_button] {
             widgets::set_button_wraps(button, true);
         }
         let automatic = gtk::Label::builder()
@@ -127,6 +141,7 @@ impl StatementsView {
         header.append(&fetch_button);
         header.append(&automatic_button);
         header.append(&export_button);
+        header.append(&import_button);
 
         let empty = adw::StatusPage::builder()
             .icon_name("x-office-document-symbolic")
@@ -157,10 +172,11 @@ impl StatementsView {
             fetch_button,
             automatic_button,
             export_button,
+            import_button,
             automatic,
             store,
             scrolled,
-            shown: Cell::new(None),
+            shown,
             date_style: Cell::new(None),
         }
     }
@@ -179,6 +195,8 @@ impl StatementsView {
         let items = statement_items(database, &scope);
         self.fetch_button.set_visible(scope.offers_fetch());
         self.export_button.set_visible(!items.is_empty());
+        // Files don't tell whose they are.
+        self.import_button.set_visible(matches!(filter, AccountFilter::Account(_)));
         self.show_automatic(statement_schedule::summary(database, &scope, today()));
         self.stack.set_visible_child_name(if items.is_empty() { EMPTY } else { LIST });
         if items.is_empty() {
@@ -206,6 +224,7 @@ impl StatementsView {
         self.shown.set(None);
         self.fetch_button.set_visible(false);
         self.export_button.set_visible(false);
+        self.import_button.set_visible(false);
         self.show_automatic(None);
         self.stack.set_visible_child_name(EMPTY);
     }
@@ -359,6 +378,11 @@ impl KontofuxWindow {
                     let filter = win.imp().selected_filter.get();
                     glib::spawn_future_local(async move {
                         crate::statement_export::export_and_tell(&win, filter).await;
+                    });
+                }
+                StatementsAction::Import(account_id) => {
+                    glib::spawn_future_local(async move {
+                        crate::statement_import::import(&win, account_id).await;
                     });
                 }
                 StatementsAction::Open(id) => {
@@ -617,6 +641,24 @@ mod tests {
         });
     }
 
+    #[test]
+    fn files_are_imported_into_the_account_selected() {
+        crate::display_test::with_gtk(|| {
+            let database = database(0);
+            let (view, asked, window) = shown(&database);
+            assert!(!view.import_button.get_visible(), "all accounts are shown");
+            let account = database.account_groups[0].accounts[0].id;
+            view.update(&database, AccountFilter::Account(account));
+            assert!(view.import_button.get_visible());
+            view.import_button.emit_clicked();
+            assert_eq!(asked.take(), [StatementsAction::Import(account)]);
+            view.clear();
+            view.import_button.emit_clicked();
+            assert!(!view.import_button.get_visible() && asked.take().is_empty());
+            window.destroy();
+        });
+    }
+
     /// Every row takes the keyboard focus, and so do its buttons (widgets
     /// that aren't on a screen don't pass it on by themselves).
     #[test]
@@ -682,6 +724,7 @@ mod tests {
                 let _scaled = crate::display_test::text_scale(scale);
                 let (view, _, window) = shown(&database(2));
                 view.fetch_button.set_visible(true);
+                view.import_button.set_visible(true);
                 let paused = "{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.";
                 view.show_automatic(Some(paused.replace("{schedule}", "Monthly on day 31 or the last one")));
                 for german in [false, true] {

@@ -116,6 +116,8 @@ crates/kontofux-app/src/source_switch.rs
 apps/gnome/src/standing_orders_view.rs
 crates/kontofux-app/src/statement_export.rs
 apps/gnome/src/statement_export.rs
+crates/kontofux-app/src/statement_import.rs
+apps/gnome/src/statement_import.rs
 crates/kontofux-app/src/statement_fetch.rs
 crates/kontofux-app/src/statement_schedule.rs
 apps/gnome/src/statement_schedule_dialog.rs

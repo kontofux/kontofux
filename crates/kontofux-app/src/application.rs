@@ -38,6 +38,7 @@ use std::sync::Arc;
 use kontofux_core::reports::Analysis;
 use kontofux_core::{Database, Date, FlickerSettings, Settings};
 
+pub(crate) use self::backups::is_disk_full;
 use self::backups::BackupJobs;
 pub use self::backups::CheckedBackup;
 use self::lock::LockRequest;

@@ -96,6 +96,7 @@ mod sidebar_layout;
 mod sign_in_window;
 mod standing_orders_view;
 mod statement_export;
+mod statement_import;
 mod statement_schedule_dialog;
 mod statements_view;
 mod style;

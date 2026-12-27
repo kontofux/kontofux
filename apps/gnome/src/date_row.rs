@@ -281,14 +281,24 @@ impl DateRow {
     /// answer `response` can be given once a day is entered that the row
     /// takes.
     pub(crate) fn ask_in(self: &Rc<Self>, dialog: &adw::AlertDialog, response: &'static str) {
+        self.ask_for(dialog, response, true);
+    }
+
+    /// [`Self::ask_in`] for a day that may be left out: the row may also be
+    /// empty.
+    pub(crate) fn ask_optional_in(self: &Rc<Self>, dialog: &adw::AlertDialog, response: &'static str) {
+        self.ask_for(dialog, response, false);
+    }
+
+    fn ask_for(self: &Rc<Self>, dialog: &adw::AlertDialog, response: &'static str, required: bool) {
         let group = adw::PreferencesGroup::new();
         self.add_to(&group);
         dialog.set_extra_child(Some(&group));
         let (weak, dialog) = (Rc::downgrade(self), dialog.downgrade());
         self.connect_changed(move || {
             if let (Some(this), Some(dialog)) = (weak.upgrade(), dialog.upgrade()) {
-                let answered = this.rules.check_required(this.entered.get(), dates::today()).is_ok();
-                dialog.set_response_enabled(response, answered);
+                let day = this.rules.check(this.entered.get(), dates::today());
+                dialog.set_response_enabled(response, day.is_ok_and(|day| day.is_some() || !required));
             }
         });
     }
@@ -621,6 +631,16 @@ mod tests {
             }
             row.row.set_text(&dates::format_date(today.add_days(-1)));
             assert!(dialog.is_response_enabled("fetch"));
+
+            let rules = kontofux_app::date_row::first_day_rules();
+            let (row, dialog) = (DateRow::new("First Day", rules, ""), adw::AlertDialog::new(Some("Date"), None));
+            dialog.add_response("set", "Set");
+            row.ask_optional_in(&dialog, "set");
+            assert!(dialog.is_response_enabled("set"), "it may be empty");
+            for text in ["soon", &dates::format_date(today.add_days(2))] {
+                row.row.set_text(text);
+                assert!(!dialog.is_response_enabled("set"), "{text:?}");
+            }
         });
     }
 

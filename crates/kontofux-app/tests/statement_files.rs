@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Exporting electronic statements into a folder, driven with the test host
-// of `support`, on temporary directories only.
+// Exporting electronic statements into a folder and importing PDF files as
+// statements, driven with the test host of `support`, on temporary
+// directories only.
 
 // Each test binary uses a part of the shared support.
 #[allow(dead_code)]
@@ -21,10 +22,13 @@ use kontofux_app::application::App;
 use kontofux_app::change::Change;
 use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::statement_export::{export_items, ExportFailure, ExportItem, ExportStop, Exported};
-use kontofux_app::statements_view::Scope;
+use kontofux_app::statement_import::{ChosenFile, FileFailure, ImportStop, Imported, Review};
+use kontofux_app::statements_view::{statement_title, Scope};
+use kontofux_app::undo::UndoOutcome;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    AccountType, Attachment, BankExtras, Currency, Date, Money, NewStatement, StatementInfo, Timestamp,
+    AccountType, Attachment, BackupKind, BackupReason, BankExtras, Currency, Date, Money, NewStatement, StatementInfo,
+    Timestamp,
 };
 
 use support::{Fixture, TempDir};
@@ -280,4 +284,386 @@ fn cancelling_or_locking_stops_between_two_statements() {
     let exported = export(&fixture, listed, folder.path());
     assert_eq!((exported.written, exported.stopped), (0, Some((ExportStop::Locked, 5))));
     assert_eq!(names(folder.path()).len(), 2);
+}
+
+/// The files `paths` as the user chooses them.
+fn chosen(paths: &[PathBuf]) -> Vec<ChosenFile> {
+    paths.iter().map(|path| ChosenFile::new(Some(path.clone()), &path.file_name().unwrap().to_string_lossy())).collect()
+}
+
+/// Every file in `folder`, by name.
+fn all_in(folder: &Path) -> Vec<PathBuf> {
+    names(folder).into_iter().map(|name| folder.join(name)).collect()
+}
+
+fn review(fixture: &Fixture, account: u64, files: Vec<ChosenFile>) -> Option<Review> {
+    let app = fixture.app.clone();
+    fixture.host.wait(async move { app.review_statement_files(account, files, |_| {}, || false).await })
+}
+
+fn import_until(
+    fixture: &Fixture,
+    review: &Review,
+    cancelled: impl Fn() -> bool + 'static,
+) -> Result<Imported, ImportStop> {
+    let (app, review) = (fixture.app.clone(), review.clone());
+    fixture.host.wait(async move { app.import_statement_files(&review, |_| {}, cancelled).await })
+}
+
+fn import(fixture: &Fixture, review: &Review) -> Imported {
+    import_until(fixture, review, || false).expect("imported")
+}
+
+/// The titles of the statements of `account`, newest first.
+fn titles(fixture: &Fixture, account: u64) -> Vec<String> {
+    let title = |a: &&Attachment| statement_title(a.statement.as_ref(), a.created_at);
+    fixture.app.with_database(|db| db.statements_of(account).iter().map(title).collect()).unwrap()
+}
+
+/// The texts the review shows, by file.
+fn review_texts(review: &Review) -> Vec<(String, String)> {
+    review.rows().into_iter().map(|row| (row.title, row.text)).collect()
+}
+
+/// The encrypted documents on disk.
+fn blobs(fixture: &Fixture) -> usize {
+    let folder = fixture.app.dirs().database_path().with_file_name("attachments");
+    match std::fs::read_dir(folder) {
+        Ok(entries) => entries.filter(|e| e.as_ref().unwrap().path().extension() == Some("kfxblob".as_ref())).count(),
+        Err(_) => 0,
+    }
+}
+
+fn write_files(folder: &Path, files: &[(&str, &[u8])]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .map(|(name, data)| {
+            let path = folder.join(name);
+            std::fs::write(&path, data).unwrap();
+            path
+        })
+        .collect()
+}
+
+/// The owner's case: the account is removed and added again, and gets its
+/// statements back with their numbers, periods and dates.
+#[test]
+fn statements_survive_the_removal_of_their_account_by_export_and_import() {
+    let fixture = Fixture::unlocked("round-trip");
+    let folder = TempDir::new("round-trip-to");
+    let old = add_account(&fixture, "Giro");
+    let day = Date::new(2026, 5, 31).unwrap();
+    let infos = [
+        month(5),
+        StatementInfo { number: None, year: None, ..month(4) },
+        StatementInfo { period_start: None, period_end: Some(day), ..StatementInfo::default() },
+        dated(day),
+        // The same number twice.
+        month(5),
+    ];
+    for (n, info) in infos.iter().enumerate() {
+        store(&fixture, old, info.clone(), format!("%PDF-{n}").as_bytes());
+    }
+    // Nothing known but the day it arrived.
+    store(&fixture, old, StatementInfo::default(), b"%PDF-unknown");
+    let before = titles(&fixture, old);
+    let exported = export(&fixture, items(&fixture, AccountFilter::Account(old)), folder.path());
+    assert!(exported.is_complete());
+    let files = files(folder.path());
+
+    fixture.app.mutate(Change::Ledger, |db| assert!(db.remove_account(old)));
+    let new = add_account(&fixture, "Giro");
+    let review = review(&fixture, new, chosen(&all_in(folder.path()))).unwrap();
+    assert_eq!(review.count(), 6);
+    assert!(review.rows().iter().all(|row| !row.takes_date), "{:?}", review.rows());
+    let imported = import(&fixture, &review);
+
+    assert_eq!((imported.added, imported.failed.len()), (6, 0));
+    let facts = |info: &StatementInfo| {
+        (info.year, info.number, info.period_start, info.period_end, info.extras.get(keys::CREATED_ON))
+    };
+    let stored: Vec<Attachment> =
+        fixture.app.with_database(|db| db.statements_of(new).into_iter().cloned().collect()).unwrap();
+    for (n, info) in infos.iter().enumerate() {
+        let data = format!("%PDF-{n}").into_bytes();
+        let hash = kontofux_core::content_hash(&data);
+        let found = stored.iter().find(|statement| statement.content_hash == hash).expect("imported");
+        assert_eq!(facts(found.statement.as_ref().unwrap()), facts(info), "{info:?}");
+        assert!(found.statement.as_ref().unwrap().viewed, "not marked as new");
+        assert_eq!(*fixture.app.dirs().attachment_store().read(found).unwrap(), data);
+    }
+    let sorted = |mut titles: Vec<String>| {
+        titles.sort();
+        titles
+    };
+    let after = titles(&fixture, new);
+    assert_eq!(after.len(), 6);
+    // Known only by its arrival: that day is kept as its date.
+    let arrived = |title: &String| title.starts_with("Statement of 2026-06-02");
+    let count = |titles: &[String]| titles.iter().filter(|title| arrived(title)).count();
+    assert_eq!((count(&before), count(&after)), (1, 1), "{before:?} {after:?}");
+    let known = |titles: &[String]| sorted(titles.iter().filter(|title| !arrived(title)).cloned().collect());
+    assert_eq!(known(&after), known(&before));
+    let mut own_names: Vec<&String> = stored.iter().map(|statement| &statement.file_name).collect();
+    own_names.sort();
+    own_names.dedup();
+    assert_eq!(own_names.len(), 6, "each has a file name of its own");
+
+    // Exported again, they are the same files.
+    let again = TempDir::new("round-trip-again");
+    assert!(export(&fixture, items(&fixture, AccountFilter::Account(new)), again.path()).is_complete());
+    let contents = |files: &[(String, Vec<u8>)]| {
+        let mut contents: Vec<Vec<u8>> = files.iter().map(|(_, data)| data.clone()).collect();
+        contents.sort();
+        contents
+    };
+    assert_eq!(contents(&self::files(again.path())), contents(&files));
+}
+
+#[test]
+fn what_can_t_be_imported_is_said_and_left_out() {
+    let fixture = Fixture::unlocked("import-review");
+    let folder = TempDir::new("import-review-from");
+    let giro = add_account(&fixture, "Giro");
+    store(&fixture, giro, month(1), b"%PDF-stored");
+    let limit = 16 << 20;
+    let mut largest = b"%PDF-".to_vec();
+    largest.resize(limit, b' ');
+    let too_large = [largest.as_slice(), b" "].concat();
+    let mut paths = write_files(
+        folder.path(),
+        &[
+            ("statement-2026-002.pdf", b"%PDF-new"),
+            ("Kontoauszug \u{202E}März.pdf", b"%PDF-other"),
+            ("stored.pdf", b"%PDF-stored"),
+            ("again.pdf", b"%PDF-new"),
+            ("picture.pdf", b"\x89PNG"),
+            ("empty.pdf", b""),
+            ("largest.pdf", &largest),
+            ("too large.pdf", &too_large),
+        ],
+    );
+    paths.push(folder.path().join("missing.pdf"));
+    std::fs::create_dir(folder.path().join("folder.pdf")).unwrap();
+    paths.push(folder.path().join("folder.pdf"));
+    let mut files = chosen(&paths);
+    files.push(ChosenFile::new(None, "in the cloud.pdf"));
+
+    let mut review = review(&fixture, giro, files).unwrap();
+
+    let texts = review_texts(&review);
+    let texts: Vec<(&str, &str)> = texts.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    assert_eq!(
+        texts,
+        [
+            ("statement-2026-002.pdf", "Statement 2/2026"),
+            ("Kontoauszug \u{FFFD}März.pdf", "No date known"),
+            ("stored.pdf", "Already there, not imported again"),
+            ("again.pdf", "The same as another file, imported once"),
+            ("picture.pdf", "Not a PDF document, not imported"),
+            ("empty.pdf", "Not a PDF document, not imported"),
+            ("largest.pdf", "No date known"),
+            ("too large.pdf", "Larger than 16 MB, not imported"),
+            ("missing.pdf", "Could not be read, not imported"),
+            ("folder.pdf", "Could not be read, not imported"),
+            ("in the cloud.pdf", "Could not be read, not imported"),
+        ]
+    );
+    review.set_date(1, Date::new(2026, 3, 31));
+    let imported = import(&fixture, &review);
+    assert_eq!((imported.added, imported.failed.len()), (3, 0));
+    let mut titles = titles(&fixture, giro);
+    titles.sort();
+    assert_eq!(titles, ["Statement 1/2026", "Statement 2/2026", "Statement of 2026-03-31", "largest.pdf"]);
+    assert_eq!(blobs(&fixture), 4);
+
+    // The same files once more: nothing is new.
+    let review = self::review(&fixture, giro, chosen(&paths)).unwrap();
+    assert_eq!(review.count(), 0);
+    let nothing = import(&fixture, &review);
+    assert_eq!((nothing.added, nothing.undo), (0, None));
+}
+
+/// Something that only looks like a file must not keep a worker waiting, and
+/// a link the user chose is followed.
+#[cfg(unix)]
+#[test]
+fn a_link_is_followed_and_a_fifo_is_refused_at_once() {
+    let fixture = Fixture::unlocked("import-links");
+    let folder = TempDir::new("import-links-from");
+    let giro = add_account(&fixture, "Giro");
+    write_files(folder.path(), &[("a.pdf", b"%PDF-a")]);
+    std::os::unix::fs::symlink(folder.path().join("a.pdf"), folder.path().join("link.pdf")).unwrap();
+    let fifo = folder.path().join("fifo.pdf");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+
+    let review = review(&fixture, giro, chosen(&[folder.path().join("link.pdf"), fifo])).unwrap();
+
+    let texts: Vec<String> = review_texts(&review).into_iter().map(|(_, text)| text).collect();
+    assert_eq!(texts, ["No date known", "Could not be read, not imported"]);
+}
+
+#[test]
+fn an_import_is_one_change_with_a_backup_before_it_and_one_undo() {
+    let fixture = Fixture::unlocked("import-undo");
+    let folder = TempDir::new("import-undo-from");
+    let giro = add_account(&fixture, "Giro");
+    store(&fixture, giro, month(1), b"%PDF-stored");
+    let paths = write_files(folder.path(), &[("a.pdf", b"%PDF-a"), ("b.pdf", b"%PDF-b"), ("c.pdf", b"%PDF-c")]);
+    let review = review(&fixture, giro, chosen(&paths)).unwrap();
+    let before = fixture.app.database().unwrap();
+    fixture.recorder.forget();
+
+    let imported = import(&fixture, &review);
+
+    let changes = fixture.recorder.heard().iter().filter(|line| line.starts_with("changed")).count();
+    assert_eq!((imported.added, changes), (3, 1));
+    wait_for_backup(&fixture, BackupReason::BeforeImport);
+    let added = fixture.app.database().unwrap();
+    assert_eq!(fixture.app.undo(imported.undo.unwrap()), UndoOutcome::Restored);
+    assert_eq!(*fixture.app.database().unwrap(), *before);
+    // The documents stay for a while: a backup or a redo may need them.
+    assert_eq!(blobs(&fixture), 4);
+    assert!(added.attachments.iter().all(|a| fixture.app.dirs().attachment_store().read(a).is_ok()));
+}
+
+fn wait_for_backup(fixture: &Fixture, reason: BackupReason) {
+    let path = fixture.app.dirs().database_path();
+    let made = || {
+        let list = kontofux_core::list_backups(&path, None).unwrap_or_default();
+        list.iter().any(|entry| entry.kind == BackupKind::Made(reason))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !made() {
+        assert!(std::time::Instant::now() < deadline, "no backup ({reason:?})");
+        fixture.host.run_ready();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Only what was reviewed is imported: a file that changed or went since is
+/// named, the others are imported.
+#[test]
+fn a_file_that_changed_after_the_review_is_not_imported() {
+    let fixture = Fixture::unlocked("import-changed");
+    let folder = TempDir::new("import-changed-from");
+    let giro = add_account(&fixture, "Giro");
+    let files: [(&str, &[u8]); 4] =
+        [("a.pdf", b"%PDF-a"), ("b.pdf", b"%PDF-b"), ("c.pdf", b"%PDF-c"), ("d.pdf", b"%PDF-d")];
+    let paths = write_files(folder.path(), &files);
+    let review = review(&fixture, giro, chosen(&paths)).unwrap();
+    std::fs::write(&paths[0], b"%PDF-A").unwrap();
+    std::fs::write(&paths[1], b"no document any more").unwrap();
+    std::fs::remove_file(&paths[2]).unwrap();
+
+    let imported = import(&fixture, &review);
+
+    assert_eq!(imported.added, 1);
+    assert_eq!(
+        imported.failed,
+        [
+            ("a.pdf".to_owned(), FileFailure::Changed),
+            ("b.pdf".to_owned(), FileFailure::Changed),
+            ("c.pdf".to_owned(), FileFailure::Unreadable),
+        ]
+    );
+    assert_eq!(titles(&fixture, giro), ["d.pdf"]);
+    assert_eq!(blobs(&fixture), 1);
+}
+
+/// Whatever ends an import before its change leaves neither a statement nor
+/// a document behind.
+#[test]
+fn an_import_that_doesn_t_end_well_leaves_nothing_behind() {
+    let fixture = Fixture::unlocked("import-stops");
+    let folder = TempDir::new("import-stops-from");
+    let giro = add_account(&fixture, "Giro");
+    let paths = write_files(folder.path(), &[("a.pdf", b"%PDF-a"), ("b.pdf", b"%PDF-b"), ("c.pdf", b"%PDF-c")]);
+    let review = review(&fixture, giro, chosen(&paths)).unwrap();
+    let after = |calls: usize, then: Box<dyn Fn() -> bool>| {
+        let asked = Cell::new(0);
+        move || {
+            asked.set(asked.get() + 1);
+            asked.get() > calls && then()
+        }
+    };
+
+    for calls in 0..=3 {
+        let stopped = import_until(&fixture, &review, after(calls, Box::new(|| true)));
+        assert_eq!(stopped, Err(ImportStop::Cancelled), "after {calls}");
+        assert_eq!((blobs(&fixture), titles(&fixture, giro).len()), (0, 0), "after {calls}");
+    }
+    for calls in 0..=3 {
+        let app = fixture.app.clone();
+        let account = add_account(&fixture, "Gone soon");
+        let review = self::review(&fixture, account, chosen(&paths)).unwrap();
+        let delete = move || {
+            app.mutate(Change::Ledger, |db| db.remove_account(account));
+            false
+        };
+        let stopped = import_until(&fixture, &review, after(calls, Box::new(delete)));
+        assert_eq!(stopped, Err(ImportStop::NoAccount), "after {calls}");
+        assert_eq!(blobs(&fixture), 0, "after {calls}");
+    }
+    let cancelled = {
+        let app = fixture.app.clone();
+        fixture.host.wait(async move { app.review_statement_files(giro, chosen(&paths), |_| {}, || true).await })
+    };
+    assert_eq!(cancelled, None);
+
+    fixture.app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    assert_eq!(import_until(&fixture, &review, || false), Err(ImportStop::Locked));
+    assert_eq!(blobs(&fixture), 0);
+}
+
+/// A document that can't be stored stops the import: here its folder can't
+/// be made.
+#[test]
+fn a_document_that_can_t_be_stored_stops_the_import() {
+    let fixture = Fixture::unlocked("import-not-stored");
+    let folder = TempDir::new("import-not-stored-from");
+    let giro = add_account(&fixture, "Giro");
+    let review = review(&fixture, giro, chosen(&write_files(folder.path(), &[("a.pdf", b"%PDF-a")]))).unwrap();
+    std::fs::write(fixture.app.dirs().database_path().with_file_name("attachments"), b"").unwrap();
+
+    assert_eq!(import_until(&fixture, &review, || false), Err(ImportStop::NotStored));
+
+    assert_eq!(titles(&fixture, giro), Vec::<String>::new());
+}
+
+/// What the bank sends later, or sent while the files were reviewed, is
+/// there only once if it is the same document.
+#[test]
+fn the_same_document_from_the_bank_and_from_a_file_is_there_once() {
+    use kontofux_banking::{AccountRef, Statement};
+    use kontofux_banking_app::statements::{pair, receive, PlannedStatements};
+
+    let fixture = Fixture::unlocked("import-bank");
+    let folder = TempDir::new("import-bank-from");
+    let giro = add_account(&fixture, "Giro");
+    let paths = write_files(folder.path(), &[("a.pdf", b"%PDF-a"), ("statement-2026-002.pdf", b"%PDF-b")]);
+    let review = review(&fixture, giro, chosen(&paths)).unwrap();
+    store(&fixture, giro, month(1), b"%PDF-a");
+
+    let imported = import(&fixture, &review);
+
+    assert_eq!((imported.added, blobs(&fixture)), (1, 2), "the bank's copy came first");
+    let sent = |data: &[u8], number| Statement {
+        backend_ref: None,
+        media_type: "application/pdf".into(),
+        data: data.to_vec(),
+        year: Some(2026),
+        number: Some(number),
+        period_start: None,
+        period_end: None,
+        extras: BankExtras::default(),
+    };
+    let account = AccountRef::default();
+    let planned = [PlannedStatements { account_id: giro, account }];
+    let documents = vec![(0, sent(b"%PDF-b", 2)), (0, sent(b"%PDF-b, made anew", 2))];
+    let paired = pair(&planned, documents).unwrap();
+    let received = fixture.app.with_database(|db| receive(db, paired, Date::new(2026, 6, 2).unwrap())).unwrap();
+    assert_eq!((received.known, received.new.len()), (1, 1), "only the same content is the same");
+    assert_eq!(received.new[0].statement.file_name, "statement-2026-002-2.pdf");
 }

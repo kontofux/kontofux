@@ -518,6 +518,6 @@ pub(super) fn restored_backup(restored: kontofux_core::Restored) -> RestoredBack
 }
 
 /// Whether `error` says there is no room left for the copy.
-fn is_disk_full(error: &io::Error) -> bool {
+pub(crate) fn is_disk_full(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }
