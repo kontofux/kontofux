@@ -14,7 +14,7 @@
 //
 //   - Only offered when the banking backend can verify payees (otherwise
 //     `open_payment_dialog` explains why not) — and only for accounts
-//     linked to a bank connection; instant and dated transfers only where
+//     that send transfers (`sender_accounts`); instant and dated transfers only where
 //     the bank offers them for the account.
 //   - Before the review page, the user is reminded of any similar order
 //     (same account, IBAN and amount) whose outcome is open or that was
@@ -68,8 +68,9 @@ use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, delivery_of, no_sender_text, offers_correction, offers_save, result_status,
-    result_texts, similar_order_line, unavailable_reason, OrderSummary, PayeeResult, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, cannot_send_text, delivery_of, no_sender_text, offers_correction, offers_save,
+    result_status, result_texts, sender_accounts, similar_order_line, unavailable_reason, OrderSummary, PayeeResult,
+    PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
 
@@ -169,28 +170,13 @@ pub(crate) async fn open_payment_dialog(
     None
 }
 
-/// The accounts payments can leave from: linked to a bank connection, in
-/// euro. (id, name, IBAN)
-pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, Option<String>)> {
-    app.with_database(|db| {
-        db.account_groups
-            .iter()
-            .flat_map(|group| &group.accounts)
-            .filter(|account| account.currency() == kontofux_core::Currency::EUR)
-            .filter_map(|account| {
-                db.account_link(account.id).map(|link| (account.id, account.name.clone(), link.iban.clone()))
-            })
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 // ---------------------------------------------------------------------------
 // New Transfer
 // ---------------------------------------------------------------------------
 
 /// Opens "New Transfer", from `account_id` if payments can leave from it;
-/// else the user chooses the account, none is taken in its place. To
+/// else the form says so and the user chooses the account, none is taken in
+/// its place. To
 /// `recipient` (one the form offers, filled in as if chosen with "Choose…")
 /// if given and still offered.
 pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>, recipient: Option<RecipientSource>) {
@@ -201,12 +187,14 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
         return;
     }
     // Told without asking the backend (no helper started for it).
-    let accounts = payment_accounts(&app);
+    let (accounts, cannot_send) = app
+        .with_database(|database| (sender_accounts(database), cannot_send_text(database, account_id)))
+        .unwrap_or_default();
     if accounts.is_empty() {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("No Account for Transfers")),
             Some(&gettext(
-                "Transfers are sent from accounts linked to a bank connection. Add a bank connection and link your account first.",
+                "Transfers are sent from accounts in euro that are linked to a bank connection, if the bank offers transfers for them. You have no such account yet.",
             )),
         );
         dialog.add_response("close", &gettext("_Close"));
@@ -221,15 +209,20 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
         let Some((frame, capabilities)) = opened else {
             return;
         };
-        TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, recipient);
+        TransferDialog::present(&window, &app, frame, capabilities, accounts, account_id, cannot_send, recipient);
     });
 }
 
 /// "From Account", offering `accounts` with the one `requested` selected, and
 /// the account behind each of its items. If that one isn't offered, or none
 /// was requested, a first item without an account asks to choose one: a combo
-/// row always has an item selected.
-fn sender_row(accounts: &[(u64, String, Option<String>)], requested: Option<u64>) -> (adw::ComboRow, Vec<Option<u64>>) {
+/// row always has an item selected. `cannot_send`, why the one requested isn't
+/// offered, stands below it until an account is chosen.
+fn sender_row(
+    accounts: &[(u64, String, Option<String>)],
+    requested: Option<u64>,
+    cannot_send: Option<&str>,
+) -> (adw::ComboRow, Vec<Option<u64>>) {
     let mut senders: Vec<Option<u64>> = accounts.iter().map(|(id, _, _)| Some(*id)).collect();
     let mut labels: Vec<IbanText> = accounts
         .iter()
@@ -247,6 +240,10 @@ fn sender_row(accounts: &[(u64, String, Option<String>)], requested: Option<u64>
     let row = plain_text::combo_row(&gettext("From Account"));
     iban_text::fill_combo(&row, labels);
     row.set_selected(requested.unwrap_or(0) as u32);
+    if let Some(reason) = cannot_send.filter(|_| requested.is_none()) {
+        row.set_subtitle(reason);
+        row.connect_selected_notify(|row| row.set_subtitle(""));
+    }
     (row, senders)
 }
 
@@ -290,9 +287,10 @@ impl TransferDialog {
         capabilities: Capabilities,
         accounts: Vec<(u64, String, Option<String>)>,
         account_id: Option<u64>,
+        cannot_send: Option<String>,
         recipient: Option<RecipientSource>,
     ) {
-        let (account, senders) = sender_row(&accounts, account_id);
+        let (account, senders) = sender_row(&accounts, account_id, cannot_send.as_deref());
         let sender = senders.get(account.selected() as usize).copied().flatten();
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
         instant.set_subtitle(&gettext("Arrives within seconds; your bank may charge a fee"));
@@ -797,13 +795,28 @@ mod tests {
         crate::display_test::with_gtk(|| {
             let accounts = [(3, "Giro".to_owned(), None), (5, "Savings".to_owned(), None)];
             for (requested, selected) in [(Some(3), Some(3)), (Some(5), Some(5)), (Some(9), None), (None, None)] {
-                let (row, senders) = sender_row(&accounts, requested);
+                let (row, senders) = sender_row(&accounts, requested, None);
                 assert_eq!(senders[row.selected() as usize], selected, "{requested:?}");
                 assert_eq!(row.model().map(|items| items.n_items() as usize), Some(senders.len()));
                 // The user can choose every account, in the same order.
                 let offered: Vec<u64> = senders.into_iter().flatten().collect();
                 assert_eq!(offered, [3, 5], "{requested:?}");
             }
+        });
+    }
+
+    #[test]
+    fn the_form_says_why_the_requested_account_is_not_selected() {
+        crate::display_test::with_gtk(|| {
+            let accounts = [(3, "Giro".to_owned(), None)];
+            let reason = "Transfers can't be sent from “Cash & Coins”.";
+            let (row, _) = sender_row(&accounts, Some(9), Some(reason));
+            assert_eq!(row.subtitle().as_deref(), Some(reason));
+            assert!(!row.uses_markup(), "a name is no markup");
+            row.set_selected(1);
+            assert_eq!(row.subtitle().as_deref(), Some(""), "answered");
+            let (row, _) = sender_row(&accounts, Some(3), None);
+            assert!(row.subtitle().is_none_or(|subtitle| subtitle.is_empty()));
         });
     }
 

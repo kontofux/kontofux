@@ -52,8 +52,8 @@ A release's section is also its release notes on GitHub.
 - An end-to-end reference that Kontofux made for another order is reported in
   the form, by its name, instead of only after the review.
 - **New Transfer** (Ctrl+T) starts from the selected account instead of
-  always the first one. If you can't send money from it, no account is
-  filled in and you choose one.
+  always the first one. If you can't send money from it, the form says so and
+  you choose one. Accounts whose bank offers no transfers are no longer listed.
 - When Kontofux opens, the cursor is in the password field: you can type
   your password without clicking into it first. The first start and the
   page that offers a backup also begin at their first field.

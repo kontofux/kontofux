@@ -15,7 +15,10 @@
 use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, Response};
 use kontofux_banking_app::payments::Delivery;
 use kontofux_core::extras::keys;
-use kontofux_core::{NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings};
+use kontofux_core::recipients::sends_transfers;
+use kontofux_core::{
+    Database, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings,
+};
 
 use crate::bank_prompts::payee_finding_stands_out;
 use crate::bank_service::BankFailure;
@@ -54,6 +57,30 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
     } else {
         gettext("The banking backend of this installation doesn't offer this yet.")
     })
+}
+
+/// The accounts a new transfer can be sent from (id, name, IBAN), in the
+/// sidebar's order: those that send transfers ([`sends_transfers`]), as for
+/// the "+" button.
+pub fn sender_accounts(database: &Database) -> Vec<(u64, String, Option<String>)> {
+    let accounts = database.account_groups.iter().flat_map(|group| &group.accounts);
+    accounts
+        .filter(|account| sends_transfers(database, account.id))
+        .map(|account| {
+            let iban = database.account_link(account.id).and_then(|link| link.iban.clone());
+            (account.id, account.name.clone(), iban)
+        })
+        .collect()
+}
+
+/// Why no sender is selected in a new transfer opened from the account
+/// `requested`: it sends no transfers. `None` if it does, or none was
+/// requested.
+pub fn cannot_send_text(database: &Database, requested: Option<u64>) -> Option<String> {
+    let account = database.account(requested?)?;
+    // Translators: {account} is the name of an account.
+    (!sends_transfers(database, account.id))
+        .then(|| gettext("Transfers can't be sent from “{account}”.").replace("{account}", &account.name))
 }
 
 /// What is missing in a new transfer whose sender the user hasn't chosen.

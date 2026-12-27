@@ -67,6 +67,16 @@ pub fn transfer_sender(database: &Database, filter: AccountFilter) -> Option<u64
     shown_accounts(database, filter).find(|id| sends_transfers(database, *id))
 }
 
+/// The account New Transfer is opened from while the accounts of `filter` are
+/// shown: the one that sends transfers, else the single account shown, so
+/// that the form can say that it doesn't.
+pub fn requested_sender(database: &Database, filter: AccountFilter) -> Option<u64> {
+    transfer_sender(database, filter).or(match filter {
+        AccountFilter::Account(shown) => Some(shown),
+        AccountFilter::All | AccountFilter::Group(_) => None,
+    })
+}
+
 /// The accounts of `filter`, in the sidebar's order.
 fn shown_accounts(database: &Database, filter: AccountFilter) -> impl Iterator<Item = u64> + '_ {
     database.account_groups.iter().flat_map(move |group| {
@@ -86,6 +96,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::payment_dialog::{cannot_send_text, sender_accounts};
 
     /// A database with groups of accounts, each linked to a FinTS login or
     /// kept by hand.
@@ -179,6 +190,36 @@ mod tests {
         assert_eq!(sender(accounts.group("Wallet")), None);
         assert_eq!(sender(AccountFilter::All), Some(giro));
         assert_eq!(transfer_sender(&Database::empty(), AccountFilter::All), None);
+    }
+
+    /// Regression: the form offered accounts the "+" button wouldn't start a
+    /// transfer from, and the bank would have refused.
+    #[test]
+    fn the_transfer_form_offers_the_accounts_that_send_transfers_and_says_which_does_not() {
+        let mut accounts = Accounts::new();
+        let wallet = accounts.by_hand("Wallet", AccountType::Cash);
+        let giro = accounts.linked("Bank", AccountType::Checking, Availability::Offered);
+        let card = accounts.linked("Bank", AccountType::CreditCard, Availability::NotOffered);
+        let depot = accounts.linked("Bank", AccountType::Depot, Availability::Offered);
+        let savings = accounts.linked("Bank", AccountType::Savings, Availability::BankDecides);
+        let database = &accounts.database;
+
+        let offered: Vec<u64> = sender_accounts(database).into_iter().map(|(id, _, _)| id).collect();
+        assert_eq!(offered, [giro, savings]);
+
+        for id in [wallet, card, depot] {
+            let requested = requested_sender(database, AccountFilter::Account(id));
+            assert_eq!(requested, Some(id));
+            let text = cannot_send_text(database, requested).expect("said why none is selected");
+            assert_eq!(text, "Transfers can't be sent from “By Hand”.");
+        }
+        for filter in [AccountFilter::Account(giro), AccountFilter::Account(savings), AccountFilter::All] {
+            let requested = requested_sender(database, filter);
+            assert!(requested.is_some_and(|id| offered.contains(&id)), "{filter:?}");
+            assert_eq!(cannot_send_text(database, requested), None, "{filter:?}");
+        }
+        assert_eq!(requested_sender(database, accounts.group("Wallet")), None);
+        assert_eq!(cannot_send_text(database, None), None);
     }
 
     #[test]

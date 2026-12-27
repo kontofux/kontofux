@@ -1204,8 +1204,9 @@ transfer if you can send money from one of them and all are linked to a bank;
 if one is kept by hand, it adds a transaction and **New Transfer…** is in its
 menu. The button's tooltip says which. The transfer starts from the account
 shown (of several, the first you can send money from), also with Ctrl+T; if
-you can't send money from any account shown, Kontofux asks you to choose one
-under **From Account**.
+you can't send money from the account shown, Kontofux says so and asks you to
+choose one under **From Account**, which lists the accounts you can send money
+from.
 
 Savings accounts can usually send money
 only to their reference account: a savings account that has one (**Edit

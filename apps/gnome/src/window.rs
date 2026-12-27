@@ -61,7 +61,7 @@ use crate::transfer_shortcut;
 use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
 use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
 use kontofux_app::accounts::AccountFilter;
-use kontofux_app::add_button::{transfer_sender, AddOptions};
+use kontofux_app::add_button::{requested_sender, AddOptions};
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -963,10 +963,11 @@ impl KontofuxWindow {
     }
 
     /// Opens "New Transfer" from the selected account, or the first of the
-    /// selection that sends transfers.
+    /// selection that sends transfers. The form says so if the selected account
+    /// doesn't.
     fn present_transfer_from_selection(&self) {
         let filter = self.imp().selected_filter.get();
-        let from = self.app().with_database(|database| transfer_sender(database, filter)).flatten();
+        let from = self.app().with_database(|database| requested_sender(database, filter)).flatten();
         crate::payment_dialog::present_transfer(self, from, None);
     }
 
