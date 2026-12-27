@@ -602,6 +602,21 @@ fn a_shortened_range_is_what_counts_as_synced_and_is_noted() {
     assert_eq!((transactions.from, transactions.to, transactions.complete), (day(3, 1), TODAY, true));
 }
 
+/// Entries the bank sent that couldn't be used: the read is complete, but
+/// what was read doesn't stand for all of it.
+#[test]
+fn unreadable_entries_are_told_to_the_database() {
+    let f = fixture();
+    let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+    for skipped_entries in [0, 2] {
+        let data = AccountData { skipped_entries, ..data(vec![]) };
+        let results = vec![result_for(&plans[0].accounts[0], Ok(data))];
+        let outcomes = batches(&plans[0], results, Timestamp(1_000), TODAY).unwrap();
+        let transactions = outcomes[0].result.as_ref().unwrap().transactions.as_ref().unwrap();
+        assert_eq!((transactions.unreadable, transactions.complete), (skipped_entries > 0, true));
+    }
+}
+
 #[test]
 fn an_incomplete_result_is_applied_as_such_and_noted() {
     let mut f = fixture();

@@ -35,13 +35,16 @@ A release's section is also its release notes on GitHub.
   transfers, and for accounts of plugins, which only read.
 
 - Synchronizing an account with your bank after importing a file for it no
-  longer adds what the file brought already a second time, also with **Fetch
-  Older Transactions…**: transactions that are certainly the same are left
-  out, those that may be are marked as possible duplicates, and the summary
-  says how many. Accounts without imported files are synchronized as before.
-- After switching an account to another connection, a transaction of the same
-  amount within three days is only left out if the day is the same or the
-  name is similar; else it is added and marked as a possible duplicate.
+  longer adds what the file brought already a second time without a word,
+  also with **Fetch Older Transactions…**: a transaction is left out if day,
+  amount and name fit exactly one from the file, and marked as a possible
+  duplicate if it only may be the same. The summary says how many and which,
+  and the details of a transaction show what was left out for it (**Also
+  Reported by Your Bank**). The user guide says how to get one back. Accounts
+  without imported files are synchronized as before.
+- After switching an account to another connection, the same rule decides
+  which of its transactions are left out. Before, the amount and a day within
+  three days were enough.
 
 ### Fixed
 

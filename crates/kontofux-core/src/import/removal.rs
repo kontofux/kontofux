@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{Database, Date, Money, MoneyError, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
+use crate::{Database, Date, Money, MoneyError, Transaction, TransactionSource};
 
 /// What removing an import does with the transactions it brought in, each
 /// list by transaction id, in stored order.
@@ -43,7 +43,7 @@ pub struct ImportRemoval {
     /// Unchanged, but the user deleted a booking of the bank's that may be
     /// the same: no sync brings that one again, so this may be the only copy
     /// left. Kept, also where they only happen to have the same amount within
-    /// a few days: one too many is seen and deleted, one lost isn't.
+    /// two weeks: one too many is seen and deleted, one lost isn't.
     pub bank_copy_deleted: Vec<u64>,
 }
 
@@ -158,6 +158,12 @@ impl Database {
     }
 }
 
+/// How many days a deleted booking of the bank's may lie from an entry of an
+/// import that it may have been a copy of. More than bookings are compared
+/// over: only the booking dates are known of it, and a file may give the day
+/// of a purchase that the bank books a week later.
+const DELETED_COPY_DAYS: i64 = 14;
+
 /// The bookings from bank syncs the user deleted, by account and amount.
 struct DeletedOfBank(HashMap<(u64, Money), Vec<Date>>);
 
@@ -173,11 +179,11 @@ impl DeletedOfBank {
     }
 
     /// Whether one of them may be the booking `tx`: of its amount, at most
-    /// [`POSSIBLE_DUPLICATE_DAYS`] days from it.
+    /// [`DELETED_COPY_DAYS`] days from it.
     fn may_be(&self, tx: &Transaction) -> bool {
         let account = tx.provenance.origin_account_id.unwrap_or(tx.account_id);
         let days = self.0.get(&(account, tx.amount));
-        let near = |day: &Date| day.days_until(tx.booking_date).abs() <= POSSIBLE_DUPLICATE_DAYS;
+        let near = |day: &Date| day.days_until(tx.booking_date).abs() <= DELETED_COPY_DAYS;
         tx.status.is_booked() && days.is_some_and(|days| days.iter().any(near))
     }
 }

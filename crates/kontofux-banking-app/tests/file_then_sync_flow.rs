@@ -15,7 +15,7 @@ mod support;
 use kontofux_banking_app::sync::FIRST_SYNC_DAYS;
 use kontofux_core::{Transaction, TransactionSource};
 
-use crate::support::{payment, Account, Payment};
+use crate::support::{at_bank, payment, Account, Payment};
 
 /// Payments from `from` on as both the file and the bank know them: one a
 /// day, every fifth of the same amount, and every third day one that the
@@ -60,7 +60,7 @@ fn only_new_bookings_come(account: &mut Account, first: i64, payments: &[Payment
         let mut came: Vec<String> =
             now.iter().filter(|(id, _)| !before.contains_key(id)).map(|(_, (who, ..))| who.clone()).collect();
         let listed = payments.iter().filter(|payment| payment.listed == day);
-        let mut new: Vec<String> = listed.map(|payment| payment.name.to_uppercase()).collect();
+        let mut new: Vec<String> = listed.map(|payment| at_bank(&payment.name)).collect();
         came.sort();
         new.sort();
         assert_eq!(came, new, "first {first}, day {day}");
@@ -88,13 +88,13 @@ fn a_table_up_to_today_then_daily_syncs() {
             let mut expected = vec![(payment.name.clone(), false)];
             if payment.date >= first_day(first) {
                 match at_the_edge(payment, first) {
-                    true => expected.push((payment.name.to_uppercase(), true)),
+                    true => expected.push((at_bank(&payment.name), true)),
                     false => sure += 1,
                 }
             }
             assert_eq!(account.copies(&payment.name), expected, "first {first}");
         }
-        assert_eq!(summary.matched_elsewhere, sure);
+        assert_eq!(summary.matched_elsewhere.count, sure);
         assert!(sure > 80, "{sure}");
 
         // Listed later with an earlier day: beside a payment of the file of
@@ -104,7 +104,7 @@ fn a_table_up_to_today_then_daily_syncs() {
         payments.push(Payment { name: "twin".into(), earlier: None, listed: first + 3, ..twin });
         payments.push(Payment { earlier: None, listed: first + 5, ..payment("late", -77_777, first - 4) });
         only_new_bookings_come(&mut account, first, &payments);
-        assert_eq!(account.copies("late"), [("LATE".to_owned(), false)], "nothing it may be");
+        assert_eq!(account.copies("late"), [(at_bank("late"), false)], "nothing it may be");
     }
 }
 
@@ -119,7 +119,7 @@ fn an_older_file_then_older_transactions_from_the_bank() {
 
     let summary = account.sync_from(1, Some(-390), &payments);
 
-    assert!(summary.matched_elsewhere > 380, "{summary:?}");
+    assert!(summary.matched_elsewhere.count > 380, "{summary:?}");
     let now = account.stored();
     assert!(after_first.iter().all(|(id, was)| now.get(id) == Some(was)), "nothing the first sync did changed");
     for payment in payments.iter().filter(|payment| payment.earlier.unwrap() <= 0) {
@@ -129,13 +129,13 @@ fn an_older_file_then_older_transactions_from_the_bank() {
         assert!(copies.contains(&(payment.name.clone(), false)));
         if edge {
             assert_eq!(copies.len(), 2, "{copies:?}");
-            assert!(copies.contains(&(payment.name.to_uppercase(), true)), "{copies:?}");
+            assert!(copies.contains(&(at_bank(&payment.name), true)), "{copies:?}");
         } else if payment.listed <= 0 {
             assert_eq!(copies.len(), 1, "{copies:?}");
         }
     }
     let again = account.sync_from(2, Some(-390), &payments);
-    assert_eq!((again.matched_elsewhere, again.possible_duplicates), (0, 0), "said once");
+    assert_eq!((again.matched_elsewhere.count, again.possible_duplicates), (0, 0), "said once");
     only_new_bookings_come(&mut account, 2, &payments);
 }
 
@@ -150,7 +150,7 @@ fn a_booking_only_one_of_them_has_is_there_once_and_unmarked() {
     only_new_bookings_come(&mut account, 0, &payments);
 
     assert_eq!(account.copies("only in the file"), [("only in the file".to_owned(), false)]);
-    assert_eq!(account.copies("only at the bank"), [("ONLY AT THE BANK".to_owned(), false)]);
+    assert_eq!(account.copies("only at the bank"), [(at_bank("only at the bank"), false)]);
 }
 
 /// Announced by the bank, booked in the file: marked while it is both, and
@@ -163,16 +163,17 @@ fn an_announced_payment_of_the_file_ends_in_its_booking() {
     let (mut account, _) = imported(-60, &payments, true);
 
     account.sync(0, &payments);
-    assert_eq!(account.copies("hotel"), [("hotel".to_owned(), false), ("HOTEL".to_owned(), true)]);
-    assert_eq!(account.copies("taxi"), [("TAXI".to_owned(), false)]);
-    let announced = account.db.transactions.iter().position(|tx| tx.counterparty == "HOTEL").unwrap();
+    assert_eq!(account.copies("hotel"), [("hotel".to_owned(), false), (at_bank("hotel"), true)]);
+    assert_eq!(account.copies("taxi"), [(at_bank("taxi"), false)]);
+    let announced = account.db.transactions.iter().position(|tx| tx.counterparty == at_bank("hotel")).unwrap();
     account.db.transactions.make_mut(announced).comment = Some("with Erika".into());
     for day in 1..=15 {
         account.sync(day, &payments);
     }
 
     let booked = |who: &str| -> Vec<Transaction> {
-        let of_it = account.db.transactions.iter().filter(|tx| tx.counterparty.eq_ignore_ascii_case(who));
+        let of_it =
+            account.db.transactions.iter().filter(|tx| tx.counterparty == who || tx.counterparty == at_bank(who));
         of_it.cloned().collect()
     };
     let [hotel] = &booked("hotel")[..] else { panic!("{:?}", booked("hotel")) };
@@ -199,7 +200,7 @@ fn two_equal_payments_on_a_day_are_kept_and_marked() {
 
         for (index, name) in ["ticket one", "ticket two"].into_iter().enumerate() {
             let copies = account.copies(name);
-            assert!(copies.contains(&(name.to_uppercase(), true)), "{in_file} in the file: {copies:?}");
+            assert!(copies.contains(&(at_bank(name), true)), "{in_file} in the file: {copies:?}");
             assert_eq!(copies.len(), 1 + usize::from(index < in_file), "{copies:?}");
         }
     }
@@ -218,7 +219,7 @@ fn the_same_file_again_brings_nothing_new() {
 
     assert_eq!((again.summaries[0].imported, again.summaries[0].possible_duplicates), (0, 0));
     let new: Vec<_> = account.stored().into_iter().filter(|(id, _)| !before.contains_key(id)).collect();
-    assert!(new.iter().all(|(_, (who, ..))| who == "SHOP 4" || who == "KIOSK 3"), "{new:?}");
+    assert!(new.iter().all(|(_, (who, ..))| *who == at_bank("shop 4") || *who == at_bank("kiosk 3")), "{new:?}");
     // The first import goes: what both hold is the second's, or the bank's.
     account.db.remove_import(first).unwrap().unwrap();
     assert_eq!(account.stored().len(), before.len() + new.len());
@@ -277,7 +278,7 @@ fn removing_the_import_leaves_every_booking_of_the_bank_once() {
     // one and the file's of another.
     let (mut account, import) = imported(-120, &payments, true);
     account.sync(0, &payments);
-    account.delete("SHOP -1");
+    account.delete(&at_bank("shop -1"));
     account.delete("shop -2");
     account.sync(1, &payments);
     let planned = account.db.import_removal(import).unwrap();
@@ -286,7 +287,7 @@ fn removing_the_import_leaves_every_booking_of_the_bank_once() {
     account.sync(2, &payments);
     assert_each_once(&account, 2, &payments, "sorted out");
     assert_eq!(account.copies("shop -1"), [("shop -1".to_owned(), false)]);
-    assert_eq!(account.copies("shop -2"), [("SHOP -2".to_owned(), true)]);
+    assert_eq!(account.copies("shop -2"), [(at_bank("shop -2"), true)]);
 }
 
 /// Two accounts at one bank, a file for one of them: what the other account
@@ -323,4 +324,160 @@ fn an_account_without_a_file_stores_the_same_as_ever() {
     assert_eq!(with_file, of_second(false));
     assert!(with_file.iter().all(|tx| tx.extras.is_empty() && tx.provenance.import_batch.is_none()));
     assert!(with_file.len() > 90);
+}
+
+/// A payment only the file has and one only the bank has, of one amount and
+/// at nearly the same time, are two: they stay two unless nothing at all
+/// tells them apart.
+#[test]
+fn two_payments_of_an_amount_that_each_source_has_one_of_are_both_there() {
+    let only_in_file = |name: &str, date| Payment { listed: 999, ..payment(name, -93_000, date) };
+    let only_at_bank = |name: &str, date| Payment { earlier: None, ..payment(name, -93_000, date) };
+    let unnamed = |payment: Payment| Payment { unnamed: true, ..payment };
+    for (what, in_file, at_the_bank, both) in [
+        ("other names, one day", only_in_file("bakery", -20), only_at_bank("cinema", -20), true),
+        ("other names, two days", only_in_file("bakery", -20), only_at_bank("cinema", -18), true),
+        (
+            "purposes alone, two days",
+            unnamed(only_in_file("bakery", -20)),
+            unnamed(only_at_bank("bakery two", -18)),
+            true,
+        ),
+        // The known limit: a day, an amount and no name.
+        ("no name, one day", unnamed(only_in_file("bakery", -20)), only_at_bank("cinema", -20), false),
+    ] {
+        let mut payments = payments_since(-60);
+        payments.push(in_file);
+        payments.push(at_the_bank.clone());
+        let (mut account, _) = imported(-60, &payments, true);
+
+        account.sync(0, &payments);
+        only_new_bookings_come(&mut account, 0, &payments);
+
+        assert_eq!(account.copies("bakery"), [("bakery".to_owned(), false)], "{what}");
+        let theirs = account.copies(&at_the_bank.name);
+        assert_eq!(theirs, if both { vec![(at_bank(&at_the_bank.name), true)] } else { vec![] }, "{what}");
+    }
+}
+
+/// The file gives the day of the purchase, the bank books it five days later
+/// with that day as the value date. The user deletes the bank's copy; then
+/// the file's is the last one, also when the import is removed.
+#[test]
+fn a_payment_booked_days_later_is_marked_by_its_value_date() {
+    let mut payments = payments_since(-60);
+    payments.push(Payment { date: -15, listed: -15, value: Some(-20), ..payment("hotel", -93_000, -20) });
+    payments.push(Payment { date: -8, listed: -8, value: Some(-8), ..payment("airline", -94_000, -13) });
+    let (mut account, import) = imported(-60, &payments, true);
+
+    account.sync(0, &payments);
+
+    assert_eq!(account.copies("hotel"), [("hotel".to_owned(), false), (at_bank("hotel"), true)]);
+    assert_eq!(account.copies("airline").len(), 2, "nothing says that they are one");
+    account.delete(&at_bank("hotel"));
+    account.delete(&at_bank("airline"));
+    account.sync(1, &payments);
+    account.db.remove_import(import).unwrap().unwrap();
+    account.sync(2, &payments);
+    for name in ["hotel", "airline"] {
+        assert_eq!(account.copies(name), [(name.to_owned(), false)]);
+    }
+}
+
+/// The bank's payment was taken for another one of the file by mistake. The
+/// way back the guide names brings it, and then the file's again.
+#[test]
+fn a_payment_left_out_by_mistake_can_be_brought_back() {
+    let mut payments = payments_since(-60);
+    payments.push(Payment { listed: 999, unnamed: true, ..payment("bakery", -93_000, -20) });
+    payments.push(Payment { earlier: None, ..payment("cinema", -93_000, -20) });
+    let (mut account, _) = imported(-60, &payments, true);
+    account.sync(0, &payments);
+    account.sync(1, &payments);
+    assert_eq!((account.copies("bakery").len(), account.copies("cinema").len()), (1, 0), "the mistake");
+    let before = account.stored();
+
+    // Fetched again, it stays away while the account has the file's booking,
+    // and after the user deleted that one.
+    account.sync_from(2, Some(-50), &payments);
+    assert!(account.copies("cinema").is_empty());
+    account.delete("bakery");
+    account.sync_from(3, Some(-50), &payments);
+    assert!(account.copies("cinema").is_empty());
+
+    // "Allow Deleted Transactions Again…", "Fetch Older Transactions…".
+    account.db.forget_dismissed_bookings(account.id);
+    let summary = account.sync_from(3, Some(-50), &payments);
+    assert_eq!((summary.new_transactions, summary.possible_duplicates), (1, 0));
+    assert_eq!(account.copies("cinema"), [(at_bank("cinema"), false)]);
+
+    // The file again: the bakery's is a possible duplicate of it, and is
+    // imported as nobody said otherwise; nothing else comes.
+    account.import(0, -60, &payments);
+    assert_eq!(account.copies("bakery"), [("bakery".to_owned(), true)]);
+    assert_eq!(account.copies("cinema").len(), 1);
+    let changed = account.stored().len() - before.len();
+    let listed = payments.iter().filter(|payment| (2..=3).contains(&payment.listed)).count();
+    assert_eq!(changed, 1 + listed, "the cinema, and what the bank listed since");
+}
+
+/// Three months of an account: names, the amount in cents, every how many
+/// days. The habits are the same amount each time.
+fn three_months(with_daily_habits: bool) -> Vec<Payment> {
+    const HABITS: [(&str, i64, i64); 3] =
+        [("Baeckerei Sonnenschein", -345, 1), ("Kantine Nord", -590, 2), ("Verkehrsbetriebe", -290, 3)];
+    // Every few days another amount, or the same once in a while.
+    const REGULAR: [(&str, i64, i64); 11] = [
+        ("REWE Markt", -2_350, 3),
+        ("Netflix International", -1_399, 30),
+        ("Hausverwaltung Meier", -98_000, 30),
+        ("Stadtwerke Musterstadt", -11_500, 30),
+        ("Musterfirma AG", 312_400, 30),
+        ("PayPal Europe", -1_999, 5),
+        ("Tankstelle am Ring", -6_010, 11),
+        ("Fitnessclub Sued", -2_990, 30),
+        ("Geldautomat Marktplatz", -10_000, 8),
+        ("Drogerie Klein", -1_275, 4),
+        ("Buchhandlung Lesezeichen", -1_480, 9),
+    ];
+    let habits = if with_daily_habits { &HABITS[..] } else { &[] };
+    let mut payments = Vec::new();
+    for (index, (name, minor, every)) in habits.iter().chain(&REGULAR).enumerate() {
+        let index = i64::try_from(index).unwrap();
+        for day in (-85..=0).filter(|day| (day + index).rem_euclid(*every) == 0) {
+            let same = *every == 30 || *name == "Geldautomat Marktplatz" || HABITS.iter().any(|(who, ..)| who == name);
+            let spent = if same { 0 } else { (day * day * 37 + index * 101).rem_euclid(1_700) };
+            payments.push(payment(name, minor - spent, day));
+        }
+    }
+    payments
+}
+
+/// How much of a usual table is left out, and how much there twice and
+/// marked: nothing is there twice without a mark, and what is marked are
+/// equal amounts within three days, and the first and last days.
+#[test]
+fn most_of_a_usual_table_is_left_out() {
+    let left_out = |with_daily_habits: bool, change: fn(&mut Payment)| {
+        let mut payments = three_months(with_daily_habits);
+        payments.iter_mut().for_each(change);
+        let (mut account, _) = imported(-100, &payments, true);
+        let summary = account.sync(0, &payments);
+        // Also those recognised by their texts.
+        let (left_out, marked) = (summary.duplicates, summary.possible_duplicates);
+        assert_eq!((summary.new_transactions, left_out + marked), (marked, payments.len()));
+        left_out * 100 / payments.len()
+    };
+    // The bank's own table; one with other texts; one that names nobody; one
+    // with the day of the purchase, a day earlier.
+    let tables: [fn(&mut Payment); 4] = [
+        |payment| payment.same_text = true,
+        |_| (),
+        |payment| (payment.unnamed, payment.name) = (true, format!("{} 12", payment.name)),
+        |payment| payment.earlier = Some(payment.date - 1),
+    ];
+    // In percent. Equal amounts every day or two can't be told apart but by
+    // the bank's own texts.
+    assert_eq!(tables.map(|table| left_out(false, table)), [100, 93, 94, 94]);
+    assert_eq!(tables.map(|table| left_out(true, table)), [100, 40, 40, 39]);
 }

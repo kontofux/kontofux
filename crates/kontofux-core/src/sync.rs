@@ -106,6 +106,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+pub use also_reported::{also_reported, AlsoReportedAs};
 use complete::{completed, inherit};
 pub(crate) use earlier::mark as mark_read_earlier;
 use earlier::EarlierReading;
@@ -164,6 +165,10 @@ pub struct SyncedTransactions {
     /// is covered: only its booked entries are applied, no pending entry is
     /// replaced and the next sync covers the range again.
     pub complete: bool,
+    /// Whether the bank sent entries for the range that couldn't be read or
+    /// used. They are missing in `entries`, so none of these is sure to be the
+    /// only one that may be a booking from elsewhere.
+    pub unreadable: bool,
 }
 
 /// Everything fetched for one linked account in one sync, ready for
@@ -211,6 +216,39 @@ pub struct SwitchLeftOut {
     pub other: usize,
 }
 
+/// An entry of the bank's that was left out as a booking the account has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOutEntry {
+    pub day: Date,
+    pub amount: Money,
+    /// In the bank's words; may be empty.
+    pub counterparty: String,
+}
+
+/// The entries a sync took for bookings the account has from another source,
+/// and left out (see [`SyncSummary::matched_elsewhere`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MatchedElsewhere {
+    pub count: usize,
+    /// The latest of them, at most [`Self::MOST_NAMED`], newest first.
+    pub first: Vec<LeftOutEntry>,
+}
+
+impl MatchedElsewhere {
+    pub const MOST_NAMED: usize = 3;
+
+    fn of<'a>(entries: impl Iterator<Item = &'a Transaction>) -> Self {
+        let mut entries: Vec<&Transaction> = entries.collect();
+        entries.sort_by_key(|tx| std::cmp::Reverse(tx.booking_date));
+        let named = entries.iter().take(Self::MOST_NAMED).map(|tx| LeftOutEntry {
+            day: tx.booking_date,
+            amount: tx.amount,
+            counterparty: tx.counterparty.trim().to_owned(),
+        });
+        Self { count: entries.len(), first: named.collect() }
+    }
+}
+
 /// What happened to the account's balance in [`Database::apply_sync_batch`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BalanceUpdate {
@@ -228,7 +266,7 @@ pub enum BalanceUpdate {
 }
 
 /// What [`Database::apply_sync_batch`] did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncSummary {
     /// Entries not seen before (booked or pending).
     pub new_transactions: usize,
@@ -263,8 +301,8 @@ pub struct SyncSummary {
     /// Of [`Self::duplicates`], the entries this sync took for a booking the
     /// account has from another source by its amount, its day and its
     /// counterparty alone, and left out (`crate::sync::overlap`). Later syncs
-    /// know them.
-    pub matched_elsewhere: usize,
+    /// know them; the booking says it ([`also_reported`]).
+    pub matched_elsewhere: MatchedElsewhere,
     /// Of the new entries, those that may be bookings the account has from
     /// another source (from its earlier one, around the day this connection
     /// took it over, or from a file): stored and marked
@@ -335,13 +373,13 @@ pub(crate) enum Merge<'a, 'b> {
 }
 
 /// The result of merging a batch of bookings into an account.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct MergeOutcome {
     pub(crate) inserted: usize,
     pub(crate) successors: usize,
     pub(crate) duplicates: usize,
     /// Of `duplicates`, those a source overlap matched.
-    pub(crate) matched: usize,
+    pub(crate) matched: MatchedElsewhere,
     pub(crate) completed: usize,
     pub(crate) removed_pending: usize,
     pub(crate) kept_pending: usize,
@@ -404,12 +442,6 @@ impl Database {
         let reads_from = self.reads_bookings_from(link);
         let overlap_start = link.source_start.filter(|_| self.in_source_overlap(link));
         let first_after_switch = link.source_start.is_some() && link.synced_through.is_none();
-        let latest_elsewhere = overlap_start.and_then(|_| {
-            let source = TransactionSource::BankSync { connection_id };
-            self.latest_booking_of(account_id, |other| other != source && other != TransactionSource::Manual)
-        });
-        let from_file = |source| matches!(source, TransactionSource::FileImport(_));
-        let latest_from_file = self.latest_booking_of(account_id, from_file);
         if transactions.as_ref().is_some_and(|t| t.to < t.from)
             || security_movements.as_ref().is_some_and(|m| m.to < m.from)
         {
@@ -453,7 +485,9 @@ impl Database {
         }
 
         let mut synced_to = None;
-        if let Some(SyncedTransactions { from, to, mut entries, complete }) = transactions.filter(|_| !is_depot) {
+        if let Some(SyncedTransactions { from, to, mut entries, complete, unreadable }) =
+            transactions.filter(|_| !is_depot)
+        {
             if !complete {
                 entries.retain(|entry| entry.status.is_booked());
             }
@@ -483,28 +517,19 @@ impl Database {
                     let known = out.iter().filter(|tx| self.has_booking_near(account_id, source, tx)).count();
                     summary.switch_left_out = Some(SwitchLeftOut { first_day: first, known, other: out.len() - known });
                 }
-                left_out =
-                    out.iter().filter(|tx| tx.status.is_booked()).map(|tx| (tx.booking_date, tx.amount)).collect();
+                left_out = out.iter().filter(|tx| tx.status.is_booked()).map(BookingKey::of).collect();
                 pending_from = pending_from.max(first);
             }
-            let days = match (overlap_start, latest_from_file) {
-                (Some(start), _) => Some((
-                    start.add_days(-crate::SOURCE_OVERLAP_DAYS),
-                    start,
-                    // Past the latest booking of other sources too (one that
-                    // never completed a range books beyond its first day).
-                    start.max(latest_elsewhere.unwrap_or(start)),
-                    Others::EarlierSource,
-                )),
-                (None, Some(latest)) => Some((Date::MIN, Date::MIN, latest, Others::Files)),
-                (None, None) => None,
+            let days = match overlap_start {
+                Some(start) => Some((start.add_days(-crate::SOURCE_OVERLAP_DAYS), start, Others::EarlierSource)),
+                None => self.has_file_bookings(account_id).then_some((Date::MIN, Date::MIN, Others::Files)),
             };
-            let overlap = days.map(|(first, start, last, others)| Overlap {
+            let overlap = days.map(|(first, start, others)| Overlap {
                 from: first,
                 start,
-                until: last.add_days(POSSIBLE_DUPLICATE_DAYS + 1),
                 source: TransactionSource::BankSync { connection_id },
-                range: complete.then_some((from, to)),
+                // An entry that couldn't be read may be any booking.
+                range: (complete && !unreadable).then_some((from, to)),
                 left_out,
                 others,
             });
@@ -579,15 +604,14 @@ impl Database {
         Ok(summary)
     }
 
-    /// The booking date of the account's latest booked transaction from one
-    /// of `sources`.
-    fn latest_booking_of(&self, account_id: u64, sources: impl Fn(TransactionSource) -> bool) -> Option<Date> {
-        self.transactions
-            .iter()
-            .filter(|tx| tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
-            .filter(|tx| tx.status.is_booked() && sources(tx.provenance.source))
-            .map(|tx| tx.booking_date)
-            .max()
+    /// Whether a statement file brought a booked transaction into the
+    /// account.
+    fn has_file_bookings(&self, account_id: u64) -> bool {
+        self.transactions.iter().any(|tx| {
+            tx.status.is_booked()
+                && matches!(tx.provenance.source, TransactionSource::FileImport(_))
+                && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id
+        })
     }
 
     /// Whether the account has a booked transaction from another source than
@@ -890,6 +914,7 @@ impl Database {
         // one stands for the bank's from now on.
         let left_out: Vec<usize> = (0..held_count).filter(|&i| !held_taken[i] || held_dropped[i]).collect();
         self.note_reported_by_bank(&left_out.iter().map(|&i| held_for[i]).collect());
+        outcome.matched = MatchedElsewhere::of(left_out.iter().map(|&i| &*self.transactions[first_held + i]));
         let mut unused: HashSet<u64> = HashSet::with_capacity(left_out.len());
         for i in left_out {
             let entry = Arc::clone(&self.transactions[first_held + i]);
@@ -898,7 +923,6 @@ impl Database {
         }
         outcome.inserted += held_count - unused.len();
         outcome.duplicates += unused.len();
-        outcome.matched = unused.len();
         replaced_ids.extend(unused);
         if !replaced_ids.is_empty() {
             self.transactions.retain(|tx| !replaced_ids.contains(&tx.id));

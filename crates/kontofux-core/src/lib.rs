@@ -130,8 +130,9 @@ pub use storage::{
     OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
 };
 pub use sync::{
-    BalanceUpdate, BankStatement, SwitchLeftOut, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
-    MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
+    also_reported, AlsoReportedAs, BalanceUpdate, BankStatement, LeftOutEntry, MatchedElsewhere, SwitchLeftOut,
+    SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions, MAX_DISMISSED_PER_ACCOUNT,
+    MAX_STATEMENTS_PER_ACCOUNT,
 };
 pub use transactions::Transactions;
 

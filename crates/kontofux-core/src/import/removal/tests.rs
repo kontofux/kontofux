@@ -129,13 +129,14 @@ fn what_the_user_worked_on_stays() {
 fn only_a_deleted_booking_of_the_bank_keeps_an_entry() {
     let bank = TransactionSource::BankSync { connection_id: 1 };
     let file = TransactionSource::FileImport(ImportFormat::Csv);
-    for (source, booked, kept) in [(bank, true, 1), (bank, false, 0), (file, true, 0)] {
+    let cases = [(bank, true, 0, 1), (bank, true, 14, 1), (bank, true, 15, 0), (bank, false, 0, 0), (file, true, 0, 0)];
+    for (source, booked, days, kept) in cases {
         let (mut db, account) = setup();
         let batch = import(&mut db, account, &["Kiosk"]);
         let kiosk = db.transaction(id_of(&db, "Kiosk")).unwrap();
         let deleted = crate::DismissedBooking {
             account_id: account,
-            booking_date: kiosk.booking_date,
+            booking_date: kiosk.booking_date.add_days(days),
             amount: kiosk.amount,
             booked,
             bank_ref: None,

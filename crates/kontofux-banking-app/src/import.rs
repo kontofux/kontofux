@@ -249,6 +249,7 @@ mod tests {
                     to: day(20),
                     entries: vec![to_transaction(remote("BREF-1", BookingStatus::Booked))],
                     complete: true,
+                    unreadable: false,
                 }),
                 holdings: None,
                 security_movements: None,

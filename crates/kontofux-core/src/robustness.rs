@@ -95,7 +95,7 @@ fn apply_as_sync(db: &mut Database, account_id: u64, entries: Vec<Transaction>) 
         available_balance: None,
         balance_details: crate::BankExtras::default(),
         statements: Vec::new(),
-        transactions: Some(SyncedTransactions { from, to, entries, complete: true }),
+        transactions: Some(SyncedTransactions { from, to, entries, complete: true, unreadable: false }),
         holdings: None,
         security_movements: None,
         movements_need_tan: None,

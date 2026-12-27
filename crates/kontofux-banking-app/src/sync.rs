@@ -428,6 +428,7 @@ pub fn batches(
                         to: range.to.unwrap_or(fetched_on),
                         entries: entries.into_iter().map(to_transaction).collect(),
                         complete: !data.incomplete,
+                        unreadable: data.skipped_entries > 0,
                     }),
                     holdings: data.holdings.map(sync_holdings),
                     security_movements: data.depot_movements.map(|movements| sync_movements(movements, fetched_on)),

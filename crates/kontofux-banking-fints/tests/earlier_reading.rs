@@ -160,6 +160,7 @@ fn bring(db: &mut Database, way: Way, format: ImportFormat, entries: Vec<Transac
                         to: TODAY,
                         entries,
                         complete: true,
+                        unreadable: false,
                     }),
                     holdings: None,
                     security_movements: None,

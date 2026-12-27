@@ -23,13 +23,17 @@
 //! booking (card payments are often booked days later, with an earlier
 //! date). Only an entry that is sure to be such a booking is matched (and
 //! left out, see `crate::sync`): of the same amount as exactly one such
-//! booking at most [`POSSIBLE_DUPLICATE_DAYS`] days away, with the same
-//! booking date or a similar counterparty (what an import calls a strong
-//! pair), which no other booked entry of the whole batch (also those left
-//! out before the overlap, and those after it) is that close to, whose days
+//! booking near it, which no other booked entry of the whole batch (also
+//! those left out before the overlap, and those after it) is near, whose days
 //! around it the batch covers completely; pending entries of the batch claim
-//! too (the booking they will be). A new pending entry with such a booking
-//! near it is marked: until it is booked, it may be that one twice.
+//! too (the booking they will be). Near is a booking date at most
+//! [`POSSIBLE_DUPLICATE_DAYS`] days away, or one that is the other's value
+//! date (as for an import). And they must agree: booked on the same day and
+//! not by two different names, or at most those days apart by the same one
+//! (`duplicates::same_party`, stricter than what an import proposes: here
+//! nobody is asked). A booking the user moved to another account only marks.
+//! A new pending entry with such a booking near it is marked: until it is
+//! booked, it may be that one twice.
 //!
 //! A matched entry that succeeds the bank's own pending entry goes with it,
 //! and the booking gets that entry's user data (`crate::sync`). One that
@@ -55,7 +59,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::recognise::{Bookings, Entry};
-use crate::import::duplicates::similar_parties;
+use crate::import::duplicates::{same_party, BookingKey};
 use crate::{Date, Money, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
 
 /// Whose bookings entries are compared with.
@@ -75,8 +79,6 @@ pub(crate) struct Overlap {
     /// The day the new source took over; from it on, an entry with no
     /// booking of its amount near it is new (all of them for files).
     pub(crate) start: Date,
-    /// The overlap ends before this day.
-    pub(crate) until: Date,
     /// The new source.
     pub(crate) source: TransactionSource,
     /// The days the batch reports completely; `None` for an incomplete
@@ -84,7 +86,7 @@ pub(crate) struct Overlap {
     pub(crate) range: Option<(Date, Date)>,
     /// The booked entries of the batch left out before the overlap: they
     /// may be the bookings near its start too.
-    pub(crate) left_out: Vec<(Date, Money)>,
+    pub(crate) left_out: Vec<BookingKey>,
     pub(crate) others: Others,
 }
 
@@ -97,6 +99,50 @@ impl Overlap {
             (Others::Files, source) => matches!(source, TransactionSource::FileImport(_)),
         };
         other && tx.status.is_booked()
+    }
+}
+
+/// Bookings by amount and day, for finding those near an entry.
+#[derive(Default)]
+struct NearBookings {
+    /// The booking dates and the indices (into the stored transactions), in
+    /// order.
+    by_day: HashMap<Money, Vec<(Date, usize)>>,
+    by_value_day: HashMap<(Money, Date), Vec<usize>>,
+}
+
+impl NearBookings {
+    fn of<'a>(bookings: impl Iterator<Item = (usize, &'a Transaction)>) -> Self {
+        let mut near = Self::default();
+        for (index, tx) in bookings {
+            near.by_day.entry(tx.amount).or_default().push((tx.booking_date, index));
+            if let Some(value_date) = tx.value_date {
+                near.by_value_day.entry((tx.amount, value_date)).or_default().push(index);
+            }
+        }
+        near.by_day.values_mut().for_each(|days| days.sort_unstable());
+        near
+    }
+
+    fn any_from(&self, first: Date) -> bool {
+        self.by_day.values().any(|days| days.last().is_some_and(|(day, _)| *day >= first))
+    }
+
+    /// The indices of the bookings near `entry`, each once.
+    fn near(&self, entry: &BookingKey) -> Vec<usize> {
+        let days = self.by_day.get(&entry.amount).map(Vec::as_slice).unwrap_or_default();
+        let booked_between = |first: Date, last: Date| {
+            let start = days.partition_point(|(day, _)| *day < first);
+            days[start..].iter().take_while(move |(day, _)| *day <= last).map(|(_, index)| *index)
+        };
+        let day = entry.booking_date;
+        let around = booked_between(day.add_days(-POSSIBLE_DUPLICATE_DAYS), day.add_days(POSSIBLE_DUPLICATE_DAYS));
+        let on_value_date = entry.value_date.into_iter().flat_map(|day| booked_between(day, day));
+        let valued = self.by_value_day.get(&(entry.amount, day)).into_iter().flatten().copied();
+        let mut near: Vec<usize> = around.chain(on_value_date).chain(valued).collect();
+        near.sort_unstable();
+        near.dedup();
+        near
     }
 }
 
@@ -124,69 +170,46 @@ pub(super) fn judge(
     overlap: &Overlap,
 ) -> Vec<Option<Verdict>> {
     let mut verdicts = vec![None; incoming.len()];
-    let in_overlap: Vec<usize> = (0..incoming.len())
-        .filter(|&i| {
-            let tx = &incoming[i];
-            entries[i] == Entry::New && tx.booking_date >= overlap.from && tx.booking_date < overlap.until
-        })
-        .collect();
+    let in_overlap: Vec<usize> =
+        (0..incoming.len()).filter(|&i| entries[i] == Entry::New && incoming[i].booking_date >= overlap.from).collect();
     if in_overlap.is_empty() {
         return verdicts;
     }
-    // The bookings an entry may be, by amount and then date.
-    let mut by_amount: HashMap<Money, Vec<(Date, usize)>> = HashMap::new();
-    for (index, tx) in &bookings.stored {
-        if overlap.compares(tx) && !recognised.contains(index) {
-            by_amount.entry(tx.amount).or_default().push((tx.booking_date, *index));
-        }
-    }
-    for list in by_amount.values_mut() {
-        list.sort_unstable();
-    }
-    let (near_from, near_until) =
-        (overlap.from.add_days(-POSSIBLE_DUPLICATE_DAYS), overlap.until.add_days(POSSIBLE_DUPLICATE_DAYS));
-    let left_over = by_amount.values().flatten().any(|(day, _)| *day >= near_from && *day < near_until);
-    if !left_over {
+    let others = NearBookings::of(
+        bookings.stored.iter().copied().filter(|(index, tx)| overlap.compares(tx) && !recognised.contains(index)),
+    );
+    if !others.any_from(overlap.from.add_days(-POSSIBLE_DUPLICATE_DAYS)) {
         return verdicts;
     }
-    let near = |day: Date, amount: Money| -> Vec<(Date, usize)> {
-        let Some(list) = by_amount.get(&amount) else {
-            return Vec::new();
-        };
-        let (first, last) = (day.add_days(-POSSIBLE_DUPLICATE_DAYS), day.add_days(POSSIBLE_DUPLICATE_DAYS));
-        let start = list.partition_point(|(booked, _)| *booked < first);
-        list[start..].iter().take_while(|(booked, _)| *booked <= last).copied().collect()
-    };
     // Every entry of the batch may be the booking near it, also a pending
     // one (the booking it will be).
-    let claimants = incoming.iter().map(|tx| (tx.booking_date, tx.amount)).chain(overlap.left_out.iter().copied());
+    let claimants = incoming.iter().map(BookingKey::of).chain(overlap.left_out.iter().copied());
     let mut uses: HashMap<usize, usize> = HashMap::new();
-    for (day, amount) in claimants {
-        for (_, index) in near(day, amount) {
-            *uses.entry(index).or_default() += 1;
-        }
+    for index in claimants.flat_map(|key| others.near(&key)) {
+        *uses.entry(index).or_default() += 1;
     }
     let covered = |booked: Date| {
         overlap.range.is_some_and(|(from, to)| {
             booked.add_days(-POSSIBLE_DUPLICATE_DAYS) >= from && booked.add_days(POSSIBLE_DUPLICATE_DAYS) <= to
         })
     };
-    // As sure as an import is where it proposes to leave an entry out.
-    let strong = |tx: &Transaction, index: usize| {
-        let same = |stored: &Transaction| tx.booking_date == stored.booking_date || similar_parties(tx, stored);
-        bookings.transaction(index).is_some_and(same)
+    let agree = |tx: &Transaction, stored: &Transaction| match tx.booking_date.days_until(stored.booking_date).abs() {
+        0 => same_party(tx, stored) != Some(false),
+        days => days <= POSSIBLE_DUPLICATE_DAYS && same_party(tx, stored) == Some(true),
+    };
+    let is = |tx: &Transaction, index: usize| {
+        uses.get(&index) == Some(&1)
+            && bookings.transaction(index).is_some_and(|stored| {
+                stored.account_id == tx.account_id && covered(stored.booking_date) && agree(tx, stored)
+            })
     };
     for &i in &in_overlap {
         let tx = &incoming[i];
-        let found = near(tx.booking_date, tx.amount);
-        verdicts[i] = match found.as_slice() {
+        verdicts[i] = match others.near(&BookingKey::of(tx)).as_slice() {
             // From the first day on, only a booking near it may be one.
             [] if tx.booking_date >= overlap.start => None,
             [] if !tx.status.is_booked() => None,
-            _ if !tx.status.is_booked() => Some(Verdict::Unmatched),
-            [(booked, index)] if uses.get(index) == Some(&1) && covered(*booked) && strong(tx, *index) => {
-                Some(Verdict::Matched(*index))
-            }
+            [index] if tx.status.is_booked() && is(tx, *index) => Some(Verdict::Matched(*index)),
             _ => Some(Verdict::Unmatched),
         };
     }

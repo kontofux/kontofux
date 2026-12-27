@@ -41,11 +41,38 @@ pub struct Payment {
     pub listed: i64,
     /// The day from which the new source lists it as pending until then.
     pub pending: Option<i64>,
+    /// Neither source names who it went to: the text is in the purpose.
+    pub unnamed: bool,
+    /// Both sources give the same purpose, as a bank's own table does.
+    pub same_text: bool,
+    /// The value date at the new source.
+    pub value: Option<i64>,
+}
+
+/// How the new source words `name`: in other letters, some with what a card
+/// payment adds.
+pub fn at_bank(name: &str) -> String {
+    let name = name.to_uppercase();
+    match name.bytes().map(usize::from).sum::<usize>() % 3 {
+        0 => name,
+        1 => format!("KARTENZAHLUNG {name} MUSTERSTADT 4711"),
+        _ => format!("{name} GMBH"),
+    }
 }
 
 /// One both sources book on `date` (and list from then on).
 pub fn payment(name: &str, minor: i64, date: i64) -> Payment {
-    Payment { name: name.into(), minor, earlier: Some(date), date, listed: date, pending: None }
+    Payment {
+        name: name.into(),
+        minor,
+        earlier: Some(date),
+        date,
+        listed: date,
+        pending: None,
+        unnamed: false,
+        same_text: false,
+        value: Some(date),
+    }
 }
 
 pub fn at(days: i64) -> Date {
@@ -55,19 +82,26 @@ pub fn at(days: i64) -> Date {
 fn entry(payment: &Payment, new_source: bool, references: bool, status: BookingStatus) -> RemoteTransaction {
     // Nothing but the amount and the days tie the two sources' texts.
     let (who, date, prefix) = match new_source {
-        true => (payment.name.to_uppercase(), payment.date, "N"),
+        true => (at_bank(&payment.name), payment.date, "N"),
         false => (payment.name.clone(), payment.earlier.unwrap(), "E"),
     };
     let booked = status.is_booked();
+    let value = if new_source { payment.value } else { None };
+    let (counterparty_name, purpose) = match (payment.unnamed, booked) {
+        (true, _) => (None, who),
+        (false, true) if payment.same_text => (Some(who), format!("Payment to {}", payment.name)),
+        (false, true) => (Some(who), format!("{prefix} text")),
+        (false, false) => (Some(who), "announced".into()),
+    };
     RemoteTransaction {
         booking_date: at(date),
         amount: Money::from_minor(payment.minor, Currency::EUR),
-        counterparty_name: Some(who),
-        purpose: if booked { format!("{prefix} text") } else { "announced".into() },
+        counterparty_name,
+        purpose,
         status,
         // A bank gives an announced payment no reference.
         bank_ref: (booked && references).then(|| format!("{prefix}-{}", payment.name)),
-        value_date: None,
+        value_date: value.map(at),
         counterparty_iban: None,
         counterparty_bic: None,
         end_to_end_reference: None,
@@ -223,19 +257,23 @@ impl Account {
             .transactions
             .iter()
             .filter(|tx| tx.account_id == self.id)
-            .map(|tx| (tx.id, (tx.counterparty.clone(), tx.status.is_booked(), mark(tx))))
+            .map(|tx| {
+                let who = if tx.counterparty.is_empty() { &tx.purpose } else { &tx.counterparty };
+                (tx.id, (who.clone(), tx.status.is_booked(), mark(tx)))
+            })
             .collect()
     }
 
     /// The bookings of the payment `name`, with whether they are marked.
     pub fn copies(&self, name: &str) -> Vec<(String, bool)> {
-        let of_payment = |entry: &&(String, bool, bool)| entry.0.eq_ignore_ascii_case(name);
+        let of_payment = |entry: &&(String, bool, bool)| entry.0 == name || entry.0 == at_bank(name);
         self.stored().values().filter(of_payment).map(|(who, _, marked)| (who.clone(), *marked)).collect()
     }
 
-    /// Deletes the copies of `who` as the user does.
+    /// Deletes the bookings stored as `who` as the user does.
     pub fn delete(&mut self, who: &str) {
-        let ids: Vec<u64> = self.db.transactions.iter().filter(|tx| tx.counterparty == who).map(|tx| tx.id).collect();
+        let stored = self.stored().into_iter();
+        let ids: Vec<u64> = stored.filter(|(_, (stored, ..))| stored == who).map(|(id, _)| id).collect();
         assert!(!ids.is_empty(), "{who}");
         ids.into_iter().for_each(|id| assert!(self.db.remove_transaction(id).unwrap()));
     }

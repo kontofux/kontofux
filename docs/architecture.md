@@ -3013,25 +3013,37 @@ vanished meanwhile):
 - **A file first, the bank second** (`sync/overlap.rs`, `Others::Files`): in
   every sync of an account that has booked transactions from statement files,
   also "Fetch Older Transactions", the booked entries not recognised so far
-  are compared with those. One is left out only if it is of the same amount
-  as exactly one of them at most 3 days away, with the same booking date or a
-  similar counterparty (a strong pair, as an import calls it), no other entry
-  of the batch is that near to it, and the batch reported the days around it
-  completely. Any other one with such a booking near it is stored and marked
+  are compared with those. Near is a booking of the same amount with a
+  booking date at most 3 days away, or one that is the other's value date (as
+  for an import). An entry is left out only if exactly one such booking is
+  near it, no other entry of the batch is near that one, the batch reported
+  the days around it completely and without entries that couldn't be read
+  (`SyncedTransactions::unreadable`), the booking is still in this account,
+  and the two agree: booked on the same day unless both name a counterparty
+  and not the same one, or at most 3 days apart with the same one.
+  `duplicates::same_party` is stricter there than what an import proposes, as
+  nobody is asked: all of the shorter name must be in the longer one, one
+  shared word ("REWE Berlin", "ALDI Berlin") isn't enough, and neither is the
+  purpose. Any other entry with such a booking near it is stored and marked
   `POSSIBLE_DUPLICATE`: so are the copies of the first and last 3 days a first
-  sync reads, and equal payments of a day. One with none near it is new and
-  unmarked: a booking the file lacks is never marked. What an entry was taken
-  for is noted on the booking (`sync/also_reported.rs`, "One source per
-  account" below), which makes every later sync recognise it, and it counts
-  as reported by the bank, so "Remove Import" keeps it.
-  `SyncSummary::matched_elsewhere` and `possible_duplicates` count both, and
-  the sync's report says them once. Where the source was just switched, the
+  sync reads, and equal amounts within 3 days of each other. One with none
+  near it is new and unmarked: a booking the file lacks is never marked. What
+  an entry was taken for is noted on the booking (`sync/also_reported.rs`,
+  "One source per account" below), which makes every later sync recognise it,
+  and it counts as reported by the bank, so "Remove Import" keeps it.
+  `SyncSummary::matched_elsewhere` (with the latest three of them) and
+  `possible_duplicates` say it once in the sync's report; a booking's details
+  show the bank's version of it for good ("Also Reported by Your Bank",
+  `kontofux_core::also_reported`). Where the source was just switched, the
   rule of that wins. An account without bookings from files is synced as if
-  this didn't exist. Known limits: a payment only the file has and another
-  one only the bank has, of one amount, within 3 days and alike in day or
-  name, are taken for one (an import proposes the same); bookings of a
-  connection removed before aren't compared, so an account set up again
-  through another service has those from before twice where the texts differ.
+  this didn't exist. In a generated quarter of an account
+  (`most_of_a_usual_table_is_left_out`) 93 to 100 % are left out, but only
+  40 % with purchases of one amount every day or two whose texts differ. Known
+  limits: a payment only the file has and another one only the bank has, of
+  one amount and day, at least one without a name, are taken for one;
+  bookings of a connection removed before aren't compared, so an account set
+  up again through another service has those from before twice where the texts
+  differ.
 - **Balances**: the bank's booked balance (in the account's currency, not
   older than the stored `balance_date`) becomes the balance with its date
   (fetch day if undated or dated after the fetch day; a stored date after
@@ -3173,8 +3185,8 @@ Its syncs (`Database::apply_sync_batch`,
   account's latest booking of other sources, whichever is later), take a booked
   entry the usual rules (with the cross-source keys) don't recognise as the
   account's booking from another source (not one entered by hand) of the
-  same amount at most 3 days away only if that is the only one, has the same
-  booking date or a similar counterparty, no other
+  same amount near it only if that is the only one, day and counterparty
+  agree (as for files, §9 "A file first, the bank second"), no other
   entry of the whole batch (also those left out, those after the overlap
   and pending ones) is that near to it, and the batch reported the days
   around it completely; such an entry is left out (counted as a duplicate)
@@ -3192,7 +3204,7 @@ Its syncs (`Database::apply_sync_batch`,
   what is stored is never taken away later;
 - note on the booking a left out entry was taken for how this connection
   reports it (`sync/also_reported.rs`: connection, day, fingerprint, bank
-  reference; `ALSO_REPORTED_AS` in its `extras`, one per booking), also where
+  reference, and the counterparty for showing it; `ALSO_REPORTED_AS` in its `extras`, one per booking), also where
   a cross-source key recognised it. Every later sync recognises the entry by
   that as it recognises its own bookings, before the cross-source keys and
   the comparison above: whether an entry is the only one of its amount, or
@@ -3201,7 +3213,7 @@ Its syncs (`Database::apply_sync_batch`,
   booking learns nothing from it. A booking an import brought in counts as
   reported by the bank from then on, so "Remove Import" keeps it: the new
   source wouldn't bring it again. (It also keeps one of the amount of a
-  bank's booking the user deleted, at most 3 days from it:
+  bank's booking the user deleted, at most 14 days from it:
   `ImportRemoval::bank_copy_deleted`.) The connection's id in the note isn't
   compared: one removed and set up again has another. A deleted booking keeps the note with its
   cross-source keys, so the other source's copy stays away too. An account

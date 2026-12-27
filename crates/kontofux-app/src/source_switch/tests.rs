@@ -204,9 +204,22 @@ fn the_summary_says_what_becomes_of_each_bank_account() {
 
 #[test]
 fn a_sync_notes_what_it_left_out_and_marked() {
-    assert!(sync_notes(None, 0, 0).is_empty());
+    use kontofux_core::{LeftOutEntry, MatchedElsewhere, SwitchLeftOut, SyncSummary};
+    let sync_notes = |summary: &SyncSummary| sync_notes(summary, Settings::default());
+    assert!(sync_notes(&SyncSummary::default()).is_empty());
     let first_day = Date::new(2026, 5, 11).unwrap();
-    let notes = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 2 }), 4, 3);
+    let entry = |day| LeftOutEntry {
+        day: Date::new(2026, 5, day).unwrap(),
+        amount: Money::from_minor(-1_250, Currency::EUR),
+        counterparty: "A name that goes on and on, longer than anybody reads".into(),
+    };
+    let summary = SyncSummary {
+        switch_left_out: Some(SwitchLeftOut { first_day, known: 1, other: 2 }),
+        matched_elsewhere: MatchedElsewhere { count: 40, first: vec![entry(19), entry(18), entry(17)] },
+        possible_duplicates: 3,
+        ..SyncSummary::default()
+    };
+    let notes = sync_notes(&summary);
     assert_eq!(notes[0], "1 older booking was left out: the account has it from its earlier connection.");
     assert_eq!(
         notes[1],
@@ -215,8 +228,14 @@ fn a_sync_notes_what_it_left_out_and_marked() {
             format_date(first_day)
         )
     );
-    assert_eq!(notes[2], "4 bookings were left out because the account already has them from another source.");
+    let start = "40 bookings were left out as ones the account has from another source, the latest: \
+                 2026-05-19, -12,50 €, A name that goes on and on, longer than…; 2026-05-18, ";
+    assert!(notes[2].starts_with(start), "{}", notes[2]);
+    assert_eq!(notes[2].matches("; ").count(), 2);
     assert!(notes[3].starts_with("3 bookings may already be in the account from another source"));
-    let only_known = sync_notes(Some(kontofux_core::SwitchLeftOut { first_day, known: 1, other: 0 }), 0, 0);
-    assert_eq!(only_known.len(), 1);
+    let only_known = SyncSummary {
+        switch_left_out: Some(SwitchLeftOut { first_day, known: 1, other: 0 }),
+        ..SyncSummary::default()
+    };
+    assert_eq!(sync_notes(&only_known).len(), 1);
 }

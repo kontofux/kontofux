@@ -1164,12 +1164,24 @@ An entry imported without your choice is marked **Possible duplicate**: the
 mark is shown in the transaction list and its details, and goes once you
 mark the transaction reviewed or edit it. If it is the same booking, delete
 one of the two. The same happens the other way round, when you import a file
-first and synchronize the account with your bank later: transactions Kontofux
-is sure about (the same amount, the same day or a similar name, and no other
-one it could be) are left out, the others are added and marked, and the
-synchronization's summary says how many. In the first and last three days
-your bank sends, Kontofux is less sure, as it can't see what comes before and
-after them.
+first and synchronize the account with your bank later. A transaction from
+your bank is left out if there is just one of its amount in the file within
+three days, and either both are of the same day and don't name different
+people or shops, or they are a few days apart and name the same. The others
+that look like one of the file are added and marked: those of the first and
+last three days your bank sends, for example, and equal amounts every day or
+two. The synchronization's summary says how many were left out and names the
+latest, and the details of a transaction show under **Also Reported by Your
+Bank** which one was left out for it.
+
+Kontofux can be wrong there, if the file has a payment your bank doesn't know
+and your bank one the file lacks. To get back what was left out: delete the
+transaction from the file, choose **Allow Deleted Transactions Again…** in the
+account's menu (others you deleted may come back too), and fetch the time with
+**Fetch Older Transactions…**. Import the file again then if its transaction
+should stay as well: Kontofux asks about it. After switching an account to
+another connection, this only works for days since the switch: enter the
+transaction yourself otherwise.
 
 An entry you left out of an import is asked about again if you import the
 file once more.
@@ -1184,7 +1196,7 @@ and what stays: entries you changed (edited, categorised, commented,
 reviewed, given an attachment, moved), entries your bank has reported since
 (they stand for your bank's), entries a later import holds too (they stay
 with that import), and entries that may be a transaction from your bank you
-deleted (the same amount within three days): your bank's copy won't come
+deleted (the same amount within two weeks): your bank's copy won't come
 back, so this may be the only one. If it is another one, delete it yourself. Details the import added to other
 entries and an account balance it took over stay; pending entries its
 bookings replaced don't come back. A backup is made first, and **Undo**

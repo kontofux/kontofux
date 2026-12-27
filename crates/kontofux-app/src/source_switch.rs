@@ -27,6 +27,7 @@ use crate::change::Change;
 use crate::dates::format_date;
 use crate::i18n::{gettext, ngettext};
 use crate::undo::UndoToken;
+use kontofux_core::Settings;
 
 /// The accounts of `proposal` another connection keeps up to date that may
 /// switch to the connection `connection_id` (`None`: being set up), which
@@ -280,10 +281,12 @@ pub fn losses(database: &Database, account_id: u64, kind: &ConnectionKind) -> Ve
 
 /// What a sync's summary notes about the bookings of an account that has
 /// some from another source, one sentence each: what a new source's first
-/// sync left out of the days before it (`left_out`, said once per switch),
-/// how many bookings the sync took for ones from another source and left out
-/// (`matched`), and how many it marked because they may be (`marked`).
-pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, matched: usize, marked: usize) -> Vec<String> {
+/// sync left out of the days before it (said once per switch), which
+/// bookings the sync took for ones from another source and left out, and how
+/// many it marked because they may be.
+pub fn sync_notes(summary: &kontofux_core::SyncSummary, settings: Settings) -> Vec<String> {
+    let (left_out, matched, marked) =
+        (summary.switch_left_out, &summary.matched_elsewhere, summary.possible_duplicates);
     let mut notes = Vec::new();
     if let Some(left_out) = left_out {
         if left_out.known > 0 {
@@ -309,15 +312,24 @@ pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, matched: usize
             );
         }
     }
-    if matched > 0 {
-        notes.push(
-            ngettext(
-                "{n} booking was left out because the account already has it from another source.",
-                "{n} bookings were left out because the account already has them from another source.",
-                crate::bank_sync::count(matched),
-            )
-            .replace("{n}", &matched.to_string()),
-        );
+    if matched.count > 0 {
+        let named: Vec<String> = matched.first.iter().map(|entry| left_out_entry(entry, settings)).collect();
+        let text = match matched.count > named.len() {
+            false => ngettext(
+                // Translators: {list} names each by day, amount and counterparty.
+                "{n} booking was left out as one the account has from another source: {list}",
+                "{n} bookings were left out as ones the account has from another source: {list}",
+                crate::bank_sync::count(matched.count),
+            ),
+            true => ngettext(
+                // Translators: {list} names the latest three by day, amount
+                // and counterparty.
+                "{n} booking was left out as one the account has from another source, the latest: {list}",
+                "{n} bookings were left out as ones the account has from another source, the latest: {list}",
+                crate::bank_sync::count(matched.count),
+            ),
+        };
+        notes.push(text.replace("{n}", &matched.count.to_string()).replace("{list}", &named.join("; ")));
     }
     if marked > 0 {
         notes.push(
@@ -330,6 +342,21 @@ pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, matched: usize
         );
     }
     notes
+}
+
+/// The longest name in the list of what was left out, in characters.
+const MAX_NAME: usize = 40;
+
+/// "2026-05-12, -7,00 €, REWE": an entry the bank sent that was left out.
+fn left_out_entry(entry: &kontofux_core::LeftOutEntry, settings: Settings) -> String {
+    let words: Vec<&str> = entry.counterparty.split_whitespace().collect();
+    let mut name = words.join(" ");
+    if name.chars().count() > MAX_NAME {
+        name = name.chars().take(MAX_NAME - 1).chain(['…']).collect();
+    }
+    let mut parts = vec![format_date(entry.day), crate::report_text::money_text(settings, entry.amount)];
+    parts.extend((!name.is_empty()).then_some(name));
+    parts.join(", ")
 }
 
 fn account_name(database: &Database, id: u64) -> String {

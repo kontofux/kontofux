@@ -13,7 +13,7 @@
 
 mod support;
 
-use crate::support::{payment, Account, Payment};
+use crate::support::{at_bank, payment, Account, Payment};
 
 /// Payments of the weeks around the switch as both sources know them: one or
 /// two a day, some booked a day or two apart, every fifth of the same amount.
@@ -58,7 +58,7 @@ fn after_the_first_sync_only_new_bookings_come_in() {
         for payment in payments.iter().filter(|payment| payment.listed <= 0 && payment.date > -20) {
             let copies = account.copies(&payment.name);
             let sure = [(payment.name.clone(), false)];
-            let unsure = [sure[0].clone(), (payment.name.to_uppercase(), true)];
+            let unsure = [sure[0].clone(), (at_bank(&payment.name), true)];
             let recent = payment.earlier.unwrap() + 3 > first;
             assert_eq!(copies, if recent { &unsure[..] } else { &sure[..] }, "first {first}: {}", payment.name);
         }
@@ -79,11 +79,8 @@ fn after_the_first_sync_only_new_bookings_come_in() {
             assert!(gone.is_empty(), "first {first}, day {day}: gone or changed: {gone:?}");
             let mut came: Vec<String> =
                 stored.iter().filter(|(id, _)| !known(id)).map(|(_, (who, ..))| who.clone()).collect();
-            let mut new: Vec<String> = payments
-                .iter()
-                .filter(|payment| payment.listed == day)
-                .map(|payment| payment.name.to_uppercase())
-                .collect();
+            let mut new: Vec<String> =
+                payments.iter().filter(|payment| payment.listed == day).map(|payment| at_bank(&payment.name)).collect();
             came.sort();
             new.sort();
             assert_eq!(came, new, "first {first}, day {day}");
@@ -117,7 +114,9 @@ fn pending_payments_become_their_bookings_and_nothing_else_changes() {
         account.sync(first, &payments);
         let settled = |account: &Account| -> Vec<(String, bool, bool)> {
             let mut others: Vec<_> = account.stored().into_values().collect();
-            others.retain(|(who, ..)| !who.eq_ignore_ascii_case("known") && !who.eq_ignore_ascii_case("unknown"));
+            others.retain(|(who, ..)| {
+                *who != "known" && *who != at_bank("known") && *who != "unknown" && *who != at_bank("unknown")
+            });
             others
         };
         let before = settled(&account);
@@ -134,7 +133,7 @@ fn pending_payments_become_their_bookings_and_nothing_else_changes() {
             let unknown = account.copies("unknown");
             assert_eq!(unknown.len(), 1, "first {first}, day {day}: {unknown:?}");
         }
-        let booked = account.stored().into_values().filter(|(who, ..)| who.eq_ignore_ascii_case("known"));
+        let booked = account.stored().into_values().filter(|(who, ..)| who == "known" || *who == at_bank("known"));
         assert_eq!(booked.collect::<Vec<_>>(), [("known".to_owned(), true, false)], "the earlier source's booking");
     }
 }

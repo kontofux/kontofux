@@ -29,6 +29,7 @@ use std::collections::HashMap;
 
 use super::recognise::{Bookings, Found, Slot};
 use crate::extras::keys;
+use crate::fingerprint::normalize_text;
 use crate::{Date, DismissedBooking, Money, Transaction, TransactionFingerprint, TransactionSource};
 
 /// The start of the note among a deleted booking's cross-source keys; no
@@ -43,6 +44,24 @@ pub(super) struct AlsoReported {
     pub(super) day: Date,
     fingerprint: TransactionFingerprint,
     bank_ref: Option<String>,
+    /// Who the counterparty is there; only to show.
+    counterparty: Option<String>,
+}
+
+/// How a bank connection reports a booking the account has from another
+/// source, for showing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlsoReportedAs {
+    /// The booking date there.
+    pub day: Date,
+    /// In the bank's words (untrusted text), if it names one.
+    pub counterparty: Option<String>,
+}
+
+/// How a bank connection reports `tx`, if an entry of a sync was left out as
+/// this booking.
+pub fn also_reported(tx: &Transaction) -> Option<AlsoReportedAs> {
+    AlsoReported::noted_on(tx).map(|noted| AlsoReportedAs { day: noted.day, counterparty: noted.counterparty })
 }
 
 impl AlsoReported {
@@ -54,7 +73,9 @@ impl AlsoReported {
             connection_id,
             day: entry.booking_date,
             fingerprint: entry.provenance.fingerprint.filter(|_| entry.status.is_booked())?,
-            bank_ref: entry.provenance.bank_ref.clone(),
+            // One line each, as they are written.
+            bank_ref: entry.provenance.bank_ref.as_deref().map(|reference| reference.replace('\n', " ")),
+            counterparty: Some(normalize_text(&entry.counterparty)).filter(|name| !name.is_empty()),
         })
     }
 
@@ -73,20 +94,27 @@ impl AlsoReported {
         TransactionSource::BankSync { connection_id: self.connection_id }
     }
 
-    /// `<connection> <day> <fingerprint>[ <bank reference>]`.
+    /// `<connection> <day> <fingerprint>[ <bank reference>]`, and the
+    /// counterparty on a line of its own.
     fn written(&self) -> String {
         let reference = self.bank_ref.as_deref().map(|reference| format!(" {reference}")).unwrap_or_default();
-        format!("{} {} {}{reference}", self.connection_id, self.day, self.fingerprint)
+        let name = self.counterparty.as_deref().map(|name| format!("\n{name}")).unwrap_or_default();
+        format!("{} {} {}{reference}{name}", self.connection_id, self.day, self.fingerprint)
     }
 
     /// Reads [`Self::written`]; `None` for anything else.
     fn read(text: &str) -> Option<Self> {
-        let mut parts = text.splitn(4, ' ');
+        let (note, counterparty) = match text.split_once('\n') {
+            Some((note, counterparty)) => (note, Some(counterparty.to_owned())),
+            None => (text, None),
+        };
+        let mut parts = note.splitn(4, ' ');
         Some(Self {
             connection_id: parts.next()?.parse().ok()?,
             day: Date::parse_iso(parts.next()?)?,
             fingerprint: TransactionFingerprint::parse(parts.next()?)?,
             bank_ref: parts.next().map(str::to_owned),
+            counterparty,
         })
     }
 
@@ -201,9 +229,12 @@ mod tests {
 
     #[test]
     fn a_note_is_read_back_and_anything_else_is_none() {
-        for reference in [None, Some("B1"), Some("with two  spaces ")] {
-            let reported = AlsoReported::of(&entry(8, -500, reference, 2)).unwrap();
-            assert_eq!(AlsoReported::read(&reported.written()), Some(reported));
+        for reference in [None, Some("B1"), Some("with two  spaces "), Some("two\nlines")] {
+            for name in ["", " Shop\n12 ", "1 2 3 4 5"] {
+                let named = Transaction { counterparty: name.into(), ..entry(8, -500, reference, 2) };
+                let reported = AlsoReported::of(&named).unwrap();
+                assert_eq!(AlsoReported::read(&reported.written()), Some(reported));
+            }
         }
         let key = "fp1:00112233445566778899aabbccddeeff";
         assert!(AlsoReported::read(&format!("2 2026-05-08 {key}#0")).is_some());
@@ -250,6 +281,9 @@ mod tests {
         assert_eq!(noted(&announced, &entry(8, -500, None, 2)), None);
         let first = noted(&stored, &entry(8, -500, None, 2)).unwrap();
         assert_eq!(noted(&first, &entry(8, -500, None, 2)), None, "nothing to change");
+        let shown = also_reported(&first).unwrap();
+        assert_eq!((shown.day.day(), shown.counterparty.as_deref()), (8, Some("Shop")));
+        assert_eq!(also_reported(&stored), None);
         let latest = noted(&first, &entry(6, -500, None, 3)).unwrap();
         assert_eq!(AlsoReported::noted_on(&latest).map(|noted| noted.connection_id), Some(3), "the latest counts");
         assert_eq!(Transaction { extras: stored.extras.clone(), ..latest }, stored, "nothing else changes");
