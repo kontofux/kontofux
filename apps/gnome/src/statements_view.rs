@@ -43,7 +43,9 @@ use kontofux_app::depot_rows::STATEMENTS_PAGE;
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::statement_fetch::left_at_bank_text;
 use kontofux_app::statement_schedule;
-use kontofux_app::statements_view::{new_text, statement_items, Scope, StatementItem, StatementTexts};
+use kontofux_app::statements_view::{
+    delete_question, deleted_text, new_text, statement_items, Scope, StatementItem, StatementTexts,
+};
 
 /// What the user asks of a statement or of the tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub(crate) enum StatementsAction {
     Open(u64),
     /// Save a copy of it.
     SaveAs(u64),
+    /// Delete it, with its title, once the user confirms.
+    Delete(u64, String),
     /// Show what the bank has to tell with a statement, and its title.
     ShowNotes(String, Vec<DetailTexts>),
 }
@@ -240,6 +244,7 @@ struct StatementWidgets {
     notes: gtk::Button,
     open: gtk::Button,
     save: gtk::Button,
+    delete: gtk::Button,
     /// The item shown, for the buttons.
     bound: Rc<Cell<Option<StatementItem>>>,
 }
@@ -266,9 +271,10 @@ impl StatementWidgets {
         let notes = button("dialog-information-symbolic", &gettext("Information from Your Bank"));
         let open = button("document-open-symbolic", &gettext("Open"));
         let save = button("document-save-as-symbolic", &gettext("Save As…"));
+        let delete = button("user-trash-symbolic", &gettext("Delete…"));
         let statement = gtk::Box::builder().margin_end(8).build();
         statement.append(&texts);
-        for button in [&notes, &open, &save] {
+        for button in [&notes, &open, &save, &delete] {
             statement.append(button);
         }
 
@@ -292,9 +298,10 @@ impl StatementWidgets {
         on_click(&notes, |row| StatementsAction::ShowNotes(row.texts("").title, row.notes()));
         on_click(&open, |row| StatementsAction::Open(row.id));
         on_click(&save, |row| StatementsAction::SaveAs(row.id));
+        on_click(&delete, |row| StatementsAction::Delete(row.id, row.texts("").title));
 
         let stack = RowStack::new(&[year.upcast_ref(), statement.upcast_ref()]);
-        StatementWidgets { stack, year, statement, texts, new, notes, open, save, bound }
+        StatementWidgets { stack, year, statement, texts, new, notes, open, save, delete, bound }
     }
 
     /// Shows `item`; returns what a screen reader says for it.
@@ -314,7 +321,7 @@ impl StatementWidgets {
                 self.new.set_visible(new);
                 self.notes.set_visible(row.has_notes());
                 // "Open" alone doesn't tell which one.
-                for button in [&self.notes, &self.open, &self.save] {
+                for button in [&self.notes, &self.open, &self.save, &self.delete] {
                     button.update_property(&[gtk::accessible::Property::Description(&title)]);
                 }
                 self.stack.show(&self.statement);
@@ -395,6 +402,7 @@ impl KontofuxWindow {
                         glib::spawn_future_local(async move { win.save_statement_as(attachment).await });
                     }
                 }
+                StatementsAction::Delete(id, title) => win.confirm_delete_statement(id, title),
                 StatementsAction::ShowNotes(title, notes) => present_notes(&win, &title, &notes),
             }
         })
@@ -412,6 +420,18 @@ impl KontofuxWindow {
     /// The statement stored as attachment `id`, unless it is gone.
     fn statement(&self, id: u64) -> Option<Attachment> {
         self.app().with_database(|db| db.attachment(id).cloned()).flatten()
+    }
+
+    /// Asks whether to delete the statement `id`, titled `title`, and does.
+    fn confirm_delete_statement(&self, id: u64, title: String) {
+        let weak = self.downgrade();
+        widgets::ask(self, &delete_question(&title), move || {
+            let Some(win) = weak.upgrade() else { return };
+            // `None`: it is gone already, or Kontofux was locked.
+            if let Some(undo) = win.app().core().delete_statement(id) {
+                win.show_undo_toast(&deleted_text(&title), undo);
+            }
+        });
     }
 
     /// Decrypts the statement into a private temporary file and opens it
@@ -614,10 +634,11 @@ mod tests {
                 button.emit_clicked();
             }
             let asks = asked.take();
-            let [StatementsAction::ShowNotes(title, notes), open, save] = &asks[..] else { panic!("{asks:?}") };
+            let [StatementsAction::ShowNotes(title, notes), open, save, delete] = &asks[..] else { panic!("{asks:?}") };
             assert_eq!((title.as_str(), notes.len()), ("Statement 2026-11-16 – 2026-12-15", 1));
             assert_eq!([open, save], [&StatementsAction::Open(newest), &StatementsAction::SaveAs(newest)]);
-            assert_eq!(buttons(&items[2]).len(), 2, "the bank has nothing to tell with the other one");
+            assert_eq!(*delete, StatementsAction::Delete(newest, title.clone()));
+            assert_eq!(buttons(&items[2]).len(), 3, "the bank has nothing to tell with the other one");
 
             for position in 0..3u32 {
                 list(&view).emit_by_name::<()>("activate", &[&position]);

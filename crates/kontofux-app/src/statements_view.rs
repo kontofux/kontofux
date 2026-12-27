@@ -24,6 +24,7 @@ use crate::bank_details::plain_row;
 use crate::dates::{format_date, format_long_date, format_timestamp, in_words};
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::message::{Question, UserMessage};
 
 /// How a statement is listed: by number, else period, else the day it was
 /// made or its period ended, else the name its file came with, else arrival.
@@ -70,6 +71,29 @@ pub fn notes(info: Option<&StatementInfo>) -> Vec<DetailTexts> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Asks before the statement titled `title` is deleted.
+pub fn delete_question(title: &str) -> Question {
+    Question {
+        message: UserMessage::alert(
+            gettext("Delete This Statement?"),
+            // Translators: {statement} is a statement's title, e.g.
+            // "Statement 5/2026".
+            gettext(
+                "“{statement}”: your bank may not send it a second time. You can undo this right afterwards; later, only a backup brings it back.",
+            )
+            .replace("{statement}", title),
+        ),
+        cancel: gettext("_Cancel"),
+        confirm: gettext("_Delete"),
+        destructive: true,
+    }
+}
+
+/// What a toast says once it was deleted.
+pub fn deleted_text(title: &str) -> String {
+    gettext("“{statement}” deleted").replace("{statement}", title)
 }
 
 /// Whether an account's statements can be fetched.
@@ -462,6 +486,17 @@ mod tests {
         let items = statement_items(db, &Scope::of(db, filter).unwrap());
         let [StatementItem::Year(_), StatementItem::Statement(row)] = &items[..] else { panic!("{items:?}") };
         row.texts("182 kB")
+    }
+
+    #[test]
+    fn deleting_a_statement_is_asked_with_its_title_and_what_it_means() {
+        let question = delete_question("Statement 5/2026");
+        assert!(question.destructive);
+        assert_eq!(question.message.heading.as_deref(), Some("Delete This Statement?"));
+        for part in ["“Statement 5/2026”", "may not send it a second time", "backup"] {
+            assert!(question.message.body.contains(part), "{part}");
+        }
+        assert_eq!(deleted_text("Statement 5/2026"), "“Statement 5/2026” deleted");
     }
 
     #[test]

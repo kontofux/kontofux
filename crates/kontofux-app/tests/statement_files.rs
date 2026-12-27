@@ -27,8 +27,8 @@ use kontofux_app::statements_view::{statement_title, Scope};
 use kontofux_app::undo::UndoOutcome;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    AccountType, Attachment, BackupKind, BackupReason, BankExtras, Currency, Date, Money, NewStatement, StatementInfo,
-    Timestamp,
+    AccountType, Attachment, AttachmentKind, BackupKind, BackupReason, BankExtras, Currency, Date, Money, NewStatement,
+    StatementInfo, Timestamp,
 };
 
 use support::{Fixture, TempDir};
@@ -525,6 +525,49 @@ fn an_import_is_one_change_with_a_backup_before_it_and_one_undo() {
     // The documents stay for a while: a backup or a redo may need them.
     assert_eq!(blobs(&fixture), 4);
     assert!(added.attachments.iter().all(|a| fixture.app.dirs().attachment_store().read(a).is_ok()));
+}
+
+#[test]
+fn a_deleted_statement_is_in_the_backup_before_it_and_comes_back_with_undo() {
+    let fixture = Fixture::unlocked("delete-statement");
+    let giro = add_account(&fixture, "Giro");
+    let kept = store(&fixture, giro, month(1), b"%PDF-1");
+    let deleted = store(&fixture, giro, month(2), b"%PDF-2");
+    let document = attachment(&fixture, deleted);
+    let before = fixture.app.database().unwrap();
+
+    let undo = fixture.app.delete_statement(deleted).unwrap();
+
+    let left: Vec<u64> = fixture.app.database().unwrap().attachments.iter().map(|a| a.id).collect();
+    assert_eq!(left, [kept]);
+    wait_for_backup(&fixture, BackupReason::BeforeStatementDeletion);
+    let store = fixture.app.dirs().attachment_store();
+    assert_eq!(*store.read(&document).unwrap(), *b"%PDF-2", "the undo and the backup may need it");
+    assert!(fixture.app.delete_statement(deleted).is_none(), "it is gone");
+    assert_eq!(fixture.app.undo(undo), UndoOutcome::Restored);
+    assert_eq!(*fixture.app.database().unwrap(), *before);
+    assert_eq!(*store.read(&attachment(&fixture, deleted)).unwrap(), *b"%PDF-2");
+}
+
+/// Deleting a statement never takes another document, and nothing while the
+/// database is locked.
+#[test]
+fn only_statements_are_deleted_and_nothing_while_locked() {
+    let fixture = Fixture::unlocked("delete-other");
+    let giro = add_account(&fixture, "Giro");
+    let receipt = store(&fixture, giro, month(1), b"%PDF-1");
+    let statement = store(&fixture, giro, month(2), b"%PDF-2");
+    fixture
+        .app
+        .mutate(Change::Sidebar, |db| {
+            db.attachments.iter_mut().filter(|a| a.id == receipt).for_each(|a| a.kind = AttachmentKind::Receipt);
+        })
+        .unwrap();
+    assert!(fixture.app.delete_statement(receipt).is_none());
+    assert_eq!(fixture.app.database().unwrap().attachments.len(), 2);
+    fixture.app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    assert!(fixture.app.delete_statement(statement).is_none());
 }
 
 fn wait_for_backup(fixture: &Fixture, reason: BackupReason) {
