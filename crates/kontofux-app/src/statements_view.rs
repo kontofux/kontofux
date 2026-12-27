@@ -25,7 +25,8 @@ use crate::dates::{format_date, format_long_date, format_timestamp, in_words};
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
 
-/// How a statement is listed: by number, else period, else arrival.
+/// How a statement is listed: by number, else period, else the day it was
+/// made, else the name its file came with, else arrival.
 pub fn statement_title(info: Option<&StatementInfo>, received: Timestamp) -> String {
     let info = info.cloned().unwrap_or_default();
     match (info.number, info.year, info.period_start, info.period_end) {
@@ -43,6 +44,9 @@ pub fn statement_title(info: Option<&StatementInfo>, received: Timestamp) -> Str
         }
         _ => {
             let created = info.extras.get(keys::CREATED_ON).map(format_date);
+            if let (None, Some(name)) = (&created, info.extras.text(keys::FILE_NAME)) {
+                return name.to_owned();
+            }
             // Translators: a statement without number or period, by when the
             // bank made it or it arrived.
             gettext("Statement of {date}").replace("{date}", &created.unwrap_or_else(|| format_timestamp(received)))
@@ -180,9 +184,9 @@ pub struct StatementRow {
     /// The attachment.
     pub id: u64,
     /// See [`ScopeAccount::label`].
-    account: Option<Rc<str>>,
-    info: StatementInfo,
-    received: Timestamp,
+    pub(crate) account: Option<Rc<str>>,
+    pub(crate) info: StatementInfo,
+    pub(crate) received: Timestamp,
     /// The document's size in bytes.
     pub size: u64,
 }
@@ -236,7 +240,7 @@ pub fn new_text() -> String {
 }
 
 /// The local day `timestamp` is on.
-fn received_on(timestamp: Timestamp) -> Date {
+pub(crate) fn received_on(timestamp: Timestamp) -> Date {
     time::local_time(timestamp)
         .map_or_else(|| Date::from_day_number(timestamp.0.div_euclid(24 * 60 * 60)), |time| time.date)
 }
@@ -506,5 +510,13 @@ mod tests {
         extras.put(keys::CREATED_ON, kontofux_core::Date::new(2026, 6, 1));
         let created = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
         assert_eq!(statement_title(Some(&created), Timestamp(1_780_000_000)), "Statement of 2026-06-01");
+        let named = |date| {
+            let mut extras = kontofux_core::BankExtras::builder();
+            extras.text(keys::FILE_NAME, "Auszug.pdf").put(keys::CREATED_ON, date);
+            let info = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
+            statement_title(Some(&info), Timestamp(1_780_000_000))
+        };
+        assert_eq!(named(None), "Auszug.pdf");
+        assert_eq!(named(kontofux_core::Date::new(2026, 6, 1)), "Statement of 2026-06-01");
     }
 }

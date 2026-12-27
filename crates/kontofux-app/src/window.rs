@@ -15,10 +15,24 @@ use kontofux_core::MoneyError;
 
 use crate::account_dialog::{AccountDraft, ReferenceCandidate};
 use crate::i18n::{gettext, ngettext};
+use crate::statement_export::Exported;
 use crate::transaction_dialog::{AccountChoice, TransactionDraft};
 
-/// The body of the "Delete Account?" question: what goes with the account.
-pub fn account_deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) -> String {
+/// The body of the "Delete Account?" question: what goes with the account,
+/// and what became of its statements if they were `exported` just before.
+pub fn account_deletion_text(
+    name: &str,
+    deletion: &kontofux_core::AccountDeletion,
+    exported: Option<&Exported>,
+) -> String {
+    let question = deletion_text(name, deletion);
+    let exported = exported.map(Exported::text).filter(|text| !text.is_empty());
+    let hint = (deletion.statements > 0 && exported.is_none())
+        .then(|| gettext("Your bank may not send the statements again. To keep them, export them first."));
+    [exported, Some(question), hint].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+}
+
+fn deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) -> String {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let mut parts = Vec::new();
     if deletion.transactions > 0 {
@@ -27,14 +41,16 @@ pub fn account_deletion_text(name: &str, deletion: &kontofux_core::AccountDeleti
                 .replace("{n}", &deletion.transactions.to_string()),
         );
     }
-    if deletion.documents > 0 {
+    if deletion.statements > 0 {
         parts.push(
-            ngettext(
-                "{n} stored document, such as a bank statement",
-                "{n} stored documents, such as bank statements",
-                count(deletion.documents),
-            )
-            .replace("{n}", &deletion.documents.to_string()),
+            ngettext("{n} bank statement", "{n} bank statements", count(deletion.statements))
+                .replace("{n}", &deletion.statements.to_string()),
+        );
+    }
+    if deletion.other_documents > 0 {
+        parts.push(
+            ngettext("{n} other stored document", "{n} other stored documents", count(deletion.other_documents))
+                .replace("{n}", &deletion.other_documents.to_string()),
         );
     }
     if deletion.linked {
@@ -189,6 +205,7 @@ pub fn money_error_message(error: MoneyError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::statement_export::ExportFailure;
     use kontofux_core::{AccountDeletion, Money};
 
     #[test]
@@ -255,19 +272,21 @@ mod tests {
     fn deleting_an_account_names_what_goes_with_it() {
         let everything = AccountDeletion {
             transactions: 4213,
-            documents: 36,
+            statements: 36,
+            other_documents: 1,
             linked: true,
             payment_orders: 1,
             security_entries: 1,
             depot_snapshots: 52,
         };
 
-        let text = account_deletion_text("Giro", &everything);
+        let text = account_deletion_text("Giro", &everything, None);
 
         assert!(text.starts_with("“Giro” will be deleted together with:"), "{text}");
         for part in [
             "• 4213 transactions",
-            "• 36 stored documents",
+            "• 36 bank statements",
+            "• 1 other stored document",
             "• its link to the bank account",
             "• 1 payment order",
             "• 1 purchase, sale, transfer or split of securities",
@@ -276,8 +295,24 @@ mod tests {
             assert!(text.contains(part), "{part} in {text}");
         }
         assert_eq!(
-            account_deletion_text("Cash", &AccountDeletion::default()),
+            account_deletion_text("Cash", &AccountDeletion::default(), None),
             "“Cash” will be deleted. You can undo this right afterwards."
         );
+    }
+
+    /// The question comes back after an export with what became of it.
+    #[test]
+    fn after_an_export_the_question_says_what_failed() {
+        let deletion = AccountDeletion { statements: 36, ..AccountDeletion::default() };
+        let hint = "To keep them, export them first.";
+        assert!(account_deletion_text("Giro", &deletion, None).ends_with(hint));
+
+        let mut exported = Exported { folder: "Auszüge".into(), written: 35, ..Exported::default() };
+        exported.failed.push(("Statement 5/2026".into(), ExportFailure::Damaged));
+        let text = account_deletion_text("Giro", &deletion, Some(&exported));
+
+        assert!(text.starts_with("35 statements were exported to “Auszüge”."), "{text}");
+        assert!(text.contains("• Statement 5/2026: its stored file is damaged\n\n“Giro” will be deleted"), "{text}");
+        assert!(!text.contains(hint), "{text}");
     }
 }

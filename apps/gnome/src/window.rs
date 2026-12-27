@@ -44,7 +44,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{BackupReason, MoneyError};
+use kontofux_core::{AccountDeletion, BackupReason, MoneyError};
 
 use crate::account_dialog::KontofuxAccountDialog;
 use crate::accounts;
@@ -70,6 +70,7 @@ use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, Clo
 use kontofux_app::row_list::Pending;
 use kontofux_app::saver::{keep_my_version_question, SaveFailure, SaveRemedy};
 use kontofux_app::sidebar_moves::{drop_at, step_move, Direction, Moved, SidebarItem, SidebarMove};
+use kontofux_app::statement_export::Exported;
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
@@ -923,7 +924,7 @@ impl KontofuxWindow {
                 }
             })
         }
-        let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name));
+        let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name, None));
         let on_group_total = on(self, |win, (id, show)| win.app().core().set_group_show_total(id, show));
         let on_step = on(self, |win, (item, direction)| {
             win.step_sidebar_item(item, direction);
@@ -1658,8 +1659,10 @@ impl KontofuxWindow {
     }
 
     /// Asks before deleting an account, naming everything that goes with
-    /// it; a toast then offers to undo it.
-    fn confirm_delete_account(&self, id: u64, name: String) {
+    /// it; a toast then offers to undo it. If it has statements, the question
+    /// offers to export them, and comes back afterwards with what became of
+    /// them (`exported`): only its own "Delete" ever deletes the account.
+    fn confirm_delete_account(&self, id: u64, name: String, exported: Option<Exported>) {
         let deletion = {
             let app = self.app();
             let session = app.session();
@@ -1668,13 +1671,18 @@ impl KontofuxWindow {
             };
             deletion
         };
-        let dialog =
-            adw::AlertDialog::new(Some(&gettext("Delete Account?")), Some(&account_deletion_text(&name, &deletion)));
-        dialog.add_response("cancel", &gettext("_Cancel"));
-        dialog.add_response("delete", &gettext("_Delete"));
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
+        let dialog = delete_account_dialog(&name, &deletion, exported.as_ref());
+        let (weak_win, account) = (self.downgrade(), name.clone());
+        dialog.connect_response(Some("export"), move |_, _| {
+            let Some(win) = weak_win.upgrade() else { return };
+            let (name, before) = (account.clone(), exported.clone());
+            glib::spawn_future_local(async move {
+                let exported = crate::statement_export::export(&win, AccountFilter::Account(id)).await;
+                // Asked again whatever the export brought, never deleted
+                // without that.
+                win.confirm_delete_account(id, name, exported.or(before));
+            });
+        });
 
         // Opened from the account's row (its menu): the focus would go back
         // to that row, which goes away, so the row now at its place gets it.
@@ -1923,9 +1931,47 @@ impl KontofuxWindow {
     }
 }
 
+/// The question before an account is deleted, with what became of its
+/// statements if they were `exported` just before: "cancel" (the default),
+/// "delete" and, if the account has statements, "export".
+fn delete_account_dialog(name: &str, deletion: &AccountDeletion, exported: Option<&Exported>) -> adw::AlertDialog {
+    let text = account_deletion_text(name, deletion, exported);
+    let dialog = adw::AlertDialog::new(Some(&gettext("Delete Account?")), Some(&text));
+    // Names of accounts, folders and statements are plain text.
+    dialog.set_body_use_markup(false);
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    if deletion.statements > 0 {
+        dialog.add_response("export", &gettext("_Export Statements…"));
+    }
+    dialog.add_response("delete", &gettext("_Delete"));
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_an_account_with_statements_offers_their_export_and_comes_back_to_the_question() {
+        crate::display_test::with_gtk(|| {
+            let without = delete_account_dialog("Giro", &AccountDeletion::default(), None);
+            assert!(!without.has_response("export"));
+            let deletion = AccountDeletion { statements: 36, ..AccountDeletion::default() };
+            let exported = Exported { folder: "<b>".into(), written: 36, ..Exported::default() };
+            for exported in [None, Some(&exported)] {
+                let dialog = delete_account_dialog("Giro", &deletion, exported);
+                assert!(dialog.has_response("export") && dialog.has_response("delete"));
+                assert_eq!(dialog.response_appearance("delete"), adw::ResponseAppearance::Destructive);
+                assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+                assert_eq!(dialog.close_response(), "cancel");
+                assert!(dialog.body().contains("• 36 bank statements"));
+                assert_eq!(dialog.body().contains("36 statements were exported to “<b>”."), exported.is_some());
+            }
+        });
+    }
 
     /// The "+" menu above the account list: everything in it needs the
     /// unlocked database, so locking disables it.

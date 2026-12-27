@@ -50,6 +50,8 @@ pub(crate) enum StatementsAction {
     Fetch,
     /// Set when statements are fetched automatically.
     Automatic,
+    /// Save copies of all statements shown in a folder.
+    ExportAll,
     /// Open the statement with this attachment id in the default viewer.
     Open(u64),
     /// Save a copy of it.
@@ -67,6 +69,7 @@ pub(crate) struct StatementsView {
     empty: adw::StatusPage,
     fetch_button: gtk::Button,
     automatic_button: gtk::Button,
+    export_button: gtk::Button,
     /// What is set for automatic fetching.
     automatic: gtk::Label,
     store: gio::ListStore,
@@ -96,8 +99,12 @@ impl StatementsView {
         let automatic_button = gtk::Button::with_mnemonic(&gettext("_Automatic Fetching…"));
         let on_automatic = Rc::clone(&handler);
         automatic_button.connect_clicked(move |_| on_automatic(StatementsAction::Automatic));
+        let export_button = gtk::Button::with_mnemonic(&gettext("_Export All…"));
+        export_button.set_tooltip_text(Some(&gettext("Save the statements shown as PDF files in a folder")));
+        let on_export = Rc::clone(&handler);
+        export_button.connect_clicked(move |_| on_export(StatementsAction::ExportAll));
         // Their words stay whole in the least window, also with large text.
-        for button in [&fetch_button, &automatic_button] {
+        for button in [&fetch_button, &automatic_button, &export_button] {
             widgets::set_button_wraps(button, true);
         }
         let automatic = gtk::Label::builder()
@@ -119,6 +126,7 @@ impl StatementsView {
             .build();
         header.append(&fetch_button);
         header.append(&automatic_button);
+        header.append(&export_button);
 
         let empty = adw::StatusPage::builder()
             .icon_name("x-office-document-symbolic")
@@ -148,6 +156,7 @@ impl StatementsView {
             empty,
             fetch_button,
             automatic_button,
+            export_button,
             automatic,
             store,
             scrolled,
@@ -169,6 +178,7 @@ impl StatementsView {
         let to_top = self.shown.replace(Some(filter)) != Some(filter);
         let items = statement_items(database, &scope);
         self.fetch_button.set_visible(scope.offers_fetch());
+        self.export_button.set_visible(!items.is_empty());
         self.show_automatic(statement_schedule::summary(database, &scope, today()));
         self.stack.set_visible_child_name(if items.is_empty() { EMPTY } else { LIST });
         if items.is_empty() {
@@ -195,6 +205,7 @@ impl StatementsView {
         self.store.remove_all();
         self.shown.set(None);
         self.fetch_button.set_visible(false);
+        self.export_button.set_visible(false);
         self.show_automatic(None);
         self.stack.set_visible_child_name(EMPTY);
     }
@@ -344,6 +355,12 @@ impl KontofuxWindow {
                 StatementsAction::Automatic => {
                     crate::statement_schedule_dialog::present(&win, win.imp().selected_filter.get());
                 }
+                StatementsAction::ExportAll => {
+                    let filter = win.imp().selected_filter.get();
+                    glib::spawn_future_local(async move {
+                        crate::statement_export::export_and_tell(&win, filter).await;
+                    });
+                }
                 StatementsAction::Open(id) => {
                     if let Some(attachment) = win.statement(id) {
                         glib::spawn_future_local(async move { win.open_statement(attachment).await });
@@ -421,7 +438,7 @@ impl KontofuxWindow {
         let app = self.app();
         let file_dialog = gtk::FileDialog::builder()
             .title(gettext("Save Statement"))
-            .initial_name(kontofux_platform::documents::safe_file_name(&attachment.file_name))
+            .initial_name(kontofux_app::statement_export::name_of_copy(&attachment))
             .build();
         let Ok(file) = file_dialog.save_future(Some(self)).await else {
             return;
@@ -587,6 +604,19 @@ mod tests {
         });
     }
 
+    #[test]
+    fn all_are_exported_only_where_there_are_some() {
+        crate::display_test::with_gtk(|| {
+            let (view, asked, window) = shown(&database(2));
+            assert!(view.export_button.get_visible());
+            view.export_button.emit_clicked();
+            assert_eq!(asked.take(), [StatementsAction::ExportAll]);
+            view.update(&database(0), AccountFilter::All);
+            assert!(!view.export_button.get_visible());
+            window.destroy();
+        });
+    }
+
     /// Every row takes the keyboard focus, and so do its buttons (widgets
     /// that aren't on a screen don't pass it on by themselves).
     #[test]
@@ -639,6 +669,7 @@ mod tests {
             lay_out(&view);
             assert_eq!((view.store.n_items(), items(&view).len()), (0, 0));
             assert!(!view.fetch_button.get_visible() && !view.automatic_button.get_visible());
+            assert!(!view.export_button.get_visible());
             assert!(view.automatic.label().is_empty());
             window.destroy();
         });

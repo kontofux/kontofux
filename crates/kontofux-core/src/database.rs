@@ -44,9 +44,11 @@ use kontofux_model::money::CurrencyTotals;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AccountDeletion {
     pub transactions: usize,
-    /// Stored documents: bank statements and files attached to its
+    /// Its stored bank statements.
+    pub statements: usize,
+    /// Its other stored documents, such as files attached to its
     /// transactions.
-    pub documents: usize,
+    pub other_documents: usize,
     /// Linked to an account at a bank.
     pub linked: bool,
     pub payment_orders: usize,
@@ -691,13 +693,16 @@ impl Database {
     pub fn account_deletion(&self, id: u64) -> Option<AccountDeletion> {
         self.account(id)?;
         let removed: HashSet<u64> = self.transactions.iter().filter(|tx| tx.account_id == id).map(|tx| tx.id).collect();
+        let documents = self
+            .attachments
+            .iter()
+            .filter(|a| a.account_id == Some(id) || a.transaction_id.is_some_and(|tx| removed.contains(&tx)))
+            .count();
+        let statements = self.statements_of(id).len();
         Some(AccountDeletion {
             transactions: removed.len(),
-            documents: self
-                .attachments
-                .iter()
-                .filter(|a| a.account_id == Some(id) || a.transaction_id.is_some_and(|tx| removed.contains(&tx)))
-                .count(),
+            statements,
+            other_documents: documents - statements,
             linked: self.account_links.iter().any(|link| link.account_id == id),
             payment_orders: self.payment_orders.iter().filter(|order| order.account_id() == id).count(),
             security_entries: self.security_entries(id).count(),
@@ -1856,6 +1861,23 @@ mod tests {
         database.add_transaction(giro, tx(eur(100), (2026, 5, 1))).unwrap();
         database.add_transaction(giro, tx(eur(200), (2026, 5, 2))).unwrap();
         database.add_transaction(other, tx(eur(300), (2026, 5, 3))).unwrap();
+        for (n, account_id) in [(1, giro), (2, giro), (3, other)] {
+            let new = crate::NewStatement {
+                account_id,
+                file_name: "a.pdf".into(),
+                media_type: "application/pdf".into(),
+                info: crate::StatementInfo::default(),
+            };
+            let blob = crate::StoredBlob {
+                id: crate::BlobId([n; 16]),
+                key: crate::BlobKey::from_bytes(&[n; 32]),
+                size: 5,
+                content_hash: [n; 32],
+            };
+            database.add_statement(new, blob, crate::Timestamp(0)).unwrap();
+        }
+        // A receipt of one of its transactions.
+        database.attachments[1].kind = crate::AttachmentKind::Receipt;
 
         let deletion = database.account_deletion(giro).unwrap();
 
@@ -1863,7 +1885,8 @@ mod tests {
             deletion,
             AccountDeletion {
                 transactions: 2,
-                documents: 0,
+                statements: 1,
+                other_documents: 1,
                 linked: false,
                 payment_orders: 0,
                 ..AccountDeletion::default()

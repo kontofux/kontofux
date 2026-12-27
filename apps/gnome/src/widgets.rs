@@ -45,25 +45,35 @@ pub(crate) fn close_alert(heading: &str, body: &str) -> adw::AlertDialog {
     dialog
 }
 
+/// The response of a [`question_dialog`] that confirms.
+pub(crate) const CONFIRM: &str = "confirm";
+
 /// Asks `question` on `parent`; `on_confirm` runs if the user confirms.
 pub(crate) fn ask(
     parent: &impl IsA<gtk::Widget>,
     question: &kontofux_app::message::Question,
     on_confirm: impl Fn() + 'static,
 ) {
+    let dialog = question_dialog(question);
+    dialog.connect_response(Some(CONFIRM), move |_, _| on_confirm());
+    dialog.present(Some(parent));
+}
+
+/// The alert that asks `question`, with the responses [`CONFIRM`] and, by
+/// default, "cancel".
+pub(crate) fn question_dialog(question: &kontofux_app::message::Question) -> adw::AlertDialog {
     let message = &question.message;
     let dialog = adw::AlertDialog::new(message.heading.as_deref(), Some(&message.body));
     dialog.set_heading_use_markup(false);
     dialog.set_body_use_markup(false);
     dialog.add_response("cancel", &question.cancel);
-    dialog.add_response("confirm", &question.confirm);
+    dialog.add_response(CONFIRM, &question.confirm);
     let appearance =
         if question.destructive { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested };
-    dialog.set_response_appearance("confirm", appearance);
+    dialog.set_response_appearance(CONFIRM, appearance);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
-    dialog.connect_response(Some("confirm"), move |_, _| on_confirm());
-    dialog.present(Some(parent));
+    dialog
 }
 
 /// Shows a plain alert with a "Close" button on `parent`.
