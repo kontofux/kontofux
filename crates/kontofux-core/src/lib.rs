@@ -124,8 +124,8 @@ pub use plugins::{
 };
 pub use reports::Category;
 pub use settings::{
-    AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
-    SettingsError,
+    AutoLock, BackupInterval, BackupSettings, ColorPalette, DateStyle, DecimalSeparator, FlickerSettings, Language,
+    Settings, SettingsError,
 };
 pub use statement_schedule::{Pause, StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 pub use storage::{
