@@ -92,6 +92,17 @@ pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
     capabilities.segment_tan_need(DEPOT_TRANSACTIONS) == TanNeed::Required
 }
 
+/// The request segment of pending transactions alone ("Vormerkposten
+/// anfordern"), which the library doesn't know: with the others they come
+/// along with the booked ones.
+const PENDING_TRANSACTIONS: SegmentId = SegmentId::from_static("HKVMK");
+
+/// Whether the bank's parameters name a request of its own for pending
+/// transactions: they say of every request whether it needs a TAN.
+pub fn lists_pending_request(capabilities: &Capabilities<'_>) -> bool {
+    capabilities.segment_tan_need(PENDING_TRANSACTIONS) != TanNeed::Unknown
+}
+
 /// The request segments of electronic statements: as PDF documents, which
 /// the library prefers, and in other formats.
 const PDF_STATEMENTS: SegmentId = SegmentId::from_static("HKEKP");

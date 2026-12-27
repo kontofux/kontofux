@@ -938,6 +938,24 @@ that has no transactions and that your bank reports as a securities
 account becomes one with its next synchronization, and Kontofux tells you
 so; an account with transactions is never changed.
 
+### Pending transactions are missing
+
+Banks decide whether they send pending transactions over FinTS, and some
+show them only in their own app: Kontofux can't show what it doesn't get. If
+your bank's app shows some and Kontofux doesn't, you can look at what the bank
+sent. Quit Kontofux, start it from a terminal with
+
+```sh
+flatpak run --env=G_MESSAGES_DEBUG=kontofux_banking_fints::read io.github.kontofux.Kontofux
+```
+
+(installed without Flatpak:
+`G_MESSAGES_DEBUG=kontofux_banking_fints::read kontofux`), and synchronize.
+For each account a line appears that says how many booked and pending
+transactions the bank sent, in which format, and whether it sent a list of
+pending ones at all. It holds no names, amounts or account numbers, so you
+can include it when you report the problem.
+
 ## One source per account
 
 An account is kept up to date by one connection at a time. When a

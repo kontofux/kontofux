@@ -27,7 +27,13 @@
 //! that is read ([`documents::fetch_with_sync`]). Each account's turn is
 //! reported ([`Progress`]), so the app can name what it is waiting for.
 //!
-//! Only counts are logged, never what a depot holds.
+//! Only counts are logged, never what a depot holds or a transaction says.
+//! One line per account says how many entries the bank sent, and whether it
+//! sent a document of pending ones at all ([`ReadCounts`]): the answer to
+//! "my bank's app shows pending transactions, Kontofux doesn't"
+//! (docs/development.md, "Logging").
+
+use std::fmt;
 
 use kontofux_banking::types::{
     AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest, FetchedData,
@@ -36,12 +42,15 @@ use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_P
 use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::Balances;
 use kontofux_fints_banking::{Account, Error, Period, Transactions};
+use kontofux_fints_formats::Format;
+use kontofux_model::BookingStatus;
 
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::documents;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
+use crate::mapping::transactions::Mapped;
 use crate::mapping::{self, bank_date, money, Budget};
 use crate::services;
 use crate::store::Checkpoints;
@@ -98,7 +107,7 @@ fn fetch_all<C: Connector>(
         |wanted| &wanted.account,
         |login, index, wanted, account| {
             login.op().emit(Event::Progress(Progress::AccountData { account: index }));
-            fetch_account(login, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
+            fetch_account(login, index, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
         },
     )?;
     extras.log_left_out();
@@ -117,11 +126,12 @@ struct DepotBudget {
     movements: usize,
 }
 
-/// The balances, transactions, holdings and movements of `account` that
-/// `wanted` asks for and the bank offers; movements that need a TAN not if
+/// The balances, transactions, holdings and movements of `account` (the
+/// `index`th of the request) that `wanted` asks for and the bank offers; movements that need a TAN not if
 /// only those `movements_without_tan` are wanted.
 fn fetch_account<C: Connector>(
     login: &mut LoginOperation<'_, C>,
+    index: u32,
     account: &Account,
     wanted: &AccountFetch,
     movements_without_tan: bool,
@@ -139,7 +149,7 @@ fn fetch_account<C: Connector>(
         }
     }
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
-        add_transactions(login, account, range, &mut data, extras)?;
+        add_transactions(login, index, account, range, &mut data, extras)?;
     }
     if wanted.holdings && offered.holdings.is_usable() {
         add_holdings(login, account, &mut data, budget, extras)?;
@@ -256,11 +266,13 @@ fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, 
     data.available_balance = available_balance;
 }
 
-/// The transactions of `account` in `range`: as far as the bank keeps
-/// them, and marked incomplete if they aren't all it holds. A bank that
-/// doesn't offer them for the account gives none.
+/// The transactions of `account` (the `index`th of the request) in
+/// `range`: as far as the bank keeps them, and marked incomplete if they
+/// aren't all it holds. A bank that doesn't offer them for the account
+/// gives none.
 fn add_transactions<C: Connector>(
     login: &mut LoginOperation<'_, C>,
+    index: u32,
     account: &Account,
     range: DateRange,
     data: &mut AccountData,
@@ -283,12 +295,77 @@ fn add_transactions<C: Connector>(
             Err(failure) => return Err(failure),
         };
     let mapped = mapping::transactions::transactions(&read, extras);
+    let separately = services::lists_pending_request(&login.bank.capabilities());
+    log::info!(
+        "account {} of the synchronization: {}",
+        index.saturating_add(1),
+        ReadCounts::of(&read, &mapped, separately)
+    );
     data.skipped_entries = data.skipped_entries.saturating_add(mapped.skipped);
     data.transactions = Some(mapped.entries);
     data.statements = mapped.statements;
     data.read_range = Some(read_range(&read.period(), range));
     data.incomplete = incomplete;
     Ok(())
+}
+
+/// What the bank sent of an account's transactions, in numbers, for the log:
+/// nothing in it says whose account it is or what was paid.
+#[derive(Debug, PartialEq, Eq)]
+struct ReadCounts {
+    booked: usize,
+    /// Announced, not booked: also those dated in the future.
+    pending: usize,
+    /// For information only: no transactions.
+    information: usize,
+    /// Unreadable, or not representable.
+    skipped: u32,
+    /// Of the booked transactions; `None` if the bank sent none.
+    format: Option<Format>,
+    /// How many entries the document(s) of pending transactions held,
+    /// whatever became of them; `None` if the bank sent no such document.
+    pending_document: Option<usize>,
+    /// The bank also offers a request of its own for pending transactions,
+    /// which isn't used.
+    pending_request: bool,
+}
+
+impl ReadCounts {
+    fn of(read: &Transactions, mapped: &Mapped, pending_request: bool) -> Self {
+        let booked = mapped.entries.iter().filter(|entry| entry.status == BookingStatus::Booked).count();
+        let documents = read.pending_statements();
+        let entries = documents.iter().map(|document| document.entries().len() + document.unreadable().len());
+        Self {
+            booked,
+            pending: mapped.entries.len() - booked,
+            information: read.information().count(),
+            skipped: mapped.skipped,
+            format: read.format(),
+            pending_document: (!documents.is_empty()).then(|| entries.sum()),
+            pending_request,
+        }
+    }
+}
+
+impl fmt::Display for ReadCounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { booked, pending, information, skipped, .. } = self;
+        write!(f, "read {booked} booked and {pending} pending transactions")?;
+        write!(f, " ({information} entries for information only, {skipped} left out), format ")?;
+        match self.format {
+            Some(Format::Mt940) => f.write_str("MT940")?,
+            Some(Format::Iso20022(schema)) => write!(f, "{schema}")?,
+            Some(_) => f.write_str("another")?,
+            None => f.write_str("none")?,
+        }
+        match self.pending_document {
+            None => f.write_str("; document of pending transactions: none sent")?,
+            Some(0) => f.write_str("; document of pending transactions: sent, but empty")?,
+            Some(entries) => write!(f, "; document of pending transactions: sent, {entries} entries")?,
+        }
+        let offered = if self.pending_request { "yes" } else { "no" };
+        write!(f, "; separate request for them (HKVMK) offered: {offered}")
+    }
 }
 
 /// The library's period for `range`; `None` for dates FinTS can't name.

@@ -518,3 +518,22 @@ KONTOFUX_LOG=bank_trace=debug ./_install/bin/kontofux --dev
 The bank helper inherits `KONTOFUX_LOG`, filters its messages the same way
 and hands them to the app, which logs them under their original targets
 (e.g. `kontofux_banking::service`, `bank_trace`).
+
+When a bank's own app shows pending transactions that Kontofux doesn't,
+one line per account and synchronization says what the bank sent (`info`,
+`kontofux_banking_fints::read`; how a user switches it on is in the
+[user guide](user-guide.md#pending-transactions-are-missing)):
+
+```text
+account 1 of the synchronization: read 41 booked and 0 pending transactions
+(0 entries for information only, 0 left out), format camt.052.001.08;
+document of pending transactions: none sent; separate request for them
+(HKVMK) offered: no
+```
+
+It holds numbers only, no names, amounts or account numbers, so it can be
+posted in an issue; keep it that way. "None sent" means the bank left the
+document out of its answer (it may, FinTS makes it optional), "sent, but
+empty" that it has none to announce. Entries "for information only" in that
+document are ones the bank didn't mark as pending. The bank trace can't tell
+these cases apart: it hides the document whether there is one or not.
