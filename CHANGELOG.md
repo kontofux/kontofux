@@ -7,6 +7,8 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-27
+
 This version converts your database to a new format (version 5) the first
 time it opens it, and Kontofux 0.0.7 and older can't open the converted
 file. A copy of the file as it was is kept next to it as
@@ -56,17 +58,18 @@ file. A copy of the file as it was is kept next to it as
   plugin runs in a sandboxed process of its own for every operation,
   reaches only its approved hosts and gets only its own connection's data.
   Plugin connections read balances and transactions; **New Bank
-  Connection…** then asks whether to use FinTS or a plugin. The project's
-  plugin signing key has the fingerprint
+  Connection…** then asks whether to use FinTS or a plugin. The project
+  hasn't published a plugin yet; the first one follows after this release
+  (see below). Its plugin signing key has the fingerprint
   `72ec 3bb7 2b80 e81d 4db4 ed4e 4693 ce38 6eb3 624e 2e47 0d1f 0cc2 c988 4016 39d0`.
 - Website plugins sign in through Kontofux's sign-in window every time: the
   site's own login page in a locked-down window (only the plugin's hosts,
   nothing kept on disk), your user name filled in; you sign in yourself,
   second step and CAPTCHA included, and the plugin gets the session, never
-  your password. With **Remember Password** the password is filled in too,
-  once a sign-in with it worked. If the site changed so that its form
-  can't be filled in, you can still sign in by hand and are told that the
-  plugin needs an update. The sign-in window is open to screen readers
+  your password. The window needs Linux 6.7 or later. With **Remember
+  Password** the password is filled in too, once a sign-in with it worked.
+  If the site changed so that its form can't be filled in, you can still
+  sign in by hand and are told that the plugin needs an update. The sign-in window is open to screen readers
   (natively while GNOME's screen reader is on, with xdg-dbus-proxy
   installed), but whether they can also read the website's page in it
   hasn't been checked yet, neither natively nor in the Flatpak. It can
@@ -97,16 +100,16 @@ file. A copy of the file as it was is kept next to it as
 - Demo plugins for trying all this in dev mode (`--dev`) without any real
   service, in a build made with `-Dplugins=demo-website,demo-aggregator`: a
   website plugin with its demo sign-in page, and an account service.
-- For plugin developers ([docs/plugins.md](docs/plugins.md)): the plugin
-  interface 1.0 (`kontofux:plugin@1.0.0`), with the promise that every
-  later Kontofux of the same major version (the 1.x worlds) runs plugins
-  built for it; a breaking change comes only with a new major version of
-  Kontofux. The plugin SDK, the test kit
-  with a fake host and replayed fixtures, a template, and the runner
-  `kontofux-plugin-dev` (run live, against a test server or replayed,
-  record scrubbed fixtures, pack and check bundles). The Flatpak has the
-  extension point `io.github.kontofux.Kontofux.Plugin` for plugins as
-  Flatpak extensions.
+- For plugin developers
+  ([docs/plugins.md](https://github.com/kontofux/kontofux/blob/v0.0.8/docs/plugins.md)):
+  the plugin interface 1.0 (`kontofux:plugin@1.0.0`), with the promise that
+  every later Kontofux of the same major version (the 1.x worlds) runs
+  plugins built for it; a breaking change comes only with a new major
+  version of Kontofux. The plugin SDK, the test kit with a fake host and
+  replayed fixtures, a template, and the runner `kontofux-plugin-dev` (run
+  live, against a test server or replayed, record scrubbed fixtures, pack
+  and check bundles). The Flatpak has the extension point
+  `io.github.kontofux.Kontofux.Plugin` for plugins as Flatpak extensions.
 
 ### Changed
 
@@ -129,6 +132,10 @@ file. A copy of the file as it was is kept next to it as
   switches its connection.
 - A bank request Kontofux can't make fails at once ("Kontofux could not make
   this request, so nothing was sent.") instead of after a wait.
+- Building from source now also needs Rust 1.95 for the plugin host and
+  WebKitGTK 6.0 for the sign-in window; both can be left out
+  (`-Dplugin_host=disabled`, `-Dlogin_window=disabled`, see
+  [docs/building.md](https://github.com/kontofux/kontofux/blob/v0.0.8/docs/building.md)).
 
 ### Fixed
 
@@ -658,7 +665,8 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/kontofux/kontofux/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/kontofux/kontofux/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/kontofux/kontofux/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/kontofux/kontofux/compare/v0.0.4...v0.0.5

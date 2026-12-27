@@ -121,12 +121,11 @@ Be aware of what Kontofux does *not* do (yet):
   card or key file, and no PSD2/XS2A interfaces of banks: PSD2 accounts are
   reachable only through an account service's plugin, such as the optional
   open-banking.io plugin (not released yet), which needs your own (paid)
-  account there. Plugin
-  connections only read: no transfers, standing orders or statements
-  through them. Online banking itself is focused on German banks; other
-  accounts (PayPal, Amex, cards without FinTS) can be imported from their
-  CSV, OFX or QIF exports. See
-  [Which banks work](docs/user-guide.md#which-banks-work).
+  account there. Plugin connections only read: no transfers, standing orders
+  or statements through them. Online banking itself is focused on German
+  banks; other accounts (PayPal, Amex, cards without FinTS) can be imported
+  from their CSV, OFX or QIF exports. See [Which banks
+  work](docs/user-guide.md#which-banks-work).
 - **No spreadsheets or PDF statements** for import (XLSX, ODS, PDF): export
   CSV instead.
 - **No chipTAN USB** (TAN generators connected by cable).

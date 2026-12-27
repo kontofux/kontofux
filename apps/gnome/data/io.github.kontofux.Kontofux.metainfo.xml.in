@@ -76,6 +76,21 @@
   </branding>
 
   <releases>
+    <release version="0.0.8" date="2026-12-27" type="stable">
+      <description translate="no">
+        <p>Import the files of many more banks, and optional plugins for accounts Kontofux can’t reach itself.</p>
+        <ul>
+          <li>Import CSV, OFX and QIF files and ZIP archives of statements, besides CAMT and MT940; the CSV files of Sparkasse, ING, DKB, N26, Deutsche Bank, Consorsbank, Revolut, Wise and PayPal are recognised, and others can be set up once and saved as a profile</li>
+          <li>Entries that look like a booking you already have from another source are shown side by side, for you to decide</li>
+          <li>The Import History lists the files you imported, and an import can be removed again</li>
+          <li>Plugins can read accounts from websites and account services: off until you allow them, signed, each in its own sandbox and only for the hosts you approved; the first one is published separately after this release</li>
+          <li>An account that two connections reach is kept up to date by one of them, and can switch to the other</li>
+          <li>Transactions in another currency than their account’s are left out and counted</li>
+          <li>Other programs of your session can no longer start Kontofux’s actions</li>
+          <li>The database is converted to a new format, which Kontofux 0.0.7 and older can’t open; the old file is kept next to it, for example as database.kfxdb.v4.bak</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.7" date="2026-12-18" type="stable">
       <description translate="no">
         <p>A new Overview, truer income and spending, and statements in a tab of their own.</p>
