@@ -481,7 +481,8 @@ the only mutators; they validate everything and keep these invariants:
 - **Retention.** One snapshot per day (a newer one replaces it); counted
   back from the newest: every day of 92 days, then the newest per ISO week
   for two years, then per calendar month; at most 1,000 per depot (ten years
-  of daily syncs keep about 280). Prices entered for a day retention would
+  of daily syncs keep about 280). A bank's first statement always stays: it
+  tells which purchases are missing (below). Prices entered for a day retention would
   drop right away are refused (`DepotError::SnapshotNotKept`). A manual
   snapshot keeps a price it carried even when the snapshot the price came
   from is thinned away.
@@ -517,22 +518,44 @@ the only mutators; they validate everything and keep these invariants:
 - **What is known of the gains realised** (`depot/confirmed.rs`). A bank
   sends the movements of about three months, so the lots of an older position
   lack its first purchases and would give a sale the cost of later ones. A
-  sale keeps its cost and gain (`Disposal`) only if the first bank statement
-  that counts it agrees with the entries (they add up to its quantity), or a
-  later one before the next trade does (a statement may count a trade on
-  another day), or, while none counts it yet, the newest one agrees.
-  Without a statement of the bank the entries count unless all of them are
-  the bank's. `Database::position_realised` gives the total and a year's:
-  `NoSales` for a year only if the newest statement agrees, or the entries
-  explain the change since the last statement before the year and the
-  quantity never fell without one; `Unknown` also where the entries hold more
-  than the bank (a sale is missing). `Database::securities_gone` counts what
-  the year's statements listed and no entry or newer statement tells about.
-  The bank's average price gives the cost of what is held, never that of a
-  sale: banks average differently. The sums in the header add what is known
-  and say how many positions they lack. `PositionFigures::needs_attention`
-  decides about the warning sign: entries that are all the bank's and explain
-  less than it holds are how it should be.
+  sale keeps its cost and gain (`Disposal`) only if all of this holds:
+  - The first bank statement that counts it agrees with the entries (they add
+    up to its quantity), or a later one does and those before it only lack
+    trades of their last seven days (a statement may show a trade late). While
+    none counts it yet, the newest one agrees. Without a statement of the
+    bank the entries count unless all of them are the bank's.
+  - The last statement before the sale shows no more units than the entries.
+  - No purchase, transfer in or split of the user's stands for units from
+    before its day: the last statement before that day shows no more units
+    than the entries (or nothing else came in since one that didn't), or
+    without one, the user's entries begin the history. An old stock entered
+    as of today would be sold last instead of first. Nor does a sale of the
+    user's stand for units that were gone before its day.
+  - No corporate action sent as a movement (`MOVEMENT_KIND` 2) moved units
+    while others were held: a split sent as a delivery changes what each unit
+    cost. Leaving the entry out and adding the split gives the gain. Units
+    delivered that way leave the cost of the rest unknown too.
+
+  `Database::missing_entry_date` proposes the day accordingly: before the
+  oldest entry if the entries never agreed with the bank, else after the last
+  statement they agreed with; the purchase day the bank reports counts only
+  within that. `Database::position_realised` gives the total and a year's:
+  `NoSales` for a year only if the entries explain the change since the last
+  statement before the year (in the year of the first statement: if they
+  agree with the newest and are not all the bank's) and the quantity never
+  fell without one; `Unknown` also where a sale is missing (the entries hold
+  more than the bank, or the quantity fell without an entry after they last
+  agreed). `Database::securities_gone` counts what the year's statements
+  listed and no entry or newer statement tells about;
+  `Database::depot_known_since` is the day of the first statement in the year
+  an account was set up: sales from before it may be missing, so the header
+  says so and never "0,00". The bank's average price gives the cost of what
+  is held; that of a sale only as an entry the user makes from it ("Use
+  Bank's Average Price", an estimate). The sums in the header add what is
+  known and say how many positions they lack.
+  `PositionFigures::needs_attention` decides about the warning sign: entries
+  that are all the bank's and explain less than it holds are how it should
+  be, unless they agreed before and a simple split would explain the rest.
 - **Bank data** (`depot/merge.rs`; see §9 "Sync and duplicate detection").
   `apply_sync_batch` turns a statement of holdings into a bank snapshot (the
   bank's total, else the sum of the position values if all are known and

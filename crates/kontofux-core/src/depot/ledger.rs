@@ -41,14 +41,19 @@ pub(crate) fn counted_in_order<'a>(entries: impl Iterator<Item = &'a SecurityEnt
 /// Applies `entry` to `holdings`.
 pub(crate) fn apply(holdings: &mut Holdings, entry: &SecurityEntry) -> Result<(), DecimalError> {
     let held = holdings.entry(entry.security_id).or_insert(Decimal::ZERO);
-    *held = match &entry.kind {
-        EntryKind::Buy(trade) => held.checked_add(trade.quantity.value)?,
-        EntryKind::Sell(trade) => held.checked_sub(trade.quantity.value)?,
-        EntryKind::TransferIn { quantity, .. } => held.checked_add(quantity.value)?,
-        EntryKind::TransferOut { quantity } => held.checked_sub(quantity.value)?,
-        EntryKind::Split { new, old } => held.checked_mul_ratio(*new, *old)?,
-    };
+    *held = moved(*held, &entry.kind)?;
     Ok(())
+}
+
+/// The quantity after an entry of `kind`, with `held` before it.
+pub(crate) fn moved(held: Decimal, kind: &EntryKind) -> Result<Decimal, DecimalError> {
+    match kind {
+        EntryKind::Buy(trade) => held.checked_add(trade.quantity.value),
+        EntryKind::Sell(trade) => held.checked_sub(trade.quantity.value),
+        EntryKind::TransferIn { quantity, .. } => held.checked_add(quantity.value),
+        EntryKind::TransferOut { quantity } => held.checked_sub(quantity.value),
+        EntryKind::Split { new, old } => held.checked_mul_ratio(*new, *old),
+    }
 }
 
 /// The holdings after the counted `entries` (in effect order, see
