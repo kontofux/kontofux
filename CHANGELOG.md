@@ -49,6 +49,8 @@ A release's section is also its release notes on GitHub.
 - If Kontofux can't read the result of the payee check, it says so when you
   confirm the transfer and on the last page, instead of leaving it out. A
   payee name that doesn't match stands out in the TAN and approval dialogs.
+- An end-to-end reference that Kontofux made for another order is reported in
+  the form, by its name, instead of only after the review.
 - **New Transfer** (Ctrl+T) starts from the selected account instead of
   always the first one. If you can't send money from it, no account is
   filled in and you choose one.

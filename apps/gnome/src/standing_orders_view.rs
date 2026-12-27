@@ -29,7 +29,8 @@ use kontofux_core::{
 use crate::held_orders::{self, row_button, HeldOrdersView, ViewTexts};
 use crate::payment_dialog::confirm_no_double_payment;
 use crate::payment_form::{
-    problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues, ScheduleFields,
+    problems_label, show_form_problems, show_problems, with_free_reference, DateRow, PayeeFields, PayeeValues,
+    ScheduleFields,
 };
 use crate::plain_text;
 use crate::KontofuxWindow;
@@ -270,7 +271,7 @@ impl View {
             fields.number_format(),
             Timestamp::now(),
         );
-        let order = match validated {
+        let order = match with_free_reference(&app, validated) {
             Ok(order) => order,
             Err(found) => {
                 show_form_problems(problems, fields, Some(schedule), &found);

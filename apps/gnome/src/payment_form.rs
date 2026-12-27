@@ -35,7 +35,7 @@ use gtk::glib;
 use kontofux_core::recipients::{self, RecipientChoice};
 use kontofux_core::sepa::{self, ScheduleError};
 use kontofux_core::{
-    Currency, Date, Money, NumberFormat, PaymentProblem, StandingOrderChangeRules, StandingOrderPeriod,
+    Currency, Date, Money, NumberFormat, PaymentOrder, PaymentProblem, StandingOrderChangeRules, StandingOrderPeriod,
     StandingOrderSchedule,
 };
 
@@ -47,7 +47,9 @@ use crate::recipient_picker::RecipientPicker;
 use crate::widgets::{is_marked_invalid, mark_invalid};
 use kontofux_app::amount_entry::parse_amount_text;
 use kontofux_app::dates;
-use kontofux_app::payment_form::{business_day_hint, cycle_limit, day_options, FormProblems, PayeeInput};
+use kontofux_app::payment_form::{
+    business_day_hint, check_reference, cycle_limit, day_options, FormProblems, PayeeInput,
+};
 use kontofux_app::recipient_picker::{FillFocus, RowText};
 
 // ---------------------------------------------------------------------------
@@ -108,6 +110,20 @@ impl AppFilled {
     fn new(name: &str, purpose: Option<&str>) -> Self {
         let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         AppFilled { name: filled(name), purpose: purpose.and_then(filled) }
+    }
+}
+
+/// `validated`, what was entered in a form, with its reference checked
+/// against the orders of the database ([`check_reference`]).
+pub(crate) fn with_free_reference(
+    app: &KontofuxApplication,
+    validated: Result<PaymentOrder, FormProblems>,
+) -> Result<PaymentOrder, FormProblems> {
+    let order = validated?;
+    match app.session().as_ref() {
+        Some(session) => check_reference(&session.database, order),
+        // Locked meanwhile: sending checks it again, and refuses.
+        None => Ok(order),
     }
 }
 
@@ -368,6 +384,9 @@ impl PayeeFields {
         mark_invalid(&self.amount, found.amount_unparsable);
         if found.payee_is_sender {
             mark_invalid(&self.account.iban, true);
+        }
+        if found.reference_taken {
+            mark_invalid(&self.reference, true);
         }
         for problem in &found.problems {
             let row = match problem {

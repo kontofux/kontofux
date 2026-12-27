@@ -16,8 +16,9 @@
 
 use kontofux_core::sepa::{self, AmountError, DateError, IbanError, ScheduleError, TextError};
 use kontofux_core::{
-    generate_end_to_end_reference, Currency, Date, Money, NumberFormat, ParseMoneyError, PaymentDraft, PaymentOrder,
-    PaymentOrderKind, PaymentProblem, PaymentRules, Settings, StandingOrderPeriod, StandingOrderSchedule, Timestamp,
+    generate_end_to_end_reference, Currency, Database, Date, Money, NumberFormat, ParseMoneyError, PaymentDraft,
+    PaymentOrder, PaymentOrderKind, PaymentProblem, PaymentRules, Settings, StandingOrderPeriod, StandingOrderSchedule,
+    Timestamp,
 };
 
 use crate::amount_entry::amount_error_message;
@@ -192,13 +193,15 @@ pub fn format_amount(settings: Settings, amount: Money) -> String {
 
 /// What a payment form's input is wrong in: the texts to show (one per
 /// line), the problems for marking rows, whether the amount couldn't be
-/// read at all, and whether the payee is the account sending.
+/// read at all, whether the payee is the account sending, and whether the
+/// reference is another order's.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct FormProblems {
     pub texts: Vec<String>,
     pub problems: Vec<PaymentProblem>,
     pub amount_unparsable: bool,
     pub payee_is_sender: bool,
+    pub reference_taken: bool,
 }
 
 /// Why an amount didn't parse, with an example in the user's format.
@@ -248,9 +251,32 @@ pub fn validate_input(
             if payee_is_sender {
                 texts.push(recipient_picker::same_account_text());
             }
-            Err(FormProblems { texts, problems, amount_unparsable, payee_is_sender })
+            Err(FormProblems { texts, problems, amount_unparsable, payee_is_sender, reference_taken: false })
         }
     }
+}
+
+/// `order` as entered in a form, unless its end-to-end reference is one
+/// Kontofux generated for another order: it couldn't be stored, which the
+/// user would only learn after the review.
+pub fn check_reference(database: &Database, order: PaymentOrder) -> Result<PaymentOrder, FormProblems> {
+    if !database.is_reference_taken(&order) {
+        return Ok(order);
+    }
+    // Translators: {reference} is a payment's end-to-end reference.
+    let taken = gettext("The reference “{reference}” belongs to another order in Payment Orders.")
+        .replace("{reference}", order.end_to_end_reference());
+    let is_new = matches!(
+        order.kind(),
+        PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::StandingOrder(_)
+    );
+    // The reference of an order the bank holds can't be edited.
+    let text = if is_new {
+        format!("{taken} {}", gettext("Enter another one, or leave the field empty and Kontofux makes one."))
+    } else {
+        taken
+    };
+    Err(FormProblems { texts: vec![text], reference_taken: true, ..FormProblems::default() })
 }
 
 /// What the payee rows hold.
@@ -489,5 +515,39 @@ mod tests {
         assert_eq!(found.texts, ["This is the account the money leaves from."]);
         assert!(found.problems.is_empty());
         assert!(to("DE02 1203 0000 0000 2020 51").is_ok(), "another account");
+    }
+
+    /// Regression: such a reference was refused only after the review, with
+    /// "could not be stored".
+    #[test]
+    fn a_reference_of_another_order_is_named_before_the_review() {
+        let entered = |reference: Option<&str>| {
+            let amount = Ok(Money::from_minor(100, Currency::EUR));
+            validate_input(
+                PayeeInput { reference: reference.map(str::to_owned), ..input(amount) },
+                PaymentOrderKind::Transfer,
+                1,
+                None,
+                rules(),
+                NumberFormat::default(),
+                Timestamp(0),
+            )
+            .unwrap()
+        };
+        let mut database = Database::empty();
+        let checking = kontofux_core::AccountType::Checking;
+        database.add_account("Bank", "Main Account".into(), checking, Money::zero(Currency::EUR));
+        for reference in ["KFX4711", "INV-1"] {
+            let order = check_reference(&database, entered(Some(reference))).expect("not used yet");
+            database.add_payment_order(order, Timestamp(0)).unwrap();
+        }
+
+        let found = check_reference(&database, entered(Some("KFX4711"))).unwrap_err();
+
+        assert!(found.reference_taken && found.problems.is_empty());
+        let [text] = found.texts.as_slice() else { panic!("{:?}", found.texts) };
+        assert!(text.contains("“KFX4711”") && text.contains("leave the field empty"), "{text}");
+        assert!(check_reference(&database, entered(Some("INV-1"))).is_ok(), "the user's own may repeat");
+        assert!(check_reference(&database, entered(None)).is_ok());
     }
 }

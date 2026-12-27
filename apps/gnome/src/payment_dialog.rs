@@ -56,7 +56,9 @@ use crate::bank_setup::{action_button, page};
 use crate::detail_row::detail_row;
 use crate::iban_text;
 use crate::order_review::{self, review_page};
-use crate::payment_form::{problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues};
+use crate::payment_form::{
+    problems_label, show_form_problems, show_problems, with_free_reference, DateRow, PayeeFields, PayeeValues,
+};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
@@ -421,7 +423,7 @@ impl TransferDialog {
             self.fields.number_format(),
             Timestamp::now(),
         );
-        let mut order = match validated {
+        let mut order = match with_free_reference(&app, validated) {
             Ok(order) => order,
             Err(found) => {
                 show_form_problems(&self.problems, &self.fields, None, &found);

@@ -328,11 +328,14 @@ fn only_validated_orders_are_stored_and_become_sending() {
 fn a_generated_reference_is_never_stored_twice() {
     let mut db = database();
     let order = checked(&draft());
+    assert!(!db.is_reference_taken(&order));
     db.add_payment_order(order.clone(), NOW).unwrap();
+    assert!(db.is_reference_taken(&order));
     assert_eq!(db.add_payment_order(order, NOW), Err(PaymentOrderError::DuplicateReference));
     // A reference the user chose (an invoice number) may repeat.
     let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
     db.add_payment_order(checked(&chosen), NOW).unwrap();
+    assert!(!db.is_reference_taken(&checked(&chosen)));
     db.add_payment_order(checked(&chosen), NOW).unwrap();
 }
 

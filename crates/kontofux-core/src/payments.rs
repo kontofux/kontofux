@@ -723,6 +723,18 @@ impl Database {
         Ok(order.id)
     }
 
+    /// Whether `order` can't be stored for its end-to-end reference: it has
+    /// the form of a generated one, which must identify its booking, and a
+    /// stored order has it. A reference the user chose (e.g. an invoice
+    /// number) may repeat. A change, suspension or deletion of an order the
+    /// bank holds keeps the reference the bank has for it.
+    pub fn is_reference_taken(&self, order: &PaymentOrder) -> bool {
+        order.end_to_end_reference.starts_with(REFERENCE_PREFIX)
+            && self.payment_orders.iter().any(|stored| {
+                stored.end_to_end_reference == order.end_to_end_reference && !order.acts_on_same_held_order(stored)
+            })
+    }
+
     /// Stores a validated order as `Sending` (it is about to be sent) and
     /// returns its id: the one reserved for it, else a new one. The caller
     /// must save the database before sending.
@@ -736,15 +748,7 @@ impl Database {
         if order.id != 0 && self.payment_orders.iter().any(|stored| stored.id == order.id) {
             return Err(PaymentOrderError::IdTaken);
         }
-        if order.end_to_end_reference.starts_with(REFERENCE_PREFIX)
-            && self.payment_orders.iter().any(|stored| {
-                stored.end_to_end_reference == order.end_to_end_reference && !order.acts_on_same_held_order(stored)
-            })
-        {
-            // A generated reference must identify its booking; a reference
-            // the user chose (e.g. an invoice number) may repeat. A change,
-            // suspension or deletion of an order the bank holds keeps the
-            // reference the bank has for it.
+        if self.is_reference_taken(&order) {
             return Err(PaymentOrderError::DuplicateReference);
         }
         order.transition(PaymentOrderState::Sending, at)?;
