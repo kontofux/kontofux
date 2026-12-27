@@ -148,7 +148,17 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    plugin key built in: it refuses `PROJECT_PUBLIC_KEY = None`, "Once"
    step 4). The release workflow and `build.sh --release` run the same
    check and refuse to start without the key; normal CI doesn't ask for it.
-4. Merge the change into `main` through a pull request, and wait for CI.
+4. **Run the tests CI has to skip**: the sign-in window's, its isolation's
+   and its accessibility proxy's need a display, unprivileged user
+   namespaces, bubblewrap and xdg-dbus-proxy, which CI's containers don't
+   have. On a desktop, with both flags, so that nothing is skipped
+   ([development](development.md#checks)):
+
+   ```sh
+   KONTOFUX_TEST_REQUIRE_SANDBOX=1 KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1 \
+     cargo test --workspace --locked
+   ```
+5. Merge the change into `main` through a pull request, and wait for CI.
 
 The official plugins are released from their own repository, after the
 Kontofux release whose SDK they build against (a git dependency on its tag,

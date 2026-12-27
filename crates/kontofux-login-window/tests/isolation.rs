@@ -164,7 +164,11 @@ fn as_in_the_flatpak_the_window_cant_read_the_app_s_memory_or_files() {
     // Nor the runtime directory, where Kontofux keeps decrypted copies of
     // opened documents (`kontofux/documents`; here in a directory of this
     // test's own, never the app's) and the document portal its files.
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else { return };
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        assert!(!kontofux_sandbox::tests_require_login_window(), "XDG_RUNTIME_DIR is required");
+        eprintln!("skipped in part: no runtime directory here (XDG_RUNTIME_DIR isn't set)");
+        return;
+    };
     let dir = runtime.join(format!("kontofux-isolation-{}", std::process::id()));
     let documents = dir.join("kontofux").join("documents");
     std::fs::create_dir_all(&documents).unwrap();
