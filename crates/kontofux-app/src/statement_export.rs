@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use kontofux_banking_app::statement_names::{exported_name, file_name, numbered_file_name, ACCOUNT_SEPARATOR};
 use kontofux_core::extras::keys;
 use kontofux_core::{displayable_file_name, Attachment, BlobError, BlobStore, Database, StatementInfo, Timestamp};
-use kontofux_platform::documents::{safe_file_name, write_new_copy, Copied};
+use kontofux_platform::documents::{safe_file_name, write_new_copy, Copied, NotCopied};
 
 use crate::application::App;
 use crate::i18n::{gettext, ngettext};
@@ -197,12 +197,19 @@ pub struct Exported {
     pub failed: Vec<(String, ExportFailure)>,
     /// Why the export ended early, and how many statements it left out.
     pub stopped: Option<(ExportStop, usize)>,
+    /// The names of files that may be incomplete and could not be removed.
+    pub incomplete: Vec<String>,
 }
 
 impl Exported {
     /// An export that stopped before its first statement.
     pub fn nothing(stop: ExportStop, count: usize) -> Self {
         Exported { stopped: Some((stop, count)), ..Exported::default() }
+    }
+
+    /// How many statements the export was for.
+    pub fn asked_for(&self) -> usize {
+        self.written + self.already_there + self.failed.len() + self.stopped.map_or(0, |(_, left)| left)
     }
 
     /// Whether the folder has every statement now.
@@ -272,6 +279,14 @@ impl Exported {
                 text.push_str(&line.replace("{statement}", title));
             }
         }
+        if !self.incomplete.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&gettext("These files may be in the folder and incomplete. Delete them:"));
+            for name in &self.incomplete {
+                text.push_str("\n• ");
+                text.push_str(name);
+            }
+        }
         text
     }
 }
@@ -284,35 +299,51 @@ enum Copy {
     Stop(ExportStop),
 }
 
+/// What became of one statement, and the name of an incomplete file it left
+/// in the folder.
+struct CopyResult {
+    copy: Copy,
+    incomplete: Option<String>,
+}
+
+impl From<Copy> for CopyResult {
+    fn from(copy: Copy) -> Self {
+        CopyResult { copy, incomplete: None }
+    }
+}
+
 /// Decrypts `attachment` and writes its copy into `folder`: does I/O and
 /// decryption, for a worker.
-fn export_one(store: &BlobStore, attachment: &Attachment, folder: &Path, name: &str) -> Copy {
+fn export_one(store: &BlobStore, attachment: &Attachment, folder: &Path, name: &str) -> CopyResult {
     let data = match store.read(attachment) {
         Ok(data) => data,
         Err(error) => {
             log::warn!("Could not read a statement for its export: {error}");
-            return Copy::Failed(match error {
+            let failure = match error {
                 BlobError::Missing => ExportFailure::Missing,
                 BlobError::Corrupted => ExportFailure::Damaged,
                 _ => ExportFailure::Unreadable,
-            });
+            };
+            return Copy::Failed(failure).into();
         }
     };
     for n in 1..=MAX_SAME_NAME {
-        match write_new_copy(folder, &numbered_file_name(name, n), &data) {
-            Ok(Copied::Written) => return Copy::Written,
-            Ok(Copied::AlreadyThere) => return Copy::AlreadyThere,
+        let name = numbered_file_name(name, n);
+        match write_new_copy(folder, &name, &data) {
+            Ok(Copied::Written) => return Copy::Written.into(),
+            Ok(Copied::AlreadyThere) => return Copy::AlreadyThere.into(),
             Ok(Copied::NameTaken) => {}
-            Err(error) => {
+            Err(NotCopied { error, left_behind }) => {
                 log::warn!("Could not write an exported statement: {error}");
-                return match stop_of(&error) {
+                let copy = match stop_of(&error) {
                     Some(stop) => Copy::Stop(stop),
                     None => Copy::Failed(ExportFailure::NotWritten),
                 };
+                return CopyResult { copy, incomplete: left_behind.then_some(name) };
             }
         }
     }
-    Copy::Failed(ExportFailure::NotWritten)
+    Copy::Failed(ExportFailure::NotWritten).into()
 }
 
 /// Why nothing more can be written after `error`; `None` if it may be only
@@ -378,15 +409,17 @@ impl App {
             let (store, folder) = (self.dirs().attachment_store(), folder.clone());
             let copy =
                 worker::run("statement-export", move || export_one(&store, &attachment, &folder, &item.file_name));
-            match copy.await {
-                Ok(Copy::Written) => exported.written += 1,
-                Ok(Copy::AlreadyThere) => exported.already_there += 1,
-                Ok(Copy::Failed(failure)) => exported.failed.push((item.title, failure)),
-                Ok(Copy::Stop(reason)) => {
+            let CopyResult { copy, incomplete } =
+                copy.await.unwrap_or_else(|_| Copy::Failed(ExportFailure::NotWritten).into());
+            exported.incomplete.extend(incomplete);
+            match copy {
+                Copy::Written => exported.written += 1,
+                Copy::AlreadyThere => exported.already_there += 1,
+                Copy::Failed(failure) => exported.failed.push((item.title, failure)),
+                Copy::Stop(reason) => {
                     exported.stopped = stop(reason);
                     break;
                 }
-                Err(_) => exported.failed.push((item.title, ExportFailure::NotWritten)),
             }
         }
         log::info!(
@@ -510,9 +543,15 @@ mod tests {
             "34 statements were exported to “{n}”.\n“{n}” already had 1 statement.\n\nThese could not be exported:\n\
              • Statement 5/2026: its stored file is missing\n• Statement {reason}: its stored file is damaged"
         );
-        let stopped = Exported::nothing(ExportStop::Folder, 36);
+        assert_eq!(exported.asked_for(), 37);
+        let mut stopped = Exported::nothing(ExportStop::Folder, 36);
         assert!(!stopped.is_complete());
+        assert_eq!(stopped.asked_for(), 36);
         assert_eq!(stopped.text(), "Kontofux can’t write to the folder. 36 statements were not exported.");
+        stopped.incomplete.push("statement-2026-005.pdf".into());
+        assert!(stopped.text().ends_with(
+            "were not exported.\n\nThese files may be in the folder and incomplete. Delete them:\n• statement-2026-005.pdf"
+        ));
     }
 
     #[test]

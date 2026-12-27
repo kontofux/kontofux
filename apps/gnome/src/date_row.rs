@@ -21,12 +21,12 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_app::date_row::{DateRules, Entered};
+use kontofux_app::date_row::{moved_note, DateRules, Entered};
 use kontofux_app::dates;
 use kontofux_core::Date;
 
 use crate::plain_text;
-use crate::widgets::mark_invalid;
+use crate::widgets::{is_marked_invalid, mark_invalid};
 
 /// Turns an entered day into the one the row takes.
 type Adjustment = Box<dyn Fn(Date) -> Date>;
@@ -48,6 +48,13 @@ pub(crate) struct DateRow {
     /// The user changed the date since it was last written out: only then it
     /// is adjusted, never a date the form (or the bank) put there.
     by_user: Cell<bool>,
+    /// The day the user entered, as long as it isn't replaced: it is adjusted
+    /// anew whenever the rule changes, not the day it was adjusted to. `None`
+    /// for a day the form (or the bank) put there.
+    typed: Cell<Option<Date>>,
+    /// The day the user entered, where the row adjusted it to another one
+    /// and the form hasn't heard of that yet: [`Self::read`] says so first.
+    moved_from: Cell<Option<Date>>,
     /// The row itself is writing its text.
     writing: Cell<bool>,
     adjust: RefCell<Option<Adjustment>>,
@@ -66,14 +73,7 @@ thread_local! {
 pub(crate) fn restyle_all() {
     let rows: Vec<Rc<DateRow>> = ROWS.with_borrow(|rows| rows.iter().filter_map(Weak::upgrade).collect());
     for row in rows {
-        // The day read when it was typed: the text read again would be
-        // another day in another order.
-        if let Entered::Day(day) = row.entered.get() {
-            row.write(&dates::format_date(day));
-        }
-        if crate::widgets::is_marked_invalid(&row.row) {
-            row.finish();
-        }
+        row.restyle();
     }
 }
 
@@ -130,6 +130,8 @@ impl DateRow {
             rules,
             entered: Cell::new(Entered::read(&row.text())),
             by_user: Cell::new(false),
+            typed: Cell::new(None),
+            moved_from: Cell::new(None),
             writing: Cell::new(false),
             adjust: RefCell::default(),
             hint: RefCell::default(),
@@ -268,6 +270,9 @@ impl DateRow {
             self.set_date(Some(day));
             self.by_user.set(true);
             self.finish();
+            // The note below says it was moved; nothing was typed that the
+            // form would have to ask about.
+            self.moved_from.set(None);
         }
     }
 
@@ -310,11 +315,18 @@ impl DateRow {
         self.adjust.replace(Some(Box::new(adjust)));
     }
 
-    /// Applies the adjustment again to the date already there (its rule
-    /// changed).
+    /// Applies the adjustment again (its rule changed): to the day the user
+    /// entered, also if they were told of another one, else to the one there.
+    /// They are told of a day they haven't heard of yet, not again of the same.
     pub(crate) fn readjust(&self) {
-        if let Some(day) = self.entered.get().day() {
-            self.set_date(Some(self.adjusted(day)));
+        let Some(day) = self.entered.get().day() else { return };
+        let untold = self.by_user.get() || self.moved_from.get().is_some();
+        let typed = if self.by_user.get() { Some(day) } else { self.typed.get() };
+        let to = self.adjusted(typed.unwrap_or(day));
+        self.set_date(Some(to));
+        self.typed.set(typed);
+        if let Some(typed) = typed.filter(|typed| *typed != to && (untold || to != day)) {
+            self.moved(typed);
         }
     }
 
@@ -336,14 +348,41 @@ impl DateRow {
 
     /// Puts `date` into the row, as it is.
     pub(crate) fn set_date(&self, date: Option<Date>) {
+        self.typed.set(None);
         self.write(&date.map(dates::format_date).unwrap_or_default());
         self.by_user.set(false);
     }
 
+    /// Replaces the text. GTK reports that as two changes, the first to no
+    /// text at all; they are taken as one, or a dialog would turn its button
+    /// off and on again under a click that is being made on it.
     fn write(&self, text: &str) {
         self.writing.set(true);
         self.row.set_text(text);
         self.writing.set(false);
+        self.take_text();
+    }
+
+    /// Shows what the row holds in the date format chosen just now.
+    fn restyle(&self) {
+        let marked = is_marked_invalid(&self.row);
+        match self.entered.get() {
+            Entered::Nothing => {}
+            // The day read when it was typed: the text read again would be
+            // another day in another order.
+            Entered::Day(day) => {
+                let typed = self.moved_from.get();
+                self.write(&dates::format_date(day));
+                if let Some(typed) = typed {
+                    self.moved(typed);
+                }
+            }
+            // It may be a date in this order, or have another example.
+            Entered::Unreadable(_) => self.take_text(),
+        }
+        if marked {
+            self.finish();
+        }
     }
 
     /// What the row holds, for a form with a check of its own.
@@ -358,16 +397,32 @@ impl DateRow {
 
     /// The date for the form's use, `None` if the row is empty. A date it
     /// doesn't take is marked, gets the focus, and the message says what is
-    /// wrong: the form must not go on without it.
+    /// wrong: the form must not go on without it. Neither may it go on with
+    /// another day than the user typed before they were told: that message
+    /// comes once, and the row isn't marked.
     pub(crate) fn read(&self) -> Result<Option<Date>, String> {
         self.finish();
-        self.or_focus(self.rules.check(self.entered.get(), dates::today()))
+        let day = self.or_focus(self.rules.check(self.entered.get(), dates::today()))?;
+        self.or_tell_of_move()?;
+        Ok(day)
     }
 
     /// [`Self::read`] where a date is needed.
     pub(crate) fn read_required(&self) -> Result<Date, String> {
         self.finish();
-        self.or_focus(self.rules.check_required(self.entered.get(), dates::today()))
+        let day = self.or_focus(self.rules.check_required(self.entered.get(), dates::today()))?;
+        self.or_tell_of_move()?;
+        Ok(day)
+    }
+
+    fn or_tell_of_move(&self) -> Result<(), String> {
+        match (self.moved_from.take(), self.entered.get().day()) {
+            (Some(typed), Some(to)) => {
+                self.row.grab_focus();
+                Err(moved_note(typed, to))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn or_focus<T>(&self, read: Result<T, String>) -> Result<T, String> {
@@ -382,10 +437,18 @@ impl DateRow {
     /// understood (and adjusted), or says what is wrong with it.
     fn finish(&self) {
         if let Some(day) = self.entered.get().day() {
-            let day = if self.by_user.take() { self.adjusted(day) } else { day };
-            let shown = dates::format_date(day);
+            let to = if self.by_user.take() {
+                self.typed.set(Some(day));
+                self.adjusted(day)
+            } else {
+                day
+            };
+            let shown = dates::format_date(to);
             if self.row.text() != shown {
                 self.write(&shown);
+            }
+            if to != day {
+                self.moved(day);
             }
         }
         if let Err(problem) = self.rules.check(self.entered.get(), dates::today()) {
@@ -395,10 +458,26 @@ impl DateRow {
         }
     }
 
+    /// The day in the row is the one `typed` was adjusted to.
+    fn moved(&self, typed: Date) {
+        let Some(to) = self.entered.get().day() else { return };
+        self.moved_from.set(Some(typed));
+        let hint = self.hint_about(to);
+        self.say(&[Some(moved_note(typed, to)), hint].into_iter().flatten().collect::<Vec<_>>().join(" "));
+    }
+
     fn text_changed(&self) {
-        if !self.writing.get() {
-            self.by_user.set(true);
+        if self.writing.get() {
+            return;
         }
+        self.by_user.set(true);
+        self.typed.set(None);
+        self.take_text();
+    }
+
+    /// Reads the text there is now, and tells the form.
+    fn take_text(&self) {
+        self.moved_from.set(None);
         self.entered.set(Entered::read(&self.row.text()));
         mark_invalid(&self.row, false);
         self.show_state();
@@ -415,8 +494,11 @@ impl DateRow {
         self.empty.set_visible(optional && entered == Entered::Nothing);
         self.clear.set_visible(optional && entered != Entered::Nothing);
         self.note.remove_css_class("error");
-        let hint = entered.day().and_then(|day| self.hint.borrow().as_ref().and_then(|hint| hint(day)));
-        self.say(&hint.unwrap_or_default());
+        self.say(&entered.day().and_then(|day| self.hint_about(day)).unwrap_or_default());
+    }
+
+    fn hint_about(&self, day: Date) -> Option<String> {
+        self.hint.borrow().as_ref().and_then(|hint| hint(day))
     }
 
     /// Shows `note` below the row. Screen readers hear it with the text
@@ -582,11 +664,198 @@ mod tests {
             row.set_date(Some(d(2026, 5, 2)));
             assert_eq!(row.read(), Ok(Some(d(2026, 5, 2))));
             row.row.set_text("9.5.2026");
+            assert!(row.read().is_err(), "said first");
             assert_eq!(row.read(), Ok(Some(d(2026, 5, 11))));
-            assert_eq!(row.read(), Ok(Some(d(2026, 5, 11))), "once");
+            assert_eq!(row.read(), Ok(Some(d(2026, 5, 11))), "adjusted once");
             row.set_date(Some(d(2026, 5, 2)));
             row.readjust();
-            assert_eq!(row.date(), Some(d(2026, 5, 4)), "its rule changed");
+            assert_eq!(row.read(), Ok(Some(d(2026, 5, 4))), "its rule changed");
+        });
+    }
+
+    /// A row that takes no weekends, as a standing order's takes only its
+    /// execution days.
+    fn working_days() -> Rc<DateRow> {
+        let row = row("");
+        row.set_adjust(|date| if date.is_weekend() { date.add_days(2) } else { date });
+        row
+    }
+
+    /// A standing order must not run once more than the user typed without
+    /// a word before the review.
+    #[test]
+    fn a_typed_day_that_was_moved_is_told_before_the_form_goes_on() {
+        crate::display_test::with_gtk(|| {
+            for left_before in [false, true] {
+                let row = working_days();
+                row.row.set_text("2026-05-09");
+                if left_before {
+                    // The keyboard focus went elsewhere first.
+                    row.finish();
+                    assert_eq!(row.date(), Some(d(2026, 5, 11)));
+                }
+                let told = row.read().unwrap_err();
+                assert_eq!(told, moved_note(d(2026, 5, 9), d(2026, 5, 11)));
+                assert_eq!(note(&row), Some(told));
+                assert!(!is_marked_invalid(&row.row), "it is no mistake");
+                assert_eq!(row.read_required(), Ok(d(2026, 5, 11)));
+                row.row.set_text("2026-05-16");
+                assert!(row.read_required().is_err(), "another day, told again");
+                assert_eq!(row.read(), Ok(Some(d(2026, 5, 18))));
+                row.row.set_text("2026-05-20");
+                assert_eq!(row.read(), Ok(Some(d(2026, 5, 20))), "nothing to move");
+                assert_eq!(note(&row), None);
+            }
+        });
+    }
+
+    #[test]
+    fn a_day_picked_in_the_calendar_or_set_by_the_form_is_taken_at_once() {
+        crate::display_test::with_gtk(|| {
+            let row = working_days();
+            row.set_calendar(d(2026, 5, 1));
+            row.calendar.select_day(&crate::dates::to_glib(d(2026, 5, 9)).unwrap());
+            assert_eq!(note(&row), Some(moved_note(d(2026, 5, 9), d(2026, 5, 11))));
+            assert_eq!(row.read(), Ok(Some(d(2026, 5, 11))));
+            row.row.set_text("2026-05-16");
+            row.finish();
+            row.set_date(Some(d(2026, 5, 23)));
+            assert_eq!(row.read(), Ok(Some(d(2026, 5, 23))));
+        });
+    }
+
+    /// The schedule changes while the user hasn't been told yet: the day
+    /// they typed counts, not the one it was moved to.
+    #[test]
+    fn a_moved_day_follows_its_rule_from_what_was_typed() {
+        crate::display_test::with_gtk(|| {
+            for left_before in [false, true] {
+                let (row, days) = (row(""), Rc::new(Cell::new(2)));
+                let moved_by = Rc::clone(&days);
+                row.set_adjust(move |date| date.add_days(moved_by.get()));
+                row.row.set_text("2026-05-09");
+                if left_before {
+                    row.finish();
+                }
+                days.set(3);
+                row.readjust();
+                assert_eq!(row.read(), Err(moved_note(d(2026, 5, 9), d(2026, 5, 12))));
+                assert_eq!(row.read(), Ok(Some(d(2026, 5, 12))));
+            }
+            let row = working_days();
+            row.row.set_text("2026-05-09");
+            row.finish();
+            row.set_adjust(|date| date);
+            row.readjust();
+            assert_eq!(row.read(), Ok(Some(d(2026, 5, 9))), "now it is allowed");
+        });
+    }
+
+    /// A row for a monthly standing order's execution: the next day `on` of a
+    /// month, which the test changes.
+    fn monthly(on: u32) -> (Rc<DateRow>, Rc<Cell<u32>>) {
+        let (row, day) = (row(""), Rc::new(Cell::new(on)));
+        let on = Rc::clone(&day);
+        row.set_adjust(move |date| (0..31).map(|days| date.add_days(days)).find(|d| d.day() == on.get()).unwrap());
+        (row, day)
+    }
+
+    /// The user is told of the day the first execution was moved to, and then
+    /// corrects the schedule: the day they typed counts, or an execution would
+    /// be left out without a word.
+    #[test]
+    fn a_day_moved_and_told_comes_back_once_the_schedule_allows_it() {
+        crate::display_test::with_gtk(|| {
+            let (row, on) = monthly(1);
+            row.row.set_text("2027-01-15");
+            assert_eq!(row.read(), Err(moved_note(d(2027, 1, 15), d(2027, 2, 1))));
+            assert_eq!(row.read(), Ok(Some(d(2027, 2, 1))));
+
+            // Nothing changed: not told again.
+            row.readjust();
+            assert_eq!((note(&row), row.read()), (None, Ok(Some(d(2027, 2, 1)))));
+
+            on.set(20);
+            row.readjust();
+            assert_eq!(row.read(), Err(moved_note(d(2027, 1, 15), d(2027, 1, 20))), "another day than told");
+            assert_eq!(row.read(), Ok(Some(d(2027, 1, 20))));
+
+            on.set(15);
+            row.readjust();
+            assert_eq!((note(&row), row.read()), (None, Ok(Some(d(2027, 1, 15)))));
+        });
+    }
+
+    /// A day that fitted when it was typed is moved by a later change of the
+    /// schedule, which the user must hear of, too.
+    #[test]
+    fn a_typed_day_that_fitted_is_told_when_the_schedule_moves_it() {
+        crate::display_test::with_gtk(|| {
+            for picked in [false, true] {
+                let (row, on) = monthly(1);
+                if picked {
+                    row.set_calendar(d(2027, 11, 20));
+                    row.calendar.select_day(&crate::dates::to_glib(d(2027, 12, 1)).unwrap());
+                } else {
+                    row.row.set_text("2027-12-01");
+                    row.finish();
+                }
+                assert_eq!(row.read(), Ok(Some(d(2027, 12, 1))));
+
+                on.set(10);
+                row.readjust();
+                assert_eq!(row.read(), Err(moved_note(d(2027, 12, 1), d(2027, 12, 10))));
+                assert_eq!(row.read(), Ok(Some(d(2027, 12, 10))));
+
+                on.set(1);
+                row.readjust();
+                assert_eq!(row.read(), Ok(Some(d(2027, 12, 1))));
+
+                // A day the form or the bank puts there replaces it.
+                row.set_date(Some(d(2027, 6, 1)));
+                on.set(10);
+                row.readjust();
+                assert_eq!(row.read(), Ok(Some(d(2027, 6, 10))));
+                on.set(1);
+                row.readjust();
+                assert_eq!(row.read(), Ok(Some(d(2027, 7, 1))));
+            }
+        });
+    }
+
+    /// Typing goes on from the day that was moved, not from the one before.
+    #[test]
+    fn typing_or_removing_a_day_forgets_the_one_typed_before() {
+        crate::display_test::with_gtk(|| {
+            let (row, on) = monthly(1);
+            row.row.set_text("2027-01-15");
+            assert!(row.read().is_err());
+            row.row.set_text("2027-03-01");
+            on.set(15);
+            row.readjust();
+            assert_eq!(row.read(), Err(moved_note(d(2027, 3, 1), d(2027, 3, 15))));
+            row.row.set_text("");
+            row.readjust();
+            assert_eq!(row.read(), Ok(None));
+        });
+    }
+
+    /// Writing out a short date must not turn a dialog's button off and on
+    /// again: the click that took the focus from the row would be lost.
+    #[test]
+    fn writing_a_date_out_is_one_change_and_never_an_empty_row() {
+        crate::display_test::with_gtk(|| {
+            let row = row("");
+            row.row.set_text("1.5.2026");
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let (weak, log) = (Rc::downgrade(&row), Rc::clone(&seen));
+            row.connect_changed(move || log.borrow_mut().push(weak.upgrade().unwrap().entered()));
+            seen.borrow_mut().clear();
+            row.finish();
+            assert_ne!(row.row.text(), "1.5.2026");
+            assert_eq!(*seen.borrow(), [Entered::Day(d(2026, 5, 1))]);
+            row.finish();
+            assert_eq!(seen.borrow().len(), 1, "nothing left to write");
         });
     }
 
@@ -685,6 +954,31 @@ mod tests {
             assert!(crate::widgets::is_marked_invalid(&wrong.row) && !crate::widgets::is_marked_invalid(&half.row));
             choose(DateStyle::YearMonthDay);
             assert_eq!((day.row.text().as_str(), day.date()), ("2026-04-03", Some(d(2026, 4, 3))));
+
+            // What was no date is read again: it may be one now.
+            choose(DateStyle::DayMonthYearSlashes);
+            let (moved, year_last, late) = (working_days(), row(""), {
+                let rules = DateRules::new("Date").until(|_| d(2026, 5, 1), "Too late.");
+                DateRow::new("Date", rules, "")
+            });
+            moved.row.set_text("09/05/2026");
+            moved.finish();
+            year_last.row.set_text("12/28/2026");
+            year_last.finish();
+            late.row.set_text("02/05/2026");
+            late.finish();
+            assert!(is_marked_invalid(&year_last.row) && is_marked_invalid(&late.row));
+            choose(DateStyle::MonthDayYear);
+            assert_eq!(year_last.date(), Some(d(2026, 12, 28)));
+            assert!(!is_marked_invalid(&year_last.row) && note(&year_last).is_none());
+            assert_eq!(late.row.text(), "05/02/2026");
+            assert!(is_marked_invalid(&late.row), "still wrong");
+            assert_eq!(note(&late).as_deref(), Some("Too late."));
+            // Not told yet that its day was moved, now in this format.
+            let told = moved_note(d(2026, 5, 9), d(2026, 5, 11));
+            assert!(told.contains("05/09/2026"), "{told}");
+            assert_eq!((note(&moved), moved.read()), (Some(told.clone()), Err(told)));
+            assert_eq!(moved.read(), Ok(Some(d(2026, 5, 11))));
         });
     }
 }

@@ -399,9 +399,8 @@ impl View {
                 } else {
                     StandingOrderSuspension::Executions(count.value().round().clamp(1.0, 99.0) as u8)
                 };
-                show_problems(&problems, &[]);
                 let kind = PaymentOrderKind::StandingOrderSuspension { held, suspension };
-                view.review_action(kind, &gettext("Standing Order Not Suspended")).await;
+                view.review_held(kind, &gettext("Standing Order Not Suspended"), Some(&problems)).await;
             }
         });
     }
@@ -443,25 +442,24 @@ impl View {
         problems: Option<&gtk::Label>,
     ) {
         let kind = PaymentOrderKind::StandingOrderDeletion { held, effective };
+        self.review_held(kind, &gettext("Standing Order Not Deleted"), problems).await;
+    }
+
+    /// Reviews the suspension or deletion `kind`; what is wrong with it is
+    /// shown in `problems`, the label of its form. `heading` is for a
+    /// failure later on.
+    async fn review_held(self: &Rc<Self>, kind: PaymentOrderKind, heading: &str, problems: Option<&gtk::Label>) {
         match PaymentOrder::for_held_order(self.base.account_id, kind, kontofux_app::dates::today(), Timestamp::now()) {
             Ok(order) => {
                 if let Some(problems) = problems {
                     show_problems(problems, &[]);
                 }
-                self.base.review(order, &gettext("Standing Order Not Deleted")).await;
+                self.base.review(order, heading).await;
             }
             Err(problem) => match problems {
                 Some(problems) => show_problems(problems, &[problem_text(problem)]),
-                None => log::error!("A deletion could not be made: {problem:?}"),
+                None => log::error!("The order could not be made: {problem:?}"),
             },
-        }
-    }
-
-    /// Reviews the suspension `kind`.
-    async fn review_action(self: &Rc<Self>, kind: PaymentOrderKind, heading: &str) {
-        match PaymentOrder::for_held_order(self.base.account_id, kind, kontofux_app::dates::today(), Timestamp::now()) {
-            Ok(order) => self.base.review(order, heading).await,
-            Err(problem) => log::error!("A suspension could not be made: {problem:?}"),
         }
     }
 }

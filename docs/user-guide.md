@@ -1067,9 +1067,10 @@ it stay until the next one comes or they are booked. If none comes, they
 disappear 30 days after their date, unless you added a category, a comment or
 a document to them. Some banks list only the transactions of the day: then one
 from yesterday can disappear until it is booked. If your bank refuses the list,
-Kontofux asks for it again on the next day, and if it ended the connection
-because of it, after a week, so that this doesn't cost you a second TAN with
-every synchronization.
+or the connection is lost while Kontofux asks for it, Kontofux asks again on
+the next day. If your bank ends the connection because of it more than once,
+or refuses the login after it, Kontofux waits a week, so that this doesn't cost
+you a second TAN with every synchronization.
 
 If your bank's app shows some and Kontofux doesn't, you can look at what the
 bank sent. Quit Kontofux, start it from a terminal with
@@ -1146,7 +1147,8 @@ in your PDF viewer (from a temporary decrypted copy that is removed two
 minutes later, or when Kontofux quits); **Save As…** stores a decrypted copy
 where you choose. The bin deletes the statement after asking, since your bank
 may not send it a second time; **Undo** in the message that follows brings it
-back, later only the backup made before does. If your bank still offers it,
+back, later only the backup made before does (one for all statements you delete
+within an hour). If your bank still offers it,
 **Fetch New** brings it again. A statement your bank sends with information on the
 closing of the account (with the time you have to object to it) or on its
 terms has a button that shows it.
@@ -1211,7 +1213,11 @@ yours as PDF files and add files to an account:
   read them. A file that is there already is never replaced: a statement the
   folder has already is counted as "already there", and another file with the
   same name makes Kontofux use a name with a number at its end. If something
-  can't be exported, the message names it and why. The names, for example
+  can't be exported, the message names it and why. If a file may have stayed in
+  the folder incomplete, for example because you unplugged the disk, the message
+  names it, too: delete it, or an import would take it for a statement. The
+  same goes for the last file if the computer went off during an export. The
+  names of the files, for example
   `statement-2026-005_from-2026-05-01_to-2026-05-31.pdf`, hold the number,
   year and period; among several accounts, the account's name comes first.
 - **Import…** on the tab, with one account selected, adds PDF files to that
@@ -1243,9 +1249,11 @@ print the day of the download on it), both are listed, and you can delete one.
 5. Select the new account, open its **Statements** tab, choose **Import…**, and
    select all files in the folder (Ctrl+A).
 6. Look through the list and choose **Import**. The statements have their
-   numbers, periods and dates again. What your bank sent with a statement as
-   text (the information on the closing of the account or on its terms) isn't
-   in the files, nor is the day it arrived.
+   numbers, periods and dates again, as far as your bank named them. What it
+   sent with a statement as text (the information on the closing of the account
+   or on its terms) isn't in the files, nor is the day a statement arrived: one
+   your bank sent with nothing but a file name has no date, and is listed by
+   that name under the year of the import. You can set its date in the list.
 7. The files stay in the folder, unencrypted. Delete them once you don't need
    them any more.
 
@@ -1343,9 +1351,10 @@ three days, and either both are of the same day and don't name different
 people or shops, or they are a few days apart and name the same. The others
 that look like one of the file are added and marked: those of the first and
 last three days your bank sends, for example, and equal amounts every day or
-two. The synchronization's summary says how many were left out and names the
-latest, and the details of a transaction show under **Also Reported by Your
-Bank** which one was left out for it.
+two. The synchronization's summary says how many were left out and names up
+to three, first those where one of the two names no person or shop (worth a
+look: only the amount and the day are the same). The details of a transaction
+show under **Also Reported by Your Bank** which one was left out for it.
 
 Kontofux can be wrong there, if the file has a payment your bank doesn't know
 and your bank one the file lacks. To get back what was left out: delete the
@@ -1370,7 +1379,10 @@ reviewed, given an attachment, moved), entries your bank has reported since
 (they stand for your bank's), entries a later import holds too (they stay
 with that import), and entries that may be a transaction from your bank you
 deleted (the same amount within two weeks): your bank's copy won't come
-back, so this may be the only one. If it is another one, delete it yourself. Details the import added to other
+back, so this may be the only one. If it is another one, delete it yourself.
+After **Allow Deleted Transactions Again…** Kontofux no longer knows which you
+deleted: fetch that time with **Fetch Older Transactions…** first, then remove
+the import, or the only copy may go. Details the import added to other
 entries and an account balance it took over stay; pending entries its
 bookings replaced don't come back. A backup is made first, and **Undo**
 takes the removal back. A removed file can be imported again.
@@ -1383,6 +1395,11 @@ offers them, a transfer can be an instant transfer or be executed on a
 chosen date (**Execute On**, typed or picked in the calendar); standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
+If a standing order wouldn't run on the day you enter, a first execution is
+changed to the next execution day, and a last one to the execution day before
+it (to a later one only if there is none before). Kontofux says so below the date, and
+**Continue** asks you to look at it once before it goes on. If you change the
+schedule afterwards, the day you entered counts again.
 
 **Standing Orders** and **Scheduled Transfers** open with the list your bank
 last sent; below the title, "As of …" says when that was. A synchronization
@@ -1546,7 +1563,8 @@ next to it (see [Where your data is](#where-your-data-is)):
 - **Before risky changes**: an import, removing an import, switching an
   account to another connection, deleting an account, a category or a
   statement, importing statements, a password change, and a restore. The five
-  newest of these are kept.
+  newest of these are kept. Deleting several statements one after the other
+  makes only one, before the first, so that it doesn't push out the others.
 - **Back Up Now** in Preferences → **Backups** makes one you keep until you
   delete it.
 

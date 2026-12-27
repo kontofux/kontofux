@@ -136,7 +136,7 @@ pub use settings::{
 pub use statement_schedule::{Pause, StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 pub use storage::{
     BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
-    OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
+    FileVersion, OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
 };
 pub use sync::{
     also_reported, AlsoReportedAs, BalanceUpdate, BankStatement, LeftOutEntry, MatchedElsewhere, SwitchLeftOut,

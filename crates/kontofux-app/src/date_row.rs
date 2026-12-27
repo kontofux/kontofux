@@ -104,6 +104,17 @@ pub fn first_day_label() -> String {
     gettext("First Day")
 }
 
+/// What to say when the day `typed` was changed to `date`, an execution day of
+/// the standing order: for a first execution the next one, for a last one the
+/// one before, or a later one if there is none.
+pub fn moved_note(typed: Date, date: Date) -> String {
+    // Translators: both are dates, e.g. "31.12.2026 isn't an execution day of
+    // this schedule. Changed to 01.01.2027."
+    gettext("{typed} isn't an execution day of this schedule. Changed to {date}.")
+        .replace("{typed}", &dates::format_date(typed))
+        .replace("{date}", &dates::format_date(date))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +158,14 @@ mod tests {
         assert_eq!(
             rules.check_required(Entered::Nothing, today),
             Err("Booking date: enter a date like 2026-12-31.".into())
+        );
+    }
+
+    #[test]
+    fn a_moved_day_is_named_with_the_one_that_was_typed() {
+        assert_eq!(
+            moved_note(d(2026, 12, 31), d(2027, 1, 1)),
+            "2026-12-31 isn't an execution day of this schedule. Changed to 2027-01-01."
         );
     }
 

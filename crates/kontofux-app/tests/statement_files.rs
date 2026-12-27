@@ -23,12 +23,12 @@ use kontofux_app::change::Change;
 use kontofux_app::lifecycle::LockTrigger;
 use kontofux_app::statement_export::{export_items, ExportFailure, ExportItem, ExportStop, Exported};
 use kontofux_app::statement_import::{ChosenFile, FileFailure, ImportStop, Imported, Review};
-use kontofux_app::statements_view::{statement_title, Scope};
+use kontofux_app::statements_view::{statement_items, statement_title, Scope, StatementItem};
 use kontofux_app::undo::UndoOutcome;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    AccountType, Attachment, AttachmentKind, BackupKind, BackupReason, BankExtras, Currency, Date, Money, NewStatement,
-    StatementInfo, Timestamp,
+    AccountType, Attachment, AttachmentKind, AutoLock, BackupId, BackupKind, BackupReason, BackupUnlock, BankExtras,
+    Currency, Date, Money, NewStatement, Settings, StatementInfo, Timestamp,
 };
 
 use support::{Fixture, TempDir};
@@ -37,10 +37,14 @@ use support::{Fixture, TempDir};
 const JUNE: Timestamp = Timestamp(1_780_401_600);
 
 fn add_account(fixture: &Fixture, name: &str) -> u64 {
+    add_account_to(&fixture.app, name)
+}
+
+fn add_account_to(app: &App, name: &str) -> u64 {
     let add = |db: &mut kontofux_core::Database| {
         db.add_account("Bank", name.into(), AccountType::Checking, Money::zero(Currency::EUR))
     };
-    fixture.app.mutate(Change::Ledger, add).expect("unlocked")
+    app.mutate(Change::Ledger, add).expect("unlocked")
 }
 
 fn month(month: u32) -> StatementInfo {
@@ -160,10 +164,10 @@ fn nothing_in_the_folder_is_ever_replaced() {
     std::fs::write(&taken, b"something else").unwrap();
     std::fs::create_dir(folder.path().join("statement_dated-2026-06-01-2.pdf")).unwrap();
     let free = if cfg!(unix) { 5 } else { 3 };
+    let precious = outside.path().join("precious");
+    std::fs::write(&precious, b"precious").unwrap();
     #[cfg(unix)]
     {
-        let precious = outside.path().join("precious");
-        std::fs::write(&precious, b"precious").unwrap();
         std::os::unix::fs::symlink(&precious, folder.path().join("statement_dated-2026-06-01-3.pdf")).unwrap();
         let nowhere = outside.path().join("nowhere");
         std::os::unix::fs::symlink(nowhere, folder.path().join("statement_dated-2026-06-01-4.pdf")).unwrap();
@@ -175,7 +179,6 @@ fn nothing_in_the_folder_is_ever_replaced() {
     assert_eq!(std::fs::read(&taken).unwrap(), b"something else");
     let written = folder.path().join(format!("statement_dated-2026-06-01-{free}.pdf"));
     assert_eq!(std::fs::read(written).unwrap(), b"%PDF-mine");
-    #[cfg(unix)]
     assert_eq!(files(outside.path()), [("precious".to_owned(), b"precious".to_vec())]);
 }
 
@@ -320,6 +323,23 @@ fn titles(fixture: &Fixture, account: u64) -> Vec<String> {
     fixture.app.with_database(|db| db.statements_of(account).iter().map(title).collect()).unwrap()
 }
 
+/// What the tab lists for `account`: its years and the documents below them.
+fn listed(fixture: &Fixture, account: u64) -> Vec<String> {
+    let list = |db: &kontofux_core::Database| {
+        let line = |item: StatementItem| match item {
+            StatementItem::Year(year) => year.to_string(),
+            StatementItem::Statement(row) => {
+                let document = db.attachment(row.id).expect("listed").clone();
+                let data = fixture.app.dirs().attachment_store().read(&document).expect("its document");
+                String::from_utf8_lossy(&data).into_owned()
+            }
+        };
+        let scope = Scope::of(db, AccountFilter::Account(account)).unwrap();
+        statement_items(db, &scope).into_iter().map(line).collect()
+    };
+    fixture.app.with_database(list).unwrap()
+}
+
 /// The texts the review shows, by file.
 fn review_texts(review: &Review) -> Vec<(String, String)> {
     review.rows().into_iter().map(|row| (row.title, row.text)).collect()
@@ -367,6 +387,7 @@ fn statements_survive_the_removal_of_their_account_by_export_and_import() {
     // Nothing known but the day it arrived.
     store(&fixture, old, StatementInfo::default(), b"%PDF-unknown");
     let before = titles(&fixture, old);
+    let listed_before = listed(&fixture, old);
     let exported = export(&fixture, items(&fixture, AccountFilter::Account(old)), folder.path());
     assert!(exported.is_complete());
     let files = files(folder.path());
@@ -404,6 +425,7 @@ fn statements_survive_the_removal_of_their_account_by_export_and_import() {
     assert_eq!((count(&before), count(&after)), (1, 1), "{before:?} {after:?}");
     let known = |titles: &[String]| sorted(titles.iter().filter(|title| !arrived(title)).cloned().collect());
     assert_eq!(known(&after), known(&before));
+    assert_eq!(listed(&fixture, new), listed_before, "in the same order, under the same years");
     let mut own_names: Vec<&String> = stored.iter().map(|statement| &statement.file_name).collect();
     own_names.sort();
     own_names.dedup();
@@ -547,6 +569,147 @@ fn a_deleted_statement_is_in_the_backup_before_it_and_comes_back_with_undo() {
     assert_eq!(fixture.app.undo(undo), UndoOutcome::Restored);
     assert_eq!(*fixture.app.database().unwrap(), *before);
     assert_eq!(*store.read(&attachment(&fixture, deleted)).unwrap(), *b"%PDF-2");
+}
+
+/// Saves what changed and runs what is ready until nothing keeps the app
+/// alive any more: every backup was written, or failed.
+fn wait_until_idle(fixture: &Fixture) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    fixture.host.advance(kontofux_app::saver::MAX_SAVE_DELAY);
+    while fixture.host.kept_alive() > 0 {
+        assert!(std::time::Instant::now() < deadline, "still busy");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fixture.host.run_ready();
+    }
+}
+
+/// The backups made for `reason`, newest first.
+fn backups_for(fixture: &Fixture, reason: BackupReason) -> Vec<BackupId> {
+    wait_until_idle(fixture);
+    let list = kontofux_core::list_backups(&fixture.app.dirs().database_path(), None).unwrap();
+    list.into_iter().filter(|entry| entry.kind == BackupKind::Made(reason)).map(|entry| entry.id).collect()
+}
+
+/// The ids of the statements in the backup `id`.
+fn statements_in(fixture: &Fixture, id: &BackupId) -> Vec<u64> {
+    let path = fixture.app.dirs().database_path();
+    let opened = kontofux_core::open_backup(&path, id, BackupUnlock::Password(support::PASSWORD)).unwrap();
+    opened.database().attachments.iter().map(|attachment| attachment.id).collect()
+}
+
+/// Only few backups from before a change are kept: deleting one statement
+/// after the other must not push out the one from before the account was
+/// deleted, nor the one that holds the first of them.
+#[test]
+fn a_run_of_deleted_statements_has_one_backup_and_leaves_the_others() {
+    let fixture = Fixture::unlocked("delete-run");
+    let (giro, other) = (add_account(&fixture, "Giro"), add_account(&fixture, "Other"));
+    let ids: Vec<u64> = (1..=8).map(|n| store(&fixture, giro, month(n), format!("%PDF-{n}").as_bytes())).collect();
+    let deleted = fixture.app.with_backup(BackupReason::BeforeAccountDeletion, |app| {
+        app.mutate(Change::Ledger, |db| db.remove_account(other))
+    });
+    assert_eq!(deleted, Some(true));
+
+    for id in &ids {
+        assert!(fixture.app.delete_statement(*id).is_some());
+        // As if a while went by, but less than an hour in all.
+        fixture.host.advance(std::time::Duration::from_secs(7 * 60));
+    }
+
+    assert!(fixture.app.database().unwrap().attachments.is_empty());
+    assert_eq!(backups_for(&fixture, BackupReason::BeforeAccountDeletion).len(), 1);
+    let made = backups_for(&fixture, BackupReason::BeforeStatementDeletion);
+    assert_eq!(made.len(), 1);
+    assert_eq!(statements_in(&fixture, &made[0]), ids);
+    assert_eq!(blobs(&fixture), 8, "a backup needs their documents");
+}
+
+#[test]
+fn a_statement_the_last_backup_may_lack_gets_one_of_its_own() {
+    let fixture = Fixture::unlocked("delete-run-ends");
+    fixture.app.update_settings(Settings { auto_lock: AutoLock::Never, ..fixture.app.settings() });
+    let giro = add_account(&fixture, "Giro");
+    let mut next = 0;
+    let mut add = || {
+        next += 1;
+        store(&fixture, giro, month(1), format!("%PDF-{next}").as_bytes())
+    };
+    let made = || backups_for(&fixture, BackupReason::BeforeStatementDeletion);
+    // Deletes a statement; the statements in the backup made for it, if any.
+    let delete = |id: u64| {
+        let before = made();
+        assert!(fixture.app.delete_statement(id).is_some());
+        let new: Vec<BackupId> = made().into_iter().filter(|backup| !before.contains(backup)).collect();
+        assert!(new.len() <= 1);
+        new.first().map(|backup| statements_in(&fixture, backup))
+    };
+    let kept: Vec<u64> = (0..6).map(|_| add()).collect();
+    assert_eq!(delete(kept[0]).as_ref(), Some(&kept));
+    assert_eq!(delete(kept[1]), None, "the backup holds it");
+
+    // It came after the backup.
+    let late = add();
+    assert_eq!(delete(late), Some([&kept[2..], &[late]].concat()));
+
+    // An hour later.
+    fixture.host.advance(std::time::Duration::from_secs(60 * 60));
+    assert_eq!(delete(kept[2]).as_deref(), Some(&kept[2..]));
+
+    // Another change with a backup came between.
+    fixture.app.with_backup(BackupReason::BeforeImport, |app| add_account_to(app, "New"));
+    assert_eq!(delete(kept[3]).as_deref(), Some(&kept[3..]));
+
+    // The user deleted a backup: maybe that one.
+    fixture.host.wait(fixture.app.delete_backup(made().remove(0))).unwrap();
+    assert_eq!(delete(kept[4]).as_deref(), Some(&kept[4..]));
+
+    // Kontofux was locked meanwhile, as also for a restore.
+    fixture.recorder.forget();
+    fixture.app.request_lock(LockTrigger::User);
+    fixture.wait_to_hear("locked: User");
+    let unlocked = fixture.host.wait(fixture.app.unlock(support::PASSWORD.to_owned().into(), || true, |_| {}));
+    assert!(unlocked.is_ok());
+    assert_eq!(delete(kept[5]).as_deref(), Some(&kept[5..]));
+}
+
+/// A backup that couldn't be made covers nothing that is deleted later.
+#[test]
+fn after_a_backup_that_failed_the_next_deleted_statement_gets_one() {
+    let fixture = Fixture::unlocked("delete-run-fails");
+    let giro = add_account(&fixture, "Giro");
+    let ids: Vec<u64> = (1..=2).map(|n| store(&fixture, giro, month(n), format!("%PDF-{n}").as_bytes())).collect();
+    let folder = fixture.app.dirs().database_path().with_file_name("backups");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, b"no folder").unwrap();
+    assert!(fixture.app.delete_statement(ids[0]).is_some());
+    wait_until_idle(&fixture);
+    std::fs::remove_file(&folder).unwrap();
+
+    assert!(fixture.app.delete_statement(ids[1]).is_some());
+
+    let made = backups_for(&fixture, BackupReason::BeforeStatementDeletion);
+    assert_eq!(made.len(), 1);
+    assert_eq!(statements_in(&fixture, &made[0]), [ids[1]]);
+}
+
+/// Regression: a change saved before its backup was made (Kontofux locks or
+/// closes right after it) was in the backup from before it, which linked the
+/// file as it was by then.
+#[test]
+fn a_backup_holds_the_version_before_a_change_that_was_saved_first() {
+    let fixture = Fixture::unlocked("backup-after-save");
+    let giro = add_account(&fixture, "Giro");
+    let id = store(&fixture, giro, month(1), b"%PDF-1");
+    wait_until_idle(&fixture);
+
+    fixture.app.with_backup(BackupReason::BeforeStatementDeletion, |app| {
+        app.mutate(Change::Sidebar, |db| db.remove_attachment(id)).unwrap();
+        assert!(fixture.host.wait(app.flush()), "the change is on disk");
+    });
+
+    let made = backups_for(&fixture, BackupReason::BeforeStatementDeletion);
+    assert_eq!(made.len(), 1);
+    assert_eq!(statements_in(&fixture, &made[0]), [id]);
 }
 
 /// Deleting a statement never takes another document, and nothing while the

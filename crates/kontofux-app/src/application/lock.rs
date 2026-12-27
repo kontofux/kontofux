@@ -245,6 +245,8 @@ impl App {
     pub(super) fn lock_now(&self, trigger: LockTrigger) {
         self.0.lock.save_retried.set(false);
         self.0.undo.borrow_mut().clear();
+        // Also before a restore, which ends the session this way.
+        self.forget_statement_backup();
         self.0.idle.stop(self);
         self.0.saver.cancel_timers(self);
         // No figure derived from the data outlives the session.

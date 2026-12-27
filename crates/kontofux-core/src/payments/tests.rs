@@ -421,6 +421,23 @@ fn suspensions_and_deletions_show_the_held_order_and_arent_entered() {
     assert_eq!(validate(&entered, rules()).unwrap_err(), [PaymentProblem::NotEntered]);
 }
 
+/// The bank would refuse it, or take it for one of an earlier execution.
+#[test]
+fn a_suspension_until_a_date_needs_a_later_day() {
+    let until = |date| {
+        let suspension = StandingOrderSuspension::Until(date);
+        let kind = PaymentOrderKind::StandingOrderSuspension { held: held_standing_order("STO-1"), suspension };
+        PaymentOrder::for_held_order(1, kind, TODAY, NOW)
+    };
+    for date in [TODAY.add_days(-30), TODAY] {
+        assert_eq!(until(date).unwrap_err(), PaymentProblem::ExecutionDate(DateError::NotInFuture), "{date}");
+    }
+    assert!(until(TODAY.add_days(1)).is_ok());
+    assert!(until(TODAY.add_days(sepa::MAX_SCHEDULE_DAYS)).is_ok());
+    let error = until(TODAY.add_days(sepa::MAX_SCHEDULE_DAYS + 1)).unwrap_err();
+    assert_eq!(error, PaymentProblem::ExecutionDate(DateError::TooFarAhead));
+}
+
 #[test]
 fn a_dated_deletion_or_change_of_a_standing_order_applies_from_a_later_day() {
     let held = held_standing_order("STO-1");

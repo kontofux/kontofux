@@ -314,7 +314,7 @@ fn a_pin_refused_with_the_list_is_never_sent_again() {
 
         let first = first.unwrap();
         assert_eq!(counts(&first), (3, 0), "what was read stays ({code})");
-        assert_eq!(first.pending_list_failure, Some(PendingListFailure::DialogEnded), "{code}");
+        assert_eq!(first.pending_list_failure, Some(PendingListFailure::LoginRefused), "{code}");
         assert_eq!(second.unwrap_err().kind, kind, "{code}");
         assert_eq!(app.pin_verdicts(), [true, false], "so the app forgets a remembered PIN ({code})");
         let ledger = app.mock.ledger();
@@ -339,18 +339,21 @@ fn a_failed_second_login_leaves_what_was_read() {
     assert_eq!((counts(&first), first.pending_list_failure), ((3, 0), Some(PendingListFailure::ConnectionLost)));
     assert_eq!(second.unwrap_err().kind, BankErrorKind::Network);
 
-    // Refused by the bank it counts like a dialog it ended: also where only
-    // the statements needed it.
+    // Refused by the bank it is a refused login, however the list ended the
+    // dialog: also where only the statements needed it.
     let refused = Fault::Refused(ReturnCode::new(9942).unwrap());
-    for (scenario, statements) in [
-        (bank().fault(second_login, refused), vec![]),
-        (bank().accounts(vec![only(fixtures::IBAN)]).fault(second_login, refused), vec![account(fixtures::IBAN)]),
+    let aborted = Fault::Refused(ReturnCode::new(9800).unwrap());
+    for (scenario, lost, statements) in [
+        (bank(), lost, vec![]),
+        (bank(), aborted, vec![]),
+        (bank().accounts(vec![only(fixtures::IBAN)]), lost, vec![account(fixtures::IBAN)]),
     ] {
+        let scenario = scenario.fault(second_login, refused);
         let document = MockElectronicStatement::new(fixtures::iban(fixtures::IBAN), 1, fixtures::pdf_document(1));
         let mut app = App::new(scenario.electronic_statement(document).fault(At::Transaction(VMK), lost));
         let fetched = app.sync(statements).unwrap();
         let first = fetched.accounts[0].outcome.as_ref().unwrap();
-        assert_eq!(first.pending_list_failure, Some(PendingListFailure::DialogEnded));
+        assert_eq!(first.pending_list_failure, Some(PendingListFailure::LoginRefused));
         assert_eq!(app.pin_verdicts().last(), Some(&false));
     }
 }
@@ -517,7 +520,8 @@ fn an_account_keeps_its_pending_transactions_until_the_bank_says_otherwise() {
 }
 
 /// A bank that ends the dialog over its list, whichever account it is for: one
-/// second login, then none for a week, and not the next account's instead.
+/// second login, another on the next day, then none for a week each time, and
+/// not the next account's instead.
 #[test]
 fn a_bank_that_ends_every_dialog_over_the_list_costs_one_more_login_a_week() {
     let (mut db, _) = database();
@@ -547,7 +551,7 @@ fn a_bank_that_ends_every_dialog_over_the_list_costs_one_more_login_a_week() {
         logins.push((app.mock.ledger().dialogs_opened() - before, app.mock.ledger().sent("HKVMK").len()));
     }
     let quiet = [(1, 0); 6];
-    let expected = [&[(2, 1)][..], &quiet, &[(2, 1)], &quiet, &[(2, 1)]].concat();
+    let expected = [&[(2, 1), (2, 1)][..], &quiet, &[(2, 1)], &quiet].concat();
     assert_eq!(logins, expected);
 }
 

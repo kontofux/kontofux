@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use kontofux_banking::{Response, Statement};
 use kontofux_banking_app::statements::{self, PlannedStatements, ReceivedStatement, StatementPlan, StatementScope};
-use kontofux_core::{AttachmentError, AttachmentKind, BackupReason, Database, Date, StatementSchedule, Timestamp};
+use kontofux_core::{AttachmentError, AttachmentKind, Database, Date, StatementSchedule, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
@@ -247,17 +247,16 @@ impl App {
     }
 
     /// Deletes the statement stored as attachment `id`, with a backup before
-    /// it; `None` if there is none (any more). Its document stays on disk as
+    /// it or before the run of deletions it is part of; `None` if there is none (any more). Its document stays on disk as
     /// long as the undo or a backup may need it. Ask first (see
     /// [`crate::statements_view::delete_question`]).
     pub fn delete_statement(&self, id: u64) -> Option<UndoToken> {
-        let is_statement =
-            |db: &Database| db.attachment(id).is_some_and(|stored| stored.kind == AttachmentKind::BankStatement);
-        if !self.with_database(is_statement)? {
-            return None;
-        }
+        let statement = |db: &Database| {
+            db.attachment(id).filter(|stored| stored.kind == AttachmentKind::BankStatement).map(|stored| stored.blob_id)
+        };
+        let document = self.with_database(statement)??;
         let (_, undo) = self
-            .with_backup(BackupReason::BeforeStatementDeletion, |app| {
+            .with_statement_backup(document, |app| {
                 app.mutate_with_undo(Change::Sidebar, |db| db.remove_attachment(id).ok_or(()))
             })?
             .ok()?;

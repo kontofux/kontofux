@@ -349,7 +349,7 @@ fn row_factory(view: &Rc<ImportDialog>) -> gtk::SignalListItemFactory {
         with_item(item, |row: &ReviewRow| {
             widgets.show(row);
             item.set_activatable(row.takes_date);
-            item.set_accessible_label(&format!("{}, {}", row.title, row.text));
+            item.set_accessible_label(&row.accessible());
         });
     })
 }

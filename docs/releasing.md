@@ -156,7 +156,17 @@ Kontofux is not on Flathub, see [below](#why-not-flathub).
    step 4; and the database format marked as released, step 1). The release
    workflow and `build.sh --release` run the same check and refuse to start
    without them; normal CI doesn't ask for it.
-4. Merge the change into `main` through a pull request, and wait for CI.
+4. **Run the tests CI has to skip**: the sign-in window's, its isolation's
+   and its accessibility proxy's need a display, unprivileged user
+   namespaces, bubblewrap and xdg-dbus-proxy, which CI's containers don't
+   have. On a desktop, with both flags, so that nothing is skipped
+   ([development](development.md#checks)):
+
+   ```sh
+   KONTOFUX_TEST_REQUIRE_SANDBOX=1 KONTOFUX_TEST_REQUIRE_LOGIN_WINDOW=1 \
+     cargo test --workspace --locked
+   ```
+5. Merge the change into `main` through a pull request, and wait for CI.
 
 The official plugins are released from their own repository, after the
 Kontofux release whose SDK they build against (a git dependency on its tag,

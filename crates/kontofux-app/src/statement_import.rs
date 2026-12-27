@@ -40,7 +40,7 @@ use kontofux_core::{
 use crate::application::App;
 use crate::change::Change;
 use crate::date_row::DateRules;
-use crate::dates::format_date;
+use crate::dates::{format_date, in_words};
 use crate::i18n::{gettext, ngettext};
 use crate::payment_orders_view::count_u32;
 use crate::statement_export::pdf_file_name;
@@ -129,6 +129,13 @@ pub struct ReviewRow {
     pub is_imported: bool,
     /// Whether the user may enter a date: nothing else is known of it.
     pub takes_date: bool,
+}
+
+impl ReviewRow {
+    /// What a screen reader says for the line.
+    pub fn accessible(&self) -> String {
+        format!("{}, {}", self.title, in_words(&self.text))
+    }
 }
 
 impl Review {
@@ -647,6 +654,14 @@ mod tests {
         assert_eq!(several.summary(), "Into “{files}”: 1 new statement · 2 already there · 3 not usable");
         assert_eq!(several.count(), 1);
         assert_eq!(review(vec![other(Found::Stored)]).summary(), "Into “{files}”: 1 already there");
+    }
+
+    #[test]
+    fn a_screen_reader_says_dates_in_words() {
+        let day = Date::new(2026, 4, 3).unwrap();
+        let text = format!("Statement of {}", format_date(day));
+        let row = ReviewRow { index: 0, title: "a.pdf".into(), text, is_imported: true, takes_date: true };
+        assert_eq!(row.accessible(), "a.pdf, Statement of 3 April 2026");
     }
 
     #[test]
