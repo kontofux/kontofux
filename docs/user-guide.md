@@ -1461,6 +1461,34 @@ if your bank still holds exactly that order. If it was changed or executed
 meanwhile, or if your bank holds two that are the same, Kontofux says so and
 shows the new list, in which you choose the order again.
 
+### Returning a direct debit
+
+If you don't agree with a direct debit, your bank takes it back. Where your
+bank offers this online, open the transaction and choose **Return…** next to
+**Direct Debit**, or **Returnable Direct Debits** in the account's context menu.
+Kontofux then fetches your bank's list of the direct debits you can return,
+which may ask for your PIN and a TAN. It isn't kept: what can be returned
+changes by the day. For a transaction, Kontofux goes on only if exactly one
+debit in the list is that transaction; otherwise look for it in the list yourself.
+
+Choose why you return it: you **object** to it (within eight weeks after the
+booking, without giving a reason), or you **gave no mandate** for it (up to 13
+months). Then check every detail. If your bank says beforehand what it charges,
+that is shown, too. Only **Return Direct Debit** sends the return.
+
+- **If you owe the money, you still owe it.** A return ends no contract, and
+  the creditor usually has to pay a fee, which it may ask of you. If the amount
+  is wrong, it is often better to ask the creditor first.
+- Direct debits between companies (SEPA business-to-business) can't be
+  returned; the list says so.
+- If your bank doesn't answer, it isn't known whether it has carried the return
+  out. Kontofux never sends it again by itself, and doesn't let you return the
+  same debit again, until you recorded what you found in **Payment Orders**. If
+  your bank's list shows the debit as returned later, or the money comes back,
+  Kontofux records it itself.
+
+### Choosing a recipient
+
 To send money to one of your own accounts or to a contact of your address
 book, press **Choose…** next to **Recipient** and pick it: the list holds
 your accounts in Kontofux (in euro, with an IBAN; not securities accounts)
@@ -1696,7 +1724,7 @@ transactions. It never touches your real data, and its window title starts
 with "DEMO". Online banking in this mode talks to no real bank. The demo
 database comes with a bank connection "Demo Bank (offline)" for its
 checking and savings accounts, so you can try transfers and standing
-orders with every step a bank asks for: any PIN and any six-digit TAN are
+orders, and return a direct debit, with every step a bank asks for: any PIN and any six-digit TAN are
 accepted (except `000000`, which the demo bank refuses), larger amounts
 are approved "on another device" by themselves after a few seconds, and
 the payee check warns about a name that doesn't fit. After a synchronization

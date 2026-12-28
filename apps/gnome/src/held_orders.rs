@@ -15,7 +15,8 @@
 // a new standing order, a change, a suspension, a deletion — through the
 // same steps as a transfer: prepare, review, send, result (`order_review`,
 // `payment_dialog::send_order`), recorded as payment orders. After an
-// order the list is marked as possibly outdated.
+// order the list is marked as possibly outdated. "Returnable Direct Debits"
+// uses the same frame for a list that isn't kept.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -35,7 +36,7 @@ use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
 use kontofux_app::bank_progress::StepNames;
 use kontofux_app::bank_service::BankFailure;
-use kontofux_app::held_orders::{HeldOrder, ListPage, ListState};
+use kontofux_app::held_orders::{HeldOrder, ListPage, ListState, ListedItem};
 use kontofux_app::payment_dialog::{OrderSummary, PaymentFeature};
 
 /// The texts that tell one kind of view from the other.
@@ -46,6 +47,7 @@ pub(crate) struct ViewTexts {
     pub(crate) fetch: String,
     pub(crate) empty_title: String,
     pub(crate) empty: String,
+    pub(crate) maybe_empty_title: String,
     pub(crate) maybe_empty: String,
     pub(crate) not_listed: String,
     pub(crate) fetch_failed: String,
@@ -216,7 +218,7 @@ impl HeldOrdersView {
             (ListPage::NeverFetched, self.intro.clone()),
             (ListPage::NotOffered, without_orders(&gettext("Not Offered"), &texts.not_listed)),
             (ListPage::Empty, without_orders(&texts.empty_title, &texts.empty)),
-            (ListPage::MaybeEmpty, without_orders(&gettext("No Orders Shown"), &texts.maybe_empty)),
+            (ListPage::MaybeEmpty, without_orders(&texts.maybe_empty_title, &texts.maybe_empty)),
         ];
         for (page, widget) in &pages {
             self.stack.add_named(widget, Some(page_name(*page)));
@@ -273,8 +275,12 @@ impl HeldOrdersView {
 
     /// Runs the listing `request`, if the backend offers it: the bank's answer.
     /// If it fails, the user was told why, and a bank that doesn't list these
-    /// orders (`kind`) is remembered.
-    pub(crate) async fn fetch(self: &Rc<Self>, request: Request, kind: HeldKind) -> Result<Response, NotFetched> {
+    /// orders is remembered with the list kept of them (`kind`, if any is).
+    pub(crate) async fn fetch(
+        self: &Rc<Self>,
+        request: Request,
+        kind: Option<HeldKind>,
+    ) -> Result<Response, NotFetched> {
         let app = self.app.upgrade().ok_or(NotFetched::Failed)?;
         let busy = self.begin_busy().ok_or(NotFetched::Failed)?;
         if !self.is_available(self.feature).await {
@@ -290,7 +296,9 @@ impl HeldOrdersView {
         if !not_listed(&failure) {
             return Err(NotFetched::Failed);
         }
-        app.core().held_orders_not_offered(self.account_id, self.target.connection_id, kind);
+        if let Some(kind) = kind {
+            app.core().held_orders_not_offered(self.account_id, self.target.connection_id, kind);
+        }
         Err(NotFetched::NotListed)
     }
 
@@ -313,7 +321,7 @@ impl HeldOrdersView {
     }
 
     /// Shows what `state` knows of the bank's orders, with a row for each.
-    pub(crate) fn show<T: HeldOrder>(&self, state: &ListState<T>, row: impl Fn(&T) -> adw::ActionRow) {
+    pub(crate) fn show<T: ListedItem>(&self, state: &ListState<T>, row: impl Fn(&T) -> adw::ActionRow) {
         self.list.remove_all();
         for order in state.orders() {
             self.list.append(&row(order));

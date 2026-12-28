@@ -77,6 +77,7 @@ fn texts() -> ViewTexts {
         fetch: gettext("_Fetch Scheduled Transfers"),
         empty_title: gettext("No Scheduled Transfers"),
         empty: gettext("Your bank holds no transfers on a later date for this account."),
+        maybe_empty_title: gettext("No Orders Shown"),
         maybe_empty: gettext("The last list Kontofux read has no scheduled transfers, but your bank may hold some."),
         not_listed: gettext("Your bank doesn't list scheduled transfers for this account."),
         fetch_failed: gettext("Could Not Fetch Scheduled Transfers"),
@@ -95,7 +96,7 @@ impl View {
             connection: self.base.target.connection.clone(),
             account: self.base.target.account.clone(),
         };
-        match self.base.fetch(request, HeldKind::ScheduledTransfers).await {
+        match self.base.fetch(request, Some(HeldKind::ScheduledTransfers)).await {
             Ok(Response::ScheduledTransfers(listing)) => {
                 self.transfers.replace(self.base.keep(listing));
                 self.refresh();

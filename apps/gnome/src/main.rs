@@ -81,6 +81,7 @@ mod remote_actions;
 mod report_charts;
 mod reports;
 mod reports_view;
+mod returnable_debits_view;
 mod row_model;
 mod row_stack;
 mod rule_dialog;

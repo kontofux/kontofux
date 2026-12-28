@@ -71,6 +71,7 @@ use kontofux_app::change::Change;
 use kontofux_app::date_row::Entered;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
+use kontofux_app::order_review::begin_error_text;
 use kontofux_app::payment_dialog::{
     blocked_by_unsettled_orders, cannot_send_text, delivery_of, no_sender_text, offers_correction, offers_save,
     proposes_normal_transfer, result_status, result_texts, sender_accounts, similar_order_line, unavailable_reason,
@@ -646,8 +647,11 @@ pub(crate) async fn send_order(
             return SendResult::NotInternal;
         }
         Some(Err(e)) => {
-            log::error!("A payment order could not be stored: {e:?}");
-            return SendResult::NotStored(gettext("The order could not be stored, so it was not sent."));
+            let why = begin_error_text(&e).unwrap_or_else(|| {
+                log::error!("A payment order could not be stored: {e:?}");
+                gettext("The order could not be stored, so it was not sent.")
+            });
+            return SendResult::NotStored(why);
         }
         None => return SendResult::NotStored(gettext("Unlock your database first.")),
     };

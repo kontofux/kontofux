@@ -108,6 +108,21 @@ pub fn begin_error_text(error: &BeginError) -> Option<String> {
     }
 }
 
+/// Why the backend refused to prepare an order of `kind`: what to change, if
+/// it says so.
+pub fn refused_text(kind: &PaymentOrderKind, problem: Option<RequestProblem>) -> String {
+    match (kind, problem) {
+        // Nothing the user wrote is wrong: the bank's list says too little.
+        (PaymentOrderKind::DirectDebitReturn(_), _) => gettext(
+            "Your bank's list doesn't say enough about this direct debit to return it with Kontofux. Return it in your bank's online banking, or ask your bank.",
+        ),
+        (_, Some(problem)) => request_problem_text(problem),
+        (_, None) => gettext(
+            "Your bank's rules for this account don't allow this order, for example because the names contain characters it doesn't accept or the purpose is too long.",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kontofux_banking::{FieldConversion, OrderKind, OrderSummary, PaymentKind};
@@ -221,5 +236,17 @@ mod tests {
         assert!(begin_error_text(&BeginError::ReturnsNotOffered).unwrap().contains("doesn't offer"));
         assert!(begin_error_text(&BeginError::NotInternal).is_some());
         assert_eq!(begin_error_text(&BeginError::NotReviewed("x")), None);
+    }
+
+    /// A return has no name, IBAN or purpose the user could correct.
+    #[test]
+    fn a_refused_return_doesnt_ask_for_other_texts() {
+        let problem = Some(RequestProblem::NotAccepted);
+        assert!(refused_text(&debit_return(), problem).contains("bank's list doesn't say enough"));
+        assert_eq!(
+            refused_text(&PaymentOrderKind::Transfer, problem),
+            request_problem_text(RequestProblem::NotAccepted)
+        );
+        assert!(refused_text(&PaymentOrderKind::Transfer, None).contains("rules for this account"));
     }
 }

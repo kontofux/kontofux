@@ -93,6 +93,9 @@ pub(crate) struct AccountsCallbacks {
     /// Fires with the account id when the user picks "Scheduled
     /// Transfers" on a bank-linked account row.
     pub(crate) on_scheduled_transfers_requested: Box<dyn Fn(u64)>,
+    /// Fires with the account id when the user picks "Returnable Direct
+    /// Debits" on an account row whose bank takes returns.
+    pub(crate) on_returnable_debits_requested: Box<dyn Fn(u64)>,
     /// Fires when the user picks "Move Up" or "Move Down" on an account or
     /// group row.
     pub(crate) on_step_requested: Box<dyn Fn(SidebarItem, Direction)>,
@@ -688,6 +691,7 @@ fn attach_account_context_menu(
 ) {
     let offers_statements = target.offers_statements();
     let (standing_orders, scheduled_transfers) = (target.offers_standing_orders(), target.offers_scheduled_transfers());
+    let debit_returns = target.offers_debit_returns();
     let AccountMenu { account_id, account_name, linked, remembers_deletions, .. } = target;
     let menu = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
@@ -714,6 +718,10 @@ fn attach_account_context_menu(
     if scheduled_transfers {
         let label = gettext("Sc_heduled Transfers");
         add(&menu, &label, "scheduled-transfers", on_account(|on| &on.on_scheduled_transfers_requested));
+    }
+    if debit_returns {
+        let label = gettext("_Returnable Direct Debits");
+        add(&menu, &label, "returnable-debits", on_account(|on| &on.on_returnable_debits_requested));
     }
     if offers_statements {
         add(&menu, &gettext("S_tatements"), "statements", on_account(|on| &on.on_statements_requested));
@@ -891,6 +899,7 @@ mod tests {
             transfer_targets: Rc::new(|_| Vec::new()),
             on_standing_orders_requested: ignored(),
             on_scheduled_transfers_requested: ignored(),
+            on_returnable_debits_requested: ignored(),
             on_step_requested: Box::new(|_, _| {}),
             on_move_requested: ignored(),
             on_move_to_new_group_requested: ignored(),

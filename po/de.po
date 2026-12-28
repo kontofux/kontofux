@@ -989,6 +989,10 @@ msgstr "_Daueraufträge"
 msgid "Sc_heduled Transfers"
 msgstr "_Terminüberweisungen"
 
+#: apps/gnome/src/accounts.rs:723
+msgid "_Returnable Direct Debits"
+msgstr "Zurückgebbare _Lastschriften"
+
 #: apps/gnome/src/accounts.rs:719
 msgid "S_tatements"
 msgstr "_Kontoauszüge"
@@ -2711,6 +2715,12 @@ msgstr "ab {date}"
 #: apps/gnome/src/payment_orders_view.rs:403
 msgid "Schedule"
 msgstr "Ausführung"
+
+#. Translators: who collected a direct debit.
+#: crates/kontofux-app/src/bank_prompts.rs:163
+#: crates/kontofux-app/src/debit_returns.rs:150
+msgid "Creditor"
+msgstr "Zahlungsempfänger"
 
 #: crates/kontofux-app/src/bank_prompts.rs:152
 msgid "Order"
@@ -5003,6 +5013,68 @@ msgstr "{field}: Diesen Tag gibt es nicht."
 msgid "{field}: the year must lie between 1900 and 9999."
 msgstr "{field}: Das Jahr muss zwischen 1900 und 9999 liegen."
 
+#. Translators: {date} is a day.
+#: crates/kontofux-app/src/debit_returns.rs:78
+msgid "Returned on {date}."
+msgstr "Zurückgegeben am {date}."
+
+#: crates/kontofux-app/src/debit_returns.rs:79
+msgid "Returned already."
+msgstr "Bereits zurückgegeben."
+
+#: crates/kontofux-app/src/debit_returns.rs:81
+msgid "A direct debit between companies: your bank doesn't take it back."
+msgstr "Eine Firmenlastschrift: Ihre Bank nimmt sie nicht zurück."
+
+#: crates/kontofux-app/src/debit_returns.rs:83
+msgid "Your bank accepted the return."
+msgstr "Ihre Bank hat die Rückgabe angenommen."
+
+#: crates/kontofux-app/src/debit_returns.rs:85
+msgid ""
+"A return was sent, but it isn't known whether your bank has carried it out. "
+"Check with your bank, then record what you found in Payment Orders."
+msgstr ""
+"Eine Rückgabe wurde gesendet, aber es ist nicht bekannt, ob Ihre Bank sie "
+"ausgeführt hat. Fragen Sie bei Ihrer Bank nach und halten Sie das Ergebnis "
+"dann unter Zahlungsaufträge fest."
+
+#. Translators: a direct debit whose creditor the bank doesn't name.
+#: crates/kontofux-app/src/debit_returns.rs:97
+msgid "Unknown Creditor"
+msgstr "Unbekannter Zahlungsempfänger"
+
+#: crates/kontofux-app/src/debit_returns.rs:114
+msgid ""
+"Kontofux didn't find exactly one direct debit in your bank's list that is "
+"this transaction. If you see it in the list, return it there. If not, your "
+"bank may no longer take it back; ask your bank."
+msgstr ""
+"Kontofux hat in der Liste Ihrer Bank nicht genau eine Lastschrift gefunden, "
+"die diese Buchung ist. Wenn Sie sie in der Liste sehen, geben Sie sie dort "
+"zurück. Wenn nicht, nimmt Ihre Bank sie möglicherweise nicht mehr zurück; "
+"fragen Sie Ihre Bank."
+
+#: crates/kontofux-app/src/debit_returns.rs:126
+msgid "You object to the direct debit"
+msgstr "Sie widersprechen der Lastschrift"
+
+#: crates/kontofux-app/src/debit_returns.rs:127
+msgid "You gave no mandate for it"
+msgstr "Sie haben dafür kein Mandat erteilt"
+
+#: crates/kontofux-app/src/debit_returns.rs:135
+msgid "Within eight weeks after the booking, without having to say why."
+msgstr "Innerhalb von acht Wochen nach der Buchung, ohne Angabe von Gründen."
+
+#: crates/kontofux-app/src/debit_returns.rs:138
+msgid ""
+"You never allowed the creditor to collect money from this account, or "
+"withdrew it. Possible for 13 months."
+msgstr ""
+"Sie haben dem Zahlungsempfänger nie erlaubt, Geld von diesem Konto "
+"einzuziehen, oder die Erlaubnis widerrufen. 13 Monate lang möglich."
+
 #. Translators: why securities moved in an account: a split, an
 #. exchange, a subscription right ("Kapitalmaßnahme").
 #: crates/kontofux-app/src/depot_bank_details.rs:68
@@ -5020,6 +5092,11 @@ msgstr "Wertpapierleihe"
 #: crates/kontofux-app/src/depot_bank_details.rs:76
 msgid "Reason"
 msgstr "Grund"
+
+#. Translators: what the bank charges the user for an order.
+#: crates/kontofux-app/src/debit_returns.rs:184
+msgid "Your Bank Charges"
+msgstr "Ihre Bank berechnet"
 
 #. Translators: the money a purchase or sale of securities moved, as
 #. the bank says.
@@ -6928,6 +7005,10 @@ msgstr ""
 "Bei Ihrer Bank liegen möglicherweise mehr Aufträge vor, als hier angezeigt "
 "werden."
 
+#: crates/kontofux-app/src/held_orders.rs:48
+msgid "There may be more direct debits than shown here."
+msgstr "Es gibt möglicherweise mehr Lastschriften, als hier angezeigt werden."
+
 #: crates/kontofux-app/src/held_orders.rs:220
 msgid "Your bank's list may have changed. Fetch it again to see it."
 msgstr ""
@@ -8556,6 +8637,21 @@ msgstr ""
 msgid "_Delete Transfer"
 msgstr "Überweisung _löschen"
 
+#: crates/kontofux-app/src/order_review.rs:85
+msgid ""
+"Please check every detail. Your bank takes the money back from the creditor, "
+"who usually has to pay a fee for it and may charge you. If you owe the "
+"amount, you still owe it. A return can't be undone."
+msgstr ""
+"Bitte prüfen Sie alle Angaben. Ihre Bank holt das Geld vom Zahlungsempfänger "
+"zurück, der dafür meist ein Entgelt zahlen muss und es Ihnen in Rechnung "
+"stellen kann. Wenn Sie den Betrag schulden, schulden Sie ihn weiterhin. Eine "
+"Rückgabe kann nicht rückgängig gemacht werden."
+
+#: crates/kontofux-app/src/order_review.rs:86
+msgid "_Return Direct Debit"
+msgstr "Lastschrift zu_rückgeben"
+
 #: crates/kontofux-app/src/order_review.rs:86
 msgid "Please check every detail before you send the order."
 msgstr "Bitte prüfen Sie alle Angaben, bevor Sie den Auftrag senden."
@@ -8563,6 +8659,30 @@ msgstr "Bitte prüfen Sie alle Angaben, bevor Sie den Auftrag senden."
 #: crates/kontofux-app/src/order_review.rs:86
 msgid "_Send Order"
 msgstr "Auftrag _senden"
+
+#: crates/kontofux-app/src/order_review.rs:102
+#: apps/gnome/src/returnable_debits_view.rs:58
+msgid "Your bank doesn't offer to return direct debits of this account."
+msgstr ""
+"Ihre Bank bietet die Rückgabe von Lastschriften für dieses Konto nicht an."
+
+#: crates/kontofux-app/src/order_review.rs:105
+msgid ""
+"This direct debit was returned already, or a return of it was sent and it "
+"isn't known whether your bank has carried it out. See Payment Orders."
+msgstr ""
+"Diese Lastschrift wurde bereits zurückgegeben, oder eine Rückgabe wurde "
+"gesendet und es ist nicht bekannt, ob Ihre Bank sie ausgeführt hat. Siehe "
+"Zahlungsaufträge."
+
+#: crates/kontofux-app/src/order_review.rs:117
+msgid ""
+"Your bank's list doesn't say enough about this direct debit to return it "
+"with Kontofux. Return it in your bank's online banking, or ask your bank."
+msgstr ""
+"Die Liste Ihrer Bank enthält zu wenige Angaben zu dieser Lastschrift, um sie "
+"mit Kontofux zurückzugeben. Geben Sie sie im Onlinebanking Ihrer Bank zurück "
+"oder fragen Sie Ihre Bank."
 
 #: apps/gnome/src/overview.rs:245
 msgid "Latest Transactions"
@@ -9024,6 +9144,11 @@ msgstr "Wählen Sie das Konto, von dem das Geld gesendet werden soll."
 msgid "{amount} to {payee} on {date}: {state}"
 msgstr "{amount} an {payee} am {date}: {state}"
 
+#. Translators: as in "the direct debit of 12,50 € by the creditor".
+#: crates/kontofux-app/src/payment_dialog.rs:158
+msgid "the creditor"
+msgstr "dem Zahlungsempfänger"
+
 #: crates/kontofux-app/src/payment_dialog.rs:201
 msgid "Nothing was changed at your bank."
 msgstr "Bei Ihrer Bank wurde nichts geändert."
@@ -9228,6 +9353,38 @@ msgid ""
 msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank die Terminüberweisung gelöscht "
 "hat. Rufen Sie die Terminüberweisungen erneut ab, um das zu prüfen."
+
+#: crates/kontofux-app/src/payment_dialog.rs:285
+msgid "Return Accepted"
+msgstr "Rückgabe angenommen"
+
+#: crates/kontofux-app/src/payment_dialog.rs:286
+msgid ""
+"Your bank accepted the return of the direct debit of {amount} by {payee}. "
+"The money comes back to your account; what you owe {payee}, you still owe."
+msgstr ""
+"Ihre Bank hat die Rückgabe der Lastschrift von {payee} über {amount} "
+"angenommen. Das Geld kommt auf Ihr Konto zurück; was Sie dem "
+"Zahlungsempfänger schulden, schulden Sie weiterhin."
+
+#: crates/kontofux-app/src/payment_dialog.rs:287
+msgid "Return Not Sent"
+msgstr "Rückgabe nicht gesendet"
+
+#: crates/kontofux-app/src/payment_dialog.rs:288
+#: apps/gnome/src/returnable_debits_view.rs:149
+#: apps/gnome/src/returnable_debits_view.rs:235
+msgid "Direct Debit Not Returned"
+msgstr "Lastschrift nicht zurückgegeben"
+
+#: crates/kontofux-app/src/payment_dialog.rs:290
+msgid ""
+"It isn't known whether your bank has carried this out. Check with your bank "
+"before sending it again, then record what you found in Payment Orders."
+msgstr ""
+"Es ist nicht bekannt, ob Ihre Bank das ausgeführt hat. Fragen Sie bei Ihrer "
+"Bank nach, bevor Sie es erneut senden, und halten Sie das Ergebnis dann "
+"unter Zahlungsaufträge fest."
 
 #: crates/kontofux-app/src/payment_dialog.rs:272
 msgid "Order Sent"
@@ -11912,6 +12069,79 @@ msgstr "Budget bearbeiten"
 msgid "Budget of {category}"
 msgstr "Budget für {category}"
 
+#. Translators: dialog title, e.g. "Returnable Direct Debits – Girokonto".
+#: apps/gnome/src/returnable_debits_view.rs:92
+msgid "Returnable Direct Debits – {account}"
+msgstr "Zurückgebbare Lastschriften – {account}"
+
+#: apps/gnome/src/returnable_debits_view.rs:94
+msgid ""
+"Your bank lists the direct debits of this account that you can still return. "
+"Fetching them may ask for your PIN and a TAN."
+msgstr ""
+"Ihre Bank führt die Lastschriften dieses Kontos auf, die Sie noch "
+"zurückgeben können. Beim Abrufen werden Sie möglicherweise nach Ihrer PIN "
+"und einer TAN gefragt."
+
+#: apps/gnome/src/returnable_debits_view.rs:96
+msgid "_Fetch Direct Debits"
+msgstr "Lastschriften _abrufen"
+
+#: apps/gnome/src/returnable_debits_view.rs:97
+msgid "No Direct Debits"
+msgstr "Keine Lastschriften"
+
+#: apps/gnome/src/returnable_debits_view.rs:98
+msgid "Your bank lists no direct debits that you can return."
+msgstr "Ihre Bank führt keine Lastschriften auf, die Sie zurückgeben können."
+
+#: apps/gnome/src/returnable_debits_view.rs:99
+msgid "No Direct Debits Shown"
+msgstr "Keine Lastschriften angezeigt"
+
+#: apps/gnome/src/returnable_debits_view.rs:100
+msgid ""
+"The list has no direct debits, but there may be some that you can return."
+msgstr ""
+"Die Liste enthält keine Lastschriften, aber möglicherweise gibt es welche, "
+"die Sie zurückgeben können."
+
+#: apps/gnome/src/returnable_debits_view.rs:101
+msgid ""
+"Your bank doesn't list the direct debits of this account that you can return."
+msgstr ""
+"Ihre Bank führt die Lastschriften dieses Kontos, die Sie zurückgeben können, "
+"nicht auf."
+
+#: apps/gnome/src/returnable_debits_view.rs:102
+msgid "Could Not Fetch the Direct Debits"
+msgstr "Lastschriften konnten nicht abgerufen werden"
+
+#: apps/gnome/src/returnable_debits_view.rs:173
+msgid "Return…"
+msgstr "Zurückgeben …"
+
+#. Translators: {creditor} is who collected the direct debit.
+#: apps/gnome/src/returnable_debits_view.rs:176
+msgid "Return the Direct Debit of {creditor}…"
+msgstr "Lastschrift von {creditor} zurückgeben …"
+
+#: apps/gnome/src/returnable_debits_view.rs:200
+msgid "Why Do You Return It?"
+msgstr "Warum geben Sie sie zurück?"
+
+#: apps/gnome/src/returnable_debits_view.rs:202
+msgid ""
+"The money comes back to your account. If you owe it, you still owe it: a "
+"return doesn't end a contract."
+msgstr ""
+"Das Geld kommt auf Ihr Konto zurück. Wenn Sie es schulden, schulden Sie es "
+"weiterhin: Eine Rückgabe beendet keinen Vertrag."
+
+#: apps/gnome/src/returnable_debits_view.rs:219
+msgid "Return Direct Debit"
+msgstr "Lastschrift zurückgeben"
+
 #: apps/gnome/src/rule_dialog.rs:141 apps/gnome/src/rule_dialog.rs:144
 msgid "Remove Condition"
 msgstr "Bedingung entfernen"
@@ -13748,6 +13978,22 @@ msgstr "Zahlungspartner ins _Adressbuch aufnehmen …"
 #: apps/gnome/src/transactions.rs:2167
 msgid "{category} (automatic)"
 msgstr "{category} (automatisch)"
+
+#: apps/gnome/src/transactions.rs:2183
+msgid "_Return…"
+msgstr "Zu_rückgeben …"
+
+#: apps/gnome/src/transactions.rs:2184
+msgid "Return Direct Debit…"
+msgstr "Lastschrift zurückgeben …"
+
+#: apps/gnome/src/transactions.rs:2185
+msgid "Direct Debit"
+msgstr "Lastschrift"
+
+#: apps/gnome/src/transactions.rs:2185
+msgid "You can ask your bank to take the money back."
+msgstr "Sie können das Geld von Ihrer Bank zurückholen lassen."
 
 #
 #: apps/gnome/src/transactions.rs:2190

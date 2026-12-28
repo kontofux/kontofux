@@ -89,6 +89,7 @@ fn texts() -> ViewTexts {
         fetch: gettext("_Fetch Standing Orders"),
         empty_title: gettext("No Standing Orders"),
         empty: gettext("Your bank has no standing orders for this account."),
+        maybe_empty_title: gettext("No Orders Shown"),
         maybe_empty: gettext("The last list Kontofux read has no standing orders, but your bank may have some."),
         not_listed: gettext("Your bank doesn't list standing orders for this account."),
         fetch_failed: gettext("Could Not Fetch Standing Orders"),
@@ -132,7 +133,7 @@ impl View {
             connection: self.base.target.connection.clone(),
             account: self.base.target.account.clone(),
         };
-        match self.base.fetch(request, HeldKind::StandingOrders).await {
+        match self.base.fetch(request, Some(HeldKind::StandingOrders)).await {
             Ok(Response::StandingOrders(listing)) => {
                 self.orders.replace(self.base.keep(listing));
                 self.refresh();

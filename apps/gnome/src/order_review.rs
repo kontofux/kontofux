@@ -21,8 +21,8 @@
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{BankErrorKind, PreparedOrder, RequestProblem, Response};
-use kontofux_banking_app::payments::{self, BeginError};
+use kontofux_banking::{BankErrorKind, PreparedOrder, Response};
+use kontofux_banking_app::payments;
 use kontofux_core::{PaymentOrder, PaymentOrderKind};
 
 use crate::application::KontofuxApplication;
@@ -32,10 +32,11 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::bank_prompts::suspension_text;
-use kontofux_app::bank_service::{request_problem_text, BankFailure};
+use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
-use kontofux_app::order_review::{conversion_rows, review_texts};
+use kontofux_app::debit_returns::review_rows;
+use kontofux_app::order_review::{begin_error_text, conversion_rows, refused_text, review_texts};
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 
@@ -52,12 +53,10 @@ pub(crate) async fn prepare(
     let request = app.core().try_mutate(Change::Hidden, |db| payments::prepare_request(db, order));
     let request = match request {
         Some(Ok(request)) => request,
-        Some(Err(BeginError::NotInternal)) => {
-            alert(parent, heading, &request_problem_text(RequestProblem::NotAnInternalRecipient));
-            return None;
-        }
-        _ => {
-            alert(parent, heading, &gettext("This account is no longer linked to a bank connection."));
+        refused => {
+            let why = refused.and_then(Result::err).as_ref().and_then(begin_error_text);
+            let no_link = || gettext("This account is no longer linked to a bank connection.");
+            alert(parent, heading, &why.unwrap_or_else(no_link));
             return None;
         }
     };
@@ -76,16 +75,17 @@ pub(crate) async fn prepare(
         Ok(_) => BankFailure::Interrupted("unexpected response to preparing an order".into()),
         Err(failure) => failure,
     };
-    show_prepare_failure(window, parent, heading, &failure);
+    show_prepare_failure(window, parent, heading, order.kind(), &failure);
     None
 }
 
-/// Tells why the order couldn't be prepared: what to change, or that the
+/// Tells why the order of `kind` couldn't be prepared: what to change, or that the
 /// bank doesn't offer it, or that orders in doubt must be checked first.
 fn show_prepare_failure(
     window: &glib::WeakRef<KontofuxWindow>,
     parent: &adw::Dialog,
     heading: &str,
+    kind: &PaymentOrderKind,
     failure: &BankFailure,
 ) {
     let Some(window) = window.upgrade() else { return };
@@ -94,13 +94,7 @@ fn show_prepare_failure(
             alert(parent, heading, &gettext("Your bank doesn't offer this for this account."));
         }
         BankFailure::Bank(error) if error.kind == BankErrorKind::InvalidRequest => {
-            let text = match error.problem {
-                Some(problem) => request_problem_text(problem),
-                None => gettext(
-                    "Your bank's rules for this account don't allow this order, for example because the names contain characters it doesn't accept or the purpose is too long.",
-                ),
-            };
-            alert(parent, heading, &text);
+            alert(parent, heading, &refused_text(kind, error.problem));
         }
         BankFailure::Bank(error) if error.kind == BankErrorKind::OrdersUnsettled => {
             crate::payment_orders_view::present_unsettled(&window, parent);
@@ -186,6 +180,11 @@ fn details(
     prepared: &PreparedOrder,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
+    if let Some(rows) = review_rows(app.settings(), &prepared.summary) {
+        group.add(&detail(&gettext("Account"), account));
+        rows.iter().for_each(|(title, value)| group.add(&detail(title, value)));
+        return group;
+    }
     group.add(&detail(&gettext("From Account"), account));
     if !prepared.summary.ordering_name.is_empty() {
         group.add(&detail(&gettext("Account Holder"), &prepared.summary.ordering_name));

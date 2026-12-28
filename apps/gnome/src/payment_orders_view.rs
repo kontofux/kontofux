@@ -42,6 +42,7 @@ use crate::widgets;
 use crate::KontofuxWindow;
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
+use kontofux_app::debit_returns;
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::instant_status;
 use kontofux_app::payment_dialog::PayeeResult;
@@ -391,6 +392,11 @@ impl View {
         ];
         // Not every kind of order has each of them.
         for (title, value) in details.into_iter().filter(|(_, value)| !value.is_empty()) {
+            let detail = plain_row(&title, Some(&value));
+            detail.add_css_class("property");
+            row.add_row(&detail);
+        }
+        for (title, value) in debit_returns::order_rows(order) {
             let detail = plain_row(&title, Some(&value));
             detail.add_css_class("property");
             row.add_row(&detail);

@@ -494,7 +494,7 @@ third parties: `Debug` of these types prints counts, dates and states only.
 `PaymentOrderKind` decides what is sent, whether an order pays someone
 (`pays`) and which bookings it matches. Whatever depends on it names every
 kind, without a catch-all arm: a new kind must not be taken for a transfer.
-Four kinds can be stored but are not entered or sent yet
+`CollectiveTransfer` and `Other` can be stored but are not entered or sent yet
 (`BeginError::Unsupported`); Payment Orders shows them with a title:
 
 - `InternalTransfer`: a transfer to an account the bank lists as the user's.
@@ -503,7 +503,7 @@ Four kinds can be stored but are not entered or sent yet
   empty.
 - `DirectDebitReturn`: gives a direct debit back. Its payee and end-to-end
   reference are the debit's, so it pays nobody and its reference is never
-  taken for the order's own.
+  taken for the order's own. See "Payments", "Returning a direct debit".
 - `Other`: an order that moves no money, by number (`OtherOrderKind`), so that
   a later version adds one without a new format. **An order that pays never
   becomes one of these**: a version that doesn't know its number would take it
@@ -2459,7 +2459,8 @@ kontofux-model (BackendId, ConnectionKind, BackendState, AccountServices, Tracke
 
 - **kontofux-banking** (neutral): the `BankBackend` trait (capabilities,
   setup, account data, statements, file import, `prepare_order`,
-  `submit_order`, standing order and scheduled transfer listings; anything
+  `submit_order`, listings of standing orders, scheduled transfers and direct
+  debits to return; anything
   not implemented reports `Unsupported`); neutral DTOs (`types.rs`,
   `orders/`, `held.rs`: exact `Money`, `Date`s, opaque `backend_ref`s);
   Kontofux's prompt model (`prompt.rs`); the `Operation` a backend works
@@ -2635,7 +2636,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (46). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (50). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -4163,7 +4164,9 @@ and the matching operations are set (`SupportedOperations::{transfers,
 instant_transfers, dated_transfers, standing_orders,
 standing_order_changes}`; `Capabilities` validation refuses payment
 operations without VoP), and per account where the bank's `AccountServices`
-don't say `NotOffered` (`BankDecides` and not yet reported are offered).
+don't say `NotOffered` (`BankDecides` and not yet reported are offered). Returning a direct debit
+(`SupportedOperations::debit_returns`) pays nobody: it needs no VoP, but the
+bank must have reported it.
 Without VoP the UI explains why (`payment_dialog::unavailable_reason`).
 
 **Rules (pure, `kontofux-model/src/sepa.rs`).** IBAN of a SEPA country
@@ -4270,6 +4273,40 @@ turns an internal transfer into a normal one by itself: where the bank doesn't
 take or refuses it (`payment_dialog::proposes_normal_transfer`; a refused TAN,
 `PaymentOutcome::Rejected::over_tan`, is no such refusal), the form is offered
 again with the switch off, and the normal transfer is an order of its own.
+
+**Returning a direct debit** (`OrderRequest::ReturnDebit { order_ref, account,
+payment, details, reason }`, `HKDSW`). `ListReturnableDebits` (`HKDSB`) answers
+with a `HeldListing<ReturnableDebit>`: the creditor as payee, the amount
+(positive), what identifies the debit to the bank (`DebitDetails`: day and time,
+the bank's id, transaction code, mandate, creditor id, value date) and whether
+it was returned. The list is never fetched with a sync and never kept. A return
+carries the listed debit as it is, not a reference: the library builds the
+bank's order from it, by the id or by the data as the bank wants it, and refuses
+one the bank couldn't find before the review (`InvalidRequest`). The reasons are
+`ReturnReason::{Disputed (MD06), NoMandate (MD01)}`. `OrderSummary::price` is
+what the bank says it charges; shown in the review, not stored. A business
+debit (transaction code 104) is refused by `ReturnableDebit::check_returnable`
+and by `Validate`.
+
+The app offers it only where the bank reported both services
+(`AccountServices::offers_debit_returns`; nothing reported means no), and
+`payments::check_return` checks that and that the debit wasn't returned before
+(`Database::is_returned_again`) when it prepares and when it stores and sends;
+`add_payment_order` has the last word (`PaymentOrderError::AlreadyReturned`). A
+debit is the same as an earlier one if its id and day are, or, where either
+has no id, if day and amount are and no reference, mandate or creditor IBAN
+contradicts (`core::payments::returned`). As some banks give new ids with each
+list, `earlier_return` also tells a debit apart that has the data of a returned
+one under another id, unless the list still has that one. The transaction of a
+debit is found by the same comparison, only where exactly one fits
+(`listed_debit_of`, `booking_of_debit`). An unknown outcome is settled by the
+bank's list (`confirm_listed_returns`: it lists the debit as returned) or by the
+booking of the money coming back (`match_returned_debits`: a return or
+reversal of the amount with the debit's reference or mandate, where one booking
+fits one order), never as "not carried out". The view is
+`returnable_debits_view.rs` in the frame of the held orders' views (its
+`ListedItem` is no `HeldOrder`, as nothing is kept), its texts and rows
+`kontofux_app::debit_returns`.
 
 The GUI: transfer dialog with an optional execution date, instant and internal
 transfers where offered (`payment_dialog::InternalOffer` proposes the last for
