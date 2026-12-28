@@ -144,6 +144,12 @@
                         </style>
                       </object>
                     </child>
+                    <child>
+                      <object class="AdwActionRow" id="card_hint_row">
+                        <property name="use-markup">False</property>
+                        <property name="visible">False</property>
+                      </object>
+                    </child>
                   </object>
                 </child>
 

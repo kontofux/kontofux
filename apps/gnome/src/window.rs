@@ -58,7 +58,7 @@ use crate::statements_view::StatementsView;
 use crate::transaction_dialog::KontofuxTransactionDialog;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
-use kontofux_app::account_dialog::{next_debit, type_change_warning, AccountDraft, AccountFacts};
+use kontofux_app::account_dialog::{next_debit, type_change_warning, AccountDraft, AccountFacts, NextDebit};
 use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
 use kontofux_app::accounts::AccountFilter;
 use kontofux_app::add_button::{requested_sender, AddOptions};
@@ -1257,9 +1257,11 @@ impl KontofuxWindow {
 
         let weak_win = self.downgrade();
         dialog.connect_card_days(move |payer, payment| {
-            let app = weak_win.upgrade()?.app();
-            let analysis = app.analysis()?;
-            next_debit(&analysis, id, payer, payment, kontofux_app::dates::today(), app.settings())
+            let app = weak_win.upgrade().map(|win| win.app());
+            let known = app.and_then(|app| Some((app.analysis()?, app.settings())));
+            known.map_or_else(NextDebit::default, |(analysis, settings)| {
+                next_debit(&analysis, id, payer, payment, kontofux_app::dates::today(), settings)
+            })
         });
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {

@@ -15,7 +15,7 @@
 // (`AccountDraft`).
 
 use kontofux_core::depot::account_type_change;
-use kontofux_core::reports::Analysis;
+use kontofux_core::reports::{Analysis, CardBillPreview, EarlierBills};
 use kontofux_core::{AccountType, CardPayment, Date, Money, Repayment, Settings};
 
 use crate::i18n::{gettext, gettext_noop, ngettext, pgettext};
@@ -203,16 +203,19 @@ pub fn card_payment(statement_day: u32, debit_day: u32, stored: Option<CardPayme
     })
 }
 
-/// What the Next Debit row says.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the dialog says of a credit card's bills.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NextDebit {
-    pub text: String,
-    /// It names money that goes out.
+    /// The Next Debit row, and whether it names money that goes out.
+    pub debit: Option<String>,
     pub negative: bool,
+    /// What is missing or can't be.
+    pub hint: Option<String>,
 }
 
-/// The Next Debit row of the credit card `card`, paid from `payer` as
-/// `payment` says; `None` as long as something isn't chosen.
+/// What is said of the credit card `card`, paid from `payer` as `payment`
+/// says; nothing as long as a day isn't chosen or the analysis doesn't know
+/// the card yet.
 pub fn next_debit(
     analysis: &Analysis,
     card: u64,
@@ -220,26 +223,43 @@ pub fn next_debit(
     payment: Option<CardPayment>,
     today: Date,
     settings: Settings,
-) -> Option<NextDebit> {
-    let (payer, payment) = (payer?, payment.filter(|payment| payment.debit_day.is_some())?);
-    let Some(preview) = analysis.card_bill_preview(card, payer, payment) else {
-        let text = gettext("Only a bill paid in full from a checking account in the card’s currency can be foreseen.");
-        return Some(NextDebit { text, negative: false });
+) -> NextDebit {
+    let Some(payment) = payment.filter(|payment| payment.debit_day.is_some()) else { return NextDebit::default() };
+    let hint = |text: String| NextDebit { hint: Some(text), ..NextDebit::default() };
+    let Some(payer) = payer else { return hint(gettext("Choose the account it is paid from.")) };
+    let (next, earlier) = match analysis.card_bill_preview(card, payer, payment) {
+        Ok(CardBillPreview::Bills { next, earlier }) => (next, earlier),
+        Ok(CardBillPreview::NotKnown) => return NextDebit::default(),
+        Ok(CardBillPreview::Impossible) => {
+            return hint(gettext(
+                "Only a bill paid in full from a checking account in the card’s currency can be foreseen.",
+            ));
+        }
+        Err(error) => {
+            log::warn!("A credit card's next bill can't be told: {error}");
+            return NextDebit::default();
+        }
     };
-    let mut lines = vec![match preview.next {
+    let debit = match next {
         // Translators: a credit card's next bill; {amount} e.g. "780,00 €",
         // {date} e.g. "2 Dec".
         Some((date, amount)) => gettext("About {amount} on {date}")
             .replace("{amount}", &money_text(settings, amount))
             .replace("{date}", &day_text(date, today)),
-        None => gettext("Nothing is owed."),
-    }];
-    if preview.none_found {
+        None => gettext("No debit is expected."),
+    };
+    let hint = match earlier {
+        EarlierBills::Found => None,
+        EarlierBills::Unclear => Some(gettext(
+            "Earlier bills may be for this card or another one. Set the days of your other cards, too.",
+        )),
         // Translators: {category} is the category "Credit Card Statement".
-        let text = gettext("No earlier bill was found on this account. Give the last ones the category “{category}”, so that they aren’t counted twice.");
-        lines.push(text.replace("{category}", &pgettext("category", "Credit Card Statement")));
-    }
-    Some(NextDebit { text: lines.join("\n"), negative: preview.next.is_some() })
+        EarlierBills::Missing => Some(
+            gettext("No earlier bill was found on this account. Give the last ones the category “{category}”, so that they aren’t counted twice.")
+                .replace("{category}", &pgettext("category", "Credit Card Statement")),
+        ),
+    };
+    NextDebit { debit: Some(debit), negative: next.is_some(), hint }
 }
 
 /// What the account edited holds, for the rules of its Type and Balance
@@ -464,13 +484,16 @@ mod tests {
             next_debit(&analysis, card, payer, payment, today, Settings::default())
         };
         let days = card_payment(21, 2, None);
-        let due = Some(NextDebit { text: "About 780,00 € on 2 Dec".into(), negative: true });
+        let due = NextDebit { debit: Some("About 780,00 € on 2 Dec".into()), negative: true, hint: None };
         assert_eq!(text(&database, Some(giro), days), due);
-        for (payer, payment) in [(None, days), (Some(giro), None), (Some(giro), card_payment(21, 0, None))] {
-            assert_eq!(text(&database, payer, payment), None, "not chosen yet");
+        for payment in [None, card_payment(21, 0, None)] {
+            assert_eq!(text(&database, Some(giro), payment), NextDebit::default(), "not chosen yet");
         }
-        let impossible = text(&database, Some(savings), days).unwrap();
-        assert!(impossible.text.starts_with("Only a bill paid in full") && !impossible.negative);
+        let hint = |text: &str| NextDebit { hint: Some(text.into()), ..NextDebit::default() };
+        assert_eq!(text(&database, None, days), hint("Choose the account it is paid from."));
+        let impossible = "Only a bill paid in full from a checking account in the card’s currency can be foreseen.";
+        assert_eq!(text(&database, Some(savings), days), hint(impossible));
+        assert_eq!(text(&database, Some(99), days), NextDebit::default(), "not in the analysis yet");
 
         // Bought for the bill of 2 November, which the account doesn't show.
         let mut unpaid = database.clone();
@@ -480,12 +503,14 @@ mod tests {
                 (unpaid.transactions.len() as u64 + 1, account_id, day);
             unpaid.transactions.push(bought);
         }
-        let lines = text(&unpaid, Some(giro), days).unwrap().text;
-        assert!(lines.contains("\nNo earlier bill was found") && lines.contains("“Credit Card Statement”"), "{lines}");
+        let missing = text(&unpaid, Some(giro), days);
+        assert!(missing.debit.is_some() && missing.negative);
+        let hint = missing.hint.unwrap();
+        assert!(hint.starts_with("No earlier bill was found") && hint.contains("“Credit Card Statement”"), "{hint}");
 
         database.account_mut(card).unwrap().balance = eur(0);
         database.transactions.retain(|tx| tx.account_id != card);
-        let nothing = Some(NextDebit { text: "Nothing is owed.".into(), negative: false });
+        let nothing = NextDebit { debit: Some("No debit is expected.".into()), ..NextDebit::default() };
         assert_eq!(text(&database, Some(giro), days), nothing);
     }
 }

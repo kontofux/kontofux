@@ -65,7 +65,7 @@ use kontofux_app::payment_form::iban_problem;
 type OnSubmit = Box<dyn Fn(AccountDraft)>;
 
 /// Tells the next debit of a credit card paid from this account like this.
-type OnCardDays = Box<dyn Fn(Option<u64>, Option<CardPayment>) -> Option<NextDebit>>;
+type OnCardDays = Box<dyn Fn(Option<u64>, Option<CardPayment>) -> NextDebit>;
 
 mod imp {
     use super::*;
@@ -97,6 +97,8 @@ mod imp {
         pub debit_day_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub next_debit_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub card_hint_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub facts_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
@@ -258,10 +260,7 @@ impl KontofuxAccountDialog {
     /// Has `f` tell the next debit of the edited credit card, now and
     /// whenever what it is paid from or its days change; without it, or if it
     /// tells none, there is no row for it.
-    pub(crate) fn connect_card_days(
-        &self,
-        f: impl Fn(Option<u64>, Option<CardPayment>) -> Option<NextDebit> + 'static,
-    ) {
+    pub(crate) fn connect_card_days(&self, f: impl Fn(Option<u64>, Option<CardPayment>) -> NextDebit + 'static) {
         self.imp().on_card_days.replace(Some(Box::new(f)));
         self.show_next_debit();
     }
@@ -496,12 +495,13 @@ impl KontofuxAccountDialog {
         let payment = self.selected_card_payment();
         // Without a statement day there is no bill to debit.
         imp.debit_day_row.set_sensitive(payment.is_some());
-        let next = imp.on_card_days.borrow().as_ref().and_then(|tell| tell(self.selected_reference(), payment));
-        imp.next_debit_row.set_visible(next.is_some());
-        if let Some(next) = next {
-            imp.next_debit_row.set_subtitle(&next.text);
-            style::mark_negative(&*imp.next_debit_row, next.negative);
-        }
+        let next = imp.on_card_days.borrow().as_ref().map(|tell| tell(self.selected_reference(), payment));
+        let next = next.unwrap_or_default();
+        imp.next_debit_row.set_visible(next.debit.is_some());
+        imp.next_debit_row.set_subtitle(next.debit.as_deref().unwrap_or_default());
+        style::mark_negative(&*imp.next_debit_row, next.negative);
+        imp.card_hint_row.set_visible(next.hint.is_some());
+        imp.card_hint_row.set_title(next.hint.as_deref().unwrap_or_default());
     }
 
     /// Shows the rows the chosen type has: the Reference Account row, a credit
@@ -728,6 +728,11 @@ mod tests {
                     let next: adw::ActionRow = builder.object("next_debit_row").expect("next_debit_row");
                     next.set_subtitle("About 1.234,56 € on 2 Dec");
                     next.set_visible(true);
+                    let hint: adw::ActionRow = builder.object("card_hint_row").expect("card_hint_row");
+                    hint.set_title(
+                        "Only a bill paid in full from a checking account in the card’s currency can be foreseen.",
+                    );
+                    hint.set_visible(true);
                     let group: adw::PreferencesGroup = builder.object("card_group").expect("card_group");
                     assert!(!group.get_visible(), "only for a credit card");
                     group.set_visible(true);

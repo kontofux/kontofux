@@ -46,6 +46,8 @@
 //   coming in later can't be spent before it arrives, so no day before it
 //   may drop below zero either.
 
+use std::collections::HashMap;
+
 use super::aggregate::money;
 use super::aggregate::Filter;
 use super::analysis::{Analysis, Counterpart, Row, NONE};
@@ -112,6 +114,8 @@ pub(super) struct Accounts<'a> {
     pub(super) currency: Currency,
     /// The cards that aren't among them as their bills count.
     pub(super) cards: Vec<BilledCard>,
+    /// `Analysis::shared_bills`, or those of cards not stored yet.
+    pub(super) shared_bills: &'a HashMap<u64, u32>,
     /// The scope's accounts, currency and periods.
     pub(super) filter: Filter<'a>,
 }
@@ -156,6 +160,7 @@ impl Analysis {
             has_checking: false,
             currency: filter.currency,
             cards: Vec::new(),
+            shared_bills: &self.shared_bills,
             filter,
         };
         for (index, info) in self.account_info.iter().enumerate() {
@@ -278,7 +283,7 @@ impl Analysis {
             .iter()
             .filter(|row| self.counts(row.account, row.currency, accounts) && !row.salary)
             .filter(|row| !self.moves_savings(row))
-            .filter(|row| !accounts.cards.iter().any(|card| self.pays_card(row, card.bank)))
+            .filter(|row| !accounts.cards.iter().any(|card| self.pays_card(row, card.bank, accounts)))
             .filter(|row| {
                 // Payments of confident series and standing orders are due
                 // payments, not everyday ones (also when they ended: they

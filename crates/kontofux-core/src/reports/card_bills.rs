@@ -57,7 +57,7 @@ use super::recurring::about_the_amount;
 use super::salary::{add_months, banking_day_on_or_after, banking_day_on_or_before, month_day};
 use super::scope::ReportScope;
 use super::transfers::PAIR_WINDOW_DAYS;
-use crate::{AccountType, CardPayment, Database, Date, Money, Repayment};
+use crate::{AccountType, CardPayment, Database, Date, Money, MoneyError, Repayment};
 
 /// So long after its day a bill that isn't booked is still expected.
 const WAIT_DAYS: i64 = 10;
@@ -135,14 +135,27 @@ impl BillCycle {
 
 /// What is known of a credit card's bills if it is paid in a certain way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CardBillPreview {
-    /// The day and amount (above zero) of the next debit; `None` if nothing is
-    /// owed.
-    pub next: Option<(Date, Money)>,
-    /// No earlier bill was found on the account it is paid from, though there
-    /// should be one: it may count twice, as everyday spending or a recurring
-    /// payment, too.
-    pub none_found: bool,
+pub enum CardBillPreview {
+    /// The analysis doesn't have the accounts, or the card not as one, yet.
+    NotKnown,
+    /// Its bills can't be foreseen then.
+    Impossible,
+    /// The day and amount (above zero) of the next debit, `None` if none is
+    /// expected, and whether earlier ones are there.
+    Bills { next: Option<(Date, Money)>, earlier: EarlierBills },
+}
+
+/// The past bills of a credit card on the account it is paid from: what isn't
+/// recognised counts beside those foreseen, as everyday spending or a recurring
+/// payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlierBills {
+    /// Some were found, or there can't be any yet.
+    Found,
+    /// None was found, but there are some that may be another card's.
+    Unclear,
+    /// None was found, though there should be one.
+    Missing,
 }
 
 /// A credit card whose bills can be foreseen.
@@ -256,7 +269,7 @@ impl Analysis {
                 let name = linked.name.clone();
                 let later = linked.cycle.debited_after(accounts.filter.plan.next.end);
                 let later = later.map(|bill| (bill.previous, bill.debit));
-                let series = self.bill_series(bank, bank_of(payer));
+                let series = self.bill_series(bank, bank_of(payer), accounts);
                 accounts.cards.push(BilledCard { card: linked.card, bank, payer, name, bills, later, series });
             }
         }
@@ -272,7 +285,7 @@ impl Analysis {
 
     /// Whether `row` pays a bill of the card that is account `card` at its
     /// bank: a transfer to it, or a bill whose text can only mean it.
-    pub(super) fn pays_card(&self, row: &Row, card: u32) -> bool {
+    pub(super) fn pays_card(&self, row: &Row, card: u32, accounts: &Accounts) -> bool {
         let is_card = |account: u32| self.bank_accounts[account as usize] == card;
         row.amount < 0
             && match row.counterpart {
@@ -281,7 +294,7 @@ impl Analysis {
                 Counterpart::None | Counterpart::Unknown => {
                     self.bill_cards.get(row.bill as usize).is_some_and(|(cards, named)| {
                         *named && !cards.is_empty() && cards.iter().all(|&account| is_card(account))
-                    }) || self.shared_bills.get(&row.transaction) == Some(&card)
+                    }) || accounts.shared_bills.get(&row.transaction) == Some(&card)
                 }
             }
     }
@@ -290,7 +303,7 @@ impl Analysis {
     /// of about that day, first one of about the amount of its purchases, then
     /// the nearest in time and in amount. If a card it could mean isn't foreseen,
     /// only one of about the amount. Each of a card's bills is paid once.
-    pub(super) fn share_bills(&self) -> HashMap<u64, u32> {
+    pub(super) fn share_bills(&self, linked_cards: &[LinkedCard]) -> HashMap<u64, u32> {
         let bank_of = |account: u32| self.bank_accounts[account as usize];
         let mut fitting = Vec::new();
         for row in self.rows.iter().filter(|row| row.amount < 0 && row.bill != NONE) {
@@ -302,7 +315,7 @@ impl Analysis {
                 let of_card = |linked: &&LinkedCard| {
                     bank_of(linked.card) == bank_of(card) && bank_of(linked.payer) == bank_of(row.account)
                 };
-                self.linked_cards.iter().find(of_card)
+                linked_cards.iter().find(of_card)
             };
             let possible: Vec<&LinkedCard> = cards.iter().filter_map(|&card| linked(card)).collect();
             if *named && cards.len() < 2 {
@@ -340,8 +353,8 @@ impl Analysis {
 
     /// The recurring payments from the account that is `payer` at its bank
     /// whose latest payment pays a bill of `card`.
-    fn bill_series(&self, card: u32, payer: u32) -> HashSet<usize> {
-        let bills = self.rows.iter().filter(|row| row.series != NONE && self.pays_card(row, card));
+    fn bill_series(&self, card: u32, payer: u32, accounts: &Accounts) -> HashSet<usize> {
+        let bills = self.rows.iter().filter(|row| row.series != NONE && self.pays_card(row, card, accounts));
         let bills = bills.filter(|row| self.bank_accounts[row.account as usize] == payer);
         bills
             .filter(|row| {
@@ -353,38 +366,69 @@ impl Analysis {
     }
 
     /// What the bills of the account `card` are like if they are paid from the
-    /// account `payer` as `payment` says, whatever is stored; `None` if they
-    /// can't be foreseen then.
-    pub fn card_bill_preview(&self, card: u64, payer: u64, payment: CardPayment) -> Option<CardBillPreview> {
-        let cycle = BillCycle::of(payment)?;
-        let index_of = |id: u64| (0..).zip(&self.accounts).find(|(_, account)| **account == id).map(|(index, _)| index);
-        let (card, from) = (index_of(card)?, index_of(payer)?);
-        let info = self.account_info[from as usize].filter(|info| info.account_type == AccountType::Checking)?;
-        let currency = self.account_info[card as usize]?.balance.currency();
-        if card == from || info.balance.currency() != currency {
-            return None;
+    /// account `payer` as `payment` says, whatever is stored.
+    pub fn card_bill_preview(
+        &self,
+        card: u64,
+        payer: u64,
+        payment: CardPayment,
+    ) -> Result<CardBillPreview, MoneyError> {
+        let info_of = |id: u64| {
+            let index = self.accounts.iter().position(|account| *account == id)?;
+            Some((u32::try_from(index).ok()?, self.account_info[index]?))
+        };
+        let (Some((card, info)), Some((from, paying))) = (info_of(card), info_of(payer)) else {
+            return Ok(CardBillPreview::NotKnown);
+        };
+        if info.account_type != AccountType::CreditCard {
+            return Ok(CardBillPreview::NotKnown);
         }
-        let mut accounts = self.forecast_accounts(ReportScope::Account(payer))?;
+        let currency = info.balance.currency();
+        let foreseen = paying.account_type == AccountType::Checking && paying.balance.currency() == currency;
+        let (Some(cycle), true) = (BillCycle::of(payment), foreseen) else { return Ok(CardBillPreview::Impossible) };
+        let Some(mut accounts) = self.forecast_accounts(ReportScope::Account(payer)) else {
+            return Ok(CardBillPreview::Impossible);
+        };
+
+        // Which bills are this card's depends on what is known of the others.
+        let mut cards: Vec<LinkedCard> = self.linked_cards.iter().filter(|other| other.card != card).cloned().collect();
+        cards.push(LinkedCard { card, payer: from, cycle, name: String::new() });
+        let linked = &cards[cards.len() - 1];
+        let shared_bills = self.share_bills(&cards);
+        accounts.shared_bills = &shared_bills;
         accounts.currency = currency;
-        let linked = LinkedCard { card, payer: from, cycle, name: String::new() };
         let end = self.today.add_days(PREVIEW_DAYS);
-        let bills = self.bills_to_come(&linked, from, &accounts, end).unwrap_or_default();
+        let bills = self.bills_to_come(linked, from, &accounts, end).unwrap_or_default();
         let next = bills.first().map(|bill| money(bill.amount(), currency).map(|amount| (bill.debit, amount)));
-        Some(CardBillPreview { next: next.transpose().ok()?, none_found: self.lacks_bills(&linked, &accounts) })
+        Ok(CardBillPreview::Bills { next: next.transpose()?, earlier: self.earlier_bills(linked, &accounts) })
     }
 
-    /// Whether something was bought with the card of `linked` for a bill both
-    /// accounts should show, but its account shows none at all.
-    fn lacks_bills(&self, linked: &LinkedCard, accounts: &Accounts) -> bool {
+    /// Whether the account of `linked` shows any of its bills. There should be
+    /// one if something was bought for a bill both accounts were known for.
+    fn earlier_bills(&self, linked: &LinkedCard, accounts: &Accounts) -> EarlierBills {
+        if self.paid_by(linked.payer, linked.card, accounts).next().is_some() {
+            return EarlierBills::Found;
+        }
         let earliest = |account: u32| self.account_earliest[account as usize];
-        let (Some(card), Some(payer)) = (earliest(linked.card), earliest(linked.payer)) else { return false };
+        let (Some(card), Some(payer)) = (earliest(linked.card), earliest(linked.payer)) else {
+            return EarlierBills::Found;
+        };
         let to = self.known_to[linked.payer as usize].add_days(-WAIT_DAYS);
         let shown = self.shown_payments(linked.card, linked.payer, accounts);
-        let mut debited = linked.cycle.debited(to.add_days(-EARLIER_DAYS), to);
-        debited.any(|days| {
+        let should_be_there = linked.cycle.debited(to.add_days(-EARLIER_DAYS), to).any(|days| {
             card.max(payer) <= days.previous
                 && self.bought(linked.card, days.previous, days.statement, accounts, &shown) > 0
-        }) && self.paid_by(linked.payer, linked.card, accounts).next().is_none()
+        });
+        let may_be_its = |row: &Row| {
+            let of_payer = row.account == linked.payer && !accounts.shared_bills.contains_key(&row.transaction);
+            let cards = self.bill_cards.get(row.bill as usize).filter(|_| of_payer);
+            cards.is_some_and(|(cards, _)| cards.len() > 1 && cards.contains(&linked.card))
+        };
+        match should_be_there {
+            false => EarlierBills::Found,
+            true if self.rows.iter().any(may_be_its) => EarlierBills::Unclear,
+            true => EarlierBills::Missing,
+        }
     }
 
     /// The bills of `linked` debited from the account `payer` up to `end`;
@@ -519,11 +563,10 @@ impl Analysis {
     }
 
     /// The entries of `payer` that pay `card`.
-    fn paid_by<'a>(&'a self, payer: u32, card: u32, accounts: &Accounts) -> impl Iterator<Item = &'a Row> + 'a {
-        let currency = accounts.currency;
+    fn paid_by<'a>(&'a self, payer: u32, card: u32, accounts: &'a Accounts) -> impl Iterator<Item = &'a Row> + 'a {
         let bank = self.bank_accounts[card as usize];
-        let of_payer = self.rows.iter().filter(move |row| row.account == payer && row.currency == currency);
-        of_payer.filter(move |row| self.pays_card(row, bank))
+        let of_payer = self.rows.iter().filter(move |row| row.account == payer && row.currency == accounts.currency);
+        of_payer.filter(move |row| self.pays_card(row, bank, accounts))
     }
 
     /// The entries of `card` that are payments to it: known as such, or of the

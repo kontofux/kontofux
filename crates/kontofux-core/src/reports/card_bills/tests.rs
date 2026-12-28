@@ -642,49 +642,79 @@ fn only_a_card_paid_in_full_from_a_checking_account_in_its_currency_is_foreseen(
     });
 }
 
+fn preview(database: &Database, today: Date, card: u64, payer: u64, payment: CardPayment) -> CardBillPreview {
+    Analysis::build(database, today).card_bill_preview(card, payer, payment).unwrap()
+}
+
+const fn in_full(statement_day: u8, debit_day: Option<u8>) -> CardPayment {
+    CardPayment { statement_day, debit_day, repayment: Repayment::InFull }
+}
+
 #[test]
 fn the_next_bill_is_told_before_the_days_are_stored() {
-    let days = |statement_day, debit_day| CardPayment { statement_day, debit_day, repayment: Repayment::InFull };
+    use CardBillPreview::{Bills, Impossible, NotKnown};
     let mut database = history(TODAY);
     database.set_card_payment(CARD, None).unwrap();
-    let preview = |database: &Database, today, payer, payment| {
-        Analysis::build(database, today).card_bill_preview(CARD, payer, payment)
-    };
-    let next = |day, minor| Some(CardBillPreview { next: Some((day, eur(minor))), none_found: false });
-    assert_eq!(preview(&database, TODAY, GIRO, days(21, Some(2))), next(dec(2), 57_000));
-    assert_eq!(preview(&database, TODAY, GIRO, days(14, Some(20))), next(nov(20), 52_000));
+    let of = |database: &Database, today, payer, payment| preview(database, today, CARD, payer, payment);
+    let next = |day, minor| Bills { next: Some((day, eur(minor))), earlier: EarlierBills::Found };
+    assert_eq!(of(&database, TODAY, GIRO, in_full(21, Some(2))), next(dec(2), 57_000));
+    assert_eq!(of(&database, TODAY, GIRO, in_full(14, Some(20))), next(nov(20), 52_000));
     // In no forecast of calendar months yet.
     let mut paid = history(nov(22));
     pay(&mut paid, CARD, 52_000, dec(2));
-    assert_eq!(preview(&paid, dec(3), GIRO, days(21, Some(2))), next(date(2027, 1, 4), 18_000));
+    assert_eq!(of(&paid, dec(3), GIRO, in_full(21, Some(2))), next(date(2027, 1, 4), 18_000));
 
-    assert_eq!(preview(&database, TODAY, GIRO, days(21, None)), None);
-    assert_eq!(preview(&database, TODAY, 2, days(21, Some(2))), None, "a savings account");
-    assert_eq!(preview(&database, TODAY, CARD, days(21, Some(2))), None);
-    assert_eq!(preview(&database, TODAY, 99, days(21, Some(2))), None);
-    let share = CardPayment { repayment: Repayment::Fixed(eur(5_000)), ..days(21, Some(2)) };
-    assert_eq!(preview(&database, TODAY, GIRO, share), None);
+    assert_eq!(of(&database, TODAY, GIRO, in_full(21, None)), Impossible);
+    assert_eq!(of(&database, TODAY, 2, in_full(21, Some(2))), Impossible, "a savings account");
+    assert_eq!(of(&database, TODAY, CARD, in_full(21, Some(2))), Impossible);
+    let fixed = CardPayment { repayment: Repayment::Fixed(eur(5_000)), ..in_full(21, Some(2)) };
+    assert_eq!(of(&database, TODAY, GIRO, fixed), Impossible);
+    assert_eq!(of(&database, TODAY, 99, in_full(21, Some(2))), NotKnown);
+    // The type is only changed in the dialog yet.
+    let mut other = database.clone();
+    other.set_account_type(CARD, AccountType::Loan).unwrap();
+    assert_eq!(of(&other, TODAY, GIRO, in_full(21, Some(2))), NotKnown);
 
     on_card(&mut database, CARD, "Laden", 90_000, TODAY);
-    let nothing = Some(CardBillPreview { next: None, none_found: false });
-    assert_eq!(preview(&database, TODAY, GIRO, days(21, Some(2))), nothing);
+    let nothing = Bills { next: None, earlier: EarlierBills::Found };
+    assert_eq!(of(&database, TODAY, GIRO, in_full(21, Some(2))), nothing);
 }
 
 #[test]
 fn bills_that_were_not_found_are_said() {
-    let none_found = |database: &Database| {
-        let payment = CardPayment { statement_day: 21, debit_day: Some(2), repayment: Repayment::InFull };
-        Analysis::build(database, TODAY).card_bill_preview(CARD, GIRO, payment).unwrap().none_found
+    let earlier = |database: &Database| match preview(database, TODAY, CARD, GIRO, in_full(21, Some(2))) {
+        CardBillPreview::Bills { earlier, .. } => earlier,
+        other => panic!("{other:?}"),
     };
-    assert!(!none_found(&history(TODAY)));
+    assert_eq!(earlier(&history(TODAY)), EarlierBills::Found);
     let unnamed = history_with(TODAY, |database, _, minor, day| {
         add(database, tx("Ausgleich", None, -minor, day));
     });
-    assert!(none_found(&unnamed));
+    assert_eq!(earlier(&unnamed), EarlierBills::Missing);
     // Nothing was bought, or not while both accounts were known.
     let mut new = world();
     add_card(&mut new, "Visa", 21, Some(2));
-    assert!(!none_found(&new));
+    assert_eq!(earlier(&new), EarlierBills::Found);
     buy(&mut new, CARD, 5_000, nov(12));
-    assert!(!none_found(&new));
+    assert_eq!(earlier(&new), EarlierBills::Found);
+
+    // One bill for two cards: of neither, as long as the other's days miss.
+    let mut both = history_with(TODAY, |database, card, minor, day| on_giro(database, card, minor + 40_000, day));
+    let second = add_card(&mut both, "Visa Gold", 21, None);
+    assert_eq!(earlier(&both), EarlierBills::Unclear);
+    both.set_card_payment(second, Some(in_full(21, Some(2)))).unwrap();
+    assert_eq!(earlier(&both), EarlierBills::Found);
+}
+
+#[test]
+fn a_card_s_bill_is_told_among_those_of_several_before_its_days_are_stored() {
+    let mut database = history_with(nov(22), on_giro);
+    let second = add_card(&mut database, "Visa Gold", 21, Some(2));
+    buy(&mut database, second, 7_000, nov(12));
+    on_giro(&mut database, CARD, 52_000, dec(2));
+    database.set_card_payment(CARD, None).unwrap();
+    let CardBillPreview::Bills { next, earlier } = preview(&database, dec(3), CARD, GIRO, in_full(21, Some(2))) else {
+        panic!("it can be foreseen");
+    };
+    assert_eq!((next.map(|(day, _)| day), earlier), (Some(date(2027, 1, 4)), EarlierBills::Found), "paid already");
 }

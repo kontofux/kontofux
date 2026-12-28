@@ -518,7 +518,7 @@ impl Analysis {
         analysis.account_plans = account_plans;
         analysis.group_plans = group_plans;
         analysis.add_recurring(occurrences, database);
-        analysis.shared_bills = analysis.share_bills();
+        analysis.shared_bills = analysis.share_bills(&analysis.linked_cards);
         analysis.planned = Plans::new(&Source {
             database,
             today,

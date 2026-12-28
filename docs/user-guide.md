@@ -196,8 +196,8 @@ payment is a recurring one then.
 If Kontofux finds no earlier bill on the account, it says so there: it would
 count your past bills as everyday spending or a recurring payment and the
 next one on top. Give the last ones the category **Credit Card Statement**. With
-several cards the bill's text also has to say which one it is for (such as
-"Visa"), or name the card's IBAN.
+several cards, set the days of each of them: then Kontofux tells by the day and
+the amount which card a bill is for where its text doesn't say.
 
 ## The Overview
 

@@ -130,10 +130,12 @@ pub fn apply_reference_account(db: &mut kontofux_core::Database, id: u64, draft:
 }
 
 /// Stores how the bill of a credit card is paid as the dialog says. Another
-/// type has none: changing it took that away.
+/// type has none: changing it took that away, and if it couldn't be changed the
+/// card keeps what it had.
 pub fn apply_card_payment(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
-    let is_card = db.account(id).is_some_and(|account| account.account_type == kontofux_core::AccountType::CreditCard);
-    if !is_card {
+    let credit_card = kontofux_core::AccountType::CreditCard;
+    let is_card = db.account(id).is_some_and(|account| account.account_type == credit_card);
+    if !is_card || draft.account_type != credit_card {
         return;
     }
     if let Err(error) = db.set_card_payment(id, draft.card_payment) {
@@ -255,6 +257,9 @@ mod tests {
         assert_eq!(database.account(card).unwrap().card_payment(), None);
 
         apply_card_payment(&mut database, card, &paid);
+        // The change to another type was refused.
+        apply_card_payment(&mut database, card, &draft(AccountType::Depot, None));
+        assert_eq!(database.account(card).unwrap().card_payment(), Some(payment));
         database.set_account_type(card, AccountType::Checking).unwrap();
         apply_card_payment(&mut database, card, &draft(AccountType::Checking, None));
         database.set_account_type(card, AccountType::CreditCard).unwrap();
