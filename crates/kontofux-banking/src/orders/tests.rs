@@ -6,7 +6,8 @@
  */
 
 use kontofux_model::{
-    Currency, HeldPayment, HeldStandingOrder, HeldTransfer, StandingOrderPeriod, StandingOrderSchedule,
+    Currency, DebitDetails, HeldPayment, HeldStandingOrder, HeldTransfer, ReturnReason, StandingOrderPeriod,
+    StandingOrderSchedule,
 };
 
 use super::*;
@@ -38,6 +39,7 @@ fn prepared(payment: &PaymentRequest) -> PreparedOrder {
             amount: payment.amount,
             purpose: "Miete Maerz".into(),
             end_to_end_reference: Some(payment.end_to_end_reference.clone()),
+            price: None,
         },
         conversions: vec![FieldConversion {
             field: OrderField::Purpose,
@@ -130,6 +132,7 @@ fn prepared_as_written(order: &OrderRequest) -> PreparedOrder {
             held(&h.payment)
         }
         OrderRequest::DeleteScheduled { held: h, .. } => held(&h.payment),
+        OrderRequest::ReturnDebit { payment, .. } => held(payment),
     };
     PreparedOrder {
         summary: OrderSummary {
@@ -142,9 +145,28 @@ fn prepared_as_written(order: &OrderRequest) -> PreparedOrder {
             amount,
             purpose,
             end_to_end_reference,
+            price: None,
         },
         conversions: vec![],
         recipe: vec![1],
+    }
+}
+
+fn debit_return() -> OrderRequest {
+    OrderRequest::ReturnDebit {
+        order_ref: 6,
+        account: payment(1).account,
+        payment: held_payment(),
+        details: DebitDetails {
+            booked_on: Date::new(2026, 12, 1).unwrap(),
+            booked_time: None,
+            bank_id: Some("D-1".into()),
+            transaction_code: Some("NDDT+105".into()),
+            mandate_reference: Some("MANDAT-7".into()),
+            creditor_id: Some("DE98ZZZ09999999999".into()),
+            value_date: Date::new(2026, 12, 2),
+        },
+        reason: ReturnReason::Disputed,
     }
 }
 
@@ -182,6 +204,7 @@ fn every_kind() -> Vec<OrderRequest> {
             order: PaymentRequest { kind: PaymentKind::Scheduled(Date::new(2026, 12, 12).unwrap()), ..payment(1_250) },
         },
         OrderRequest::DeleteScheduled { order_ref: 5, account, held: held_transfer() },
+        debit_return(),
     ]
 }
 
@@ -377,6 +400,65 @@ fn a_prepared_standing_order_keeps_its_schedule_and_a_deletion_its_order() {
     });
     converted.summary.purpose = "Miet".into();
     assert_eq!(converted.check_describes(&deletion), Err("a conversion of an order that sends no payment"));
+}
+
+/// Every field of the debit and the reason: what the user saw is what goes.
+#[test]
+fn a_prepared_return_names_exactly_the_debit_reviewed() {
+    let order = debit_return();
+    let prepared = prepared_as_written(&order);
+    assert_eq!(prepared.check_describes(&order), Ok(()));
+    let details: [fn(&mut DebitDetails); 7] = [
+        |details| details.booked_on = details.booked_on.add_days(1),
+        |details| details.booked_time = kontofux_model::extras::TimeOfDay::new(1, None).ok(),
+        |details| details.bank_id = Some("D-2".into()),
+        |details| details.transaction_code = None,
+        |details| details.mandate_reference = Some("MANDAT-8".into()),
+        |details| details.creditor_id = None,
+        |details| details.value_date = None,
+    ];
+    for change in details {
+        let mut other = prepared.clone();
+        let OrderKind::ReturnDebit { details, .. } = &mut other.summary.kind else { unreachable!() };
+        change(details);
+        assert!(other.check_describes(&order).is_err(), "{other:?}");
+    }
+    let mut other_reason = prepared.clone();
+    let OrderKind::ReturnDebit { reason, .. } = &mut other_reason.summary.kind else { unreachable!() };
+    *reason = ReturnReason::NoMandate;
+    assert!(other_reason.check_describes(&order).is_err());
+    let payment: [fn(&mut OrderSummary); 6] = [
+        |summary| summary.payee_name.push('x'),
+        |summary| summary.payee_iban.push('x'),
+        |summary| summary.payee_bic = Some("BYLADEM1001".into()),
+        |summary| summary.amount = Money::from_minor(1, Currency::EUR),
+        |summary| summary.purpose.push('x'),
+        |summary| summary.end_to_end_reference = Some("OTHER".into()),
+    ];
+    for change in payment {
+        let mut other = prepared.clone();
+        change(&mut other.summary);
+        assert!(other.check_describes(&order).is_err(), "{other:?}");
+    }
+}
+
+#[test]
+fn a_return_is_bounded_and_never_of_a_company_debit() {
+    let changed = |change: fn(&mut HeldPayment, &mut DebitDetails)| {
+        let mut order = debit_return();
+        let OrderRequest::ReturnDebit { payment, details, .. } = &mut order else { unreachable!() };
+        change(payment, details);
+        order.validate()
+    };
+    assert!(changed(|payment, _| payment.payee_iban.clear()).is_ok(), "the bank may give no IBAN");
+    assert!(changed(|_, details| details.transaction_code = Some("NDDT+104".into())).is_err());
+    assert!(changed(|_, details| details.bank_id = Some("x".repeat(257))).is_err());
+    assert!(changed(|_, details| details.mandate_reference = Some(String::new())).is_err());
+    assert!(changed(|payment, _| payment.purpose = "x".repeat(257)).is_err());
+    assert!(changed(|payment, _| payment.amount = Money::from_minor(0, Currency::EUR)).is_err());
+    let mut priced = prepared_as_written(&debit_return());
+    priced.summary.price = Some(Money::from_minor(-1, Currency::EUR));
+    assert!(priced.validate().is_err());
 }
 
 #[test]

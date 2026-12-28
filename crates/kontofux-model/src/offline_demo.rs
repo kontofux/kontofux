@@ -19,6 +19,7 @@
 use crate::account::AccountType;
 use crate::connection::{ConnectionKind, FinTsPinTan, FinTsTanMethod};
 use crate::date::Date;
+use crate::debits::{DebitDetails, ReturnableDebit};
 use crate::money::{Currency, Money};
 use crate::payment::{HeldPayment, StandingOrderPeriod, StandingOrderSchedule};
 
@@ -128,6 +129,67 @@ pub fn rent_order(today: Date) -> (HeldPayment, StandingOrderSchedule) {
         last_execution: None,
     };
     (payment, schedule)
+}
+
+/// The direct debits the demo bank lists for the first account, newest first:
+/// the electricity of the last two months, as the demo data books it, one
+/// that was returned and one under the rules for companies.
+pub fn returnable_debits(today: Date) -> Vec<ReturnableDebit> {
+    let last = Date::new(today.year(), today.month(), 15).unwrap_or(today);
+    let last = if last > today { month_before(last) } else { last };
+    let debit =
+        |booked_on: Date, (name, iban, minor): (&str, &str, i64), reference: String, mandate: &str, code: &str| {
+            ReturnableDebit {
+                payment: HeldPayment {
+                    payee_name: name.into(),
+                    payee_iban: iban.into(),
+                    payee_bic: Some("INGDDEFFXXX".into()),
+                    amount: Money::from_minor(minor, Currency::EUR),
+                    purpose: "Abschlag Strom und Gas".into(),
+                    end_to_end_reference: Some(reference.clone()),
+                },
+                details: DebitDetails {
+                    booked_on,
+                    booked_time: None,
+                    bank_id: Some(format!("DEMO-{reference}")),
+                    transaction_code: Some(format!("NDDT+{code}")),
+                    mandate_reference: Some(mandate.into()),
+                    creditor_id: Some("DE09ZZZ00000000001".into()),
+                    value_date: Some(booked_on),
+                },
+                returned: false,
+                returned_on: None,
+            }
+        };
+    let power = |day: Date| {
+        let reference = format!("STW-{}-{:02}", day.year(), day.month());
+        debit(day, ("Stadtwerke Musterstadt", "DE59500105170000000006", 7_800), reference, "STW-4711-0815", "105")
+    };
+    let mut returned = debit(
+        last.add_days(-7),
+        ("Musterverlag Abo-Service", "DE59500105170000000006", 3_990),
+        "ABO-1".into(),
+        "ABO-2209",
+        "105",
+    );
+    returned.payment.purpose = "Zeitschrift Jahresabo".into();
+    returned.returned = true;
+    returned.returned_on = Some(last);
+    let mut company = debit(
+        last.add_days(-9),
+        ("Großhandel Muster GmbH", "DE59500105170000000006", 12_500),
+        "RE-2209".into(),
+        "B2B-17",
+        "104",
+    );
+    company.payment.purpose = "Rechnung 2209".into();
+    vec![power(last), returned, company, power(month_before(last))]
+}
+
+/// The same day of the month before (up to the 28th).
+fn month_before(day: Date) -> Date {
+    let (year, month) = if day.month() == 1 { (day.year() - 1, 12) } else { (day.year(), day.month() - 1) };
+    Date::new(year, month, day.day()).unwrap_or(day)
 }
 
 /// The demo connection's settings.

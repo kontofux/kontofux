@@ -156,6 +156,10 @@ pub const MAX_HELD_REF_LEN: usize = 16 << 10;
 /// there may be two lists for each account, and they must
 /// leave the response's frame to the account data.
 pub const MAX_HELD_FAILURE_TEXT: usize = 256;
+
+/// Longest text of a returnable direct debit, in bytes: a full list fits into
+/// one message ([`MAX_MESSAGE_LEN`]).
+pub const MAX_DEBIT_TEXT: usize = 256;
 /// Largest total size of the references of one response: a full list's.
 /// Only a list the user asked for has any.
 pub const MAX_HELD_REFS_TOTAL: usize = MAX_HELD_ORDERS * MAX_HELD_REF_LEN;

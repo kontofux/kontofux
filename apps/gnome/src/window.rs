@@ -712,6 +712,12 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
+        let on_return_debit_requested = Box::new(move |id| {
+            if let Some(win) = weak.upgrade() {
+                crate::returnable_debits_view::present_for_transaction(&win, id);
+            }
+        });
+        let weak = self.downgrade();
         let offers_payee = Box::new(move |id| weak.upgrade().is_some_and(|win| win.payee_of(id).is_some()));
         let weak = self.downgrade();
         let on_save_payee_requested = Box::new(move |id| {
@@ -739,6 +745,7 @@ impl KontofuxWindow {
             on_recurring_requested,
             on_transfer_changed,
             on_depot_record_requested,
+            on_return_debit_requested,
             offers_payee,
             on_save_payee_requested,
             on_selection_cleared,
@@ -948,6 +955,7 @@ impl KontofuxWindow {
             transfer_targets: self.transfer_targets(),
             on_standing_orders_requested: on(self, crate::standing_orders_view::present),
             on_scheduled_transfers_requested: on(self, crate::scheduled_transfers_view::present),
+            on_returnable_debits_requested: on(self, crate::returnable_debits_view::present),
             on_forget_dismissed_requested: Box::new(move |id, name| on_forget((id, name))),
         }
     }

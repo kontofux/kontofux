@@ -102,9 +102,9 @@ pub enum RequestProblem {
     /// A name, the IBAN or the BIC has a form the payment scheme doesn't
     /// accept.
     NotAccepted,
-    /// The bank doesn't name the payee's account among those it takes
-    /// internal transfers to, or doesn't say which these are: another kind of
-    /// transfer may do.
+    /// The bank didn't name the payee's account among those it takes internal
+    /// transfers to, as far as could be read, or doesn't offer them (any more):
+    /// another kind of transfer may do.
     NotAnInternalRecipient,
     /// A text of the order has a character the payment scheme doesn't
     /// accept and that has no replacement, at `position` (in characters,

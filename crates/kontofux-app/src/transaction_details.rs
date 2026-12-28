@@ -47,6 +47,8 @@ pub struct TransactionDetails {
     pub batch: Section,
     /// References and technical codes, for below what can be changed.
     pub more: Section,
+    /// Offers to return the transaction's direct debit.
+    pub returnable: bool,
 }
 
 /// What the list the transaction is in knows about it.
@@ -93,6 +95,7 @@ pub fn transaction_details(database: &Database, tx: &Transaction, context: Detai
             ]
             .concat(),
         },
+        returnable: crate::debit_returns::offers_return(database, tx.id, crate::dates::today()),
     }
 }
 

@@ -46,10 +46,12 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{Capabilities, PreparedOrder, RequestProblem, Response};
+use kontofux_banking::{Capabilities, PreparedOrder, Response};
 use kontofux_banking_app::payments::{self, BeginError, Delivery};
 use kontofux_core::recipients::{self, RecipientChoice, RecipientSource};
-use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp};
+use kontofux_core::{
+    Availability, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp,
+};
 
 use crate::address_book;
 use crate::application::KontofuxApplication;
@@ -66,15 +68,16 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::address_book::ContactDraft;
-use kontofux_app::bank_service::{request_problem_text, BankFailure, OutcomeRecorder};
+use kontofux_app::bank_service::{BankFailure, OutcomeRecorder};
 use kontofux_app::change::Change;
 use kontofux_app::date_row::Entered;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
+use kontofux_app::order_review::begin_error_text;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, cannot_send_text, delivery_of, is_no_internal_recipient, no_sender_text,
-    offers_correction, offers_save, result_status, result_texts, sender_accounts, similar_order_line,
-    unavailable_reason, InternalOffer, InternalSwitch, OrderSummary, PayeeResult, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, cannot_send_text, delivery_of, no_sender_text, offers_correction, offers_save,
+    proposes_normal_transfer, result_status, result_texts, sender_accounts, similar_order_line, unavailable_reason,
+    ExecutionChoices, InternalOffer, InternalSwitch, OrderSummary, PayeeResult, PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{format_amount, validate_input};
 
@@ -364,14 +367,19 @@ impl TransferDialog {
                 this.fields.set_sender(this.selected_account());
             }
         });
-        for switch in [&this.internal, &this.instant] {
-            let weak = Rc::downgrade(&this);
-            switch.connect_active_notify(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.update_services();
-                }
-            });
-        }
+        let weak = Rc::downgrade(&this);
+        this.internal.connect_active_notify(move |switch| {
+            if let Some(this) = weak.upgrade() {
+                this.internal_offer.borrow_mut().switched(switch.is_active());
+                this.update_services();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.instant.connect_active_notify(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.update_services();
+            }
+        });
         let weak = Rc::downgrade(&this);
         this.fields.connect_iban_changed(move || {
             if let Some(this) = weak.upgrade() {
@@ -412,20 +420,22 @@ impl TransferDialog {
             self.internal.set_visible(switch != InternalSwitch::Hidden);
             self.internal.set_active(switch == InternalSwitch::Shown { on: true });
         }
-        let internal = self.internal.is_active();
-        let (instant, scheduled) = match (self.app.upgrade(), self.selected_account()) {
+        let (instant, date) = match (self.app.upgrade(), self.selected_account()) {
             (Some(app), Some(account_id)) => transfer_services(&app, account_id),
             _ => (false, false),
         };
-        let instant = instant && !internal && self.capabilities.operations.instant_transfers;
-        let scheduled = scheduled && !internal && self.capabilities.operations.dated_transfers;
-        self.instant.set_visible(instant);
-        if !instant {
+        let operations = self.capabilities.operations;
+        let offered = ExecutionChoices {
+            instant: instant && operations.instant_transfers,
+            date: date && operations.dated_transfers,
+        };
+        let shown = offered.shown(self.internal.is_active(), self.instant.is_active());
+        self.instant.set_visible(shown.instant);
+        if !shown.instant {
             self.instant.set_active(false);
         }
-        let dated = scheduled && !self.instant.is_active();
-        self.execute_on.row.set_visible(dated);
-        if !dated {
+        self.execute_on.row.set_visible(shown.date);
+        if !shown.date {
             self.execute_on.set_date(None);
         }
     }
@@ -511,7 +521,11 @@ impl TransferDialog {
             order_review::prepare(&app, &self.window, &self.dialog, &mut order, &gettext("Transfer Not Possible"))
                 .await;
         self.set_busy(false);
-        let Some(prepared) = prepared else { return };
+        let Some(prepared) = prepared else {
+            // The bank may offer less than before.
+            self.update_services();
+            return;
+        };
         let account_label = self.account_label(account_id);
         let weak = Rc::downgrade(&self);
         let review = review_page(&app, &order, &account_label, prepared, move |order, prepared| {
@@ -541,7 +555,7 @@ impl TransferDialog {
             review.set_can_pop(false);
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
-        if is_no_internal_recipient(&outcome) {
+        if proposes_normal_transfer(&kind, &outcome) {
             // Back in the form, "Continue" is about a normal transfer.
             self.internal.set_active(false);
         }
@@ -632,11 +646,15 @@ pub(crate) async fn send_order(
             return SendResult::NotStored(gettext("The order doesn't match what you reviewed, so it was not sent."));
         }
         Some(Err(BeginError::NotInternal)) => {
-            return SendResult::NotStored(request_problem_text(RequestProblem::NotAnInternalRecipient));
+            return SendResult::NotInternal;
         }
+        Some(Err(BeginError::Order(PaymentOrderError::AlreadyReturned))) => return SendResult::AlreadyReturned,
         Some(Err(e)) => {
-            log::error!("A payment order could not be stored: {e:?}");
-            return SendResult::NotStored(gettext("The order could not be stored, so it was not sent."));
+            let why = begin_error_text(&e).unwrap_or_else(|| {
+                log::error!("A payment order could not be stored: {e:?}");
+                gettext("The order could not be stored, so it was not sent.")
+            });
+            return SendResult::NotStored(why);
         }
         None => return SendResult::NotStored(gettext("Unlock your database first.")),
     };

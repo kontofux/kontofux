@@ -30,11 +30,13 @@ use kontofux_model::offline_demo::{DemoAccount, ACCOUNTS};
 use kontofux_model::sepa::{self, ScheduleError, MAX_SCHEDULE_DAYS};
 use kontofux_model::{BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule};
 
-use crate::{demo_account, log_in, payee, serves, standing_orders};
+use crate::{demo_account, log_in, payee, returnable_debits, serves, standing_orders};
 
 /// From this amount on an order is approved on "another device"
 /// (decoupled) instead of with a TAN: 1,000.00 €.
 pub const APPROVAL_FROM: Money = Money::from_minor(100_000, Currency::EUR);
+/// What the demo bank charges for returning a direct debit: 0.35 €.
+pub const RETURN_PRICE: Money = Money::from_minor(35, Currency::EUR);
 /// The TAN the demo bank refuses, to try a refused order.
 pub const REFUSED_TAN: &str = "000000";
 /// How long the approval on "another device" takes.
@@ -72,6 +74,7 @@ pub fn prepare(today: Date, connection: &ConnectionRef, order: &OrderRequest) ->
             amount: payment.amount,
             purpose: payment.purpose,
             end_to_end_reference: payment.end_to_end_reference,
+            price: matches!(order, OrderRequest::ReturnDebit { .. }).then_some(RETURN_PRICE),
         },
         conversions: Vec::new(),
         recipe,
@@ -139,7 +142,7 @@ pub fn submit(
     };
     let outcome = match authorized {
         Authorization::Given => PaymentOutcome::Accepted,
-        Authorization::Refused(reason) => PaymentOutcome::Rejected { reason: Some(reason.into()) },
+        Authorization::Refused(reason) => PaymentOutcome::Rejected { reason: Some(reason.into()), over_tan: true },
         Authorization::Declined => PaymentOutcome::Cancelled,
     };
     log::info!("offline demo bank: order {}; nothing was sent", outcome_name(&outcome));
@@ -256,6 +259,7 @@ fn payment_of(order: &OrderRequest) -> HeldPayment {
             held.payment.clone()
         }
         OrderRequest::DeleteScheduled { held, .. } => held.payment.clone(),
+        OrderRequest::ReturnDebit { payment, .. } => payment.clone(),
     }
 }
 
@@ -282,6 +286,11 @@ fn check(order: &OrderRequest, account: &DemoAccount, today: Date) -> Result<(),
         OrderRequest::ChangeScheduled { .. } | OrderRequest::DeleteScheduled { .. } => {
             Err(BankError::new(BankErrorKind::NotFound, "the demo bank holds no transfers on a later date"))
         }
+        OrderRequest::ReturnDebit { payment, details, .. } => returnable_debits(account, today)
+            .iter()
+            .any(|listed| listed.check_returnable().is_ok() && listed.payment == *payment && listed.details == *details)
+            .then_some(())
+            .ok_or_else(|| BankError::new(BankErrorKind::NotFound, "the demo bank lists no such direct debit")),
     }
 }
 
@@ -418,7 +427,7 @@ mod tests {
         script.answer(pin());
         script.answer(tan(REFUSED_TAN));
         let (result, _) = send(&to_erika(20), &script);
-        assert!(matches!(result.outcome, PaymentOutcome::Rejected { reason: Some(_) }), "{result:?}");
+        assert!(matches!(result.outcome, PaymentOutcome::Rejected { reason: Some(_), over_tan: true }), "{result:?}");
 
         let script = ScriptedInteraction::new();
         script.answer(pin());
@@ -570,6 +579,34 @@ mod tests {
         assert!(prepare(today(), &connection(), &delete(listed.held().unwrap())).is_ok());
         let unknown = HeldStandingOrder { backend_ref: "gone".into(), ..listed.held().unwrap() };
         assert_eq!(prepare(today(), &connection(), &delete(unknown)).unwrap_err().kind, BankErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_listed_debit_is_returned_with_a_tan_and_no_payee_check() {
+        let debits = returnable_debits(&kontofux_model::offline_demo::ACCOUNTS[0], today());
+        let return_of = |debit: &kontofux_model::ReturnableDebit| OrderRequest::ReturnDebit {
+            order_ref: 9,
+            account: account(0),
+            payment: debit.payment.clone(),
+            details: debit.details.clone(),
+            reason: kontofux_model::ReturnReason::Disputed,
+        };
+        let order = return_of(&debits[0]);
+        assert_eq!(prepare(today(), &connection(), &order).unwrap().summary.price, Some(RETURN_PRICE));
+        let script = ScriptedInteraction::new();
+        script.answer(pin());
+        script.answer(tan("222222"));
+        let (result, prompts) = send(&order, &script);
+        assert_eq!((result.outcome, result.payee_verification), (PaymentOutcome::Accepted, None));
+        assert!(matches!(&prompts[..], [Prompt::Secret(_), Prompt::Tan(tan)] if tan.payee_check.is_none()));
+
+        let returned = debits.iter().find(|debit| debit.returned).unwrap();
+        let mut other = debits[0].clone();
+        other.payment.amount = Money::from_minor(1, Currency::EUR);
+        for debit in [returned, &other] {
+            let refused = prepare(today(), &connection(), &return_of(debit)).unwrap_err();
+            assert_eq!(refused.kind, BankErrorKind::NotFound);
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //! sending. The `Debug` output of requests and responses contains account
 //! data: don't log it.
 
-use kontofux_model::{BackendId, BackendState, ConnectionKind, ListedStandingOrder, ListedTransfer};
+use kontofux_model::{BackendId, BackendState, ConnectionKind, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
@@ -39,7 +39,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 48;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -288,6 +288,12 @@ pub enum Request {
         connection: ConnectionRef,
         account: AccountRef,
     },
+    /// The account's direct debits that can be returned. May prompt for PIN
+    /// and TAN.
+    ListReturnableDebits {
+        connection: ConnectionRef,
+        account: AccountRef,
+    },
 }
 
 impl Request {
@@ -375,7 +381,8 @@ impl Request {
             | Request::FetchStatements { .. }
             | Request::SubmitOrder { .. }
             | Request::ListStandingOrders { .. }
-            | Request::ListScheduledTransfers { .. } => true,
+            | Request::ListScheduledTransfers { .. }
+            | Request::ListReturnableDebits { .. } => true,
         }
     }
 
@@ -390,7 +397,8 @@ impl Request {
     }
 
     /// Whether this request sends an order the bank may execute (a
-    /// payment, a standing order, a change of an order the bank holds).
+    /// payment, a standing order, a change of an order the bank holds, the
+    /// return of a direct debit).
     /// Stopping it half-way leaves its outcome unknown, so the UI warns
     /// about exactly that before cancelling.
     pub fn sends_order(&self) -> bool {
@@ -483,6 +491,7 @@ impl Request {
             }
             Request::ListStandingOrders { .. } => K::StandingOrders,
             Request::ListScheduledTransfers { .. } => K::ScheduledTransfers,
+            Request::ListReturnableDebits { .. } => K::ReturnableDebits,
         };
         ExpectedResponse { kind, order_ref: None, protocol: self.connection_kind().map(ConnectionProtocol::of) }
     }
@@ -511,7 +520,8 @@ impl Request {
             | Request::PrepareOrder { connection, .. }
             | Request::SubmitOrder { connection, .. }
             | Request::ListStandingOrders { connection, .. }
-            | Request::ListScheduledTransfers { connection, .. } => Some(connection),
+            | Request::ListScheduledTransfers { connection, .. }
+            | Request::ListReturnableDebits { connection, .. } => Some(connection),
         }
     }
 }
@@ -531,6 +541,7 @@ pub enum Response {
     Order(OrderResult),
     StandingOrders(HeldListing<ListedStandingOrder>),
     ScheduledTransfers(HeldListing<ListedTransfer>),
+    ReturnableDebits(HeldListing<ReturnableDebit>),
 }
 
 /// What answers a request: the [`Response`] variant, for a submitted order
@@ -585,6 +596,7 @@ enum ResponseKind {
     Order,
     StandingOrders,
     ScheduledTransfers,
+    ReturnableDebits,
 }
 
 impl ExpectedResponse {
@@ -606,7 +618,8 @@ impl ExpectedResponse {
             | (K::ImportedProfile, Response::Imported(FileContent::Profile(_)))
             | (K::Prepared, Response::Prepared(_))
             | (K::StandingOrders, Response::StandingOrders(_))
-            | (K::ScheduledTransfers, Response::ScheduledTransfers(_)) => true,
+            | (K::ScheduledTransfers, Response::ScheduledTransfers(_))
+            | (K::ReturnableDebits, Response::ReturnableDebits(_)) => true,
             _ => false,
         }
     }
@@ -869,7 +882,8 @@ impl Validate for Request {
             }
             Request::ImportFile(file) => file.validate(),
             Request::ListStandingOrders { connection, account }
-            | Request::ListScheduledTransfers { connection, account } => {
+            | Request::ListScheduledTransfers { connection, account }
+            | Request::ListReturnableDebits { connection, account } => {
                 connection.validate()?;
                 account.validate()
             }
@@ -898,6 +912,7 @@ impl Validate for Response {
             Response::Order(result) => result.validate(),
             Response::StandingOrders(listing) => listing.validate(),
             Response::ScheduledTransfers(listing) => listing.validate(),
+            Response::ReturnableDebits(listing) => listing.validate(),
         }
     }
 }
@@ -1427,7 +1442,8 @@ mod tests {
             },
             Request::SubmitOrder { connection: connection(), order: transfer(1), prepared: prepared() },
             Request::ListStandingOrders { connection: connection(), account: account.clone() },
-            Request::ListScheduledTransfers { connection: connection(), account },
+            Request::ListScheduledTransfers { connection: connection(), account: account.clone() },
+            Request::ListReturnableDebits { connection: connection(), account },
         ];
         for request in online {
             assert!(request.contacts_bank(), "{request:?}");
@@ -1442,7 +1458,8 @@ mod tests {
         let account = AccountRef::default();
         for listing in [
             Request::ListStandingOrders { connection: connection.clone(), account: account.clone() },
-            Request::ListScheduledTransfers { connection: connection.clone(), account },
+            Request::ListScheduledTransfers { connection: connection.clone(), account: account.clone() },
+            Request::ListReturnableDebits { connection: connection.clone(), account },
         ] {
             assert!(!listing.sends_order() && !listing.may_checkpoint(), "{listing:?}");
             assert!(listing.may_prompt(), "listing may need a TAN");
@@ -1476,6 +1493,7 @@ mod tests {
                 amount: kontofux_model::Money::from_minor(100, kontofux_model::Currency::EUR),
                 purpose: "Rent".into(),
                 end_to_end_reference: None,
+                price: None,
             },
             conversions: vec![],
             recipe: vec![1],

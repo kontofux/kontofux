@@ -36,6 +36,12 @@ A release's section is also its release notes on GitHub.
   a check of the recipient's name, and at many banks without a TAN. If your
   bank doesn't take one to that account, nothing is sent, and Kontofux
   proposes a normal transfer instead.
+- **Return a direct debit.** Where your bank offers it, a direct debit's
+  details have **Return…**, and an account's menu **Returnable Direct Debits**:
+  Kontofux fetches the list from your bank, asks why you return the debit and
+  shows every detail before anything is sent. If you owe the money, you still
+  owe it. If your bank doesn't answer, the return is never sent again until you
+  have checked what became of it.
 - **Did the instant transfer arrive?** If your bank had no final answer right
   after sending, Kontofux asks again with each synchronization, for two weeks
   and never with a TAN. A transfer that failed after all is told after the

@@ -19,7 +19,8 @@
 //! Orders are transfers, standing orders and actions on the orders the bank
 //! holds (changing, suspending or deleting a standing order, changing or
 //! deleting a transfer on a later date, see [`crate::held`]); each names
-//! the held order as the bank listed it.
+//! the held order as the bank listed it. So does the return of a direct
+//! debit ([`crate::Request::ListReturnableDebits`]).
 //!
 //! The app can't read the prepared order's `recipe` (the backend's own
 //! bytes), so both sides hold it to the request with one rule,
@@ -31,8 +32,8 @@ mod describe;
 mod validation;
 
 use kontofux_model::{
-    BankExtras, Date, HeldStandingOrder, HeldTransfer, Money, PayeeVerification, StandingOrderSchedule,
-    StandingOrderSuspension,
+    BankExtras, Date, DebitDetails, HeldPayment, HeldStandingOrder, HeldTransfer, Money, PayeeVerification,
+    ReturnReason, StandingOrderSchedule, StandingOrderSuspension,
 };
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +150,15 @@ pub enum OrderRequest {
         account: AccountRef,
         held: HeldTransfer,
     },
+    /// Returns a direct debit: the money comes back. `payment` and `details`
+    /// are the debit's as the bank listed it.
+    ReturnDebit {
+        order_ref: u64,
+        account: AccountRef,
+        payment: HeldPayment,
+        details: DebitDetails,
+        reason: ReturnReason,
+    },
 }
 
 impl OrderRequest {
@@ -159,7 +169,8 @@ impl OrderRequest {
             Self::StandingOrder(order) | Self::ChangeStandingOrder { order, .. } => order.order_ref,
             Self::SuspendStandingOrder { order_ref, .. }
             | Self::DeleteStandingOrder { order_ref, .. }
-            | Self::DeleteScheduled { order_ref, .. } => *order_ref,
+            | Self::DeleteScheduled { order_ref, .. }
+            | Self::ReturnDebit { order_ref, .. } => *order_ref,
         }
     }
 
@@ -170,7 +181,8 @@ impl OrderRequest {
             Self::StandingOrder(order) | Self::ChangeStandingOrder { order, .. } => &order.account,
             Self::SuspendStandingOrder { account, .. }
             | Self::DeleteStandingOrder { account, .. }
-            | Self::DeleteScheduled { account, .. } => account,
+            | Self::DeleteScheduled { account, .. }
+            | Self::ReturnDebit { account, .. } => account,
         }
     }
 
@@ -191,6 +203,9 @@ impl OrderRequest {
                 other => OrderKind::Transfer(other),
             },
             Self::DeleteScheduled { .. } => OrderKind::DeleteScheduled,
+            Self::ReturnDebit { details, reason, .. } => {
+                OrderKind::ReturnDebit { details: details.clone(), reason: *reason }
+            }
         }
     }
 }
@@ -216,15 +231,26 @@ pub enum OrderKind {
     /// A transfer on a later date changed to this date.
     ChangeScheduled(Date),
     DeleteScheduled,
+    /// Returns the direct debit with these details.
+    ReturnDebit {
+        details: DebitDetails,
+        reason: ReturnReason,
+    },
 }
 
 impl OrderKind {
     /// Whether the order sends a payment the backend wrote (a transfer, a
     /// new or changed standing order or transfer on a later date): its
-    /// texts may be sent other than written. A suspension or deletion only
-    /// names an order the bank holds.
+    /// texts may be sent other than written. A suspension, a deletion or the
+    /// return of a direct debit only names what the bank holds.
     pub fn sends_payment(&self) -> bool {
-        !matches!(self, Self::SuspendStandingOrder(_) | Self::DeleteStandingOrder { .. } | Self::DeleteScheduled)
+        !matches!(
+            self,
+            Self::SuspendStandingOrder(_)
+                | Self::DeleteStandingOrder { .. }
+                | Self::DeleteScheduled
+                | Self::ReturnDebit { .. }
+        )
     }
 }
 
@@ -249,7 +275,8 @@ pub struct FieldConversion {
 }
 
 /// What a prepared order will send: for a suspension or deletion, the
-/// order the bank holds that it names.
+/// order the bank holds that it names; for the return of a direct debit, the
+/// debit, with its creditor as payee.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderSummary {
     pub kind: OrderKind,
@@ -267,6 +294,9 @@ pub struct OrderSummary {
     pub purpose: String,
     /// The end-to-end reference as it will be sent; `None`: none is.
     pub end_to_end_reference: Option<String>,
+    /// What the bank charges for the order, where it says so beforehand.
+    /// `None` doesn't mean that it is free.
+    pub price: Option<Money>,
 }
 
 /// An order the backend checked and wrote, ready to be reviewed and then
@@ -309,8 +339,9 @@ pub enum PaymentOutcome {
     /// The bank accepted it.
     Accepted,
     /// The bank refused it; nothing was executed. `reason` is the bank's
-    /// message (plain text).
-    Rejected { reason: Option<String> },
+    /// message (plain text). `over_tan`: it refused the TAN or the approval,
+    /// not the order itself.
+    Rejected { reason: Option<String>, over_tan: bool },
     /// It never reached the bank: a check failed, the bank couldn't be
     /// reached, the login was refused. Nothing was executed; the error says
     /// why.

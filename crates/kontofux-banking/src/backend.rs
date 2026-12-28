@@ -7,7 +7,7 @@
 
 //! The interface every banking backend implements.
 
-use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer};
+use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 
 use crate::error::BankError;
 use crate::held::HeldListing;
@@ -145,6 +145,17 @@ pub trait BankBackend {
     ) -> Result<HeldListing<ListedTransfer>, BankError> {
         Err(BankError::unsupported("transfers on a later date"))
     }
+
+    /// The direct debits of an account the bank lets its user return.
+    /// Returning one is an order.
+    fn list_returnable_debits(
+        &mut self,
+        _op: &Operation,
+        _connection: &ConnectionRef,
+        _account: &AccountRef,
+    ) -> Result<HeldListing<ReturnableDebit>, BankError> {
+        Err(BankError::unsupported("returnable direct debits"))
+    }
 }
 
 /// Runs `request` on `backend`.
@@ -212,6 +223,9 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
         }
         Request::ListScheduledTransfers { connection, account } => {
             backend.list_scheduled_transfers(op, connection, account).map(Response::ScheduledTransfers)
+        }
+        Request::ListReturnableDebits { connection, account } => {
+            backend.list_returnable_debits(op, connection, account).map(Response::ReturnableDebits)
         }
     }
 }

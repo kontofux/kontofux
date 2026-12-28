@@ -987,6 +987,7 @@ mod tests {
                 amount: kontofux_model::Money::from_minor(100, kontofux_model::Currency::EUR),
                 purpose: "Rent".into(),
                 end_to_end_reference: None,
+                price: None,
             },
             conversions: vec![],
             recipe: vec![1],

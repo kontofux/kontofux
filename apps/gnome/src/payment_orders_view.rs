@@ -42,6 +42,7 @@ use crate::widgets;
 use crate::KontofuxWindow;
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
+use kontofux_app::debit_returns;
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::instant_status;
 use kontofux_app::payment_dialog::PayeeResult;
@@ -395,6 +396,11 @@ impl View {
             detail.add_css_class("property");
             row.add_row(&detail);
         }
+        for (title, value) in debit_returns::order_rows(order) {
+            let detail = plain_row(&title, Some(&value));
+            detail.add_css_class("property");
+            row.add_row(&detail);
+        }
         if let Some(schedule) = order.schedule() {
             let mut text = schedule_text(schedule);
             if let Some(first) = schedule.first_execution {
@@ -491,10 +497,9 @@ impl View {
     }
 
     fn remove(self: &Rc<Self>, id: u64) {
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Remove Order from History?")),
-            Some(&gettext("This only removes Kontofux's record; it changes nothing at your bank.")),
-        );
+        let Some(app) = self.app.upgrade() else { return };
+        let Some(text) = app.with_database(|db| debit_returns::removal_text(db.payment_order(id))) else { return };
+        let dialog = adw::AlertDialog::new(Some(&gettext("Remove Order from History?")), Some(&text));
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("remove", &gettext("_Remove"));
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);

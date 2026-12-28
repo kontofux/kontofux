@@ -237,6 +237,8 @@ pub(crate) struct TransactionsCallbacks {
     pub(crate) on_transfer_changed: Box<dyn Fn(u64, bool)>,
     /// "Record as Securities Purchase/Sale…" in a row's menu.
     pub(crate) on_depot_record_requested: Box<dyn Fn(u64)>,
+    /// "Return…" in the details of a direct debit.
+    pub(crate) on_return_debit_requested: Box<dyn Fn(u64)>,
     /// Whether a row's menu offers "Add Payee to Address Book…" for the
     /// transaction, asked each time the menu opens.
     pub(crate) offers_payee: Box<dyn Fn(u64) -> bool>,
@@ -1865,13 +1867,14 @@ impl ItemWidgets {
 
         let actions = gio::SimpleActionGroup::new();
         type Request = fn(&TransactionsCallbacks, u64);
-        let requests: [(&str, Request); 6] = [
+        let requests: [(&str, Request); 7] = [
             ("edit", |callbacks, id| (callbacks.on_edit_requested)(id)),
             ("category", |callbacks, id| (callbacks.on_category_requested)(id)),
             ("recurring", |callbacks, id| (callbacks.on_recurring_requested)(id)),
             ("delete", |callbacks, id| (callbacks.on_delete_requested)(id)),
             ("record-depot", |callbacks, id| (callbacks.on_depot_record_requested)(id)),
             ("save-payee", |callbacks, id| (callbacks.on_save_payee_requested)(id)),
+            ("return-debit", |callbacks, id| (callbacks.on_return_debit_requested)(id)),
         ];
         for (name, request) in requests {
             let action = gio::SimpleAction::new(name, None);
@@ -2101,10 +2104,11 @@ impl ItemWidgets {
         };
         let recurring = recurring.map(kontofux_app::report_text::series_membership);
         let shown = (state.callbacks.details)(id);
-        let TransactionDetails { payment, batch, more } = shown.clone();
+        let TransactionDetails { payment, batch, more, returnable } = shown.clone();
         self.shown_details.replace(Some(shown));
         let mut details: Vec<gtk::ListBoxRow> = payment.iter().map(|texts| detail(texts, None)).collect();
         details.extend(section(batch));
+        details.extend(returnable.then(return_detail));
         details.extend([
             category_detail(category.as_ref()),
             transfer_detail(transfer.as_ref()),
@@ -2171,6 +2175,15 @@ fn category_detail(category: Option<&CategoryLabel>) -> gtk::ListBoxRow {
         gtk::Button::builder().label(gettext("C_hange…")).use_underline(true).action_name("row.category").build();
     let note = category.and_then(|category| source_text(category.source));
     detail(&DetailTexts::new(gettext("Category"), &value).with_note(note), Some(&change))
+}
+
+/// The row of a direct debit's details that offers to return it.
+fn return_detail() -> gtk::ListBoxRow {
+    let button =
+        gtk::Button::builder().label(gettext("_Return…")).use_underline(true).action_name("row.return-debit").build();
+    button.update_property(&[gtk::accessible::Property::Label(&gettext("Return Direct Debit…"))]);
+    let texts = DetailTexts::new(gettext("Direct Debit"), &gettext("You can ask your bank to take the money back."));
+    detail(&texts, Some(&button))
 }
 
 /// The transfer row of a transaction's details: its other account and how
@@ -2437,6 +2450,7 @@ mod tests {
             on_recurring_requested: Box::new(|_| {}),
             on_transfer_changed: Box::new(|_, _| {}),
             on_depot_record_requested: Box::new(|_| {}),
+            on_return_debit_requested: Box::new(|id| RETURN_ASKED.store(id, Ordering::SeqCst)),
             offers_payee: Box::new(|_| false),
             on_save_payee_requested: Box::new(|_| {}),
             on_selection_cleared: Box::new(|| {}),
@@ -3611,6 +3625,40 @@ mod tests {
             payment: std::iter::once(DetailTexts::new("Purpose", "Rent")).chain(sent).collect(),
             ..TransactionDetails::default()
         }
+    }
+
+    /// The transaction a test's view asked to return.
+    static RETURN_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn returnable_details() -> TransactionDetails {
+        TransactionDetails { returnable: true, ..TransactionDetails::default() }
+    }
+
+    /// Only a direct debit that can be returned has the button, and it asks
+    /// for the return of that transaction.
+    #[test]
+    fn a_direct_debit_offers_its_return_in_its_details() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            let rows = |details| {
+                let (view, _, window) = unopened_view_with_details(details);
+                view.catch_up(CatchUp::Reload, &source, false);
+                view.state.build_waiting(None);
+                let widgets = first_transaction(&view);
+                widgets.transaction.set_expanded(true);
+                let count = widgets.details.borrow().len();
+                (view, widgets, window, count)
+            };
+            let (_plain_view, _, plain_window, plain) = rows(TransactionDetails::default);
+            let (_view, widgets, window, returnable) = rows(returnable_details);
+            assert_eq!(returnable, plain + 1);
+            gtk::prelude::WidgetExt::activate_action(&widgets.transaction, "row.return-debit", None).unwrap();
+            assert_eq!(Some(RETURN_ASKED.load(Ordering::SeqCst)), widgets.bound_transaction());
+            plain_window.destroy();
+            window.destroy();
+        });
     }
 
     /// Removing a sent order changes no transaction the bank named the payee

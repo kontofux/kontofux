@@ -45,6 +45,7 @@ impl<'a> Written<'a> {
                 Self::held(&held.payment)
             }
             OrderRequest::DeleteScheduled { held, .. } => Self::held(&held.payment),
+            OrderRequest::ReturnDebit { payment, .. } => Self::held(payment),
         }
     }
 
@@ -67,8 +68,8 @@ impl PreparedOrder {
     /// end-to-end reference, and the payee's name and the purpose as
     /// written or as their conversions say;
     /// each conversion says what it changed. A suspension or deletion
-    /// names the held order exactly as the bank listed it, converting
-    /// nothing. The error names what doesn't fit (for the log).
+    /// names the held order, and the return of a direct debit the debit,
+    /// exactly as the bank listed it, converting nothing. The error names what doesn't fit (for the log).
     ///
     /// # Errors
     ///

@@ -16,11 +16,14 @@
 // (`ListState::find`): one that is gone or different, or that the bank holds
 // twice, the user picks in the new list. Once an order was sent, the fetched
 // list counts as a kept one too: what it names may have changed.
+//
+// "Returnable Direct Debits" shows its list the same way, but keeps none:
+// it is a `ListedItem`, no `HeldOrder`.
 
 use kontofux_banking::HeldListing;
 use kontofux_core::{
     Database, Date, HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, ListedStandingOrder, ListedTransfer,
-    ReadHeldOrders, StandingOrderSchedule, Timestamp,
+    ReadHeldOrders, ReturnableDebit, StandingOrderSchedule, Timestamp,
 };
 
 use crate::application::App;
@@ -28,8 +31,26 @@ use crate::change::Change;
 use crate::dates::{format_date, format_timestamp, today};
 use crate::i18n::gettext;
 
-/// An order of a list.
-pub trait HeldOrder: Clone {
+/// What a view shows a row for.
+pub trait ListedItem: Clone {
+    /// That the bank may hold more than its list has, as a sentence.
+    fn may_hold_more() -> String {
+        gettext("Your bank may hold more orders than shown here.")
+    }
+}
+
+impl ListedItem for ListedStandingOrder {}
+
+impl ListedItem for ListedTransfer {}
+
+impl ListedItem for ReturnableDebit {
+    fn may_hold_more() -> String {
+        gettext("There may be more direct debits than shown here.")
+    }
+}
+
+/// An order of a list that is kept.
+pub trait HeldOrder: ListedItem {
     /// The list it is of.
     const KIND: HeldKind;
 
@@ -166,6 +187,33 @@ impl<T: HeldOrder> ListState<T> {
         Self { list, failed: attempt.filter(|attempt| attempt.outcome != HeldOutcome::Done) }
     }
 
+    /// Looks in the list just fetched for the order `wanted` of an older one,
+    /// to act on it; `allows` whether the bank lets it.
+    ///
+    /// # Errors
+    ///
+    /// Why it isn't clear which order that is, or that it can't be done, as
+    /// a sentence.
+    pub fn find(&self, wanted: &T, allows: impl Fn(&T) -> bool) -> Result<T, String> {
+        let mut same = self.orders().iter().filter(|order| order.is_same_order(wanted));
+        match (same.next(), same.next()) {
+            _ if !self.is_current() => Err(gettext("Fetch the list again first.")),
+            (Some(order), None) if allows(order) => Ok(order.clone()),
+            (Some(_), None) => Err(gettext("Your bank doesn't allow this for the order any more.")),
+            (Some(_), Some(_)) => {
+                Err(gettext("Your bank holds several orders like this one. Choose the one you mean in the list."))
+            }
+            (None, _) if !self.list.as_ref().is_some_and(|list| list.complete) => Err(gettext(
+                "The order isn't in the list your bank sent, but your bank may hold more orders than shown there.",
+            )),
+            (None, _) => Err(gettext(
+                "Your bank no longer holds the order as it was shown: it was changed, executed or deleted. This is your bank's list now.",
+            )),
+        }
+    }
+}
+
+impl<T: ListedItem> ListState<T> {
     /// The list the bank just gave, whatever is kept of it.
     pub fn fetched(listing: HeldListing<T>, at: Timestamp) -> Self {
         let complete = !listing.cut_short && listing.left_out == 0;
@@ -214,7 +262,7 @@ impl<T: HeldOrder> ListState<T> {
         let mut texts = Vec::new();
         if let Some(list) = &self.list {
             if !list.complete {
-                texts.push(gettext("Your bank may hold more orders than shown here."));
+                texts.push(T::may_hold_more());
             }
             if list.outdated {
                 texts.push(gettext("Your bank's list may have changed. Fetch it again to see it."));
@@ -245,31 +293,6 @@ impl<T: HeldOrder> ListState<T> {
     /// they are.
     pub fn is_current(&self) -> bool {
         self.list.as_ref().is_some_and(|list| list.current)
-    }
-
-    /// Looks in the list just fetched for the order `wanted` of an older one,
-    /// to act on it; `allows` whether the bank lets it.
-    ///
-    /// # Errors
-    ///
-    /// Why it isn't clear which order that is, or that it can't be done, as
-    /// a sentence.
-    pub fn find(&self, wanted: &T, allows: impl Fn(&T) -> bool) -> Result<T, String> {
-        let mut same = self.orders().iter().filter(|order| order.is_same_order(wanted));
-        match (same.next(), same.next()) {
-            _ if !self.is_current() => Err(gettext("Fetch the list again first.")),
-            (Some(order), None) if allows(order) => Ok(order.clone()),
-            (Some(_), None) => Err(gettext("Your bank doesn't allow this for the order any more.")),
-            (Some(_), Some(_)) => {
-                Err(gettext("Your bank holds several orders like this one. Choose the one you mean in the list."))
-            }
-            (None, _) if !self.list.as_ref().is_some_and(|list| list.complete) => Err(gettext(
-                "The order isn't in the list your bank sent, but your bank may hold more orders than shown there.",
-            )),
-            (None, _) => Err(gettext(
-                "Your bank no longer holds the order as it was shown: it was changed, executed or deleted. This is your bank's list now.",
-            )),
-        }
     }
 }
 
@@ -535,6 +558,14 @@ mod tests {
         changed.payment.amount = kontofux_core::Money::from_minor(1, kontofux_core::Currency::EUR);
         let now = ListState::fetched(HeldListing::all(vec![changed]), AT);
         assert!(now.find(&transfer(day_of_test()), |_| true).is_err());
+    }
+
+    #[test]
+    fn a_list_of_direct_debits_speaks_of_direct_debits() {
+        let listing: HeldListing<ReturnableDebit> = HeldListing { orders: vec![], cut_short: true, left_out: 0 };
+        let state = ListState::fetched(listing, AT);
+        assert_eq!(state.page(), ListPage::MaybeEmpty);
+        assert!(matches!(&state.doubts()[..], [text] if text.contains("more direct debits")));
     }
 
     #[test]

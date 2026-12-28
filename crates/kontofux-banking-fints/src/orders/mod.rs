@@ -12,7 +12,8 @@
 //! Orders are transfers (standard, instant, on a later date, internal), standing
 //! orders, and actions on the orders the bank holds (`held`): changing,
 //! suspending or deleting a standing order, changing or deleting a
-//! transfer on a later date, the held order named as the bank listed it.
+//! transfer on a later date, the held order named as the bank listed it; and
+//! the return of a direct debit (`returned`).
 //! The bank's rules are applied before the review: lead days, the rhythms
 //! and days it allows, what a change of a standing order may touch.
 //!
@@ -41,6 +42,7 @@
 mod convert;
 mod held;
 pub mod instant;
+mod returned;
 
 use kontofux_banking::types::ConnectionRef;
 use kontofux_banking::{
@@ -49,15 +51,16 @@ use kontofux_banking::{
 };
 use kontofux_fints_banking::ops::{
     CreateStandingOrder, CreditTransfer, DeleteScheduledTransfer, DeleteStandingOrder, InternalTransfer,
-    ModifyScheduledTransfer, ModifyStandingOrder, Operation as Call, ScheduledTransfer, SuspendStandingOrder,
+    ModifyScheduledTransfer, ModifyStandingOrder, Operation as Call, ReturnDirectDebit, ScheduledTransfer,
+    SuspendStandingOrder,
 };
 use kontofux_fints_banking::{Field, OrderId, OrderKind as BankKind, OrderReceipt, Request, Speed};
 use kontofux_model::extras::keys;
-use kontofux_model::{BankExtras, TrackedStatus};
+use kontofux_model::{BankExtras, HeldPayment, Money, TrackedStatus};
 
 use crate::access::Connector;
 use crate::challenge::{CheckedPayment, Failure};
-use crate::errors::{bank_error, order_outcome};
+use crate::errors::{bank_error, no_internal_transfers, order_outcome};
 use crate::login::LoginOperation;
 use crate::mapping;
 use crate::store::Checkpoints;
@@ -66,6 +69,7 @@ use crate::{held_ref, identity};
 
 pub use convert::{bank_schedule, invalid, listed_schedule, ListedSchedule};
 use convert::{order_ref, transfer_of, Payee};
+pub use returned::listed_debit;
 
 /// The library's prepared order of `O`.
 type BankPrepared<O> = kontofux_fints_banking::PreparedOrder<O>;
@@ -139,6 +143,9 @@ fn prepare_in<C: Connector>(
         OrderRequest::DeleteScheduled { order_ref, held: on, .. } => {
             neutral(&held::delete_scheduled(bank, &account, on, *order_ref)?)
         }
+        OrderRequest::ReturnDebit { order_ref, payment, details, reason, .. } => {
+            neutral(&returned::return_debit(login, &account, (payment, details), *reason, *order_ref)?)
+        }
     }?;
     prepared
         .check_describes(order)
@@ -180,6 +187,7 @@ enum Reviewed {
     SuspendStanding(BankPrepared<SuspendStandingOrder>),
     DeleteStanding(BankPrepared<DeleteStandingOrder>),
     DeleteScheduled(BankPrepared<DeleteScheduledTransfer>),
+    ReturnDebit(BankPrepared<ReturnDirectDebit>),
 }
 
 impl Reviewed {
@@ -199,6 +207,7 @@ impl Reviewed {
             OrderRequest::SuspendStandingOrder { .. } => Self::SuspendStanding(read_as(order, prepared)?),
             OrderRequest::DeleteStandingOrder { .. } => Self::DeleteStanding(read_as(order, prepared)?),
             OrderRequest::DeleteScheduled { .. } => Self::DeleteScheduled(read_as(order, prepared)?),
+            OrderRequest::ReturnDebit { .. } => Self::ReturnDebit(read_as(order, prepared)?),
         })
     }
 }
@@ -217,9 +226,13 @@ fn read_as<O: Prepared>(order: &OrderRequest, prepared: &PreparedOrder) -> Resul
     if read.order().reference() != Some(&order_ref(order.order_ref())?) {
         return Err(mismatch("its reference"));
     }
-    let held = held_backend_ref(order)
-        .map(|reference| held_ref::order_id(reference).ok_or_else(|| mismatch("the held order")));
-    if held.transpose()?.as_deref() != O::held_id(read.order()).map(OrderId::as_str) {
+    let held = match order {
+        OrderRequest::ReturnDebit { details, .. } => details.bank_id.clone(),
+        order => held_backend_ref(order)
+            .map(|reference| held_ref::order_id(reference).ok_or_else(|| mismatch("the held order")))
+            .transpose()?,
+    };
+    if held.as_deref() != O::held_id(read.order()).map(OrderId::as_str) {
         return Err(mismatch("the held order"));
     }
     Ok(read)
@@ -234,7 +247,7 @@ fn held_backend_ref(order: &OrderRequest) -> Option<&str> {
         OrderRequest::ChangeScheduled { held, .. } | OrderRequest::DeleteScheduled { held, .. } => {
             Some(&held.backend_ref)
         }
-        OrderRequest::Transfer(_) | OrderRequest::StandingOrder(_) => None,
+        OrderRequest::Transfer(_) | OrderRequest::StandingOrder(_) | OrderRequest::ReturnDebit { .. } => None,
     }
 }
 
@@ -269,12 +282,12 @@ fn send<C: Connector>(
         Reviewed::SuspendStanding(prepared) => submit_order(login, prepared),
         Reviewed::DeleteStanding(prepared) => submit_order(login, prepared),
         Reviewed::DeleteScheduled(prepared) => submit_order(login, prepared),
+        Reviewed::ReturnDebit(prepared) => submit_order(login, prepared),
     };
     let outcome = match &submitted {
         Ok(_) => PaymentOutcome::Accepted,
         Err(failure) => match order_outcome(failure) {
-            // The bank names the recipients only with a TAN, or not at all.
-            PaymentOutcome::NotSent(error) if internal && error.kind == BankErrorKind::Unsupported => {
+            PaymentOutcome::NotSent(error) if internal && no_internal_transfers(failure) => {
                 let problem = RequestProblem::NotAnInternalRecipient;
                 PaymentOutcome::NotSent(BankError::invalid_request(problem, error.detail))
             }
@@ -366,6 +379,25 @@ trait Prepared: Request<Value = OrderReceipt> + Call + Sized {
     fn held_id(_order: &Self) -> Option<&OrderId> {
         None
     }
+
+    /// What the order pays, or paid; `None` unless it is one payment the app
+    /// can represent.
+    fn payment(prepared: &BankPrepared<Self>) -> Option<HeldPayment> {
+        let [payment] = prepared.summary().payments() else { return None };
+        Some(HeldPayment {
+            payee_name: payment.name().to_owned(),
+            payee_iban: payment.iban().as_str().to_owned(),
+            payee_bic: payment.bic().map(|bic| bic.as_str().to_owned()),
+            amount: mapping::money(payment.amount())?,
+            purpose: payment.purpose().unwrap_or_default().to_owned(),
+            end_to_end_reference: payment.end_to_end_id().map(str::to_owned),
+        })
+    }
+
+    /// What the bank charges for the order, where it says so beforehand.
+    fn price(_prepared: &BankPrepared<Self>) -> Option<Money> {
+        None
+    }
 }
 
 impl Prepared for CreditTransfer {
@@ -448,6 +480,28 @@ impl Prepared for DeleteScheduledTransfer {
     }
 }
 
+impl Prepared for ReturnDirectDebit {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        let shown = prepared.summary().debit_return()?;
+        let details = returned::details_of(shown.debit())?;
+        Some(OrderKind::ReturnDebit { details, reason: returned::reason_of(shown.reason()?)? })
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.debit().order_id()
+    }
+
+    /// The debit's, also of a creditor whose IBAN the bank doesn't say, for
+    /// which the library names no payment.
+    fn payment(prepared: &BankPrepared<Self>) -> Option<HeldPayment> {
+        returned::payment_of(prepared.summary().debit_return()?.debit())
+    }
+
+    fn price(prepared: &BankPrepared<Self>) -> Option<Money> {
+        prepared.summary().debit_return()?.price().and_then(mapping::money)
+    }
+}
+
 /// The date a prepared change or deletion of a standing order applies
 /// from: `Some(None)` for its next execution or at once, `None` for a date
 /// the app can't represent.
@@ -469,7 +523,7 @@ fn exact_schedule(
 fn neutral<O: Prepared>(prepared: &BankPrepared<O>) -> Result<PreparedOrder, BankError> {
     let unexpected = |what: &str| BankError::new(BankErrorKind::Backend, format!("the prepared order has {what}"));
     let summary = prepared.summary();
-    let [payment] = summary.payments() else { return Err(unexpected("not one payment")) };
+    let payment = O::payment(prepared).ok_or_else(|| unexpected("not one payment, or an amount out of range"))?;
     let kind = O::kind(prepared).ok_or_else(|| unexpected("another kind, date or schedule"))?;
     let conversions = prepared
         .conversions()
@@ -493,12 +547,13 @@ fn neutral<O: Prepared>(prepared: &BankPrepared<O>) -> Result<PreparedOrder, Ban
             kind,
             account_iban: summary.account().iban().map(|iban| iban.as_str().to_owned()),
             ordering_name: summary.ordering_name().to_owned(),
-            payee_name: payment.name().to_owned(),
-            payee_iban: payment.iban().as_str().to_owned(),
-            payee_bic: payment.bic().map(|bic| bic.as_str().to_owned()),
-            amount: mapping::money(payment.amount()).ok_or_else(|| unexpected("an amount out of range"))?,
-            purpose: payment.purpose().unwrap_or_default().to_owned(),
-            end_to_end_reference: payment.end_to_end_id().map(str::to_owned),
+            payee_name: payment.payee_name,
+            payee_iban: payment.payee_iban,
+            payee_bic: payment.payee_bic,
+            amount: payment.amount,
+            purpose: payment.purpose,
+            end_to_end_reference: payment.end_to_end_reference,
+            price: O::price(prepared),
         },
         conversions,
         recipe: prepared.to_bytes(),

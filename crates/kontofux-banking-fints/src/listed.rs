@@ -22,7 +22,8 @@
 //! suspended or deleted, it decides when asked.
 //!
 //! The user asks for one list ([`standing_orders`],
-//! [`scheduled_transfers`]). A sync brings those of several accounts along
+//! [`scheduled_transfers`], and of the direct debits that can be returned
+//! [`returnable_debits`]). A sync brings those of several accounts along
 //! ([`fetch_with_sync`]), in its dialog and after all account data, and
 //! whatever goes wrong with one is only its own result. They never cause a TAN
 //! or an approval: a list the bank announces one for isn't asked for, and the
@@ -41,16 +42,16 @@ use kontofux_banking::{
     SyncHeldOrders,
 };
 use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
-use kontofux_fints_banking::{Account, Error, Gap, Listed, NotOffered, Payment, Reply};
+use kontofux_fints_banking::{Account, Error, Gap, Listed, NotOffered, Payment, Period, Reply};
 use kontofux_model::{
-    Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer,
+    Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer, ReturnableDebit,
     StandingOrderSuspension,
 };
 
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::{LoginOperation, Turn};
-use crate::orders::listed_schedule;
+use crate::orders::{listed_debit, listed_schedule};
 use crate::services::{self, HeldList};
 use crate::store::Checkpoints;
 use crate::{held_ref, identity, mapping};
@@ -84,6 +85,25 @@ pub fn scheduled_transfers<C: Connector>(
     account: &AccountRef,
 ) -> Result<HeldListing<ListedTransfer>, BankError> {
     list(connector, op, connection, account, read_scheduled_transfers)
+}
+
+/// The direct debits of `account` the bank lets its user return, as far back
+/// as it lists them.
+///
+/// # Errors
+///
+/// As [`standing_orders`].
+pub fn returnable_debits<C: Connector>(
+    connector: &C,
+    op: &Operation,
+    connection: &ConnectionRef,
+    account: &AccountRef,
+) -> Result<HeldListing<ReturnableDebit>, BankError> {
+    list(connector, op, connection, account, |login, account| {
+        let listed =
+            login.session().run(|bank, credentials| bank.returnable_debits(credentials, account, Period::all()));
+        read(listed, |debit| listed_debit(account, &debit.clone().with_known_account(account.reference())))
+    })
 }
 
 /// Lists with `read` what the bank holds for `wanted`, in one operation;

@@ -52,6 +52,7 @@ crates/kontofux-app/src/consent.rs
 crates/kontofux-app/src/data_guard.rs
 crates/kontofux-app/src/date_row.rs
 crates/kontofux-app/src/dates.rs
+crates/kontofux-app/src/debit_returns.rs
 crates/kontofux-app/src/depot_bank_details.rs
 apps/gnome/src/date_row.rs
 apps/gnome/src/depot_dialogs.rs
@@ -103,6 +104,7 @@ crates/kontofux-app/src/report_text.rs
 apps/gnome/src/reports.rs
 crates/kontofux-app/src/reports.rs
 apps/gnome/src/reports_view.rs
+apps/gnome/src/returnable_debits_view.rs
 apps/gnome/src/rule_dialog.rs
 crates/kontofux-app/src/rule_dialog.rs
 apps/gnome/src/salary_dialog.rs

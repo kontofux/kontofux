@@ -16,7 +16,7 @@ use super::{
     FieldConversion, OrderRequest, OrderResult, OrderSummary, PaymentKind, PaymentOutcome, PaymentRequest,
     PreparedOrder, StandingOrderRequest, MAX_RECIPE_LEN,
 };
-use crate::held::held_payment;
+use crate::held::{debit_payment, held_payment};
 use crate::types::{payee_verification, positive, sepa_details, sepa_payee};
 use crate::validate::{self, ensure, Validate};
 
@@ -92,6 +92,12 @@ impl Validate for OrderRequest {
                 account.validate()?;
                 held.validate()
             }
+            Self::ReturnDebit { account, payment, details, .. } => {
+                account.validate()?;
+                debit_payment(payment)?;
+                details.validate()?;
+                ensure(!details.is_business_to_business(), "debit.transaction_code", "not returnable")
+            }
         }
     }
 }
@@ -113,11 +119,16 @@ impl Validate for OrderSummary {
         positive("summary.amount", &self.amount)?;
         validate::short("summary.purpose", &self.purpose)?;
         validate::opt_short("summary.end_to_end_reference", &self.end_to_end_reference)?;
+        if let Some(price) = &self.price {
+            validate::money("summary.price", price)?;
+            ensure(price.minor() >= 0, "summary.price", "negative")?;
+        }
         match &self.kind {
             super::OrderKind::StandingOrder(schedule) | super::OrderKind::ChangeStandingOrder { schedule, .. } => {
                 schedule.validate()
             }
             super::OrderKind::SuspendStandingOrder(skipped) => suspension(skipped),
+            super::OrderKind::ReturnDebit { details, .. } => details.validate(),
             _ => Ok(()),
         }
     }
@@ -135,7 +146,7 @@ impl Validate for PreparedOrder {
 impl Validate for PaymentOutcome {
     fn validate(&self) -> validate::Result {
         match self {
-            PaymentOutcome::Rejected { reason } => validate::opt_long("payment.reason", reason),
+            PaymentOutcome::Rejected { reason, .. } => validate::opt_long("payment.reason", reason),
             PaymentOutcome::NotSent(error) => error.validate(),
             PaymentOutcome::Accepted | PaymentOutcome::Cancelled | PaymentOutcome::Unknown => Ok(()),
         }

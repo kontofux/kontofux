@@ -424,7 +424,7 @@ fn a_payment_not_sent_for_a_refused_login_counts_as_a_failed_login() {
     let refused = PaymentOutcome::NotSent(BankError::new(BankErrorKind::AccessBlocked, "9931"));
     assert_eq!(login_outcome(&payment(refused)), Err(BankErrorKind::AccessBlocked));
     assert_eq!(login_outcome(&payment(PaymentOutcome::Accepted)), Ok(()));
-    assert_eq!(login_outcome(&payment(PaymentOutcome::Rejected { reason: None })), Ok(()));
+    assert_eq!(login_outcome(&payment(PaymentOutcome::Rejected { reason: None, over_tan: true })), Ok(()));
     assert!(login_outcome(&payment(PaymentOutcome::Unknown)).is_err(), "not a success");
     let wrong_pin = PaymentOutcome::NotSent(BankError::new(BankErrorKind::BadCredentials, "9942"));
     assert_eq!(login_outcome(&payment(wrong_pin)), Err(BankErrorKind::BadCredentials));

@@ -157,8 +157,8 @@ fn a_question_without_an_answer_is_only_its_own_result() {
 }
 
 /// Where the bank's parameters announce a TAN it isn't asked at all; one that
-/// comes unannounced is given up unseen, and the bank isn't asked about the
-/// other transfers.
+/// wants it unannounced is asked once, never with the segment that would start
+/// an approval, and not about the other transfers.
 #[test]
 fn a_status_that_wants_a_tan_is_given_up() {
     let order = |order_ref| InstantOrder { order_ref, account: account(), order_id: format!("IP-{order_ref}") };
@@ -173,9 +173,9 @@ fn a_status_that_wants_a_tan_is_given_up() {
         assert!(statements_fetched(&data), "after it, in the same dialog");
         let ledger = app.mock.ledger();
         assert_eq!(ledger.status_requests(), 0, "nobody waits for an approval");
-        let messages = ledger.messages().iter();
-        let challenged = messages.filter(|message| message.contains("HKIPS") && message.contains("HKTAN")).count();
-        assert_eq!(challenged, asked);
+        let questions: Vec<_> = ledger.messages().iter().filter(|message| message.contains("HKIPS")).collect();
+        assert_eq!(questions.len(), asked);
+        assert!(!questions.iter().any(|message| message.contains("HKTAN")), "nothing reaches the user's phone");
     }
 }
 

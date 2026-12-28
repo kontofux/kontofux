@@ -172,6 +172,11 @@ impl AccountMenu {
     pub fn offers_scheduled_transfers(&self) -> bool {
         self.linked && self.services.is_none_or(|services| services.scheduled_transfers.is_usable())
     }
+
+    /// Only where the bank said that it takes them, unlike the others.
+    pub fn offers_debit_returns(&self) -> bool {
+        self.linked && self.services.is_some_and(|services| services.offers_debit_returns())
+    }
 }
 
 #[cfg(test)]
@@ -335,5 +340,13 @@ mod tests {
         let decides = menu(true, Some(services(Availability::BankDecides, Availability::NotOffered)));
         assert!(decides.offers_standing_orders() && !decides.offers_scheduled_transfers());
         assert!(!menu(false, None).offers_standing_orders(), "only for linked accounts");
+
+        assert!(!unknown.offers_debit_returns(), "never tried to see");
+        let mut returns = services(Availability::NotOffered, Availability::NotOffered);
+        returns.more.set(kontofux_core::BankService::DirectDebitReturn, Availability::Offered, false);
+        assert!(!menu(true, Some(returns)).offers_debit_returns(), "without a list there is nothing to choose from");
+        returns.more.set(kontofux_core::BankService::ReturnableDebits, Availability::BankDecides, true);
+        assert!(menu(true, Some(returns)).offers_debit_returns());
+        assert!(!menu(false, Some(returns)).offers_debit_returns());
     }
 }

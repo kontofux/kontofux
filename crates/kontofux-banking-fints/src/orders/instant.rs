@@ -10,19 +10,18 @@
 //! (`status`). A sync asks once more about those that weren't final by then
 //! ([`fetch_with_sync`]), in its dialog and after all account data; whatever
 //! goes wrong with that is only its own result. Nobody is asked for a TAN for
-//! it: it isn't asked where the bank announces one, and a challenge that comes
-//! all the same is given up unseen. As it may have reached the user's phone,
-//! the bank isn't asked about the others either.
+//! it: the library doesn't ask a bank that wants one, by its parameters or by
+//! what it answered before, and never lets one start a challenge.
 
 use std::time::Duration;
 
 use kontofux_banking::{BankErrorKind, InstantAnswer, InstantOrder, InstantOutcome, InstantStatus, PaymentRequest};
-use kontofux_fints_banking::{Account, OrderId, OrderReceipt, PaymentStatus};
+use kontofux_fints_banking::{Account, Error, NotOffered, OrderId, OrderReceipt, PaymentStatus};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
+use crate::identity;
 use crate::login::{LoginOperation, Turn};
-use crate::{identity, services};
 
 /// How often an accepted instant transfer that isn't final yet is asked
 /// about, and how long apart: half a minute in all.
@@ -66,18 +65,14 @@ pub fn fetch_with_sync<C: Connector>(
     accounts: &[Account],
     wanted: &[InstantOrder],
 ) -> Vec<InstantAnswer> {
-    let mut wants_tan = false;
-    login.without_asking(|login| {
-        wanted
-            .iter()
-            .map(|order| {
-                let outcome = if wants_tan { InstantOutcome::WantsTan } else { ask_again(login, accounts, order) };
-                wants_tan = outcome == InstantOutcome::WantsTan;
-                log::info!("status of an instant transfer sent before: {outcome:?}");
-                InstantAnswer { order_ref: order.order_ref, outcome }
-            })
-            .collect()
-    })
+    wanted
+        .iter()
+        .map(|order| {
+            let outcome = ask_again(login, accounts, order);
+            log::info!("status of an instant transfer sent before: {outcome:?}");
+            InstantAnswer { order_ref: order.order_ref, outcome }
+        })
+        .collect()
 }
 
 fn ask_again<C: Connector>(
@@ -95,12 +90,14 @@ fn ask_again<C: Connector>(
         std::slice::from_ref(order),
         |order| &order.account,
         |login, _, _, account| {
-            if services::instant_status_needs_tan(&login.bank.capabilities()) {
-                return Ok(InstantOutcome::WantsTan);
-            }
-            match login.session().run(|bank, credentials| bank.instant_status(credentials, account, &order_id)) {
+            let answer = login
+                .session()
+                .run_without_tan(|bank, credentials| bank.instant_status_without_tan(credentials, account, &order_id));
+            match answer {
                 Ok(reply) => Ok(outcome_of(&order_id, reply.value().order_id(), reply.value().status())),
-                Err(Failure::Skipped) => Ok(InstantOutcome::WantsTan),
+                Err(Failure::Bank(Error::NotOffered(NotOffered::AuthenticationRequired { .. }))) => {
+                    Ok(InstantOutcome::WantsTan)
+                }
                 Err(failure) => Err(failure),
             }
         },

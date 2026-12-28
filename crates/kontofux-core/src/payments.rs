@@ -33,6 +33,7 @@
 //!   order's state.
 
 mod instant;
+mod returned;
 
 pub use instant::InstantReport;
 
@@ -113,7 +114,8 @@ pub enum PaymentProblem {
     /// A changed transfer on a later date needs its date.
     DateRequired,
     /// Suspensions and deletions of orders the bank holds aren't entered
-    /// ([`PaymentOrder::for_held_order`] makes them).
+    /// ([`PaymentOrder::for_held_order`] makes them), nor are returns of
+    /// direct debits ([`PaymentOrder::for_returned_debit`]).
     NotEntered,
 }
 
@@ -131,6 +133,9 @@ pub enum PaymentOrderError {
     DuplicateReference,
     /// Another stored order already has the id reserved for this one.
     IdTaken,
+    /// The direct debit is being returned, was returned, or may have been
+    /// ([`Database::earlier_return`]).
+    AlreadyReturned,
     InvalidTransition {
         from: PaymentOrderState,
         to: PaymentOrderState,
@@ -148,6 +153,7 @@ impl std::fmt::Display for PaymentOrderError {
             Self::NotValidated => f.write_str("only validated orders are stored"),
             Self::DuplicateReference => f.write_str("the end-to-end reference is already used"),
             Self::IdTaken => f.write_str("the reserved id is already used"),
+            Self::AlreadyReturned => f.write_str("the direct debit is returned already, or may be"),
             Self::InvalidTransition { from, to } => write!(f, "a payment order can't go from {from:?} to {to:?}"),
             Self::StillOpen => f.write_str("the payment order's outcome is still open"),
         }
@@ -342,6 +348,9 @@ impl PaymentOrder {
         else {
             unreachable!("every error was collected above");
         };
+        // The bank knows the BIC of the accounts it takes internal transfers
+        // to, and refuses another one than its own.
+        let payee_bic = payee_bic.filter(|_| draft.kind != PaymentOrderKind::InternalTransfer);
         Ok(PaymentOrder {
             id: 0,
             account_id: draft.account_id,
@@ -840,9 +849,9 @@ fn check_kind(draft: &PaymentDraft, rules: PaymentRules) -> Result<(), PaymentPr
         PaymentOrderKind::StandingOrderSuspension { .. }
         | PaymentOrderKind::StandingOrderDeletion { .. }
         | PaymentOrderKind::ScheduledTransferDeletion { .. }
+        | PaymentOrderKind::DirectDebitReturn(_)
         // Not entered yet: Kontofux only keeps those of a later version.
         | PaymentOrderKind::CollectiveTransfer { .. }
-        | PaymentOrderKind::DirectDebitReturn(_)
         | PaymentOrderKind::Other(_) => Err(PaymentProblem::NotEntered),
         PaymentOrderKind::InstantTransfer if !rules.instant_transfers => Err(PaymentProblem::InstantUnavailable),
         PaymentOrderKind::InstantTransfer
@@ -956,6 +965,9 @@ impl Database {
         }
         if self.is_reference_taken(&order) {
             return Err(PaymentOrderError::DuplicateReference);
+        }
+        if self.is_returned_again(&order) {
+            return Err(PaymentOrderError::AlreadyReturned);
         }
         order.transition(PaymentOrderState::Sending, at)?;
         if order.id == 0 {
@@ -1260,6 +1272,7 @@ impl Database {
             result.matched.push(order.id);
         }
         self.keep_payees(|order| result.matched.contains(&order.id));
+        result.matched.extend(self.match_returned_debits(account_id, at));
         result
     }
 

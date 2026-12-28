@@ -25,7 +25,8 @@
 //!   [`orders::APPROVAL_FROM`] on, an approval on "another device" that
 //!   arrives by itself after a short pause;
 //! - the main account lists one standing order (the demo data's rent),
-//!   so changing, suspending and deleting one can be tried.
+//!   so changing, suspending and deleting one can be tried;
+//! - it also lists direct debits, so returning one can be tried.
 //!
 //! Nothing is stored (no backend state, no record of orders) and nothing
 //! leaves the process: an accepted order changes nothing, anywhere. The
@@ -50,7 +51,7 @@ use kontofux_banking::{
 use kontofux_model::offline_demo::{self, DemoAccount};
 use kontofux_model::{
     AccountServices, Availability, BackendId, BankExtras, BankService, Currency, Date, InstantStatus,
-    ListedStandingOrder, ListedTransfer, MoreServices,
+    ListedStandingOrder, ListedTransfer, MoreServices, ReturnableDebit,
 };
 
 /// What the capabilities call the backend.
@@ -160,6 +161,15 @@ pub(crate) fn standing_orders(account: &DemoAccount, today: Date) -> Vec<ListedS
     }]
 }
 
+/// The direct debits the bank lists for `account`: the main account's.
+pub(crate) fn returnable_debits(account: &DemoAccount, today: Date) -> Vec<ReturnableDebit> {
+    if account.iban == offline_demo::ACCOUNTS[0].iban {
+        offline_demo::returnable_debits(today)
+    } else {
+        Vec::new()
+    }
+}
+
 /// The lists of the orders the bank holds that a sync asks for: the standing
 /// orders without the references a request of the user brings, and no
 /// transfers on a later date.
@@ -214,6 +224,7 @@ impl BankBackend for DemoBackend {
                 dated_transfers: true,
                 standing_orders: true,
                 standing_order_changes: true,
+                debit_returns: true,
             },
             tan_kinds: SupportedTanKinds { text: true, decoupled: true, ..SupportedTanKinds::default() },
         })
@@ -368,6 +379,18 @@ impl BankBackend for DemoBackend {
         log_in(op)?;
         Ok(HeldListing::all(Vec::new()))
     }
+
+    fn list_returnable_debits(
+        &mut self,
+        op: &Operation,
+        connection: &ConnectionRef,
+        account: &AccountRef,
+    ) -> Result<HeldListing<ReturnableDebit>, BankError> {
+        serves(connection)?;
+        let demo = demo_account(account)?;
+        log_in(op)?;
+        Ok(HeldListing::all(returnable_debits(demo, self.today)))
+    }
 }
 
 /// What the demo bank offers for its accounts, as a real one reports it: what
@@ -380,6 +403,8 @@ fn login_report() -> LoginReport {
         BankService::InstantTransferStatus,
         BankService::ScheduledTransferList,
         BankService::StandingOrderList,
+        BankService::DirectDebitReturn,
+        BankService::ReturnableDebits,
     ] {
         more.set(service, Offered, false);
     }
@@ -599,6 +624,20 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(steps.last(), Some(&step(Progress::Statements { account: 0 })));
+    }
+
+    #[test]
+    fn the_main_account_lists_direct_debits() {
+        let mut backend = DemoBackend::on(today());
+        let script = ScriptedInteraction::new();
+        script.answer(pin());
+        script.answer(pin());
+        let main = backend.list_returnable_debits(&operation(&script), &connection(), &account(0)).unwrap().orders;
+        assert!(main.iter().all(|debit| debit.validate().is_ok()));
+        assert_eq!(main.iter().filter(|debit| debit.check_returnable().is_ok()).count(), 2);
+        let savings = backend.list_returnable_debits(&operation(&script), &connection(), &account(3)).unwrap();
+        assert_eq!(savings, HeldListing::all(vec![]));
+        assert_eq!(script.prompts().len(), 2, "each asks for the PIN");
     }
 
     #[test]
