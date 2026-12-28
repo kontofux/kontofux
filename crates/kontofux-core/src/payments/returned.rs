@@ -33,18 +33,41 @@ const COMPANY_DEBIT_CODE: &str = "104";
 
 /// A reference that says something: not empty, not the word for none.
 fn told(text: Option<&str>) -> Option<&str> {
-    text.map(str::trim).filter(|text| !text.is_empty() && *text != sepa::NOT_PROVIDED)
+    text.map(str::trim).filter(|text| !text.is_empty() && !text.eq_ignore_ascii_case(sepa::NOT_PROVIDED))
 }
 
-/// Whether two texts don't contradict each other: the same, or one is
-/// unknown.
-fn agree(one: Option<&str>, other: Option<&str>) -> bool {
-    told(one).zip(told(other)).is_none_or(|(one, other)| one == other)
+/// How two texts of a debit are compared.
+///
+/// A bank may write the same reference with other blanks or in another case
+/// from one list or booking to the next. Whatever makes a debit *possibly* the
+/// same is therefore compared loosely: more is refused as returned already,
+/// and more counts as another explanation of money coming back. What settles
+/// an outcome must hold in the exact comparison as well: there a difference
+/// only leaves the outcome unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Compared {
+    Loosely,
+    Exactly,
 }
 
-/// Whether two texts are both known and the same.
-fn same(one: Option<&str>, other: Option<&str>) -> bool {
-    told(one).is_some_and(|one| told(other) == Some(one))
+impl Compared {
+    fn same(self, one: &str, other: &str) -> bool {
+        let plain = |text: &str| -> String {
+            text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+        };
+        one == other || self == Self::Loosely && plain(one) == plain(other)
+    }
+
+    /// Whether two texts don't contradict each other: the same, or one is
+    /// unknown.
+    fn agree(self, one: Option<&str>, other: Option<&str>) -> bool {
+        told(one).zip(told(other)).is_none_or(|(one, other)| self.same(one, other))
+    }
+
+    /// Whether two texts are both known and the same.
+    fn both(self, one: Option<&str>, other: Option<&str>) -> bool {
+        told(one).zip(told(other)).is_some_and(|(one, other)| self.same(one, other))
+    }
 }
 
 /// How many days after the day announced for it a debit may be booked.
@@ -61,6 +84,7 @@ struct DebitData<'a> {
     creditor_iban: Option<String>,
     reference: Option<&'a str>,
     mandate: Option<&'a str>,
+    creditor_id: Option<&'a str>,
 }
 
 impl<'a> DebitData<'a> {
@@ -71,6 +95,7 @@ impl<'a> DebitData<'a> {
             creditor_iban: Some(sepa::normalize_iban(&debit.payment.payee_iban)),
             reference: debit.payment.end_to_end_reference.as_deref(),
             mandate: debit.details.mandate_reference.as_deref(),
+            creditor_id: debit.details.creditor_id.as_deref(),
         }
     }
 
@@ -81,6 +106,7 @@ impl<'a> DebitData<'a> {
             creditor_iban: Some(sepa::normalize_iban(&order.payee_iban)),
             reference: Some(&order.end_to_end_reference),
             mandate: debit.mandate_reference.as_deref(),
+            creditor_id: debit.creditor_id.as_deref(),
         }
     }
 
@@ -98,28 +124,32 @@ impl<'a> DebitData<'a> {
             creditor_iban: tx.counterparty_iban.as_deref().map(sepa::normalize_iban),
             reference: tx.end_to_end_reference.as_deref(),
             mandate: tx.mandate_reference.as_deref(),
+            creditor_id: tx.creditor_id.as_deref(),
         }
     }
 
     /// Whether both may be about the same debit, whatever their days: the
     /// same amount, and nothing both name differs.
-    fn agrees(&self, other: &DebitData<'_>) -> bool {
+    fn agrees(&self, other: &DebitData<'_>, compared: Compared) -> bool {
         self.amount == other.amount
-            && agree(self.creditor_iban.as_deref(), other.creditor_iban.as_deref())
-            && agree(self.reference, other.reference)
-            && agree(self.mandate, other.mandate)
+            && compared.agree(self.creditor_iban.as_deref(), other.creditor_iban.as_deref())
+            && compared.agree(self.reference, other.reference)
+            && compared.agree(self.mandate, other.mandate)
+            && compared.agree(self.creditor_id, other.creditor_id)
     }
 
     /// Whether both may be the same debit.
     fn may_be(&self, other: &DebitData<'_>) -> bool {
-        self.booked_on == other.booked_on && self.agrees(other)
+        self.booked_on == other.booked_on && self.agrees(other, Compared::Loosely)
     }
 
-    /// Whether both name the same creditor's account, reference or mandate.
+    /// Whether both name the same creditor, reference or mandate.
     fn shares_a_name(&self, other: &DebitData<'_>) -> bool {
-        same(self.creditor_iban.as_deref(), other.creditor_iban.as_deref())
-            || same(self.reference, other.reference)
-            || same(self.mandate, other.mandate)
+        let both = |one, other| Compared::Loosely.both(one, other);
+        both(self.creditor_iban.as_deref(), other.creditor_iban.as_deref())
+            || both(self.creditor_id, other.creditor_id)
+            || both(self.reference, other.reference)
+            || both(self.mandate, other.mandate)
     }
 }
 
@@ -219,11 +249,12 @@ impl PaymentOrder {
     /// `other`: nothing they say of it differs. The bank's ids don't count
     /// here: some banks number each list anew, so another id proves no other
     /// debit, and the same id no same one. A debit only announced when it was
-    /// returned may be booked some days later.
+    /// returned, also for that very day, may be booked some days later.
     fn may_return(&self, own: &ReturnedDebit, other: &DebitData<'_>) -> bool {
-        let announced = own.booked_on > date_of(self.created_at);
+        let announced = own.booked_on >= date_of(self.created_at);
         let apart = (other.booked_on.day_number() - own.booked_on.day_number()).abs();
-        (apart == 0 || announced && apart <= LATE_DAYS) && DebitData::of_order(self, own).agrees(other)
+        (apart == 0 || announced && apart <= LATE_DAYS)
+            && DebitData::of_order(self, own).agrees(other, Compared::Loosely)
     }
 }
 
@@ -312,8 +343,7 @@ impl Database {
                 && DebitData::of_booking(tx).is_some_and(|booking| booking.may_be(&data))
         });
         let tx = only(bookings)?;
-        let name = |name: &str| Some(name.trim().to_lowercase());
-        let named = same(name(&tx.counterparty).as_deref(), name(&debit.payment.payee_name).as_deref());
+        let named = Compared::Loosely.both(Some(&tx.counterparty), Some(&debit.payment.payee_name));
         (named || DebitData::of_booking(tx)?.shares_a_name(&data)).then_some(tx.id)
     }
 
@@ -341,10 +371,11 @@ impl Database {
             only(returns.iter().filter(|entry| fits(entry, debit)))?;
             let (own, id) = (entry.1.bank_id.as_deref(), debit.details.bank_id.as_deref());
             let by_this_order = match debit.returned_on {
-                Some(day) => agree(own, id) && day >= date_of(entry.0.created_at),
-                None => same(own, id),
+                Some(day) => Compared::Exactly.agree(own, id) && day >= date_of(entry.0.created_at),
+                None => Compared::Exactly.both(own, id),
             };
-            (debit.returned && by_this_order).then_some(entry.0.id)
+            let exactly = DebitData::of_order(entry.0, entry.1).agrees(&DebitData::of_listed(debit), Compared::Exactly);
+            (debit.returned && by_this_order && exactly).then_some(entry.0.id)
         };
         let confirmed: Vec<u64> = returns
             .iter()
@@ -361,8 +392,10 @@ impl Database {
     /// no other order claims. Only where one booking fits one order and no
     /// other, and no other debit could have come back
     /// ([`Self::another_may_come_back`]): a creditor often debits the same
-    /// amount, and may use the same reference each time. One with an unknown
-    /// outcome was carried out then. Returns the orders matched.
+    /// amount, and may use the same reference each time. A booking with only
+    /// the mandate needs the account's bookings as far back as a debit can
+    /// come back: before the first one there may be another. One with an
+    /// unknown outcome was carried out then. Returns the orders matched.
     pub(super) fn match_returned_debits(&mut self, account_id: u64, at: Timestamp) -> Vec<u64> {
         let account = self.bank_account_of(account_id);
         let at_the_bank = |id: u64| self.bank_account_of(id) == account;
@@ -385,26 +418,34 @@ impl Database {
             .filter(|tx| tx.account_id != account_id && at_the_bank(tx.account_id) && claimed.contains(&tx.id))
             .map(DebitData::of_credit)
             .collect();
-        let comes_back = |tx: &Transaction, (index, debit): &(usize, &ReturnedDebit)| {
+        let comes_back = |tx: &Transaction, (index, debit): &(usize, &ReturnedDebit), compared: Compared| {
             let order = &self.payment_orders[*index];
             let (data, credit) = (DebitData::of_order(order, debit), DebitData::of_credit(tx));
             tx.account_id == account_id
                 && tx.status.is_booked()
-                && data.agrees(&credit)
-                && (same(data.reference, credit.reference) || same(data.mandate, credit.mandate))
+                && data.agrees(&credit, compared)
+                && (compared.both(data.reference, credit.reference) || compared.both(data.mandate, credit.mandate))
                 && tx.booking_date >= date_of(order.created_at).add_days(-1)
                 && tx.is_return_or_reversal()
                 && !claimed.contains(&tx.id)
                 && !claimed_there.iter().any(|there| there.may_be(&credit))
         };
+        let has_bookings_since = |day: Date| {
+            let mut booked = self.transactions.iter().filter(|tx| tx.account_id == account_id && tx.status.is_booked());
+            booked.any(|tx| tx.booking_date <= day)
+        };
         let matched: Vec<(usize, u64)> = open
             .iter()
             .filter(|(index, _)| self.payment_orders[*index].account_id == account_id)
             .filter_map(|entry| {
-                let tx = only(self.transactions.iter().filter(|tx| comes_back(tx, entry)))?;
-                only(open.iter().filter(|entry| comes_back(tx, entry)))?;
+                let tx = only(self.transactions.iter().filter(|tx| comes_back(tx, entry, Compared::Loosely)))?;
+                only(open.iter().filter(|entry| comes_back(tx, entry, Compared::Loosely)))?;
                 let order = &self.payment_orders[entry.0];
-                (!self.another_may_come_back(order, entry.1, tx)).then_some((entry.0, tx.id))
+                let clear = comes_back(tx, entry, Compared::Exactly)
+                    && (Compared::Exactly.both(Some(&order.end_to_end_reference), tx.end_to_end_reference.as_deref())
+                        || has_bookings_since(tx.booking_date.add_days(-RETURNABLE_DAYS)))
+                    && !self.another_may_come_back(order, entry.1, tx);
+                clear.then_some((entry.0, tx.id))
             })
             .collect();
         matched
@@ -433,7 +474,8 @@ impl Database {
                 && tx.status.is_booked()
                 && days.contains(&tx.booking_date)
                 && !tx.is_return_or_reversal()
-                && DebitData::of_booking(tx).is_some_and(|debit| debit.agrees(&back) && debit.shares_a_name(&data))
+                && DebitData::of_booking(tx)
+                    .is_some_and(|debit| debit.agrees(&back, Compared::Loosely) && debit.shares_a_name(&data))
         });
         // The debit itself, once in each copy of the account.
         let mut seen = Vec::new();

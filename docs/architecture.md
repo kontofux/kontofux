@@ -4295,13 +4295,13 @@ The app offers it only where the bank reported both services
 `add_payment_order` has the last word (`PaymentOrderError::AlreadyReturned`).
 The rule: no second return while the first may have reached the bank; wrongly
 refusing one is the smaller harm. So a debit counts as returned if day and amount
-are those of an earlier return and no creditor IBAN, reference or mandate
-contradicts (`core::payments::returned`). The bank's ids don't count: some banks
+are those of an earlier return and no creditor IBAN or id, reference or mandate
+contradicts, blanks and case aside (`core::payments::returned`). The bank's ids don't count: some banks
 number each list anew, so that another id proves no other debit and the same id no
 same one. Two debits with the same data can't be told apart, by the list
 neither; once one was returned, the other can only be returned at the bank, and
 the texts say "or of one with the same details". A debit only announced when it
-was returned may be booked up to 5 days later. Returns count for every copy of an
+was returned, also for that very day, may be booked up to 5 days later. Returns count for every copy of an
 account kept twice (`bank_account_of`).
 
 A transaction's debit is found by the same comparison (`listed_debit_of`,
@@ -4318,7 +4318,11 @@ stays unknown in doubt:
   reference or mandate and nothing that contradicts it. Not if another booked debit
   of that creditor could be the one that came back, e.g. another month's of the same
   amount where the booking names only the mandate, or the creditor uses one
-  reference for all.
+  reference for all. One that names only the mandate needs the account's bookings
+  of the 13 months before, as an earlier debit may be missing otherwise.
+
+What may fit is counted without regard to blanks and case; the one left must fit
+exactly (`Compared`).
 
 The view is
 `returnable_debits_view.rs` in the frame of the held orders' views (its

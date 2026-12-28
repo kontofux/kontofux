@@ -497,10 +497,9 @@ impl View {
     }
 
     fn remove(self: &Rc<Self>, id: u64) {
-        let dialog = adw::AlertDialog::new(
-            Some(&gettext("Remove Order from History?")),
-            Some(&gettext("This only removes Kontofux's record; it changes nothing at your bank.")),
-        );
+        let Some(app) = self.app.upgrade() else { return };
+        let Some(text) = app.with_database(|db| debit_returns::removal_text(db.payment_order(id))) else { return };
+        let dialog = adw::AlertDialog::new(Some(&gettext("Remove Order from History?")), Some(&text));
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("remove", &gettext("_Remove"));
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);

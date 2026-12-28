@@ -9921,6 +9921,11 @@ msgid "This only removes Kontofux's record; it changes nothing at your bank."
 msgstr ""
 "Das entfernt nur den Eintrag in Kontofux; bei Ihrer Bank ändert sich nichts."
 
+#: crates/kontofux-app/src/debit_returns.rs:227
+msgid "Kontofux then no longer knows that this direct debit was returned."
+msgstr ""
+"Danach weiß Kontofux nicht mehr, dass diese Lastschrift zurückgegeben wurde."
+
 #: crates/kontofux-app/src/payment_orders_view.rs:32
 msgid "Standing order suspension"
 msgstr "Aussetzung eines Dauerauftrags"

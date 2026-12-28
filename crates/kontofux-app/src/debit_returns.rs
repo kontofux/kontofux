@@ -216,6 +216,20 @@ pub fn order_rows(order: &PaymentOrder) -> Vec<(String, String)> {
     .collect()
 }
 
+/// What the question before removing `order` from Payment Orders says.
+pub fn removal_text(order: Option<&PaymentOrder>) -> String {
+    let text = gettext("This only removes Kontofux's record; it changes nothing at your bank.");
+    let returned = order.is_some_and(|order| {
+        matches!(order.kind(), PaymentOrderKind::DirectDebitReturn(_)) && *order.state() == PaymentOrderState::Accepted
+    });
+    if returned {
+        // Kontofux keeps a debit from being returned twice by that record.
+        format!("{text} {}", gettext("Kontofux then no longer knows that this direct debit was returned."))
+    } else {
+        text
+    }
+}
+
 impl App {
     /// Notes what the bank's list just fetched for the account says about the
     /// returns whose outcome isn't known; nothing if it lacks any debit, as
@@ -457,6 +471,18 @@ mod tests {
         let order = PaymentOrder::for_returned_debit(1, &debit("1"), ReturnReason::Disputed, None, NOW).unwrap();
         let values: Vec<String> = order_rows(&order).into_iter().map(|(_, value)| value).collect();
         assert_eq!(values, [&format_date(day()), "MANDAT", "DE98ZZZ09999999999", "You object to the direct debit"]);
+    }
+
+    #[test]
+    fn removing_an_accepted_return_says_what_is_forgotten() {
+        let (mut db, account) = database();
+        returned(&mut db, account, &debit("1"), None, PaymentOrderState::Accepted);
+        returned(&mut db, account, &debit("2"), None, PaymentOrderState::Rejected { reason: None });
+        let texts: Vec<String> = db.payment_orders().map(|order| removal_text(Some(order))).collect();
+        let forgets: Vec<bool> = texts.iter().map(|text| text.contains("no longer knows")).collect();
+        assert_eq!(forgets, [false, true], "newest first");
+        assert!(texts.iter().all(|text| text.contains("changes nothing at your bank")));
+        assert_eq!(removal_text(None), texts[0]);
     }
 
     #[test]

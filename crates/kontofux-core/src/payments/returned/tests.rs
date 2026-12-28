@@ -160,12 +160,13 @@ fn a_debit_is_recognised_by_its_data() {
     assert!(is_blocked(&db, &debit(None)));
     assert!(is_blocked(&db, &debit(Some("X-9"))), "it may be the same under a new id");
 
-    let differing: [fn(&mut ReturnableDebit); 5] = [
+    let differing: [fn(&mut ReturnableDebit); 6] = [
         |debit| debit.details.booked_on = DAY.add_days(1),
         |debit| debit.payment.amount = eur(4_991),
         |debit| debit.payment.payee_iban = "DE53123456780000004300".into(),
         |debit| debit.payment.end_to_end_reference = Some("E2E-2".into()),
         |debit| debit.details.mandate_reference = Some("MANDAT-8".into()),
+        |debit| debit.details.creditor_id = Some("DE41ZZZ08888888888".into()),
     ];
     for (index, change) in differing.into_iter().enumerate() {
         for id in [None, Some("D-1")] {
@@ -174,6 +175,46 @@ fn a_debit_is_recognised_by_its_data() {
             assert!(!is_blocked(&db, &other), "{index} {id:?}");
         }
     }
+}
+
+/// The bank may write the same text otherwise the next time: that may be the
+/// same debit, but settles nothing.
+#[test]
+fn a_text_written_otherwise_blocks_but_settles_nothing() {
+    let written = |reference: &str, mandate: &str| {
+        let mut listed = debit(None);
+        listed.payment.end_to_end_reference = Some(reference.into());
+        listed.details.mandate_reference = Some(mandate.into());
+        listed
+    };
+    let mut db = database();
+    let id = ended(&mut db, &written("notprovided", "MANDAT 7"), PaymentOrderState::Unknown);
+    for same in [written("NOTPROVIDED", "MANDAT  7"), written("E2E-1", "Mandat7"), written(" ", "MANDAT 7")] {
+        assert!(is_blocked(&db, &same), "{:?}", same.details.mandate_reference);
+    }
+    assert!(!is_blocked(&db, &written("NOTPROVIDED", "MANDAT 8")));
+
+    let returned =
+        |mandate| ReturnableDebit { returned: true, returned_on: Some(TODAY), ..written("NOTPROVIDED", mandate) };
+    assert!(!db.confirm_listed_returns(1, &[returned("MANDAT  7")], NOW));
+    assert!(!db.confirm_listed_returns(1, &[returned("MANDAT 7"), written("", "mandat7")], NOW), "two may fit");
+    let back = |mandate: &str| Transaction {
+        end_to_end_reference: Some("notprovided".into()),
+        mandate_reference: Some(mandate.into()),
+        ..booking(4_990, TODAY)
+    };
+    db.add_transaction(1, long_ago()).unwrap();
+    let mut otherwise = db.clone();
+    otherwise.add_transaction(1, back("MANDAT  7")).unwrap();
+    assert!(otherwise.reconcile_payment_orders(1, NOW).matched.is_empty());
+    db.add_transaction(1, back("MANDAT 7")).unwrap();
+    assert_eq!(db.reconcile_payment_orders(1, NOW).matched, [id]);
+}
+
+/// The account's first booking, from before any debit that can still come
+/// back.
+fn long_ago() -> Transaction {
+    booking(-100, TODAY.add_days(-RETURNABLE_DAYS))
 }
 
 /// Two debits of one day, whose numbers the bank gave anew with the next list:
@@ -206,6 +247,9 @@ fn an_announced_debit_isnt_returned_again_once_it_is_booked() {
     ended(&mut db, &on(2), PaymentOrderState::Accepted);
     assert!(is_blocked(&db, &on(2)) && is_blocked(&db, &on(3)) && is_blocked(&db, &on(1)));
     assert!(!is_blocked(&db, &on(2 + LATE_DAYS + 1)));
+    let mut db = database();
+    ended(&mut db, &on(0), PaymentOrderState::Unknown);
+    assert!(is_blocked(&db, &on(1)), "announced for the day it was returned, booked on the next");
     let mut db = database();
     ended(&mut db, &on(-2), PaymentOrderState::Accepted);
     assert!(is_blocked(&db, &on(-2)) && !is_blocked(&db, &on(-1)), "a booked one stays where it is");
@@ -405,15 +449,23 @@ fn another_months_money_coming_back_settles_nothing() {
     assert!(settles(vec![], credit(Some("E2E-1"))));
     assert!(settles(vec![october()], credit(Some("E2E-1"))), "the reference tells them apart");
     assert!(!settles(vec![], credit(Some("E2E-0"))), "of another debit, also of one not known here");
-    assert!(settles(vec![], credit(None)), "by the mandate, as nothing else could come back");
-    assert!(!settles(vec![october()], credit(None)), "it may be October's");
+    assert!(settles(vec![long_ago()], credit(None)), "by the mandate, as nothing else could come back");
+    assert!(!settles(vec![], credit(None)), "earlier debits may be missing here");
+    let too_late = booking(-100, TODAY.add_days(1 - RETURNABLE_DAYS));
+    assert!(!settles(vec![too_late], credit(None)));
+    assert!(!settles(vec![long_ago(), october()], credit(None)), "it may be October's");
+    let written_otherwise = Transaction { mandate_reference: Some("mandat-7".into()), ..october() };
+    assert!(!settles(vec![long_ago(), written_otherwise], credit(None)), "also if written otherwise");
     assert!(!settles(vec![last_month()], credit(Some("E2E-1"))), "one reference for all months");
     assert!(!settles(vec![booking(-4_990, DAY)], credit(Some("E2E-1"))), "two on one day");
     let of_another_amount = Transaction { amount: eur(-5_990), ..last_month() };
-    let long_ago = booking(-4_990, DAY.add_days(-RETURNABLE_DAYS));
+    let too_old = booking(-4_990, DAY.add_days(-RETURNABLE_DAYS));
     let company = Transaction { counterparty_iban: Some("DE53123456780000004300".into()), ..booking(4_990, TODAY) };
-    assert!(settles(vec![of_another_amount, long_ago], credit(None)));
+    assert!(settles(vec![of_another_amount, too_old], credit(None)));
     assert!(!settles(vec![], company), "from another creditor");
+    let creditor_id = |id: &str| Transaction { creditor_id: Some(id.into()), ..booking(4_990, TODAY) };
+    assert!(settles(vec![], creditor_id("DE98ZZZ09999999999")));
+    assert!(!settles(vec![], creditor_id("DE41ZZZ08888888888")), "from another creditor");
 }
 
 #[test]
