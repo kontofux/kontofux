@@ -278,8 +278,11 @@ fn a_payment_the_card_shows_later_counts_once() {
     add_card(&mut database, "Visa", 5, Some(4));
     buy(&mut database, CARD, 50_000, nov(1));
     buy(&mut database, CARD, 40_000, nov(20));
+    let mut part = database.clone();
     lagging(&mut database, 50_000, dec(7), dec(4));
     assert_eq!(only_bills(&database, dec(8)), [(date(2027, 1, 4), 40_000, 0)]);
+    lagging(&mut part, 20_000, dec(7), dec(4));
+    assert_eq!(only_bills(&part, dec(8)), [(dec(4), 30_000, 0), (date(2027, 1, 4), 40_000, 0)]);
 }
 
 #[test]
