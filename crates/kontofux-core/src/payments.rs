@@ -342,6 +342,9 @@ impl PaymentOrder {
         else {
             unreachable!("every error was collected above");
         };
+        // The bank knows the BIC of the accounts it takes internal transfers
+        // to, and refuses another one than its own.
+        let payee_bic = payee_bic.filter(|_| draft.kind != PaymentOrderKind::InternalTransfer);
         Ok(PaymentOrder {
             id: 0,
             account_id: draft.account_id,

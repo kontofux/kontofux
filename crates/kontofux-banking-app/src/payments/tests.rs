@@ -356,7 +356,7 @@ fn the_backends_answer_decides_the_state() {
     for (outcome, state) in [
         (PaymentOutcome::Accepted, PaymentOrderState::Accepted),
         (
-            PaymentOutcome::Rejected { reason: Some("9210".into()) },
+            PaymentOutcome::Rejected { reason: Some("9210".into()), over_tan: false },
             PaymentOrderState::Rejected { reason: Some("9210".into()) },
         ),
         (PaymentOutcome::Cancelled, PaymentOrderState::Cancelled),
@@ -528,7 +528,7 @@ fn an_internal_transfer_is_never_sent_as_another_one_or_to_anyone_else() {
     else {
         panic!("a transfer")
     };
-    assert_eq!(payment.kind, PaymentKind::Internal);
+    assert_eq!((payment.kind, &payment.payee_bic), (PaymentKind::Internal, &None), "the bank has its own");
     let prepared = prepared_for(&OrderRequest::Transfer(payment), &order);
     let mut standard = prepared.clone();
     standard.summary.kind = OrderKind::Transfer(PaymentKind::Standard);
@@ -537,9 +537,21 @@ fn an_internal_transfer_is_never_sent_as_another_one_or_to_anyone_else() {
     // The bank stopped offering it, or the account left it, since the review.
     offer(&mut db, Availability::NotOffered);
     assert_eq!(begin_sending(&mut db, order.clone(), prepared.clone(), NOW), Err(BeginError::NotInternal));
+    offer(&mut db, Availability::Offered);
+    let elsewhere = db.add_bank_connection(
+        "Other".into(),
+        db.bank_connections[0].kind.clone(),
+        BackendId::new("fake").unwrap(),
+        None,
+    );
+    let links = db.account_links.clone();
+    db.account_links.iter_mut().find(|link| link.account_id == savings).unwrap().connection_id = elsewhere;
+    assert_eq!(begin_sending(&mut db, order.clone(), prepared.clone(), NOW), Err(BeginError::NotInternal), "moved");
+    db.account_links.retain(|link| link.account_id != savings);
+    assert_eq!(begin_sending(&mut db, order.clone(), prepared.clone(), NOW), Err(BeginError::NotInternal), "unlinked");
     assert_eq!(db.payment_orders().count(), 0, "nothing stored");
 
-    offer(&mut db, Availability::Offered);
+    db.account_links = links;
     let (_, request) = begin_sending(&mut db, order, prepared, NOW).unwrap();
     let Request::SubmitOrder { order: OrderRequest::Transfer(payment), .. } = request else { panic!("a transfer") };
     assert_eq!(payment.kind, PaymentKind::Internal);

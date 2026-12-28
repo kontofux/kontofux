@@ -24,10 +24,10 @@
 
 use kontofux_banking::{BankError, BankErrorKind, OrderField, PaymentOutcome, RequestProblem};
 use kontofux_fints_banking::transport::Kind as TransportKind;
-use kontofux_fints_banking::{Error, Field, FieldProblem, OrderFate, Remedy};
+use kontofux_fints_banking::{Error, Field, FieldProblem, NotOffered, OrderFate, Remedy};
 
 use crate::challenge::Failure;
-use crate::{mapping, registration};
+use crate::{mapping, registration, services};
 
 impl From<Failure> for BankError {
     fn from(failure: Failure) -> Self {
@@ -73,8 +73,24 @@ pub fn order_outcome(failure: &Failure) -> PaymentOutcome {
     match error {
         Error::Cancelled => PaymentOutcome::Cancelled,
         Error::Transport(transport) if transport.kind() == TransportKind::Cancelled => PaymentOutcome::Cancelled,
-        Error::Rejected(_) | Error::WrongTan(_) => PaymentOutcome::Rejected { reason: bank_text(error) },
+        Error::Rejected(_) => PaymentOutcome::Rejected { reason: bank_text(error), over_tan: false },
+        Error::WrongTan(_) => PaymentOutcome::Rejected { reason: bank_text(error), over_tan: true },
         other => PaymentOutcome::NotSent(bank_error(other)),
+    }
+}
+
+/// Whether `failure` says that the bank doesn't offer internal transfers for
+/// the account, or tells only with a TAN which accounts it takes them to.
+pub fn no_internal_transfers(failure: &Failure) -> bool {
+    let Failure::Bank(Error::NotOffered(refused)) = failure else { return false };
+    match refused {
+        NotOffered::Transaction { segment }
+        | NotOffered::NotPermitted { segment }
+        | NotOffered::NotAllowed { segment, .. }
+        | NotOffered::AuthenticationRequired { segment } => {
+            [services::INTERNAL_RECIPIENTS, services::INTERNAL_TRANSFER].contains(segment)
+        }
+        _ => false,
     }
 }
 
@@ -206,5 +222,26 @@ fn kind(error: &Error) -> BankErrorKind {
         Error::State(_) => BankErrorKind::InvalidState,
         Error::Field(_) | Error::DateOutOfRange { .. } | Error::Choice(_) => BankErrorKind::InvalidRequest,
         _ => BankErrorKind::Backend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_fints_banking::SegmentId;
+
+    use super::*;
+
+    #[test]
+    fn only_a_refusal_of_internal_transfers_leads_to_a_normal_one() {
+        let segment = SegmentId::from_static;
+        let refused = |refused| no_internal_transfers(&Failure::Bank(Error::NotOffered(refused)));
+        for name in ["HKCUB", "HKCUM"] {
+            assert!(refused(NotOffered::Transaction { segment: segment(name) }), "{name}");
+            assert!(refused(NotOffered::NotPermitted { segment: segment(name) }), "{name}");
+            assert!(refused(NotOffered::AuthenticationRequired { segment: segment(name) }), "{name}");
+        }
+        assert!(!refused(NotOffered::Transaction { segment: segment("HKCCS") }));
+        assert!(!refused(NotOffered::AuthenticationRequired { segment: segment("HKSPA") }));
+        assert!(!no_internal_transfers(&Failure::Skipped));
     }
 }

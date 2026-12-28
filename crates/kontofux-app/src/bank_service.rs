@@ -308,7 +308,7 @@ pub fn request_problem_text(problem: RequestProblem) -> String {
             gettext("The name, IBAN or BIC contains characters or a format your bank doesn't accept for SEPA payments.")
         }
         RequestProblem::NotAnInternalRecipient => {
-            gettext("Your bank doesn't take internal transfers to this account. You can send a normal transfer instead.")
+            gettext("Your bank didn't confirm that it takes internal transfers to this account. You can send a normal transfer instead.")
         }
         RequestProblem::CharacterNotAccepted { field, character, position } => {
             let what = match field {

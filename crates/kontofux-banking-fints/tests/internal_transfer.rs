@@ -14,15 +14,20 @@ mod support;
 
 use kontofux_banking::types::AccountRef;
 use kontofux_banking::{
-    BankErrorKind, OrderKind, OrderRequest, OrderResult, PaymentKind, PaymentOutcome, PaymentRequest, RequestProblem,
+    Answer, BankErrorKind, OrderKind, OrderRequest, OrderResult, PaymentKind, PaymentOutcome, PaymentRequest,
+    RequestProblem,
 };
 use kontofux_fints_banking::transport::Delivery;
-use kontofux_fints_banking::SegmentId;
-use kontofux_fints_testkit::bank::{At, Fault, MockRecipientAccount, Reshape, Sca, Scenario, Transaction};
+use kontofux_fints_banking::{Bic, ReturnCode, SegmentId};
+use kontofux_fints_testkit::bank::{
+    At, Fault, MockRecipientAccount, PayeeOutcome, Reshape, Sca, Scenario, Transaction,
+};
 use kontofux_fints_testkit::fixtures;
-use kontofux_model::{Availability, BankService, Currency, DoubtReason, Money, MoreServices, TrackedStatus};
+use kontofux_model::{
+    Availability, BankService, Currency, DoubtReason, Money, MoreServices, PayeeVerification, TrackedStatus,
+};
 
-use crate::support::app::{not_sent_kind, statuses, tracked, App};
+use crate::support::app::{answers, not_sent_kind, statuses, tracked, App};
 
 const LIST: Transaction = Transaction::RecipientAccounts;
 const TRANSFER: Transaction = Transaction::InternalTransfer;
@@ -106,6 +111,86 @@ fn an_account_the_bank_doesnt_list_gets_nothing() {
     let mut app = App::new(scenario);
     let result = app.send(&to(fixtures::PAYEE_IBAN));
     assert_not_a_recipient(&app, &result);
+}
+
+/// Kontofux names no BIC, so another one than the bank directory's does no
+/// harm; one that isn't the bank's gets nothing.
+#[test]
+fn the_banks_own_bic_of_the_recipient_counts() {
+    let other = Bic::parse("OTHEDEFFXXX").unwrap();
+    let kept = recipient(fixtures::SECOND_IBAN).bic(other);
+    let scenario = Scenario::new().recipient_account(kept).sca(TRANSFER, Sca::NotRequired);
+    let mut app = App::new(scenario.clone());
+    assert_eq!(app.send(&to(fixtures::SECOND_IBAN)).outcome, PaymentOutcome::Accepted);
+
+    let mut order = to(fixtures::SECOND_IBAN);
+    let OrderRequest::Transfer(payment) = &mut order else { unreachable!() };
+    payment.payee_bic = Some("TESTDEFFXXX".into());
+    let mut app = App::new(scenario);
+    let result = app.send(&order);
+    assert_not_a_recipient(&app, &result);
+}
+
+#[test]
+fn a_refusal_by_the_bank_is_no_refused_tan() {
+    let refused = ReturnCode::new(9210).unwrap();
+    for (transaction, expected) in [(LIST, (1, 0, 0)), (TRANSFER, (1, 1, 0))] {
+        let mut app = App::new(bank().reject(transaction, refused, "Auftrag abgelehnt"));
+        let result = app.send(&to(fixtures::SECOND_IBAN));
+        let PaymentOutcome::Rejected { reason, over_tan: false } = &result.outcome else { panic!("{result:?}") };
+        assert!(reason.as_deref().is_some_and(|reason| reason.starts_with("9210")), "{reason:?}");
+        assert_eq!(sent(&app), expected, "{transaction:?}");
+        assert!(app.tracked().is_empty(), "nothing in doubt");
+    }
+}
+
+#[test]
+fn a_transfer_with_a_tan_ends_as_the_tan_does() {
+    let with_tan = || bank().sca(TRANSFER, Sca::Required);
+    let send = |scenario, secrets: &[&str]| {
+        let mut app = App::new(scenario);
+        let order = to(fixtures::SECOND_IBAN);
+        let prepared = app.prepare(&order).unwrap();
+        let result = app.submit(&order, &prepared, |script| answers(script, secrets));
+        (app, result.outcome)
+    };
+
+    let (app, outcome) = send(with_tan(), &[fixtures::PIN, fixtures::TAN]);
+    assert_eq!((outcome, sent(&app)), (PaymentOutcome::Accepted, (1, 1, 1)));
+
+    let (app, outcome) = send(with_tan(), &[fixtures::PIN, "000000"]);
+    assert!(matches!(outcome, PaymentOutcome::Rejected { over_tan: true, .. }), "{outcome:?}");
+    assert_eq!((app.executed(), app.tracked()), (0, vec![]));
+
+    let (app, outcome) = send(with_tan(), &[fixtures::PIN]);
+    assert_eq!((outcome, app.executed(), app.tracked()), (PaymentOutcome::Cancelled, 0, vec![]));
+
+    let lost = with_tan().fault(At::Authorisation, Fault::ConnectionLost(Delivery::Unknown));
+    let (app, outcome) = send(lost, &[fixtures::PIN, fixtures::TAN]);
+    assert_eq!(outcome, PaymentOutcome::Unknown, "never 'refused' or 'not sent'");
+    assert_eq!(sent(&app), (1, 1, 1), "executed; only the answer was lost");
+    assert_eq!(statuses(&app), [tracked(5, TrackedStatus::InDoubt(DoubtReason::NoAnswer))]);
+}
+
+/// Some banks check the payee's name here, too.
+#[test]
+fn a_payee_mismatch_is_the_users_decision() {
+    for (answer, outcome, executed) in
+        [(Answer::Cancel, PaymentOutcome::Cancelled, 0), (Answer::Approved, PaymentOutcome::Accepted, 1)]
+    {
+        let mut app = App::new(bank().payee_check(PayeeOutcome::NoMatch).internal_payee_check(true));
+        let order = to(fixtures::SECOND_IBAN);
+        let prepared = app.prepare(&order).unwrap();
+        let confirmed = outcome == PaymentOutcome::Accepted;
+        let result = app.submit(&order, &prepared, |script| {
+            answers(script, &[fixtures::PIN]);
+            script.answer(answer);
+            answers(script, &[fixtures::TAN]);
+        });
+        assert_eq!((&result.outcome, app.executed()), (&outcome, executed));
+        assert_eq!(result.payee_verification, Some(PayeeVerification::NoMatch));
+        assert_eq!(result.payee_warning_accepted, confirmed);
+    }
 }
 
 /// The TAN of an order is for the order: nobody is asked for one to see the

@@ -57,7 +57,7 @@ use kontofux_model::{BankExtras, TrackedStatus};
 
 use crate::access::Connector;
 use crate::challenge::{CheckedPayment, Failure};
-use crate::errors::{bank_error, order_outcome};
+use crate::errors::{bank_error, no_internal_transfers, order_outcome};
 use crate::login::LoginOperation;
 use crate::mapping;
 use crate::store::Checkpoints;
@@ -273,8 +273,7 @@ fn send<C: Connector>(
     let outcome = match &submitted {
         Ok(_) => PaymentOutcome::Accepted,
         Err(failure) => match order_outcome(failure) {
-            // The bank names the recipients only with a TAN, or not at all.
-            PaymentOutcome::NotSent(error) if internal && error.kind == BankErrorKind::Unsupported => {
+            PaymentOutcome::NotSent(error) if internal && no_internal_transfers(failure) => {
                 let problem = RequestProblem::NotAnInternalRecipient;
                 PaymentOutcome::NotSent(BankError::invalid_request(problem, error.detail))
             }

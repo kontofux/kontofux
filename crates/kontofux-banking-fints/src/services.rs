@@ -180,7 +180,10 @@ pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
 }
 
 /// The request segment of the accounts internal transfers may go to.
-const INTERNAL_RECIPIENTS: SegmentId = SegmentId::from_static("HKCUB");
+pub(crate) const INTERNAL_RECIPIENTS: SegmentId = SegmentId::from_static("HKCUB");
+
+/// The request segment of an internal transfer.
+pub(crate) const INTERNAL_TRANSFER: SegmentId = SegmentId::from_static("HKCUM");
 
 /// The request segment of an instant transfer's status.
 const INSTANT_STATUS: SegmentId = SegmentId::from_static("HKIPS");

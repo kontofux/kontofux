@@ -1403,8 +1403,9 @@ at many banks, without a TAN. It has no date and isn't an instant transfer;
 switch it off for a normal transfer. Kontofux doesn't switch it on if you
 chose a date or an instant transfer already. Your bank decides which accounts
 it takes internal transfers to, and says so only when one is sent: if yours
-isn't among them, nothing is sent, and **Correct and Try Again** brings back the
-form for a normal transfer, which you review and send as usual.
+isn't among them, or it refuses the transfer, nothing is sent, and **Correct and
+Try Again** brings back the form for a normal transfer, which you review and
+send as usual.
 
 If a standing order wouldn't run on the day you enter, a first execution is
 changed to the next execution day, and a last one to the execution day before

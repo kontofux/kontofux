@@ -309,8 +309,9 @@ pub enum PaymentOutcome {
     /// The bank accepted it.
     Accepted,
     /// The bank refused it; nothing was executed. `reason` is the bank's
-    /// message (plain text).
-    Rejected { reason: Option<String> },
+    /// message (plain text). `over_tan`: it refused the TAN or the approval,
+    /// not the order itself.
+    Rejected { reason: Option<String>, over_tan: bool },
     /// It never reached the bank: a check failed, the bank couldn't be
     /// reached, the login was refused. Nothing was executed; the error says
     /// why.

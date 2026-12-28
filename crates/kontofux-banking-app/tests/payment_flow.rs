@@ -174,7 +174,7 @@ impl BankBackend for FakeBank {
         // cancelled, and the backend says so.
         let declined = |error: BankError| match error.kind {
             BankErrorKind::Cancelled => Ok(Self::result(payment, PaymentOutcome::Cancelled)),
-            _ => Ok(Self::result(payment, PaymentOutcome::Rejected { reason: error.bank_message })),
+            _ => Ok(Self::result(payment, PaymentOutcome::Rejected { reason: error.bank_message, over_tan: false })),
         };
         if let Err(error) = Self::pin(op) {
             return declined(error);
@@ -221,7 +221,7 @@ impl BankBackend for FakeBank {
                 Ok(true) => {}
                 Ok(false) => {
                     let reason = Some("9941 TAN ungültig".to_owned());
-                    return Ok(OrderResult { outcome: PaymentOutcome::Rejected { reason }, ..result });
+                    return Ok(OrderResult { outcome: PaymentOutcome::Rejected { reason, over_tan: true }, ..result });
                 }
                 Err(error) => {
                     return declined(error).map(|declined| OrderResult { outcome: declined.outcome, ..result })
@@ -231,7 +231,7 @@ impl BankBackend for FakeBank {
         match payment.payee_iban.as_str() {
             REFUSED => {
                 let reason = Some("9010 Auftrag abgelehnt".to_owned());
-                Ok(OrderResult { outcome: PaymentOutcome::Rejected { reason }, ..result })
+                Ok(OrderResult { outcome: PaymentOutcome::Rejected { reason, over_tan: false }, ..result })
             }
             DROPS_CONNECTION => Ok(OrderResult { outcome: PaymentOutcome::Unknown, ..result }),
             CRASHES => panic!("the backend crashed after sending"),

@@ -139,7 +139,7 @@ pub fn submit(
     };
     let outcome = match authorized {
         Authorization::Given => PaymentOutcome::Accepted,
-        Authorization::Refused(reason) => PaymentOutcome::Rejected { reason: Some(reason.into()) },
+        Authorization::Refused(reason) => PaymentOutcome::Rejected { reason: Some(reason.into()), over_tan: true },
         Authorization::Declined => PaymentOutcome::Cancelled,
     };
     log::info!("offline demo bank: order {}; nothing was sent", outcome_name(&outcome));
@@ -418,7 +418,7 @@ mod tests {
         script.answer(pin());
         script.answer(tan(REFUSED_TAN));
         let (result, _) = send(&to_erika(20), &script);
-        assert!(matches!(result.outcome, PaymentOutcome::Rejected { reason: Some(_) }), "{result:?}");
+        assert!(matches!(result.outcome, PaymentOutcome::Rejected { reason: Some(_), over_tan: true }), "{result:?}");
 
         let script = ScriptedInteraction::new();
         script.answer(pin());

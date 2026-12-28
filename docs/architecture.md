@@ -4177,13 +4177,17 @@ prepares and before it stores and sends the order
 library reads it right before sending, in the same dialog. If the payee isn't
 among the entries that could be read, or the list needs a TAN (which nobody is
 asked for; where the bank announces it the service isn't reported), nothing is
-sent and the outcome is `NotSent` with `RequestProblem::NotAnInternalRecipient`. Nothing ever
-turns an internal transfer into a normal one by itself: the form is offered
+sent and the outcome is `NotSent` with
+`RequestProblem::NotAnInternalRecipient`. The order has no BIC: the bank refuses
+another one than its own, which the bank directory may not have. Nothing ever
+turns an internal transfer into a normal one by itself: where the bank doesn't
+take or refuses it (`payment_dialog::proposes_normal_transfer`; a refused TAN,
+`PaymentOutcome::Rejected::over_tan`, is no such refusal), the form is offered
 again with the switch off, and the normal transfer is an order of its own.
 
 The GUI: transfer dialog with an optional execution date, instant and internal
-transfers where offered (`payment_dialog::InternalOffer` proposes the last once
-per sender and payee); "Standing Orders"
+transfers where offered (`payment_dialog::InternalOffer` proposes the last for
+each sender and payee until it is switched off for them); "Standing Orders"
 (create, change from an execution on, suspend for n executions or until a
 date, delete from a date) and "Scheduled Transfers" (change, delete) per
 account (`held_orders.rs`, `standing_orders_view.rs`,
@@ -4469,7 +4473,7 @@ order, and that the user sent it anyway only if there was a warning
 
 **Correct and Try Again** on the result page of New Transfer
 (`payment_dialog::offers_correction`) goes back to the form as it was left
-(after `NotAnInternalRecipient` with "Internal Transfer" switched off):
+(after an internal transfer the bank doesn't take with that switch off):
 only where the order is recorded as cancelled, rejected or not sent, never
 where the bank may have executed it, nor while unsettled orders block new
 ones. The review with its prepared order is dropped, so the next attempt is

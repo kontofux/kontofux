@@ -135,7 +135,7 @@ impl Validate for PreparedOrder {
 impl Validate for PaymentOutcome {
     fn validate(&self) -> validate::Result {
         match self {
-            PaymentOutcome::Rejected { reason } => validate::opt_long("payment.reason", reason),
+            PaymentOutcome::Rejected { reason, .. } => validate::opt_long("payment.reason", reason),
             PaymentOutcome::NotSent(error) => error.validate(),
             PaymentOutcome::Accepted | PaymentOutcome::Cancelled | PaymentOutcome::Unknown => Ok(()),
         }

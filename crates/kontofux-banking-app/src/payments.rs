@@ -308,7 +308,7 @@ fn order_outcome(order: &PaymentOrder, delivery: Delivery) -> OrderOutcome {
 fn order_state(outcome: PaymentOutcome) -> PaymentOrderState {
     match outcome {
         PaymentOutcome::Accepted => PaymentOrderState::Accepted,
-        PaymentOutcome::Rejected { reason } => PaymentOrderState::Rejected { reason },
+        PaymentOutcome::Rejected { reason, .. } => PaymentOrderState::Rejected { reason },
         PaymentOutcome::NotSent(error) => {
             PaymentOrderState::NotSent { reason: not_sent_reason(error.kind), bank_message: error.bank_message }
         }

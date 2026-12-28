@@ -3430,11 +3430,11 @@ msgstr ""
 
 #: crates/kontofux-app/src/bank_service.rs:311
 msgid ""
-"Your bank doesn't take internal transfers to this account. You can send a "
-"normal transfer instead."
+"Your bank didn't confirm that it takes internal transfers to this account. "
+"You can send a normal transfer instead."
 msgstr ""
-"Ihre Bank nimmt für dieses Konto keine internen Umbuchungen an. Sie können "
-"stattdessen eine normale Überweisung senden."
+"Ihre Bank hat nicht bestätigt, dass sie interne Umbuchungen auf dieses Konto "
+"annimmt. Sie können stattdessen eine normale Überweisung senden."
 
 #: crates/kontofux-app/src/bank_service.rs:312
 msgid "Your account's holder name"
