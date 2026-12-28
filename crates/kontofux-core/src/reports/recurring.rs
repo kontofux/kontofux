@@ -78,6 +78,7 @@ use crate::{Currency, Date, Money, MoneyError, Transaction};
 
 mod belongs;
 mod marked;
+mod sharing;
 
 pub use belongs::Continued;
 

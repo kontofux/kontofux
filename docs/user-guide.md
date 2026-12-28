@@ -510,7 +510,9 @@ next payment: the forecast, "Still due" and the fixed costs count on it at
 once. Later payments of the same counterparty within about 15 % of the amount
 belong to it; if Kontofux finds the payment by itself as well, your settings
 win. The amount you confirm counts until the next payment comes; from then on
-the latest amount is expected. **Remove Mark** in its menu in the fixed costs
+the latest amount is expected. A single payment of quite another amount, such
+as a bonus with your salary, changes nothing until it comes a second time.
+**Remove Mark** in its menu in the fixed costs
 takes the mark back (with undo).
 
 **When the amount or the payee changes.** An insurance becomes much dearer, or
@@ -522,8 +524,9 @@ payment: one entry with its whole history, its rhythm, the new amount and the
 next date, all of which you can change before saving. The old amount isn't
 expected any more; you don't have to end the old entry first. If the old payee
 is paid again later, that payment counts as a recurring payment of its own.
-Choosing an older payment only adds it to the history. **Remove Mark** makes
-them separate again.
+Choosing an older payment only adds it to the history. **Remove Mark**
+separates them again: if you had marked the new payment before, mark it again,
+and if the old one had ended, choose **Has Ended** again.
 
 **Categories.** Kontofux categorises transactions automatically (shown dimmed in the
 transaction list). To change one, choose **Change Category…** in its menu; if

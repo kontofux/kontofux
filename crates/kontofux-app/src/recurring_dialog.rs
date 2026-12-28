@@ -29,8 +29,14 @@ pub fn cadence_position(cadence: Cadence) -> u32 {
 
 /// The entries of "Belongs To": the recurring payment of its own (`existing`:
 /// the one it is in already), then `candidates`, e.g. "Allianz · 480,00 € ·
-/// Yearly".
-pub fn belongs_to_entries(existing: bool, candidates: &[RecurringSeries], settings: Settings) -> Vec<String> {
+/// Yearly", with the name of the account (`account_name`) where they would be
+/// the same.
+pub fn belongs_to_entries(
+    existing: bool,
+    candidates: &[RecurringSeries],
+    account_name: impl Fn(u64) -> Option<String>,
+    settings: Settings,
+) -> Vec<String> {
     let own = if existing { gettext("This Recurring Payment") } else { gettext("New Recurring Payment") };
     let entry = |series: &RecurringSeries| {
         let mut parts =
@@ -42,7 +48,15 @@ pub fn belongs_to_entries(existing: bool, candidates: &[RecurringSeries], settin
         }
         parts.join(" · ")
     };
-    std::iter::once(own).chain(candidates.iter().map(entry)).collect()
+    let entries: Vec<String> = candidates.iter().map(entry).collect();
+    let named = candidates.iter().zip(&entries).map(|(series, text)| {
+        let is_same = entries.iter().filter(|other| *other == text).count() > 1;
+        match account_name(series.account).filter(|_| is_same) {
+            Some(account) => format!("{text} · {account}"),
+            None => text.clone(),
+        }
+    });
+    std::iter::once(own).chain(named).collect()
 }
 
 /// What marking `proposal` with the expected `amount` (`None` while it can't
@@ -178,7 +192,7 @@ mod tests {
         let mut candidates: Vec<RecurringSeries> =
             analysis.recurring_candidates(&proposal).into_iter().cloned().collect();
         let amount = money_text(settings, eur(48_000));
-        let entries = belongs_to_entries(false, &candidates, settings);
+        let entries = belongs_to_entries(false, &candidates, |_| None, settings);
         assert_eq!(entries, ["New Recurring Payment".to_string(), format!("Allianz · {amount} · Yearly")]);
 
         let joined = analysis.joined(&proposal, &candidates[0]).unwrap();
@@ -193,7 +207,13 @@ mod tests {
         assert!(description(&joined, None, settings).contains("older payment"));
 
         candidates[0].status = SeriesStatus::Ended;
-        let entries = belongs_to_entries(true, &candidates, settings);
+        let entries = belongs_to_entries(true, &candidates, |_| None, settings);
         assert_eq!(entries, ["This Recurring Payment".to_string(), format!("Allianz · {amount} · Yearly · ended")]);
+
+        // The same contract on two accounts.
+        candidates.push(RecurringSeries { account: 7, ..candidates[0].clone() });
+        let entries = belongs_to_entries(true, &candidates, |id| Some(format!("Account {id}")), settings);
+        assert_eq!(entries[2], format!("Allianz · {amount} · Yearly · ended · Account 7"));
+        assert_ne!(entries[1], entries[2]);
     }
 }

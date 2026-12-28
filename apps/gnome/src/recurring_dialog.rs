@@ -90,7 +90,8 @@ fn show(window: &KontofuxWindow, analysis: &Arc<Analysis>, proposal: RecurringPr
     let candidates: Vec<RecurringSeries> = analysis.recurring_candidates(&proposal).into_iter().cloned().collect();
     let editing = proposal.existing.is_some();
     let belongs_row = plain_text::combo_row(&gettext("Belongs To"));
-    let entries = belongs_to_entries(proposal.is_series(), &candidates, settings);
+    let account_name = |id| app.with_database(|database| database.account(id).map(|account| account.name.clone()))?;
+    let entries = belongs_to_entries(proposal.is_series(), &candidates, account_name, settings);
     belongs_row.set_model(Some(&gtk::StringList::new(&entries.iter().map(String::as_str).collect::<Vec<_>>())));
     if entries.len() > 10 {
         belongs_row.set_expression(Some(widgets::string_expression()));

@@ -29,12 +29,15 @@
 // - The payments by its earlier keys, each up to its last day, are its past.
 //   What is paid by an old key after that day isn't: if a series was detected
 //   there, or was marked, it goes on with these payments.
-// - A payment belongs to one series: that of another mark it was marked for
-//   or whose amount is nearer is left to that one.
+// - A payment of the merged series that is far from that amount belongs to it,
+//   but is no new amount until detection expects it, too.
+// - A payment belongs to one series: where several marks could take it, they
+//   are shared out (`sharing`).
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
+use super::sharing::share;
 use super::{
     build, find_series, near, next_after, same_series, status, typical_day, AmountChange, AmountKind, Copies, Detected,
     Groups, Occurrence, Shape, CLUSTER, FIXED_TOLERANCE_DIVISOR, MANUAL_CONFIDENCE, MAX_TYPICAL_DAY_PAYMENTS,
@@ -43,17 +46,17 @@ use crate::reports::model::{Direction, EarlierSeries, ManualRecurring, PayeeKey,
 use crate::{Date, Money};
 
 /// A mark with what finds its payments.
-struct Mark<'a> {
-    marked: &'a ManualRecurring,
+pub(super) struct Mark<'a> {
+    pub(super) marked: &'a ManualRecurring,
     /// How its payee is named: as stored, as the copies of an account name
     /// it, and on the payment it was marked on.
     payees: Vec<PayeeKey>,
     /// Per earlier key, how its payee is named.
     earlier: Vec<(&'a EarlierSeries, Vec<PayeeKey>)>,
-    /// A copy has another name for its payee.
-    renamed: bool,
+    /// How many of `payees` are its stored name and those of the copies.
+    named: usize,
     /// The payment it was marked on, if it still exists.
-    anchor: Option<&'a Occurrence>,
+    pub(super) anchor: Option<&'a Occurrence>,
 }
 
 /// The names of the payee of `key`: its own, then those of the copies.
@@ -62,8 +65,13 @@ fn names(key: &SeriesKey, copies: &Copies) -> Vec<PayeeKey> {
 }
 
 /// An amount as a magnitude.
-fn magnitude(o: &Occurrence) -> i128 {
+pub(super) fn magnitude(o: &Occurrence) -> i128 {
     i128::from(o.amount).abs()
+}
+
+/// Whether the amount of `o` is about `amount`.
+pub(super) fn near_amount(o: &Occurrence, amount: i128) -> bool {
+    near((magnitude(o) - amount).abs(), amount, o.currency, CLUSTER)
 }
 
 /// How far the amount of `o` is from that of `key`, if it is near it.
@@ -81,33 +89,54 @@ fn same_way(o: &Occurrence, key: &SeriesKey) -> bool {
 impl<'a> Mark<'a> {
     fn new(marked: &'a ManualRecurring, by_id: &HashMap<u64, &'a Occurrence>, copies: &Copies) -> Self {
         let mut payees = names(&marked.key, copies);
-        let renamed = payees.len() > 1;
+        let named = payees.len();
         let anchor = by_id.get(&copies.of(marked.transaction)).copied().filter(|o| same_way(o, &marked.key));
         if let Some(anchor) = anchor.filter(|anchor| !payees.contains(&anchor.payee)) {
             payees.push(anchor.payee.clone());
         }
         let earlier = marked.earlier.iter().map(|earlier| (earlier, names(&earlier.key, copies))).collect();
-        Mark { marked, payees, earlier, renamed, anchor }
+        Mark { marked, payees, earlier, named, anchor }
     }
 
-    fn is_anchor(&self, o: &Occurrence) -> bool {
+    pub(super) fn is_anchor(&self, o: &Occurrence) -> bool {
         self.anchor.is_some_and(|anchor| anchor.transaction == o.transaction)
     }
 
-    /// How far `o` is from the payments of its own key; `None` if it isn't one.
-    fn distance(&self, o: &Occurrence) -> Option<i128> {
-        if self.is_anchor(o) {
-            return Some(-1);
-        }
-        (same_way(o, &self.marked.key) && self.payees.contains(&o.payee)).then(|| distance(o, &self.marked.key))?
+    /// Whether `o` is a payment to (or from) its payee as it is paid now.
+    pub(super) fn is_to_its_payee(&self, o: &Occurrence) -> bool {
+        same_way(o, &self.marked.key) && self.payees.contains(&o.payee)
     }
 
-    /// The same for the nearest of its earlier keys.
-    fn earlier_distance(&self, o: &Occurrence) -> Option<i128> {
-        let by_key = self.earlier.iter().filter(|(earlier, payees)| {
-            o.date <= earlier.until && same_way(o, &earlier.key) && payees.contains(&o.payee)
-        });
-        by_key.filter_map(|(earlier, _)| distance(o, &earlier.key)).min()
+    /// Whether `o` is rather a payment by one of its earlier keys than one of
+    /// about `amount`.
+    fn is_by_an_earlier_key(&self, o: &Occurrence, amount: i128) -> bool {
+        self.earlier.iter().any(|(earlier, payees)| {
+            same_way(o, &earlier.key)
+                && payees.contains(&o.payee)
+                && distance(o, &earlier.key).is_some_and(|apart| apart < (magnitude(o) - amount).abs())
+        })
+    }
+
+    /// Whether `other`, before it, is a mark of the same contract: of the same
+    /// payment, or stored under another of the payee's names.
+    fn repeats(&self, other: &Mark) -> bool {
+        let same_payment = self.anchor.is_some_and(|anchor| other.is_anchor(anchor));
+        let (one, another) = (&self.marked.key, &other.marked.key);
+        let named = SeriesKey { payee: another.payee.clone(), ..one.clone() };
+        let renamed = one.payee != another.payee
+            && self.payees[..self.named].iter().any(|payee| other.payees[..other.named].contains(payee))
+            && same_series(&named, another);
+        same_payment || renamed
+    }
+
+    /// Whether `o` was paid by one of its earlier keys, before that changed.
+    fn was_paid(&self, o: &Occurrence) -> bool {
+        self.earlier.iter().any(|(earlier, payees)| {
+            o.date <= earlier.until
+                && same_way(o, &earlier.key)
+                && payees.contains(&o.payee)
+                && distance(o, &earlier.key).is_some()
+        })
     }
 
     /// Whether it goes on for `other`, whose payments are then its past.
@@ -138,12 +167,6 @@ pub(super) fn add_marked(
     }
     let by_id: HashMap<u64, &Occurrence> = groups.values().flatten().map(|o| (o.transaction, o)).collect();
     let marks: Vec<Mark> = manual.iter().map(|marked| Mark::new(marked, &by_id, copies)).collect();
-    let mut by_payee: HashMap<&PayeeKey, Vec<usize>> = HashMap::new();
-    for (index, mark) in marks.iter().enumerate() {
-        for payee in &mark.payees {
-            by_payee.entry(payee).or_default().push(index);
-        }
-    }
     // One that goes on for another comes before it. One stored under a
     // payee's name of now comes before one under another name of it: the same
     // payment may be marked on both copies.
@@ -151,20 +174,100 @@ pub(super) fn add_marked(
     order.sort_by_key(|&index| {
         let until = marks[index].last_until();
         let newest_first = if until.is_some() { marks.len() - index } else { index };
-        (Reverse(until), marks[index].renamed, newest_first)
+        (Reverse(until), marks[index].named > 1, newest_first)
     });
+    let shared = share_payments(found, groups, &by_id, &marks, &order);
     for index in order {
         let mark = &marks[index];
-        // Another mark's payment, by a nearer amount than `own`.
-        let another_ones = |o: &Occurrence, own: i128| {
-            by_payee.get(&o.payee).into_iter().flatten().any(|&other| {
-                other != index
-                    && marks[other].distance(o).is_some_and(|apart| apart < own)
-                    && !mark.continues(&marks[other])
-            })
+        let shares = Shares {
+            own: shared.iter().filter(|(_, &taker)| taker == index).map(|(&id, _)| id).collect(),
+            others: shared
+                .iter()
+                .filter(|(_, &taker)| taker != index && !mark.continues(&marks[taker]))
+                .map(|(&id, _)| id)
+                .collect(),
         };
-        add(found, groups, &by_id, mark, &another_ones, today, salary);
+        add(found, groups, &by_id, mark, &shares, today, salary);
     }
+}
+
+/// What a mark got when payments were shared out.
+struct Shares {
+    /// The payments it takes.
+    own: HashSet<u64>,
+    /// Those other marks take.
+    others: HashSet<u64>,
+}
+
+/// The payments that more than one of `marks` (in `order`) could take, by the
+/// mark that takes them.
+fn share_payments(
+    found: &[Detected],
+    groups: &Groups,
+    by_id: &HashMap<u64, &Occurrence>,
+    marks: &[Mark],
+    order: &[usize],
+) -> HashMap<u64, usize> {
+    let mut shared = HashMap::new();
+    if marks.len() < 2 {
+        return shared;
+    }
+    let mut open: Vec<usize> = Vec::new();
+    for &index in order {
+        if !open.iter().any(|&before| marks[index].repeats(&marks[before])) {
+            open.push(index);
+        }
+    }
+    let sharing = open.clone();
+    while !open.is_empty() {
+        // Marks of one payee, also over another that has the names of both.
+        let mut together = vec![open.remove(0)];
+        let mut at = 0;
+        while at < together.len() {
+            let payees = &marks[together[at]].payees;
+            let (same, rest) = open.iter().partition(|&&other| {
+                marks[other].payees.iter().any(|payee| payees.contains(payee))
+                    && marks[other].marked.key.direction == marks[together[at]].marked.key.direction
+                    && marks[other].marked.key.amount.currency() == marks[together[at]].marked.key.amount.currency()
+            });
+            open = rest;
+            let mut same: Vec<usize> = same;
+            together.append(&mut same);
+            at += 1;
+        }
+        let payees: Vec<PayeeKey> = together.iter().flat_map(|&index| marks[index].payees.iter().cloned()).collect();
+        let is_past_of_another = sharing.iter().any(|index| {
+            let mut earlier = marks[*index].earlier.iter().flat_map(|(_, names)| names);
+            !together.contains(index) && earlier.any(|name| payees.contains(name))
+        });
+        if together.len() < 2 && !is_past_of_another {
+            continue;
+        }
+        together.sort_by_key(|index| order.iter().position(|one| one == index));
+        // Another contract Kontofux found by itself keeps its payments.
+        let mut taken_over: HashSet<usize> = HashSet::new();
+        for &index in &together {
+            let merged = merged(found, groups, by_id, &marks[index]);
+            taken_over.extend(merged.past.into_keys().chain(merged.current));
+        }
+        let kept = found.iter().enumerate().filter(|(index, _)| !taken_over.contains(index));
+        let theirs: HashSet<u64> = kept.flat_map(|(_, one)| one.series.transactions.iter().copied()).collect();
+        let mut names = payees;
+        names.sort_unstable();
+        names.dedup();
+        let mut payments = payments_to(groups, &names, &marks[together[0]].marked.key);
+        payments.retain(|o| !theirs.contains(&o.transaction));
+        let sharers: Vec<(usize, &Mark, Option<Date>)> = together
+            .iter()
+            .map(|&index| {
+                let continued = marks.iter().enumerate().filter(|(other, _)| *other != index);
+                let by = continued.filter(|(_, other)| other.continues(&marks[index]));
+                (index, &marks[index], by.filter_map(|(_, other)| other.last_until()).max())
+            })
+            .collect();
+        shared.extend(share(&payments, &sharers));
+    }
+    shared
 }
 
 /// The detected series among `found` that `mark` takes over.
@@ -254,18 +357,27 @@ fn add(
     groups: &Groups,
     by_id: &HashMap<u64, &Occurrence>,
     mark: &Mark,
-    another_ones: &dyn Fn(&Occurrence, i128) -> bool,
+    shares: &Shares,
     today: Date,
     salary: &HashSet<u64>,
 ) {
     let key = &mark.marked.key;
     let merged = merged(found, groups, by_id, mark);
-    let mut indices: Vec<usize> = merged.past.keys().copied().chain(merged.current).collect();
+    // What it got may be in a series that isn't its own.
+    let holds_own = |detected: &Detected| {
+        detected.series.manual.is_none() && detected.series.transactions.iter().any(|id| shares.own.contains(id))
+    };
+    let holding = found.iter().enumerate().filter(|(_, detected)| holds_own(detected)).map(|(index, _)| index);
+    let mut indices: Vec<usize> = merged.past.keys().copied().chain(merged.current).chain(holding).collect();
     indices.sort_unstable();
     indices.dedup();
     // One marked under another name of the payee has its payments, too.
-    let kept = found.iter().enumerate().filter(|(index, _)| !indices.contains(index));
-    let theirs: HashSet<u64> = kept.flat_map(|(_, detected)| detected.series.transactions.iter().copied()).collect();
+    let is_merged = |index: &usize| merged.past.contains_key(index) || merged.current == Some(*index);
+    let kept = found.iter().enumerate().filter(|(index, _)| !is_merged(index));
+    // What another mark has taken by now stays its.
+    let is_theirs = |detected: &Detected, id: u64| detected.series.manual.is_some() || !shares.own.contains(&id);
+    let theirs = kept.flat_map(|(_, one)| one.series.transactions.iter().filter(move |id| is_theirs(one, **id)));
+    let theirs: HashSet<u64> = theirs.chain(&shares.others).copied().collect();
     let of_payees = |payees: &[PayeeKey], key: &SeriesKey| {
         payments_to(groups, payees, key).into_iter().filter(|o| !theirs.contains(&o.transaction)).collect::<Vec<_>>()
     };
@@ -274,22 +386,15 @@ fn add(
     let mut taken: HashSet<u64> = HashSet::new();
     for (&index, &until) in &merged.past {
         let payments = found[index].series.transactions.iter().filter_map(|id| by_id.get(id));
-        for o in payments.filter(|o| o.date <= until) {
-            if !another_ones(o, mark.earlier_distance(o).unwrap_or(i128::MAX)) {
-                taken.insert(o.transaction);
-            }
-        }
+        let its = payments.filter(|o| o.date <= until && !theirs.contains(&o.transaction));
+        taken.extend(its.map(|o| o.transaction));
     }
     for (earlier, payees) in &mark.earlier {
-        for o in of_payees(payees, &earlier.key) {
-            if mark.earlier_distance(o).is_some_and(|apart| !another_ones(o, apart)) {
-                taken.insert(o.transaction);
-            }
-        }
+        let its = of_payees(payees, &earlier.key).into_iter().filter(|o| mark.was_paid(o));
+        taken.extend(its.map(|o| o.transaction));
     }
 
     // Its payments now.
-    let linked = !mark.earlier.is_empty();
     let merged_now: HashSet<u64> =
         merged.current.iter().flat_map(|&index| found[index].series.transactions.iter().copied()).collect();
     let mut last = mark.anchor.map(|anchor| anchor.date);
@@ -298,32 +403,38 @@ fn add(
     let mut amount = i128::from(key.amount.minor());
     // The amounts since the user confirmed theirs.
     let mut later: Vec<i128> = Vec::new();
+    let mut latest = None;
     for o in of_payees(&mark.payees, key) {
         let is_later = marked_on.is_none_or(|marked_on| (o.date, o.transaction) > marked_on);
         if taken.contains(&o.transaction) && !is_later {
             continue;
         }
-        let own = mark.distance(o);
-        // Too soon after the last one to be the next: where the amount or
-        // the payee changed, it may as well be by the old key.
+        let own = distance(o, key).is_some();
+        // Too soon after the last one to be the next: then it may as well be
+        // by an old key.
         let soon = is_later && last.is_some_and(|last| last.days_until(o.date) * 2 < mark.marked.cadence.days());
-        let may_be_old = linked && soon;
-        let learned = near((magnitude(o) - amount).abs(), amount, o.currency, CLUSTER);
-        let belongs = if mark.is_anchor(o) {
+        let may_be_old = soon && mark.is_by_an_earlier_key(o, amount);
+        let learned = near_amount(o, amount);
+        let belongs = if mark.is_anchor(o) || shares.own.contains(&o.transaction) {
             true
-        } else if own.is_some() || merged_now.contains(&o.transaction) {
-            !may_be_old && !another_ones(o, own.unwrap_or(i128::MAX))
+        } else if own || merged_now.contains(&o.transaction) {
+            !may_be_old
         } else {
-            is_later && learned && !soon && !another_ones(o, i128::MAX)
+            is_later && learned && !soon
         };
         if !belongs {
             continue;
         }
         taken.insert(o.transaction);
         if is_later {
-            amount = magnitude(o);
-            later.push(amount);
+            // One far from what is expected may be a single one: a bonus, a
+            // refund set off, a first month in part.
+            if own || learned {
+                amount = magnitude(o);
+            }
+            later.push(magnitude(o));
             last = Some(o.date);
+            latest = Some(o.transaction);
         }
     }
 
@@ -336,6 +447,12 @@ fn add(
     if payments.is_empty() {
         return;
     }
+    // The series found by itself expects a new amount once it came twice.
+    if let Some(series) = merged.current.map(|index| &found[index].series).filter(|_| latest.is_some()) {
+        if series.amount_kind == AmountKind::Fixed && series.transactions.last().copied() == latest {
+            amount = i128::from(series.expected_amount.minor());
+        }
+    }
     let mut replaced: Vec<(usize, Detected)> =
         indices.into_iter().rev().map(|index| (index, found.remove(index))).collect();
     // What is paid by an old key after its last day goes on by itself, and
@@ -347,7 +464,7 @@ fn add(
     // What the old one was says how the amount behaves, until there is more.
     replaced.sort_by_key(|&(index, _)| (Some(index) != merged.current, index));
     let now = replaced.first().map(|(index, detected)| (Some(*index) == merged.current, detected));
-    found.push(build_marked(&payments, mark, now, &later, today, salary));
+    found.push(build_marked(&payments, mark, now, (amount, &later), today, salary));
 }
 
 /// The detected series with only `rest` of its payments, if any.
@@ -381,13 +498,14 @@ fn expected(kind: AmountKind, amounts: &[i128]) -> Option<i128> {
 
 /// The series of `payments` (by date, at least one) of `mark`, merged with a
 /// detected one (`base`; whether it is the one of its key): the user's
-/// cadence and next date, the amount of the payments `later` than the one the
-/// user confirmed theirs on, else the user's; reliable while active.
+/// cadence and next date, the amount `learned` since the payment the user
+/// confirmed theirs on (for varying ones the median of up to three of those
+/// after it, with the user's in place of missing ones); reliable while active.
 fn build_marked(
     payments: &[&Occurrence],
     mark: &Mark,
     base: Option<(bool, &Detected)>,
-    later: &[i128],
+    (learned, later): (i128, &[i128]),
     today: Date,
     salary: &HashSet<u64>,
 ) -> Detected {
@@ -397,7 +515,11 @@ fn build_marked(
     // A single new amount after fixed ones is a change, no varying bill.
     let varying = base.filter(|(_, base)| base.changed_to.is_none());
     let kind = varying.map_or(AmountKind::Fixed, |(_, base)| base.series.amount_kind);
-    let expected = expected(kind, later).unwrap_or_else(|| i128::from(marked.key.amount.minor()));
+    let typed = i128::from(marked.key.amount.minor());
+    let expected = match kind {
+        AmountKind::Fixed => learned,
+        AmountKind::Variable => expected(kind, &[&[typed, typed], later].concat()).unwrap_or(typed),
+    };
     let price_change = (kind == AmountKind::Fixed).then(|| price_change(payments, expected)).flatten();
     let shape = Shape { cadence, hits: gaps, misses: 0, gaps, kind, expected, price_change };
     let mut detected = build(payments, shape, today, salary);

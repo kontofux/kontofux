@@ -40,7 +40,7 @@ A release's section is also its release notes on GitHub.
   for the new payment and pick the existing one under **Belongs To**: the new
   amount is expected from then on, the old one no longer, and the earlier
   payments stay with it. That works after the first changed payment, also for
-  yearly ones, and **Remove Mark** undoes it.
+  yearly ones. **Remove Mark** separates them again.
 
 ### Changed
 
@@ -54,8 +54,9 @@ A release's section is also its release notes on GitHub.
   forecast and the usual values of budgets.
 - Recurring payments you marked by hand learn from new payments: the amount
   you confirmed counts until the next payment, then the latest one is
-  expected. For recurring payments you marked earlier, the expected amount, and
-  with it the forecast, may therefore change after the update.
+  expected; a single payment of quite another amount changes nothing. For
+  recurring payments you marked earlier, the expected amount, and with it the
+  forecast, may therefore change after the update.
 - **Standing Orders** and **Scheduled Transfers** show the last list of your
   bank at once, with its date, also without a connection. A synchronization
   brings new lists along where your bank offers them without a TAN; a list

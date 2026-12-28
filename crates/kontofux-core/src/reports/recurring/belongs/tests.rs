@@ -135,7 +135,7 @@ fn a_yearly_payment_goes_on_with_whatever_changed() {
 
 #[test]
 fn removing_the_mark_brings_back_what_was_before() {
-    // Detected, marked by hand, and said to have ended.
+    // Detected, or marked by hand ("Has Ended" isn't restored).
     let detected = insured();
     let mut marked = database();
     push(&mut marked, insurance("KFZ-1", -48_000, date(2025, 12, 4)));
@@ -352,22 +352,213 @@ fn a_varying_bill_learns_the_median_of_its_later_payments() {
     assert_eq!((found.expected_amount, found.transactions.len()), (eur(4_900), 8));
 }
 
-#[test]
-fn a_payment_belongs_to_the_mark_it_is_nearer_to() {
+/// Payments of the amounts on the days of the months from `month` of 2026 on,
+/// to one payee by IBAN.
+fn contracts(database: &mut Database, month: u32, payments: &[&[(u32, i64)]]) {
+    for (offset, payments) in payments.iter().enumerate() {
+        for &(day, minor) in *payments {
+            let day = monthly((2026, month), offset as i64, day);
+            push(database, by_iban("Allianz", TELEKOM_IBAN, minor, day));
+        }
+    }
+}
+
+/// Two contracts of 500 € on the 1st and 600 € on the 3rd, both marked after
+/// their payments of October, and what was paid since.
+fn two_contracts(since: &[&[(u32, i64)]]) -> Database {
     let mut database = database();
-    // Two contracts with one insurer, both marked after one payment.
-    push(&mut database, by_iban("Allianz", TELEKOM_IBAN, -50_000, date(2026, 10, 1)));
-    push(&mut database, by_iban("Allianz", TELEKOM_IBAN, -60_000, date(2026, 10, 3)));
+    contracts(&mut database, 10, &[&[(1, -50_000), (3, -60_000)]]);
     let day = date(2026, 10, 5);
     mark_on(&mut database, &[1], Cadence::Monthly, day);
     mark_on(&mut database, &[2], Cadence::Monthly, day);
-    push(&mut database, by_iban("Allianz", TELEKOM_IBAN, -56_000, date(2026, 11, 1)));
-    push(&mut database, by_iban("Allianz", TELEKOM_IBAN, -60_000, date(2026, 11, 3)));
+    contracts(&mut database, 11, since);
+    database
+}
 
-    let found = series(&database, today());
-    assert!(found.iter().any(|series| series.transactions.contains(&1)), "{found:#?}");
-    assert!(found.iter().any(|series| series.transactions.contains(&2)), "{found:#?}");
-    assert_each_in_one(&database, today());
+#[test]
+fn a_payment_near_two_marks_goes_to_the_one_without_a_nearer_one() {
+    let mut database = two_contracts(&[&[(1, -56_000), (3, -60_000)]]);
+    // Also on the days on which the first would have been given up.
+    for day in [date(2026, 11, 4), date(2026, 11, 20)] {
+        assert_eq!(with(&database, 1, day).transactions, [1, 3]);
+        assert_eq!(with(&database, 2, day).transactions, [2, 4]);
+        let expected = due(&database, day);
+        assert_eq!(expected[..2], [(date(2026, 12, 1), 56_000), (date(2026, 12, 3), 60_000)]);
+        assert_each_in_one(&database, day);
+    }
+    contracts(&mut database, 12, &[&[(1, -56_000), (3, -60_000)]]);
+    let day = date(2026, 12, 20);
+    assert_eq!(due(&database, day)[..2], [(date(2027, 1, 1), 56_000), (date(2027, 1, 3), 60_000)]);
+    assert_each_in_one(&database, day);
+}
+
+#[test]
+fn both_contracts_are_expected_whatever_their_days_are() {
+    for second in 2..=28 {
+        for (one, other) in [(56_000, 60_000), (50_000, 57_000), (54_000, 57_000)] {
+            let mut database = database();
+            contracts(&mut database, 8, &[&[(1, -50_000), (second, -60_000)]]);
+            let day = date(2026, 8, 29);
+            mark_on(&mut database, &[1], Cadence::Monthly, day);
+            mark_on(&mut database, &[2], Cadence::Monthly, day);
+            let since: &[(u32, i64)] = &[(1, -one), (second, -other)];
+            contracts(&mut database, 9, &[since, since]);
+            let day = date(2026, 10, 29);
+            let context = format!("{one} and {other} on the 1st and {second}.");
+            assert_eq!(with(&database, 1, day).transactions, [1, 3, 5], "{context}");
+            assert_eq!(with(&database, 2, day).transactions, [2, 4, 6], "{context}");
+            let expected = due(&database, day);
+            assert_eq!(expected[..2], [(date(2026, 11, 1), one), (date(2026, 11, second), other)], "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_payment_that_became_cheaper_stays_with_its_mark() {
+    let mut database = two_contracts(&[&[(1, -50_000), (3, -57_000)]]);
+    for day in [date(2026, 11, 4), date(2026, 11, 20)] {
+        assert_eq!(with(&database, 1, day).transactions, [1, 3]);
+        assert_eq!(with(&database, 2, day).transactions, [2, 4]);
+        assert_eq!(due(&database, day)[..2], [(date(2026, 12, 1), 50_000), (date(2026, 12, 3), 57_000)]);
+    }
+    contracts(&mut database, 12, &[&[(1, -50_000), (3, -57_000)]]);
+    let day = date(2026, 12, 20);
+    assert_eq!(due(&database, day)[..2], [(date(2027, 1, 1), 50_000), (date(2027, 1, 3), 57_000)]);
+    assert_each_in_one(&database, day);
+}
+
+#[test]
+fn marks_share_payments_by_what_they_learned_not_by_what_was_stored() {
+    // The first goes up step by step to more than the second one was marked with.
+    let mut database = database();
+    contracts(&mut database, 4, &[&[(1, -50_000), (3, -64_000)]]);
+    let day = date(2026, 4, 5);
+    mark_on(&mut database, &[1], Cadence::Monthly, day);
+    mark_on(&mut database, &[2], Cadence::Monthly, day);
+    let since: Vec<Vec<(u32, i64)>> =
+        [-54_000, -58_000, -62_000, -65_000, -65_000].iter().map(|&minor| vec![(1, minor), (3, -64_000)]).collect();
+    contracts(&mut database, 5, &since.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    for day in [date(2026, 9, 5), date(2026, 9, 25)] {
+        assert_eq!(with(&database, 1, day).transactions, [1, 3, 5, 7, 9, 11]);
+        assert_eq!(with(&database, 2, day).transactions, [2, 4, 6, 8, 10, 12]);
+        assert_eq!(due(&database, day)[..2], [(date(2026, 10, 1), 65_000), (date(2026, 10, 3), 64_000)]);
+        assert_each_in_one(&database, day);
+    }
+}
+
+#[test]
+fn every_payment_near_marks_of_one_payee_stays_in_a_series() {
+    // The second goes up to 800 €, and two payments more than there are marks
+    // come soon after, about the old amounts.
+    let mut database = two_contracts(&[&[(1, -50_000), (3, -80_000)]]);
+    let day = date(2026, 11, 5);
+    let (_, proposal) = proposal(&database, 4, day);
+    let marked = proposal.manual(Cadence::Monthly, eur(80_000), date(2026, 12, 3));
+    database.save_recurring(&proposal, marked).unwrap();
+    contracts(&mut database, 11, &[&[(12, -59_000), (14, -48_000)]]);
+    contracts(&mut database, 12, &[&[(1, -50_000), (3, -80_000)]]);
+    let day = date(2026, 12, 4);
+    let analysis = Analysis::build(&database, day);
+    for id in 1..=8 {
+        assert!(analysis.series_of_transaction(id).is_some(), "{id}: {:#?}", analysis.recurring);
+    }
+    let expected = due(&database, day);
+    assert!(expected.contains(&(date(2027, 1, 1), 50_000)), "{expected:?}");
+    assert!(expected.contains(&(date(2027, 1, 3), 80_000)), "{expected:?}");
+    assert_each_in_one(&database, day);
+}
+
+/// Payments one month apart from January 2026 on, the first `marked` of them
+/// paid when the last of those was marked with its amount.
+fn marked_after(marked: usize, amounts: &[i64], payment: impl Fn(i64, Date) -> Transaction) -> Database {
+    let mut database = database();
+    for (offset, &minor) in amounts.iter().enumerate() {
+        if offset == marked {
+            mark_on(&mut database, &[marked as u64], Cadence::Monthly, monthly((2026, 1), marked as i64 - 1, 6));
+        }
+        push(&mut database, payment(minor, monthly((2026, 1), offset as i64, 5)));
+    }
+    database
+}
+
+#[test]
+fn a_single_odd_payment_sets_no_expected_amount() {
+    let salary = |minor, day| by_iban("Employer", TELEKOM_IBAN, minor, day);
+    let debited = |minor, day| debit("Strom", ALLIANZ, "S-1", minor, day);
+    type Payment<'a> = &'a dyn Fn(i64, Date) -> Transaction;
+    let odd: [(&[i64], i64, Payment); 2] = [
+        (&[300_000, 300_000, 300_000, 300_000, 300_000, 600_000, 300_000], 300_000, &salary),
+        (&[-8_000, -8_000, -8_000, -8_000, -8_000, -8_000, -2_000, -8_000], 8_000, &debited),
+    ];
+    for (amounts, usual, payment) in odd {
+        // Marked before or just before the odd one; then the next normal one.
+        for marked in [1, amounts.len() - 2] {
+            for paid in [amounts.len() - 1, amounts.len()] {
+                let database = marked_after(marked, &amounts[..paid], payment);
+                let day = monthly((2026, 1), paid as i64 - 1, 6);
+                let found = only(&database, day);
+                assert_eq!((found.expected_amount, found.transactions.len()), (eur(usual), paid));
+                assert_eq!(found.price_change, None);
+                assert_eq!(due(&database, day)[0], (monthly((2026, 1), paid as i64, 5), usual));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_amount_counts_once_it_came_twice() {
+    let amounts = [-8_000, -8_000, -8_000, -8_000, -8_000, -12_000, -12_000];
+    let debited = |minor, day| debit("Strom", ALLIANZ, "S-1", minor, day);
+    let expected = |paid: usize| {
+        only(&marked_after(3, &amounts[..paid], debited), monthly((2026, 1), paid as i64 - 1, 6)).expected_amount
+    };
+    assert_eq!((expected(6), expected(7)), (eur(8_000), eur(12_000)));
+}
+
+#[test]
+fn an_odd_bill_among_varying_ones_moves_the_expected_amount_little() {
+    let amounts = [-3_000, -4_100, -3_500, -4_400, -3_500, -7_000, -4_000];
+    let phone = |minor, day| debit("Telekom", ALLIANZ, "T-1", minor, day);
+    let expected = |paid: usize| {
+        only(&marked_after(5, &amounts[..paid], phone), monthly((2026, 1), paid as i64 - 1, 6)).expected_amount
+    };
+    assert_eq!((expected(6), expected(7)), (eur(3_500), eur(4_000)));
+}
+
+#[test]
+fn marks_of_one_payee_replace_each_other_only_for_the_same_payment() {
+    let key =
+        |minor| SeriesKey { payee: PayeeKey::Iban(TELEKOM_IBAN.into()), direction: Direction::Out, amount: eur(minor) };
+    let mark = |minor, earlier: &[i64]| ManualRecurring {
+        key: key(minor),
+        cadence: Cadence::Monthly,
+        next: None,
+        transaction: 1,
+        earlier: earlier.iter().map(|&minor| EarlierSeries { key: key(minor), until: date(2026, 10, 1) }).collect(),
+    };
+    let stored = |marks: &[ManualRecurring]| -> Vec<i64> {
+        let mut database = database();
+        for mark in marks {
+            database.set_manual_recurring(None, mark.clone()).unwrap();
+        }
+        database.report_settings().manual_recurring.iter().map(|mark| mark.key.amount.minor()).collect()
+    };
+    assert_eq!(stored(&[mark(50_000, &[]), mark(55_000, &[])]), [55_000], "the same one, marked again");
+    assert_eq!(stored(&[mark(50_000, &[]), mark(55_000, &[50_000])]), [50_000, 55_000], "the one it continues");
+    assert_eq!(stored(&[mark(55_000, &[80_000]), mark(50_000, &[])]), [55_000, 50_000], "one that continues another");
+
+    // The continued mark is back when the other one is removed.
+    let mut database = database();
+    contracts(&mut database, 9, &[&[(1, -50_000)]]);
+    mark_on(&mut database, &[1], Cadence::Monthly, date(2026, 9, 2));
+    let before = database.report_settings().clone();
+    push(&mut database, by_iban("Allianz", TELEKOM_IBAN, -58_000, date(2026, 10, 1)));
+    let day = date(2026, 10, 2);
+    join(&mut database, 2, 1, day);
+    assert_eq!(due(&database, day)[0], (date(2026, 11, 1), 58_000));
+    assert_eq!(only(&database, day).transactions, [1, 2]);
+    assert!(database.remove_manual_recurring(&key(58_000)));
+    assert_eq!(*database.report_settings(), before);
 }
 
 #[test]

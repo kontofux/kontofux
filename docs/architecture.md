@@ -1073,9 +1073,12 @@ count on today), then:
   payee's payments within 15 % or two units of their amount and merge with the
   detected series of the same key (the user's cadence, amount and next date
   win; confidence 100). They learn: the user's amount counts until a payment
-  comes after the one marked (`transaction`), then the latest one (varying: the
-  median of up to three of those), and a payment about the latest amount
-  belongs to them, too, unless it comes within half a cadence.
+  comes after the one marked (`transaction`), then the latest one within 15 % or
+  two units of that or of the amount learned so far; one further away is learned
+  only once detection expects it, too (varying: the median of the up to three
+  latest of those, the user's amount standing in for missing ones). A payment
+  about the learned amount belongs to them, too, unless it comes within half a
+  cadence.
   `Analysis::recurring_proposal` prefills the dialog.
   A payment can continue another recurring payment ("Belongs To",
   `recurring/belongs.rs`): `Analysis::recurring_candidates` lists which, the
@@ -1087,9 +1090,12 @@ count on today), then:
   that day isn't taken: the detected series, or the mark that was continued and
   stays stored beneath, goes on with it, so in doubt the forecast counts a
   payment too many rather than one too few. Each payment is in one series only:
-  a mark that continues another is made before it, and a payment another mark
-  was made on or is nearer to in amount is left to that one. Removing the mark
-  brings back what was there before, except a "Has Ended" decision.
+  a mark that continues another is made before it, and where several marks could
+  take the payments of one payee, they are shared out one to one per cycle, by
+  the smallest total difference from the learned amounts
+  (`recurring/sharing.rs`), so that a mark leaves a payment only to one that
+  takes it. Removing the mark brings back what was there before, except a "Has
+  Ended" decision and a mark the new payment had itself.
   `recurring(scope)` lists them with monthly totals (savings plans apart from
   fixed costs); `series_transactions`
   resolves a series key for drill-downs.
