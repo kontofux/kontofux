@@ -595,3 +595,50 @@ fn only_a_card_paid_in_full_from_a_checking_account_in_its_currency_is_foreseen(
         database.account_mut(CARD).unwrap().balance = Money::from_minor(-52_000, Currency::new("USD").unwrap())
     });
 }
+
+#[test]
+fn the_next_bill_is_told_before_the_days_are_stored() {
+    let days = |statement_day, debit_day| CardPayment { statement_day, debit_day, repayment: Repayment::InFull };
+    let mut database = history(TODAY);
+    database.set_card_payment(CARD, None).unwrap();
+    let preview = |database: &Database, today, payer, payment| {
+        Analysis::build(database, today).card_bill_preview(CARD, payer, payment)
+    };
+    let next = |day, minor| Some(CardBillPreview { next: Some((day, eur(minor))), none_found: false });
+    assert_eq!(preview(&database, TODAY, GIRO, days(21, Some(2))), next(dec(2), 57_000));
+    assert_eq!(preview(&database, TODAY, GIRO, days(14, Some(20))), next(nov(20), 52_000));
+    // In no forecast of calendar months yet.
+    let mut paid = history(nov(22));
+    pay(&mut paid, CARD, 52_000, dec(2));
+    assert_eq!(preview(&paid, dec(3), GIRO, days(21, Some(2))), next(date(2027, 1, 4), 18_000));
+
+    assert_eq!(preview(&database, TODAY, GIRO, days(21, None)), None);
+    assert_eq!(preview(&database, TODAY, 2, days(21, Some(2))), None, "a savings account");
+    assert_eq!(preview(&database, TODAY, CARD, days(21, Some(2))), None);
+    assert_eq!(preview(&database, TODAY, 99, days(21, Some(2))), None);
+    let share = CardPayment { repayment: Repayment::Fixed(eur(5_000)), ..days(21, Some(2)) };
+    assert_eq!(preview(&database, TODAY, GIRO, share), None);
+
+    on_card(&mut database, CARD, "Laden", 90_000, TODAY);
+    let nothing = Some(CardBillPreview { next: None, none_found: false });
+    assert_eq!(preview(&database, TODAY, GIRO, days(21, Some(2))), nothing);
+}
+
+#[test]
+fn bills_that_were_not_found_are_said() {
+    let none_found = |database: &Database| {
+        let payment = CardPayment { statement_day: 21, debit_day: Some(2), repayment: Repayment::InFull };
+        Analysis::build(database, TODAY).card_bill_preview(CARD, GIRO, payment).unwrap().none_found
+    };
+    assert!(!none_found(&history(TODAY)));
+    let unnamed = history_with(TODAY, |database, _, minor, day| {
+        add(database, tx("Ausgleich", None, -minor, day));
+    });
+    assert!(none_found(&unnamed));
+    // Nothing was bought, or not while both accounts were known.
+    let mut new = world();
+    add_card(&mut new, "Visa", 21, Some(2));
+    assert!(!none_found(&new));
+    buy(&mut new, CARD, 5_000, nov(12));
+    assert!(!none_found(&new));
+}

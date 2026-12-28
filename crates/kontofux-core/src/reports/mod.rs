@@ -61,6 +61,7 @@ pub use analysis::Analysis;
 pub use budgets::{BudgetPace, BudgetStatus, BudgetSuggestion, PausedBudget, BUDGET_NEAR_PERMILLE};
 pub(crate) use builtin::default_categories;
 pub use builtin::{builtin_rules, BuiltinMatcher, BuiltinRule};
+pub use card_bills::CardBillPreview;
 pub use change::{Gap, GapReason, Moved, PeriodChange};
 pub use edit::{CategoryDeletion, CategoryPlacement, ConditionError, ReportDataError};
 pub use forecast::{AheadPayment, ForecastDay, ProjectedDay, Shortfall};

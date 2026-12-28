@@ -45,15 +45,16 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_core::{sepa, Account, AccountType, NumberFormat};
+use kontofux_core::{sepa, Account, AccountType, CardPayment, NumberFormat};
 
 use crate::amount_entry::connect_amount_with_currency_row;
 use crate::date_row::DateRow;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::style;
 use kontofux_app::account_dialog::{
-    balance_lock, default_group, has_reference, reference_choices, reference_subtitle, type_choices, AccountDraft,
-    AccountFacts, GroupDefault, ReferenceCandidate, ACCOUNT_TYPES,
+    balance_lock, card_payment, day_choices, default_group, has_reference, reference_choices, reference_subtitle,
+    reference_title, type_choices, AccountDraft, AccountFacts, GroupDefault, NextDebit, ReferenceCandidate,
+    ACCOUNT_TYPES,
 };
 use kontofux_app::amount_entry::{amount_error_message, parse_amount_text, parse_currency};
 use kontofux_app::bank_facts::{self, BankFact};
@@ -62,6 +63,9 @@ use kontofux_app::payment_form::iban_problem;
 
 /// Callback run once the user successfully submits the dialog.
 type OnSubmit = Box<dyn Fn(AccountDraft)>;
+
+/// Tells the next debit of a credit card paid from this account like this.
+type OnCardDays = Box<dyn Fn(Option<u64>, Option<CardPayment>) -> Option<NextDebit>>;
 
 mod imp {
     use super::*;
@@ -85,6 +89,14 @@ mod imp {
         pub group_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub balance_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub card_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub statement_day_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub debit_day_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub next_debit_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub facts_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
@@ -123,8 +135,11 @@ mod imp {
         /// The types `type_row` offers, in its order.
         pub(crate) types: RefCell<Vec<kontofux_core::AccountType>>,
 
-        /// The accounts `reference_row` offers, in its order.
+        /// The accounts `reference_row` offers, in its order, and those it
+        /// can offer the edited account, by type.
         pub(crate) references: RefCell<Vec<Option<u64>>>,
+        pub(crate) candidates: RefCell<Vec<super::ReferenceCandidate>>,
+        pub(crate) own: Cell<Option<u64>>,
 
         /// What the edited account holds.
         pub(crate) facts: Cell<super::AccountFacts>,
@@ -144,6 +159,7 @@ mod imp {
         pub(crate) original_iban: RefCell<Option<(String, String)>>,
 
         pub(crate) on_submit: RefCell<Option<OnSubmit>>,
+        pub(crate) on_card_days: RefCell<Option<OnCardDays>>,
     }
 
     #[glib::object_subclass]
@@ -239,6 +255,17 @@ impl KontofuxAccountDialog {
         self.imp().on_submit.replace(Some(Box::new(f)));
     }
 
+    /// Has `f` tell the next debit of the edited credit card, now and
+    /// whenever what it is paid from or its days change; without it, or if it
+    /// tells none, there is no row for it.
+    pub(crate) fn connect_card_days(
+        &self,
+        f: impl Fn(Option<u64>, Option<CardPayment>) -> Option<NextDebit> + 'static,
+    ) {
+        self.imp().on_card_days.replace(Some(Box::new(f)));
+        self.show_next_debit();
+    }
+
     fn setup(
         &self,
         existing_groups: &[String],
@@ -270,15 +297,19 @@ impl KontofuxAccountDialog {
         }
         imp.types.replace(choices.types);
 
-        let own = editing.map(|(account, _)| account.id);
-        let reference_choices = reference_choices(references, own);
-        let reference_labels: Vec<&str> = reference_choices.iter().map(|(_, label)| label.as_str()).collect();
-        imp.reference_row.set_model(Some(&gtk::StringList::new(&reference_labels)));
+        imp.own.set(editing.map(|(account, _)| account.id));
+        imp.candidates.replace(references.to_vec());
         imp.reference_row.set_expression(Some(crate::widgets::string_expression()));
-        let reference_index =
-            reference_choices.iter().position(|(id, _)| *id == facts.reference && facts.reference.is_some());
-        imp.reference_row.set_selected(reference_index.unwrap_or(0) as u32);
-        imp.references.replace(reference_choices.into_iter().map(|(id, _)| id).collect());
+
+        let days = day_choices();
+        let days: Vec<&str> = days.iter().map(String::as_str).collect();
+        let stored = facts.card_payment;
+        let statement_day = stored.map_or(0, |payment| payment.statement_day);
+        let debit_day = stored.and_then(|payment| payment.debit_day).unwrap_or(0);
+        for (row, day) in [(&*imp.statement_day_row, statement_day), (&*imp.debit_day_row, debit_day)] {
+            row.set_model(Some(&gtk::StringList::new(&days)));
+            row.set_selected(u32::from(day));
+        }
 
         let new_group_index = existing_groups.len() as u32;
         let mut group_labels: Vec<String> = existing_groups.to_vec();
@@ -333,10 +364,20 @@ impl KontofuxAccountDialog {
         imp.group_row.set_selected(current_group_index as u32);
         imp.new_group_row.set_visible(imp.group_row.selected() == new_group_index);
 
+        self.show_references(facts.reference);
         self.show_type_rows();
+        for row in [&*imp.reference_row, &*imp.statement_day_row, &*imp.debit_day_row] {
+            let dialog = self.downgrade();
+            row.connect_selected_notify(move |_| {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.show_next_debit();
+                }
+            });
+        }
         let dialog = self.downgrade();
         imp.type_row.connect_selected_notify(move |_| {
             if let Some(dialog) = dialog.upgrade() {
+                dialog.show_references(dialog.selected_reference());
                 dialog.show_type_rows();
                 dialog.apply_default_group();
             }
@@ -422,13 +463,57 @@ impl KontofuxAccountDialog {
         imp.types.borrow().get(imp.type_row.selected() as usize).copied().unwrap_or(AccountType::Checking)
     }
 
-    /// Shows the rows the chosen type has: the Reference Account row, and
-    /// the balance rows unless the value comes from the holdings.
+    /// The account chosen in the Reference Account row.
+    fn selected_reference(&self) -> Option<u64> {
+        let imp = self.imp();
+        imp.references.borrow().get(imp.reference_row.selected() as usize).copied().flatten()
+    }
+
+    /// Offers the reference accounts the chosen type can have, with `chosen`
+    /// selected if it is one of them.
+    fn show_references(&self, chosen: Option<u64>) {
+        let imp = self.imp();
+        let stored = imp.facts.get().reference;
+        let choices = reference_choices(&imp.candidates.borrow(), imp.own.get(), self.selected_type(), stored);
+        let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
+        let index = choices.iter().position(|(id, _)| *id == chosen).unwrap_or(0);
+        let model = gtk::StringList::new(&labels);
+        imp.references.replace(choices.into_iter().map(|(id, _)| id).collect());
+        imp.reference_row.set_model(Some(&model));
+        imp.reference_row.set_selected(u32::try_from(index).unwrap_or(0));
+    }
+
+    /// How the credit card is paid with the days chosen.
+    fn selected_card_payment(&self) -> Option<CardPayment> {
+        let imp = self.imp();
+        let stored = imp.facts.get().card_payment;
+        card_payment(imp.statement_day_row.selected(), imp.debit_day_row.selected(), stored)
+    }
+
+    /// Says when and what the credit card debits next.
+    fn show_next_debit(&self) {
+        let imp = self.imp();
+        let payment = self.selected_card_payment();
+        // Without a statement day there is no bill to debit.
+        imp.debit_day_row.set_sensitive(payment.is_some());
+        let next = imp.on_card_days.borrow().as_ref().and_then(|tell| tell(self.selected_reference(), payment));
+        imp.next_debit_row.set_visible(next.is_some());
+        if let Some(next) = next {
+            imp.next_debit_row.set_subtitle(&next.text);
+            style::mark_negative(&*imp.next_debit_row, next.negative);
+        }
+    }
+
+    /// Shows the rows the chosen type has: the Reference Account row, a credit
+    /// card's days, and the balance rows unless the value comes from the holdings.
     fn show_type_rows(&self) {
         let imp = self.imp();
         let account_type = self.selected_type();
         imp.reference_row.set_visible(has_reference(account_type));
+        imp.reference_row.set_title(&reference_title(account_type));
         imp.reference_row.set_subtitle(&reference_subtitle(account_type));
+        imp.card_group.set_visible(account_type == AccountType::CreditCard);
+        self.show_next_debit();
         let lock = balance_lock(account_type, imp.facts.get());
         for row in [&*imp.balance_row, &*imp.balance_date_row] {
             row.set_sensitive(lock.is_none());
@@ -551,7 +636,8 @@ impl KontofuxAccountDialog {
         };
 
         let account_type = self.selected_type();
-        let reference_account = imp.references.borrow().get(imp.reference_row.selected() as usize).copied().flatten();
+        let reference_account = self.selected_reference();
+        let card_payment = self.selected_card_payment().filter(|_| account_type == AccountType::CreditCard);
 
         let selected = imp.group_row.selected() as usize;
         let group = if selected < imp.existing_groups.borrow().len() {
@@ -580,6 +666,7 @@ impl KontofuxAccountDialog {
             comment: optional_text(&imp.comment_row),
             balance_date,
             reference_account,
+            card_payment,
         };
 
         if let Some(callback) = imp.on_submit.borrow_mut().take() {
@@ -612,6 +699,50 @@ fn optional_text(row: &adw::EntryRow) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The template has a credit card's rows (a missing one would end the app
+    /// when the dialog opens), and they fit in German, too. (Tests have no
+    /// resources: the template is built as a plain dialog.)
+    #[test]
+    fn a_credit_card_s_rows_are_there_and_fit() {
+        crate::display_test::with_gtk(|| {
+            let ui = include_str!("../resources/account-dialog.ui")
+                .replace(
+                    "<template class=\"KontofuxAccountDialog\" parent=\"AdwDialog\">",
+                    "<object class=\"AdwDialog\">",
+                )
+                .replace("</template>", "</object>");
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                for german in [false, true] {
+                    let builder = gtk::Builder::from_string(&ui);
+                    let combo = |name: &str| builder.object::<adw::ComboRow>(name).expect(name);
+                    let paid_from = combo("reference_row");
+                    paid_from.set_title(&reference_title(AccountType::CreditCard));
+                    paid_from.set_subtitle(&reference_subtitle(AccountType::CreditCard));
+                    paid_from.set_visible(true);
+                    let days = day_choices();
+                    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+                    let day_rows = [combo("statement_day_row"), combo("debit_day_row")];
+                    day_rows.iter().for_each(|row| row.set_model(Some(&gtk::StringList::new(&days))));
+                    let next: adw::ActionRow = builder.object("next_debit_row").expect("next_debit_row");
+                    next.set_subtitle("About 1.234,56 € on 2 Dec");
+                    next.set_visible(true);
+                    let group: adw::PreferencesGroup = builder.object("card_group").expect("card_group");
+                    assert!(!group.get_visible(), "only for a credit card");
+                    group.set_visible(true);
+                    let rows = [paid_from.upcast_ref::<gtk::Widget>(), group.upcast_ref()];
+                    for row in rows {
+                        if german {
+                            crate::display_test::show_german(row);
+                        }
+                        let least = row.measure(gtk::Orientation::Horizontal, -1).0;
+                        assert!(least <= 360 - 2 * 12, "german {german} {scale} {}: {least}", row.widget_name());
+                    }
+                }
+            }
+        });
+    }
 
     /// A long product name or several interest rates go on on further lines.
     #[test]

@@ -129,6 +129,18 @@ pub fn apply_reference_account(db: &mut kontofux_core::Database, id: u64, draft:
     }
 }
 
+/// Stores how the bill of a credit card is paid as the dialog says. Another
+/// type has none: changing it took that away.
+pub fn apply_card_payment(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft) {
+    let is_card = db.account(id).is_some_and(|account| account.account_type == kontofux_core::AccountType::CreditCard);
+    if !is_card {
+        return;
+    }
+    if let Err(error) = db.set_card_payment(id, draft.card_payment) {
+        log::warn!("The credit card's days were not set: {error}");
+    }
+}
+
 /// The accounts the account dialog offers as reference accounts.
 pub fn reference_candidates(database: &kontofux_core::Database) -> Vec<ReferenceCandidate> {
     database
@@ -209,6 +221,45 @@ mod tests {
     use super::*;
     use crate::statement_export::ExportFailure;
     use kontofux_core::{AccountDeletion, Money};
+
+    #[test]
+    fn only_a_credit_card_keeps_how_its_bill_is_paid() {
+        use kontofux_core::{AccountType, CardPayment, Currency, Database, Repayment};
+        let zero = Money::zero(Currency::EUR);
+        let mut database = Database::empty();
+        let giro = database.add_account("Bank", "Giro".to_string(), AccountType::Checking, zero);
+        let card = database.add_account("Bank", "Visa".to_string(), AccountType::CreditCard, zero);
+        let payment = CardPayment { statement_day: 21, debit_day: Some(2), repayment: Repayment::InFull };
+        let draft = |account_type, card_payment| AccountDraft {
+            name: "Visa".to_string(),
+            account_type,
+            group: "Bank".to_string(),
+            balance: zero,
+            available_balance: None,
+            owner: None,
+            iban: None,
+            bic: None,
+            account_number: None,
+            bank_code: None,
+            comment: None,
+            balance_date: None,
+            reference_account: Some(giro),
+            card_payment,
+        };
+        let paid = draft(AccountType::CreditCard, Some(payment));
+        apply_reference_account(&mut database, card, &paid);
+        apply_card_payment(&mut database, card, &paid);
+        assert_eq!(database.reference_account(card).map(|account| account.id), Some(giro));
+        assert_eq!(database.account(card).unwrap().card_payment(), Some(payment));
+        apply_card_payment(&mut database, card, &draft(AccountType::CreditCard, None));
+        assert_eq!(database.account(card).unwrap().card_payment(), None);
+
+        apply_card_payment(&mut database, card, &paid);
+        database.set_account_type(card, AccountType::Checking).unwrap();
+        apply_card_payment(&mut database, card, &draft(AccountType::Checking, None));
+        database.set_account_type(card, AccountType::CreditCard).unwrap();
+        assert_eq!(database.account(card).unwrap().card_payment(), None);
+    }
 
     #[test]
     fn apply_transaction_draft_keeps_fields_the_dialog_does_not_edit() {

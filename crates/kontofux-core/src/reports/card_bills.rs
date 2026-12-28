@@ -48,6 +48,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::aggregate::money;
 use super::analysis::{Analysis, Counterpart, Row, ScopePlan, NONE};
 use super::forecast::{Accounts, EverydayRates};
 use super::periods::Period;
@@ -55,7 +56,7 @@ use super::planned::PlannedSource;
 use super::salary::{add_months, banking_day_on_or_after, banking_day_on_or_before, month_day};
 use super::scope::ReportScope;
 use super::transfers::PAIR_WINDOW_DAYS;
-use crate::{AccountType, Database, Date, Repayment};
+use crate::{AccountType, CardPayment, Database, Date, Money, Repayment};
 
 /// So long after its day a bill that isn't booked is still expected.
 const WAIT_DAYS: i64 = 10;
@@ -64,6 +65,8 @@ const EARLY_DAYS: i64 = 1;
 /// Bills debited so long before the ones waited for are looked at, too: a
 /// payment to one of them is no payment to a later one.
 const EARLIER_DAYS: i64 = 62;
+/// The next bill of a card is debited within so many days, whatever its days.
+const PREVIEW_DAYS: i64 = 70;
 /// More bills than any two periods and [`EARLIER_DAYS`] have; it only guards
 /// odd dates.
 const MAX_BILLS: i64 = 60;
@@ -91,6 +94,12 @@ struct BillDays {
 }
 
 impl BillCycle {
+    /// That of a card paid like this, if its bills can be foreseen.
+    fn of(payment: CardPayment) -> Option<BillCycle> {
+        let (statement_day, debit_day) = payment.days().filter(|_| payment.repayment == Repayment::InFull)?;
+        Some(BillCycle { statement_day, debit_day })
+    }
+
     /// The bill made up in the month `offset` months after that of `date`.
     fn bill(self, date: Date, offset: i64) -> BillDays {
         let day_in = |offset: i64, day: u8| {
@@ -123,6 +132,18 @@ impl BillCycle {
     }
 }
 
+/// What is known of a credit card's bills if it is paid in a certain way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardBillPreview {
+    /// The day and amount (above zero) of the next debit; `None` if nothing is
+    /// owed.
+    pub next: Option<(Date, Money)>,
+    /// No earlier bill was found on the account it is paid from, though there
+    /// should be one: it may count twice, as everyday spending or a recurring
+    /// payment, too.
+    pub none_found: bool,
+}
+
 /// A credit card whose bills can be foreseen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LinkedCard {
@@ -139,15 +160,14 @@ impl LinkedCard {
     /// account's index.
     pub(super) fn all(database: &Database, index_of: impl Fn(u64) -> Option<u32>) -> Vec<LinkedCard> {
         let linked = |account: &crate::Account| {
-            let payment = account.card_payment().filter(|payment| payment.repayment == Repayment::InFull)?;
-            let (statement_day, debit_day) = payment.days()?;
+            let cycle = BillCycle::of(account.card_payment()?)?;
             let payer = database.reference_account(account.id).filter(|payer| {
                 payer.account_type == AccountType::Checking && payer.currency() == account.currency()
             })?;
             Some(LinkedCard {
                 card: index_of(account.id)?,
                 payer: index_of(payer.id)?,
-                cycle: BillCycle { statement_day, debit_day },
+                cycle,
                 name: account.name.clone(),
             })
         };
@@ -231,7 +251,7 @@ impl Analysis {
             };
             let Some(payer) = (0..).take(self.accounts.len()).find(counts) else { continue };
             let bank = bank_of(linked.card);
-            if let Some(bills) = self.bills_to_come(linked, payer, accounts) {
+            if let Some(bills) = self.bills_to_come(linked, payer, accounts, accounts.filter.plan.next.end) {
                 let name = linked.name.clone();
                 let later = linked.cycle.debited_after(accounts.filter.plan.next.end);
                 let later = later.map(|bill| (bill.previous, bill.debit));
@@ -325,13 +345,47 @@ impl Analysis {
             .collect()
     }
 
-    /// The bills of `linked` debited from the account `payer` up to the end of
-    /// the next period; `None` if none was paid lately and none is to come.
-    fn bills_to_come(&self, linked: &LinkedCard, payer: u32, accounts: &Accounts) -> Option<Vec<CardBill>> {
+    /// What the bills of the account `card` are like if they are paid from the
+    /// account `payer` as `payment` says, whatever is stored; `None` if they
+    /// can't be foreseen then.
+    pub fn card_bill_preview(&self, card: u64, payer: u64, payment: CardPayment) -> Option<CardBillPreview> {
+        let cycle = BillCycle::of(payment)?;
+        let index_of = |id: u64| (0..).zip(&self.accounts).find(|(_, account)| **account == id).map(|(index, _)| index);
+        let (card, from) = (index_of(card)?, index_of(payer)?);
+        let info = self.account_info[from as usize].filter(|info| info.account_type == AccountType::Checking)?;
+        let currency = self.account_info[card as usize]?.balance.currency();
+        if card == from || info.balance.currency() != currency {
+            return None;
+        }
+        let mut accounts = self.forecast_accounts(ReportScope::Account(payer))?;
+        accounts.currency = currency;
+        let linked = LinkedCard { card, payer: from, cycle, name: String::new() };
+        let end = self.today.add_days(PREVIEW_DAYS);
+        let bills = self.bills_to_come(&linked, from, &accounts, end).unwrap_or_default();
+        let next = bills.first().map(|bill| money(bill.amount(), currency).map(|amount| (bill.debit, amount)));
+        Some(CardBillPreview { next: next.transpose().ok()?, none_found: self.lacks_bills(&linked, &accounts) })
+    }
+
+    /// Whether something was bought with the card of `linked` for a bill both
+    /// accounts should show, but its account shows none at all.
+    fn lacks_bills(&self, linked: &LinkedCard, accounts: &Accounts) -> bool {
+        let earliest = |account: u32| self.account_earliest[account as usize];
+        let (Some(card), Some(payer)) = (earliest(linked.card), earliest(linked.payer)) else { return false };
+        let to = self.known_to[linked.payer as usize].add_days(-WAIT_DAYS);
+        let shown = self.shown_payments(linked.card, linked.payer, accounts);
+        let mut debited = linked.cycle.debited(to.add_days(-EARLIER_DAYS), to);
+        debited.any(|days| {
+            card.max(payer) <= days.previous
+                && self.bought(linked.card, days.previous, days.statement, accounts, &shown) > 0
+        }) && self.paid_by(linked.payer, linked.card, accounts).next().is_none()
+    }
+
+    /// The bills of `linked` debited from the account `payer` up to `end`;
+    /// `None` if none was paid lately and none is to come.
+    fn bills_to_come(&self, linked: &LinkedCard, payer: u32, accounts: &Accounts, end: Date) -> Option<Vec<CardBill>> {
         let card = linked.card as usize;
         let info = self.account_info[card].filter(|info| info.balance.currency() == accounts.currency)?;
         let plan = accounts.filter.plan;
-        let end = plan.next.end;
         let shown = self.shown_payments(linked.card, payer, accounts);
         let payments = self.payments_to_card(linked.card, payer, accounts, &shown);
         let known_to = self.known_to[card];

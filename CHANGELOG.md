@@ -24,6 +24,13 @@ A release's section is also its release notes on GitHub.
   aren't booked yet. Each payment counts once, also if it is a recurring
   payment as well. A scheduled transfer your bank drops from its list on its
   day stays until it is booked.
+- **Credit card bills in the forecast.** In a credit card's settings you can
+  choose the checking account its bill is **Paid From**, the **Statement Day** and
+  the day it is **Debited On**, for a bill that is always paid in full. **Next
+  Debit** shows about how much is debited next and when, and the forecast counts
+  the bill on that day instead of the card's balance today: what is on it, and
+  what you usually spend until the statement day. A bill that is booked, paid
+  early or paid by a standing order isn't counted again.
 - **Internal transfers.** Between your own accounts with the same bank login,
   New Transfer offers **Internal Transfer** where your bank does: usually without
   a check of the recipient's name, and at many banks without a TAN. If your

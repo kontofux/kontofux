@@ -1195,6 +1195,9 @@ count on today), then:
     hand, with its purchases; any other counts with its balance, so that no debt
     is in neither. `Outlook::later_bills` says from which day on purchases are
     debited after the forecast.
+  - *In the dialog.* `Analysis::card_bill_preview` tells the next debit for
+    days not stored yet, and whether the account shows none of the bills it
+    should: these would count beside the foreseen ones.
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the

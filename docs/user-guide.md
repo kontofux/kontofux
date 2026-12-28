@@ -176,6 +176,29 @@ your finger scrolls the list, and a long press opens the menu with the same
 moves. An account moved into a group whose report periods you set follows
 that group's periods (see [Reports](#reports)), unless it has its own.
 
+### A credit card's bill
+
+If a credit card's bill is debited from one of your checking accounts, always
+in full, say so in the card's settings (**Edit Account**), and the forecast
+counts it on its day:
+
+- **Paid From**: the checking account, in the card's currency;
+- **Statement Day**: the day of the month up to which purchases are on the
+  bill. In a month without that day it is the last one;
+- **Debited On**: the day of the month the bill leaves the account, in the
+  next month if it isn't after the statement day; on a weekend or bank holiday
+  the next banking day.
+
+**Next Debit** then shows about how much is debited next, and when. If the
+card's bill is paid in instalments, leave the days at **Not Set**: the monthly
+payment is a recurring one then.
+
+If Kontofux finds no earlier bill on the account, it says so there: it would
+count your past bills as everyday spending or a recurring payment and the
+next one on top. Give the last ones the category **Credit Card Statement**. With
+several cards the bill's text also has to say which one it is for (such as
+"Visa"), or name the card's IBAN.
+
 ## The Overview
 
 The **Overview** tab tells how much there is, which way it is going, what
@@ -411,6 +434,13 @@ payment to come, each once:
   what you ordered with Kontofux since. A standing order your bank lists
   takes the place of the recurring payment found for it;
 - recurring payments Kontofux is sure about, in and out;
+- the bills of credit cards you have set the days for (see "A credit card's
+  bill"): what is owed at the end of the statement day, until then with what
+  you usually spend with the card. What you pay to the card before the debit
+  lowers the bill, and a standing order to the card of at least half the bill
+  takes its place. The card's own balance isn't counted as well; without the
+  days it is, as money you owe today. A line names the day from which purchases
+  are only debited after the forecast;
 - your next salary, if it comes as usual;
 - everyday spending as in the periods that make what is usual: the usual
   amount gives the expected balance, cheaper and more expensive periods the

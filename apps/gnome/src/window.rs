@@ -58,7 +58,7 @@ use crate::statements_view::StatementsView;
 use crate::transaction_dialog::KontofuxTransactionDialog;
 use crate::transactions::{self, BatchEdit, TransactionsCallbacks, TransactionsView};
 use crate::transfer_shortcut;
-use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
+use kontofux_app::account_dialog::{next_debit, type_change_warning, AccountDraft, AccountFacts};
 use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
 use kontofux_app::accounts::AccountFilter;
 use kontofux_app::add_button::{requested_sender, AddOptions};
@@ -74,7 +74,7 @@ use kontofux_app::statement_export::Exported;
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
-    account_deletion_text, account_options, account_type_error_text, apply_account_draft_extras,
+    account_deletion_text, account_options, account_type_error_text, apply_account_draft_extras, apply_card_payment,
     apply_reference_account, apply_transaction_draft, money_error_message, reference_candidates,
 };
 
@@ -1210,6 +1210,7 @@ impl KontofuxWindow {
                     let id = db.add_account(&draft.group, draft.name.clone(), draft.account_type, draft.balance);
                     apply_account_draft_extras(db, id, &draft, false);
                     apply_reference_account(db, id, &draft);
+                    apply_card_payment(db, id, &draft);
                 });
             }
         });
@@ -1241,6 +1242,7 @@ impl KontofuxWindow {
             has_entries: database.security_entries(id).next().is_some(),
             has_valuation: database.depot_valuation(id).is_some(),
             reference: database.reference_account(id).map(|reference| reference.id),
+            card_payment: account.card_payment(),
         };
         let dialog = KontofuxAccountDialog::new_for_edit(
             account,
@@ -1253,6 +1255,12 @@ impl KontofuxWindow {
         );
         drop(session_ref);
 
+        let weak_win = self.downgrade();
+        dialog.connect_card_days(move |payer, payment| {
+            let app = weak_win.upgrade()?.app();
+            let analysis = app.analysis()?;
+            next_debit(&analysis, id, payer, payment, kontofux_app::dates::today(), app.settings())
+        });
         let weak_win = self.downgrade();
         dialog.connect_submit(move |draft| {
             let Some(win) = weak_win.upgrade() else { return };
@@ -1310,6 +1318,7 @@ impl KontofuxWindow {
             }
             apply_account_draft_extras(db, id, draft, keeps_value);
             apply_reference_account(db, id, draft);
+            apply_card_payment(db, id, draft);
             refused
         });
         if let Some(Some(error)) = refused {

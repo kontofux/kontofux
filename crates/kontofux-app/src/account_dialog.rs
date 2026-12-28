@@ -9,14 +9,17 @@
 // the dialog): which types the Type row offers (a securities account's
 // type rules, `kontofux_core::depot::account_type_change`), what a type
 // change deletes, the group a new account goes to, the reference account
-// to choose, and why a securities account's balance can't be typed once
+// to choose, the days a credit card's bill is made up and debited on and
+// what its next one is, and why a securities account's balance can't be typed once
 // its holdings are valued; and what a completed dialog hands over
 // (`AccountDraft`).
 
 use kontofux_core::depot::account_type_change;
-use kontofux_core::{AccountType, Date, Money};
+use kontofux_core::reports::Analysis;
+use kontofux_core::{AccountType, CardPayment, Date, Money, Repayment, Settings};
 
-use crate::i18n::{gettext, gettext_noop, ngettext};
+use crate::i18n::{gettext, gettext_noop, ngettext, pgettext};
+use crate::report_text::{day_text, money_text};
 
 /// The account types offered in the dialog's Type dropdown, paired with
 /// their (untranslated) display labels; translated at the point of use,
@@ -109,9 +112,23 @@ pub fn default_group(account_type: AccountType, existing: &[String], names: &[&s
 
 /// Whether an account of `account_type` has a reference account to
 /// choose: a securities account's clearing account, a savings account's
-/// account to transfer to.
+/// account to transfer to, the account a credit card is paid from.
 pub fn has_reference(account_type: AccountType) -> bool {
-    matches!(account_type, AccountType::Depot | AccountType::Savings)
+    matches!(account_type, AccountType::Depot | AccountType::Savings | AccountType::CreditCard)
+}
+
+/// What the Reference Account row is called for an account of `account_type`.
+pub fn reference_title(account_type: AccountType) -> String {
+    match account_type {
+        // Translators: the account a credit card's bill is debited from.
+        AccountType::CreditCard => gettext("Paid From"),
+        AccountType::Savings
+        | AccountType::Depot
+        | AccountType::Checking
+        | AccountType::Cash
+        | AccountType::Loan
+        | AccountType::Investment => gettext("Reference Account"),
+    }
 }
 
 /// What the Reference Account row says it is for an account of
@@ -119,9 +136,9 @@ pub fn has_reference(account_type: AccountType) -> bool {
 pub fn reference_subtitle(account_type: AccountType) -> String {
     match account_type {
         AccountType::Savings => gettext("Where transfers from this account go"),
+        AccountType::CreditCard => gettext("The checking account its bill is debited from"),
         AccountType::Depot
         | AccountType::Checking
-        | AccountType::CreditCard
         | AccountType::Cash
         | AccountType::Loan
         | AccountType::Investment => gettext("Where its money moves to and from"),
@@ -138,17 +155,91 @@ pub struct ReferenceCandidate {
 }
 
 /// The Reference Account row's choices for the account `own` (`None`: a
-/// new one): none, then every other account that isn't a securities
-/// account.
-pub fn reference_choices(candidates: &[ReferenceCandidate], own: Option<u64>) -> Vec<(Option<u64>, String)> {
+/// new one) of `account_type`: none, then every other account that isn't a
+/// securities account; for a credit card the checking accounts and the one
+/// `chosen` before.
+pub fn reference_choices(
+    candidates: &[ReferenceCandidate],
+    own: Option<u64>,
+    account_type: AccountType,
+    chosen: Option<u64>,
+) -> Vec<(Option<u64>, String)> {
+    let fits = |candidate: &ReferenceCandidate| match account_type {
+        AccountType::CreditCard => candidate.account_type == AccountType::Checking || Some(candidate.id) == chosen,
+        AccountType::Savings
+        | AccountType::Depot
+        | AccountType::Checking
+        | AccountType::Cash
+        | AccountType::Loan
+        | AccountType::Investment => true,
+    };
     std::iter::once((None, gettext("None")))
         .chain(
             candidates
                 .iter()
                 .filter(|candidate| Some(candidate.id) != own && candidate.account_type != AccountType::Depot)
+                .filter(|candidate| fits(candidate))
                 .map(|candidate| (Some(candidate.id), candidate.label.clone())),
         )
         .collect()
+}
+
+/// The choices of the rows for a credit card's days: none, then the days of a
+/// month, each at the index that is its number.
+pub fn day_choices() -> Vec<String> {
+    // Translators: no day of the month was chosen.
+    std::iter::once(gettext("Not Set")).chain((1..=31).map(|index: u8| index.to_string())).collect()
+}
+
+/// How a credit card is paid with the days chosen at these indexes of
+/// [`day_choices`]; `stored`: how it was until now. Without a statement day
+/// nothing is known about its bills.
+pub fn card_payment(statement_day: u32, debit_day: u32, stored: Option<CardPayment>) -> Option<CardPayment> {
+    let day = |index: u32| u8::try_from(index).ok().filter(|day| (1..=31).contains(day));
+    Some(CardPayment {
+        statement_day: day(statement_day)?,
+        debit_day: day(debit_day),
+        repayment: stored.map_or(Repayment::InFull, |stored| stored.repayment),
+    })
+}
+
+/// What the Next Debit row says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextDebit {
+    pub text: String,
+    /// It names money that goes out.
+    pub negative: bool,
+}
+
+/// The Next Debit row of the credit card `card`, paid from `payer` as
+/// `payment` says; `None` as long as something isn't chosen.
+pub fn next_debit(
+    analysis: &Analysis,
+    card: u64,
+    payer: Option<u64>,
+    payment: Option<CardPayment>,
+    today: Date,
+    settings: Settings,
+) -> Option<NextDebit> {
+    let (payer, payment) = (payer?, payment.filter(|payment| payment.debit_day.is_some())?);
+    let Some(preview) = analysis.card_bill_preview(card, payer, payment) else {
+        let text = gettext("Only a bill paid in full from a checking account in the card’s currency can be foreseen.");
+        return Some(NextDebit { text, negative: false });
+    };
+    let mut lines = vec![match preview.next {
+        // Translators: a credit card's next bill; {amount} e.g. "780,00 €",
+        // {date} e.g. "2 Dec".
+        Some((date, amount)) => gettext("About {amount} on {date}")
+            .replace("{amount}", &money_text(settings, amount))
+            .replace("{date}", &day_text(date, today)),
+        None => gettext("Nothing is owed."),
+    }];
+    if preview.none_found {
+        // Translators: {category} is the category "Credit Card Statement".
+        let text = gettext("No earlier bill was found on this account. Give the last ones the category “{category}”, so that they aren’t counted twice.");
+        lines.push(text.replace("{category}", &pgettext("category", "Credit Card Statement")));
+    }
+    Some(NextDebit { text: lines.join("\n"), negative: preview.next.is_some() })
 }
 
 /// What the account edited holds, for the rules of its Type and Balance
@@ -164,6 +255,8 @@ pub struct AccountFacts {
     /// their value.
     pub has_valuation: bool,
     pub reference: Option<u64>,
+    /// How a credit card's bill is paid.
+    pub card_payment: Option<CardPayment>,
 }
 
 /// Why the balance rows can't be edited, `None` if they can: a securities
@@ -192,6 +285,8 @@ pub struct AccountDraft {
     /// The chosen reference account, for a type that has one (see
     /// [`has_reference`]).
     pub reference_account: Option<u64>,
+    /// How its bill is paid, for a credit card.
+    pub card_payment: Option<CardPayment>,
 }
 
 #[cfg(test)]
@@ -291,13 +386,20 @@ mod tests {
             candidate(3, AccountType::Savings),
             candidate(4, AccountType::Cash),
         ];
-        let ids = |own| reference_choices(&candidates, own).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let choices = |own, account_type, chosen| {
+            let choices = reference_choices(&candidates, own, account_type, chosen);
+            choices.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        let ids = |own| choices(own, AccountType::Savings, None);
         assert_eq!(ids(Some(3)), [None, Some(1), Some(4)]);
         assert_eq!(ids(None), [None, Some(1), Some(3), Some(4)]);
-        assert_eq!(reference_choices(&candidates, None)[1].1, "Account 1");
+        assert_eq!(reference_choices(&candidates, None, AccountType::Depot, None)[1].1, "Account 1");
+        // A credit card is paid from a checking account.
+        assert_eq!(choices(Some(9), AccountType::CreditCard, None), [None, Some(1)]);
+        assert_eq!(choices(Some(9), AccountType::CreditCard, Some(4)), [None, Some(1), Some(4)], "chosen before");
         let with_reference: Vec<AccountType> =
             ACCOUNT_TYPES.iter().map(|(t, _)| *t).filter(|t| has_reference(*t)).collect();
-        assert_eq!(with_reference, [AccountType::Savings, AccountType::Depot]);
+        assert_eq!(with_reference, [AccountType::Savings, AccountType::CreditCard, AccountType::Depot]);
     }
 
     #[test]
@@ -312,5 +414,78 @@ mod tests {
         assert!(balance_lock(AccountType::Depot, valued).is_some());
         assert_eq!(balance_lock(AccountType::Depot, AccountFacts::default()), None);
         assert_eq!(balance_lock(AccountType::Checking, valued), None);
+    }
+
+    #[test]
+    fn a_card_is_paid_as_the_days_chosen_say() {
+        let choices = day_choices();
+        assert_eq!(
+            (choices.len(), choices[0].as_str(), choices[1].as_str(), choices[31].as_str()),
+            (32, "Not Set", "1", "31")
+        );
+        let paid = |statement_day, debit_day, repayment| Some(CardPayment { statement_day, debit_day, repayment });
+        assert_eq!(card_payment(21, 2, None), paid(21, Some(2), Repayment::InFull));
+        assert_eq!(card_payment(21, 0, None), paid(21, None, Repayment::InFull));
+        assert_eq!(card_payment(0, 2, None), None);
+        assert_eq!(card_payment(32, 2, None), None);
+        assert_eq!(card_payment(u32::MAX, 2, None), None);
+        // What this dialog can't show stays.
+        let fixed = Repayment::Fixed(Money::from_minor(5_000, kontofux_core::Currency::EUR));
+        assert_eq!(card_payment(1, 32, paid(3, None, fixed)), paid(1, None, fixed));
+    }
+
+    #[test]
+    fn the_next_debit_is_told() {
+        use kontofux_core::{BookingStatus, Currency, Database, Transaction};
+        let date = |month, day| Date::new(2026, month, day).unwrap();
+        let eur = |minor| Money::from_minor(minor, Currency::EUR);
+        let mut database = Database::empty();
+        let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(200_000));
+        let savings = database.add_account("Bank", "Savings".into(), AccountType::Savings, eur(0));
+        let card = database.add_account("Bank", "Visa".into(), AccountType::CreditCard, eur(-78_000));
+        let mut add = |account_id, minor, booking_date| {
+            let id = database.transactions.len() as u64 + 1;
+            let status = BookingStatus::Booked;
+            database.transactions.push(Transaction {
+                id,
+                account_id,
+                counterparty: "Laden".into(),
+                amount: eur(minor),
+                booking_date,
+                status,
+                ..Transaction::default()
+            });
+        };
+        add(giro, -100, date(7, 1));
+        add(card, -78_000, date(11, 12));
+        let today = date(11, 25);
+        let text = |database: &Database, payer, payment| {
+            let analysis = Analysis::build(database, today);
+            next_debit(&analysis, card, payer, payment, today, Settings::default())
+        };
+        let days = card_payment(21, 2, None);
+        let due = Some(NextDebit { text: "About 780,00 € on 2 Dec".into(), negative: true });
+        assert_eq!(text(&database, Some(giro), days), due);
+        for (payer, payment) in [(None, days), (Some(giro), None), (Some(giro), card_payment(21, 0, None))] {
+            assert_eq!(text(&database, payer, payment), None, "not chosen yet");
+        }
+        let impossible = text(&database, Some(savings), days).unwrap();
+        assert!(impossible.text.starts_with("Only a bill paid in full") && !impossible.negative);
+
+        // Bought for the bill of 2 November, which the account doesn't show.
+        let mut unpaid = database.clone();
+        for (account_id, day) in [(card, date(9, 1)), (card, date(10, 12))] {
+            let mut bought = Transaction::clone(&unpaid.transactions[1]);
+            (bought.id, bought.account_id, bought.booking_date) =
+                (unpaid.transactions.len() as u64 + 1, account_id, day);
+            unpaid.transactions.push(bought);
+        }
+        let lines = text(&unpaid, Some(giro), days).unwrap().text;
+        assert!(lines.contains("\nNo earlier bill was found") && lines.contains("“Credit Card Statement”"), "{lines}");
+
+        database.account_mut(card).unwrap().balance = eur(0);
+        database.transactions.retain(|tx| tx.account_id != card);
+        let nothing = Some(NextDebit { text: "Nothing is owed.".into(), negative: false });
+        assert_eq!(text(&database, Some(giro), days), nothing);
     }
 }
