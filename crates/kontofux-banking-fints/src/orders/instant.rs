@@ -7,7 +7,7 @@
 
 //! Where an accepted instant transfer stands: as the bank's receipt says,
 //! and as the bank answers while it isn't final, for a bounded time
-//! ([`status`]). A sync asks once more about those that weren't final by then
+//! (`status`). A sync asks once more about those that weren't final by then
 //! ([`fetch_with_sync`]), in its dialog and after all account data; whatever
 //! goes wrong with that is only its own result. Nobody is asked for a TAN for
 //! it: it isn't asked where the bank announces one, and a challenge that comes
