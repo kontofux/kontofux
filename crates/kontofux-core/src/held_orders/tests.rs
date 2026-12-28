@@ -310,6 +310,21 @@ fn a_list_with_orders_left_out_replaces_a_complete_one() {
     assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 1);
 }
 
+/// The last order of an account goes with the list that says there are none,
+/// and no sync takes that for a failure.
+#[test]
+fn a_complete_list_of_none_empties_the_last_one() {
+    let Setup { mut db, giro, .. } = setup();
+    let HeldList::Read { orders: [_], complete: true, .. } = db.held_standing_orders(giro) else { panic!("one order") };
+    let stored = db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    assert_eq!(stored, HeldStored::Stored);
+    let HeldList::Read { orders: [], complete: true, outdated: false, .. } = db.held_standing_orders(giro) else {
+        panic!("none is left")
+    };
+    let (attempt, failed_days) = db.held_orders_attempt(giro, HeldKind::StandingOrders);
+    assert_eq!((attempt.map(|attempt| attempt.outcome), failed_days), (Some(HeldOutcome::Done), 0));
+}
+
 /// The bank still executes the orders a list cut short doesn't name: they
 /// must not seem to be gone.
 #[test]

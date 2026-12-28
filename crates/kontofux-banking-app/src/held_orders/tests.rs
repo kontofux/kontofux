@@ -240,33 +240,45 @@ fn lists_of_a_connection_the_account_left_are_not_kept() {
 
 /// A bank that ends the dialog over a list leaves everything after it
 /// untried, also the statements. That costs them three days, then one sync a
-/// week, however many lists there are.
+/// week, however many lists and accounts there are.
 #[test]
 fn lists_that_end_the_dialog_pause_together_and_soon_let_the_statements_through() {
-    let (mut db, plan) = planned_account();
-    let account = plan.account_id;
+    let (mut db, first) = planned_account();
+    let second = db.add_account("Bank", "Joint".into(), AccountType::Checking, Money::zero(Currency::EUR));
+    let remote = |backend_ref: &str| BankAccount { backend_ref: Some(backend_ref.into()), ..BankAccount::default() };
+    let accounts = [first.account_id, second];
+    let links = [(remote("11"), accounts[0]), (remote("12"), accounts[1])];
+    let links = links.map(|(remote, account)| (remote, LinkDecision::Link(account)));
+    db.link_bank_accounts(FIRST, &links).unwrap();
     let statements_come_on = |day: Date, db: &mut Database| {
         let connection = db.bank_connection(FIRST).unwrap();
         let operations = SupportedOperations { standing_orders: true, dated_transfers: true, ..Default::default() };
-        let Some(plan) = planned(db, connection, db.account_link(account).unwrap(), day, operations) else {
+        let plans: Vec<_> = accounts
+            .iter()
+            .filter_map(|account| planned(db, connection, db.account_link(*account).unwrap(), day, operations))
+            .collect();
+        if plans.is_empty() {
             return true;
-        };
+        }
         // The first list asked for ends the dialog.
         let mut ended = false;
-        let mut end = || std::mem::replace(&mut ended, true);
-        let error = || BankError::new(BankErrorKind::Network, "x");
-        let result = AccountHeldOrders {
-            account: plan.fetch.account.clone(),
-            standing_orders: plan.fetch.standing_orders.then(|| match end() {
-                false => SyncHeldOrders::Failed(error()),
-                true => SyncHeldOrders::NotTried,
-            }),
-            scheduled_transfers: plan.fetch.scheduled_transfers.then(|| match end() {
-                false => SyncHeldOrders::Failed(error()),
-                true => SyncHeldOrders::NotTried,
-            }),
-        };
-        assert_eq!(apply(db, FIRST, &[plan], vec![result], day, AT), [account]);
+        let mut results = Vec::new();
+        for plan in &plans {
+            let mut end = || std::mem::replace(&mut ended, true);
+            let error = || BankError::new(BankErrorKind::Network, "x");
+            results.push(AccountHeldOrders {
+                account: plan.fetch.account.clone(),
+                standing_orders: plan.fetch.standing_orders.then(|| match end() {
+                    false => SyncHeldOrders::Failed(error()),
+                    true => SyncHeldOrders::NotTried,
+                }),
+                scheduled_transfers: plan.fetch.scheduled_transfers.then(|| match end() {
+                    false => SyncHeldOrders::Failed(error()),
+                    true => SyncHeldOrders::NotTried,
+                }),
+            });
+        }
+        assert_eq!(apply(db, FIRST, &plans, results, day, AT), accounts);
         false
     };
     let days = (0..20).filter(|offset| !statements_come_on(TODAY.add_days(*offset), &mut db));
