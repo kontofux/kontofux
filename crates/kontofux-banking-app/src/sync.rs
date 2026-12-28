@@ -32,7 +32,9 @@
 //! [`crate::statements`]): one login, one PIN. They never ask for a TAN, and
 //! whatever becomes of them, the account data count as they are. So do the
 //! lists of the orders the bank holds for the accounts read
-//! ([`ConnectionPlan::held_orders`], see [`crate::held_orders`]).
+//! ([`ConnectionPlan::held_orders`], see [`crate::held_orders`]), and the
+//! question whether instant transfers sent from them arrived
+//! ([`ConnectionPlan::instant_orders`], see [`crate::instant_orders`]).
 
 use kontofux_core::depot::merge::{
     MovementDirection, MovementIndicator, SyncHoldings, SyncMovement, SyncPosition, SyncSecurity, SyncedMovements,
@@ -49,8 +51,10 @@ use kontofux_banking::types::{
     FetchRequest, RemoteDepotMovements, RemoteHoldings, RemoteSecurity, RemoteSecurityMovement, RemoteStatement,
     RemoteTransaction, SupportedOperations,
 };
+use kontofux_banking::InstantOrder;
 
 use crate::held_orders::{self, PlannedHeldOrders};
+use crate::instant_orders;
 use crate::reference;
 use crate::statements::{planned_with_sync, PlannedStatements};
 
@@ -104,6 +108,9 @@ pub struct ConnectionPlan {
     /// The lists of the orders the bank holds that are fetched along, for
     /// some of `accounts`.
     pub held_orders: Vec<PlannedHeldOrders>,
+    /// The instant transfers sent from some of `accounts` whose status is
+    /// asked along.
+    pub instant_orders: Vec<InstantOrder>,
     /// The accounts whose electronic statements are fetched along.
     pub statements: Vec<PlannedStatements>,
     /// Leave out the movements of securities accounts whose bank asks for a
@@ -119,7 +126,7 @@ impl ConnectionPlan {
             fetch: FetchRequest {
                 accounts: self.accounts.iter().map(|a| a.fetch.clone()).collect(),
                 held_orders: self.held_orders.iter().map(|planned| planned.fetch.clone()).collect(),
-                instant_orders: Vec::new(),
+                instant_orders: self.instant_orders.clone(),
                 statements: self.statements.iter().map(|planned| planned.account.clone()).collect(),
                 movements_without_tan: self.movements_without_tan,
             },
@@ -134,8 +141,9 @@ impl ConnectionPlan {
 /// while they are unknown), and the statements due by the accounts'
 /// schedules, also where nothing else is to be fetched. With an account's
 /// balances or transactions come the lists of the orders the bank holds for
-/// it ([`held_orders::planned`]). A sync for older transactions
-/// ([`SyncOptions::history_from`]) brings neither statements nor lists.
+/// it ([`held_orders::planned`]) and the question about its instant transfers
+/// ([`instant_orders::planned`]). A sync for older transactions
+/// ([`SyncOptions::history_from`]) brings none of these, nor statements.
 /// Empty if there is nothing to fetch.
 pub fn plan(
     database: &Database,
@@ -164,14 +172,19 @@ pub fn plan(
                     Some(PlannedAccount { account_id: link.account_id, fetch })
                 })
                 .collect();
-            let held_orders = if options.history_from.is_none() {
-                accounts
-                    .iter()
-                    // Not a depot's.
-                    .filter(|planned| planned.fetch.balances || planned.fetch.transactions.is_some())
-                    .filter_map(|planned| database.account_link(planned.account_id))
-                    .filter_map(|link| held_orders::planned(database, connection, link, options.today, operations))
-                    .collect()
+            // Whose orders are asked about along: not a depot's.
+            let paying: Vec<&PlannedAccount> = accounts
+                .iter()
+                .filter(|_| options.history_from.is_none())
+                .filter(|planned| planned.fetch.balances || planned.fetch.transactions.is_some())
+                .collect();
+            let held_orders = paying
+                .iter()
+                .filter_map(|planned| database.account_link(planned.account_id))
+                .filter_map(|link| held_orders::planned(database, connection, link, options.today, operations))
+                .collect();
+            let instant_orders = if operations.instant_transfers && connection.kind.plugin().is_none() {
+                instant_orders::planned(database, &paying, options.today)
             } else {
                 Vec::new()
             };
@@ -188,6 +201,7 @@ pub fn plan(
                 },
                 accounts,
                 held_orders,
+                instant_orders,
                 statements,
                 movements_without_tan: scope == SyncScope::All,
             })

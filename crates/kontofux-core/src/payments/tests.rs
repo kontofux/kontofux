@@ -904,9 +904,9 @@ fn instant(status: Option<InstantStatus>) -> (Database, u64, String) {
     (db, id, reference)
 }
 
-/// The bank's id by which it is asked about `id` at `seconds` after sending.
-fn asked_by(db: &Database, id: u64, seconds: i64) -> Option<&str> {
-    db.payment_order(id).unwrap().open_instant_status(Timestamp(NOW.0 + seconds))
+/// The bank's id by which it is asked about `id`, `days` after sending.
+fn asked_by(db: &Database, id: u64, days: i64) -> Option<&str> {
+    db.payment_order(id).unwrap().open_instant_status(TODAY.add_days(days))
 }
 
 const DAY: i64 = 24 * 60 * 60;
@@ -915,9 +915,9 @@ const DAY: i64 = 24 * 60 * 60;
 fn only_an_instant_transfer_in_process_is_asked_about_again_and_for_two_weeks() {
     let (db, id, _) = instant(Some(InstantStatus::InProcess));
     assert_eq!(asked_by(&db, id, 0), Some("IP-1"));
-    assert_eq!(asked_by(&db, id, 14 * DAY), Some("IP-1"));
-    assert_eq!(asked_by(&db, id, 14 * DAY + 1), None);
-    assert_eq!(asked_by(&db, id, -DAY), Some("IP-1"), "the clock was wrong");
+    assert_eq!(asked_by(&db, id, 14), Some("IP-1"));
+    assert_eq!(asked_by(&db, id, 15), None);
+    assert_eq!(asked_by(&db, id, -1), Some("IP-1"), "the clock was wrong");
 
     for status in [None, Some(InstantStatus::Executed), Some(InstantStatus::Failed)] {
         let (db, id, _) = instant(status);
@@ -959,6 +959,28 @@ fn an_instant_status_only_goes_forward() {
     assert!(!db.record_instant_status(id + 1, InstantStatus::Executed, None, at(60)), "no such order");
     let (mut unasked, id, _) = instant(None);
     assert!(!unasked.record_instant_status(id, InstantStatus::Executed, None, at(60)));
+}
+
+/// After a question that cost the dialog the bank isn't asked on that day.
+#[test]
+fn a_paused_question_waits_for_the_next_day() {
+    let (mut db, id, _) = instant(Some(InstantStatus::InProcess));
+    assert_eq!(db.payment_order(id).unwrap().instant_status_asked_at(), NOW, "when it was sent");
+    let later = Timestamp(NOW.0 + DAY);
+    db.note_instant_status_asked(id, later);
+    assert_eq!(db.payment_order(id).unwrap().instant_status_asked_at(), later);
+    assert_eq!(db.payment_order(id).unwrap().instant_report().unwrap().at, Some(NOW), "the bank said nothing");
+
+    db.pause_instant_status(id, TODAY.add_days(1));
+    assert_eq!([0, 1, 2].map(|days| asked_by(&db, id, days)), [Some("IP-1"), None, Some("IP-1")]);
+    db.pause_instant_status(id, TODAY.add_days(2));
+    assert_eq!([1, 2, 3].map(|days| asked_by(&db, id, days)), [Some("IP-1"), None, Some("IP-1")]);
+
+    let (mut settled, id, _) = instant(Some(InstantStatus::Executed));
+    let before = settled.payment_order(id).unwrap().clone();
+    settled.pause_instant_status(id, TODAY);
+    settled.note_instant_status_asked(id, later);
+    assert_eq!(settled.payment_order(id).unwrap(), &before);
 }
 
 /// Given up, because the bank wants a TAN for the answer or the account left

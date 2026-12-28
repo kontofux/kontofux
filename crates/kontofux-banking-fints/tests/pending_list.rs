@@ -483,6 +483,7 @@ fn sync_into(db: &mut Database, account_id: u64, scenario: Scenario, today: Date
         connection: connection(),
         accounts: vec![PlannedAccount { account_id, fetch: transactions_of(fixtures::IBAN) }],
         held_orders: Vec::new(),
+        instant_orders: Vec::new(),
         statements: Vec::new(),
         movements_without_tan: true,
     };

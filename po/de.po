@@ -3885,6 +3885,17 @@ msgstr "Zuletzt synchronisiert: {}"
 msgid "Not synchronized yet"
 msgstr "Noch nicht synchronisiert"
 
+#. Translators: {amount} is e.g. "42.00 €", {payee} the recipient's name.
+#: crates/kontofux-app/src/bank_sync.rs:269
+msgid ""
+"The instant transfer of {amount} to {payee} failed after your bank had "
+"accepted it. The money should come back to your account: check that it did "
+"before you send the transfer again."
+msgstr ""
+"Die Echtzeitüberweisung über {amount} an {payee} ist fehlgeschlagen, nachdem "
+"Ihre Bank sie angenommen hatte. Das Geld sollte auf Ihr Konto zurückkommen: "
+"Prüfen Sie das, bevor Sie die Überweisung noch einmal senden."
+
 #: crates/kontofux-app/src/bank_sync.rs:295
 msgid ""
 "The bank reports this account as a securities account, so it is one now. "
@@ -8040,6 +8051,11 @@ msgstr "Von der Bank nicht gemeldet"
 #: crates/kontofux-app/src/instant_status.rs:101
 msgid "Not Confirmed When Last Asked"
 msgstr "Bei der letzten Abfrage nicht bestätigt"
+
+#. Translators: {date} is a date and a time.
+#: crates/kontofux-app/src/instant_status.rs:103
+msgid "Last answer of your bank: {date}"
+msgstr "Letzte Antwort Ihrer Bank: {date}"
 
 #: crates/kontofux-app/src/instant_status.rs:105
 msgid ""

@@ -26,15 +26,18 @@
 // The lists of the orders the bank holds for the accounts (standing orders,
 // scheduled transfers) come along as well, right after the account data.
 // They never ask for a TAN, and as with statements only the summary says
-// that one failed; what a list left out means, its own view says.
+// that one failed; what a list left out means, its own view says. After them
+// the bank is asked what became of instant transfers it hadn't settled: one
+// that failed after all is a notice, any other answer only shows in Payment
+// Orders.
 
 use std::rc::Rc;
 
-use kontofux_banking::{BankErrorKind, FetchedData, Response, SyncStatements};
-use kontofux_banking_app::held_orders;
+use kontofux_banking::{BankErrorKind, FetchedData, InstantAnswer, Response, SyncStatements};
 use kontofux_banking_app::statements::{self, FetchedWithSync};
 use kontofux_banking_app::sync::{self, AccountFailure, AccountReport, ConnectionPlan, SyncNotes};
-use kontofux_core::{Date, Pause, Settings, StatementOutcome, SyncError, Timestamp};
+use kontofux_banking_app::{held_orders, instant_orders};
+use kontofux_core::{Date, Pause, PaymentOrder, Settings, StatementOutcome, SyncError, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
@@ -47,6 +50,7 @@ use crate::change::Change;
 use crate::dates::{format_date, format_timestamp};
 use crate::i18n::{gettext, ngettext};
 use crate::import_dialog::completed_text;
+use crate::payment_form::format_amount;
 use crate::statement_fetch::Receiver;
 
 /// "Last synchronized: …" or "Not synchronized yet".
@@ -82,10 +86,11 @@ impl App {
             Ok(_) => Err(BankFailure::Interrupted("unexpected response to a fetch request".into())),
             Err(failure) => Err(failure),
         };
-        let applied = data.and_then(|FetchedData { accounts, held_orders, statements, .. }| {
+        let applied = data.and_then(|FetchedData { accounts, held_orders, instant_orders, statements }| {
             // First: account data that don't answer the plan are no reason
-            // to fetch the lists and statements again.
+            // to ask for the rest again.
             self.note_held_orders(plan, held_orders, today, report);
+            self.note_instant_orders(plan, instant_orders, today, report);
             self.note_statements(plan, statements, today, report);
             sync::batches(plan, accounts, Timestamp::now(), crate::dates::today()).map_err(BankFailure::Bank)
         });
@@ -116,11 +121,13 @@ impl App {
             }
             Err(failure) => {
                 if broke_down(&failure) {
-                    // Perhaps over the lists or statements: without them
-                    // today, the next sync brings at least the account data.
-                    if !plan.held_orders.is_empty() {
+                    // Perhaps over the lists, the questions or the
+                    // statements: without them today, the next sync brings
+                    // at least the account data.
+                    if !(plan.held_orders.is_empty() && plan.instant_orders.is_empty()) {
                         self.mutate(Change::Hidden, |db| {
-                            held_orders::record_breakdown(db, plan.connection_id, &plan.held_orders, today)
+                            held_orders::record_breakdown(db, plan.connection_id, &plan.held_orders, today);
+                            instant_orders::record_breakdown(db, &plan.instant_orders);
                         });
                     }
                     let failed = plan.statements.iter().map(|s| (s.account_id, Some(StatementOutcome::Failed)));
@@ -200,6 +207,30 @@ impl App {
         report.held_orders_failed.extend(failed);
     }
 
+    /// Keeps what the bank said about the instant transfers of `plan`, and
+    /// tells about those that failed after all.
+    fn note_instant_orders(
+        &self,
+        plan: &ConnectionPlan,
+        answers: Vec<InstantAnswer>,
+        today: Date,
+        report: &mut SyncReport,
+    ) {
+        if plan.instant_orders.is_empty() {
+            return;
+        }
+        let at = Timestamp::now();
+        let settings = report.settings;
+        let failed = self.mutate(Change::Hidden, |db| {
+            let failed = instant_orders::apply(db, &plan.instant_orders, answers, today, at);
+            let orders = failed.into_iter().filter_map(|id| db.payment_order(id));
+            orders.map(|order| (order.account_id(), failed_instant_transfer_text(order, settings))).collect::<Vec<_>>()
+        });
+        for (account_id, message) in failed.unwrap_or_default() {
+            report.notices.push(Failure { subject: self.account_name(account_id), message, bank_message: None });
+        }
+    }
+
     /// Keeps and reports what became of the statements of `plan`.
     fn note_statements(
         &self,
@@ -235,6 +266,15 @@ impl App {
     pub(crate) fn account_name(&self, id: u64) -> String {
         self.with_database(|db| db.account(id).map(|account| account.name.clone())).flatten().unwrap_or_default()
     }
+}
+
+/// An instant transfer that failed although the bank had accepted it: what
+/// that means for the user, who may have to pay again.
+fn failed_instant_transfer_text(order: &PaymentOrder, settings: Settings) -> String {
+    // Translators: {amount} is e.g. "42.00 €", {payee} the recipient's name.
+    gettext("The instant transfer of {amount} to {payee} failed after your bank had accepted it. The money should come back to your account: check that it did before you send the transfer again.")
+        .replace("{amount}", &format_amount(settings, order.amount()))
+        .replace("{payee}", order.payee_name())
 }
 
 /// Whether a request failed because the helper or the backend did, not by

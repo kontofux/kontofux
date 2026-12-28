@@ -7,6 +7,15 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+### Added
+
+- **Did the instant transfer arrive?** If your bank had no final answer right
+  after sending, Kontofux asks again with each synchronization, for two weeks
+  and never with a TAN. A transfer that failed after all is told after the
+  synchronization, with what to do. **Payment Orders** and the transaction's
+  details say when your bank last answered, and the details keep the status
+  when the order is removed.
+
 ### Changed
 
 - **Standing Orders** and **Scheduled Transfers** show the last list of your

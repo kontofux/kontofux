@@ -60,10 +60,12 @@ use kontofux_banking_app::payments::{self, Delivery};
 use kontofux_banking_app::statements::StatementScope;
 use kontofux_banking_app::sync::{self, ConnectionPlan, SyncOptions, SyncScope};
 use kontofux_banking_demo::DemoBackend;
+use kontofux_core::extras::keys;
 use kontofux_core::{
     generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, Currency, Database, Date,
-    HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, ListedTransfer, LoginSecret, Money, PaymentDraft,
-    PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome, StatementSchedule, Timestamp,
+    HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus, ListedTransfer, LoginSecret, Money,
+    PaymentDraft, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome, StatementSchedule,
+    Timestamp,
 };
 use kontofux_platform::helper::{Input, Output};
 
@@ -124,6 +126,9 @@ struct Bank {
     statements: Statements,
     /// It refuses the lists of the orders it holds.
     refuses_lists: bool,
+    /// What it says about an instant transfer it is asked about; nothing if
+    /// `None`.
+    instant_outcome: Option<InstantOutcome>,
     /// It gives these lists only with a TAN.
     lists_want_tan: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
@@ -371,9 +376,9 @@ impl BankBackend for TestBackend {
                 Err(error) => SyncStatements::Failed(error),
             },
         });
-        let unanswered =
-            |order: &InstantOrder| InstantAnswer { order_ref: order.order_ref, outcome: InstantOutcome::NotAnswered };
-        let instant_orders = fetch.instant_orders.iter().map(unanswered).collect();
+        let outcome = lock(&self.bank).instant_outcome.unwrap_or(InstantOutcome::NotAnswered);
+        let answer = |order: &InstantOrder| InstantAnswer { order_ref: order.order_ref, outcome };
+        let instant_orders = fetch.instant_orders.iter().map(answer).collect();
         Ok(FetchedData { accounts, held_orders, instant_orders, statements: statements.collect() })
     }
 
@@ -1900,6 +1905,84 @@ fn a_list_that_wants_a_tan_comes_only_by_hand() {
     assert!(state.is_current() && state.doubts().is_empty());
     assert_eq!(banking.scheduled_transfers_of(list.account_id), (Some(vec![]), attempt(HeldOutcome::Done)));
     assert_eq!(planned().1, list);
+}
+
+/// Sends an instant transfer the bank hadn't settled when Kontofux stopped
+/// asking.
+fn open_instant_transfer(banking: &Banking) -> u64 {
+    let (id, _) = banking.order_of_kind_to_send(PaymentOrderKind::InstantTransfer);
+    let mut extras = BankExtras::builder();
+    extras.text(keys::ORDER_ID, "IP-1");
+    let outcome = kontofux_core::PaymentOutcome {
+        state: PaymentOrderState::Accepted,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: Some(InstantStatus::InProcess),
+        extras: extras.build(),
+    };
+    let recorded = banking
+        .fixture
+        .app
+        .mutate(Change::Hidden, |database| database.record_payment_outcome(id, outcome, Timestamp::now()));
+    recorded.unwrap().unwrap();
+    id
+}
+
+/// A synchronization asks what became of an instant transfer. Only a failure
+/// is told, once, as the user may have to pay again.
+#[test]
+fn a_sync_learns_what_became_of_an_instant_transfer() {
+    for status in [InstantStatus::Executed, InstantStatus::Failed, InstantStatus::InProcess] {
+        let banking = Banking::new("instant-again", full_sandbox());
+        let id = open_instant_transfer(&banking);
+        banking.bank().instant_outcome = Some(InstantOutcome::Reported { status, code: None });
+
+        let report = banking.synchronize();
+
+        assert_eq!(banking.read(|db| db.payment_order(id).unwrap().instant_status()), Some(status));
+        assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
+        let told: Vec<_> = report.notices.iter().map(|notice| notice.message.as_str()).collect();
+        if status == InstantStatus::Failed {
+            let [text] = told[..] else { panic!("{told:?}") };
+            assert!(text.contains("Erika Mustermann") && text.contains("should come back"), "{text}");
+            assert!(!report.notices[0].subject.is_empty(), "the account's name");
+        } else {
+            assert!(told.is_empty(), "{told:?}");
+        }
+        assert_eq!(banking.sync_plan().instant_orders.len(), usize::from(status == InstantStatus::InProcess));
+        assert!(banking.synchronize().notices.is_empty(), "told once");
+    }
+}
+
+/// A TAN isn't asked for, and a question that ended the dialog or the helper
+/// gives the account data another chance: the transfer isn't asked about again.
+#[test]
+fn a_question_about_an_instant_transfer_that_costs_something_is_given_up() {
+    let banking = Banking::new("instant-given-up", full_sandbox());
+    open_instant_transfer(&banking);
+    banking.bank().instant_outcome = Some(InstantOutcome::WantsTan);
+    assert!(banking.synchronize().notices.is_empty());
+    assert_eq!(banking.sync_plan().instant_orders, []);
+
+    let banking = Banking::new("instant-ended", full_sandbox());
+    open_instant_transfer(&banking);
+    banking.bank().instant_outcome = Some(InstantOutcome::EndedDialog { by_bank: false });
+    banking.synchronize();
+    assert_eq!(banking.sync_plan().instant_orders, [], "not on this day");
+
+    let banking = Banking::new("instant-lost", full_sandbox());
+    let id = open_instant_transfer(&banking);
+    let plan = banking.sync_plan();
+    assert_eq!(plan.instant_orders.len(), 1);
+    let after_question = banking.stop_at(BEFORE_STATEMENTS);
+    let report = banking.start_sync(plan);
+    banking.until_reached(&after_question);
+    banking.process().kill().unwrap();
+    after_question.go_on();
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+    assert_eq!(banking.sync_plan().instant_orders, []);
+    let status = banking.read(|db| db.payment_order(id).unwrap().instant_status());
+    assert_eq!(status, Some(InstantStatus::InProcess));
 }
 
 /// If the helper dies, perhaps over a list, the next sync of the day gets

@@ -24,7 +24,7 @@
 // IBAN, and the row says so.
 
 use crate::i18n::gettext;
-use crate::instant_status::InstantTransferStatus;
+use crate::instant_status;
 use kontofux_core::extras::keys;
 use kontofux_core::reports::{Transfer, TransferCounterpart, TransferFound};
 use kontofux_core::sepa::{normalize_iban, validate_any_iban};
@@ -129,10 +129,12 @@ fn also_reported_row(tx: &Transaction) -> Option<DetailTexts> {
 
 /// Whether the instant transfer sent with Kontofux that `tx` booked arrived;
 /// `None` for any other transaction (of a transfer sent elsewhere Kontofux
-/// knows no status).
+/// knows no status). Where its order was removed, as it stood then.
 fn instant_status_row(database: &Database, tx: &Transaction) -> Option<DetailTexts> {
-    let order = database.payment_order_booked_by(tx.id)?;
-    InstantTransferStatus::of_order(order).map(InstantTransferStatus::recorded_row)
+    match database.payment_order_booked_by(tx.id) {
+        Some(order) => instant_status::order_row(order),
+        None => tx.kept_instant_report().map(instant_status::kept_row),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -987,6 +989,24 @@ mod tests {
             assert_eq!(rows[at].value.text, expected);
             assert_eq!(titles[at - 1], "Recipient BIC", "{titles:?}");
             assert_eq!(titles[at + 1], "Purpose", "{titles:?}");
+        }
+    }
+
+    /// The status outlives the order it was sent as.
+    #[test]
+    fn the_instant_status_stays_when_the_order_is_removed() {
+        for status in [InstantStatus::Executed, InstantStatus::InProcess, InstantStatus::Failed] {
+            let (mut database, tx) = booked_as(Transaction::default(), PaymentOrderKind::InstantTransfer, Some(status));
+            let row = |database: &Database| {
+                let rows =
+                    transaction_details(database, database.transaction(tx.id).unwrap(), DetailsContext::default());
+                shown(&rows.payment).into_iter().find(|row| row.starts_with("Instant Transfer Status"))
+            };
+            let before = row(&database);
+            assert!(before.is_some());
+            let order = database.payment_order_booked_by(tx.id).unwrap().id();
+            database.remove_payment_order(order).unwrap();
+            assert_eq!(row(&database), before, "{status:?}");
         }
     }
 

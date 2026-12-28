@@ -1500,10 +1500,14 @@ says what the bank reported: **Received by Payee**, **Not Confirmed Yet** (the
 bank had no final answer), **Failed** (in red: the money should come back to
 your account) or **Not Reported by Bank**. Once the transfer is booked and
 Kontofux recognised the booking, the details of its transaction show the
-status as well, and so does **Payment Orders**. Kontofux doesn't ask again
-later: there, a transfer without a final answer says **Not Confirmed When Last
-Asked**; your account or the payee can tell. That the transfer is booked only
-means that the money left your account.
+status as well, and so does **Payment Orders**; the details keep it when you
+remove the order. Where the bank had no final answer, Kontofux asks again with
+each synchronization of the account, for two weeks and never with a TAN. Until
+then it says **Not Confirmed When Last Asked** and when your bank last answered;
+your account or the payee can tell more. If the transfer turns out to have
+failed, Kontofux tells you after the synchronization: check that the money came
+back before you send it again. That the transfer is booked only means that the
+money left your account.
 
 Sent orders are listed under **Payment Orders**, the newest first; **Show
 Older Orders** at the end of the list adds older ones. An order you should

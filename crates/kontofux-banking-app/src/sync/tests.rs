@@ -327,6 +327,37 @@ fn a_list_left_alone_for_now_is_not_planned() {
     assert_eq!(lists_on(TODAY.add_days(1)), tomorrow);
 }
 
+/// Instant transfers sent before are asked about with the data of the account
+/// they were sent from, not with older transactions, by a backend that has none,
+/// or a plugin's.
+#[test]
+fn open_instant_transfers_are_asked_about_along_with_their_account() {
+    let at = Timestamp(TODAY.day_number() * 86_400);
+    let asked = |db: &Database, scope, options, operations| -> Vec<u64> {
+        let plans = plan(db, scope, options, operations);
+        plans.iter().flat_map(|plan| &plan.instant_orders).map(|order| order.order_ref).collect()
+    };
+    let mut f = fixture();
+    let id = crate::instant_orders::tests::sent_at(&mut f.db, f.giro, "IP-1", at);
+    let everything = || SupportedOperations { instant_transfers: true, ..everything() };
+    assert_eq!(asked(&f.db, SyncScope::All, options(), everything()), [id]);
+    assert_eq!(asked(&f.db, SyncScope::Account(f.savings), options(), everything()), []);
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    assert_eq!(asked(&f.db, SyncScope::All, older, everything()), []);
+    let without = SupportedOperations { instant_transfers: false, ..everything() };
+    assert_eq!(asked(&f.db, SyncScope::All, options(), without), []);
+    let Request::FetchAccountData { fetch, .. } =
+        plan(&f.db, SyncScope::Connection(f.first), options(), everything())[0].request()
+    else {
+        panic!("not a fetch request")
+    };
+    assert_eq!(fetch.instant_orders[0].account, fetch.accounts[0].account);
+
+    let (mut f, plugin) = with_plugin();
+    crate::instant_orders::tests::sent_at(&mut f.db, f.cash, "IP-2", at);
+    assert_eq!(asked(&f.db, SyncScope::Connection(plugin), options(), everything()), []);
+}
+
 #[test]
 fn neither_a_plugin_nor_a_depot_has_lists_of_held_orders() {
     let (f, depot) = with_depot();
