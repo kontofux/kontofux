@@ -129,6 +129,8 @@ struct Bank {
     /// What it says about an instant transfer it is asked about; nothing if
     /// `None`.
     instant_outcome: Option<InstantOutcome>,
+    /// It turns every login away with an error of this kind.
+    login_fails: Option<BankErrorKind>,
     /// It gives these lists only with a TAN.
     lists_want_tan: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
@@ -209,6 +211,9 @@ impl TestBackend {
         let pin = op.ask_secret(prompt)?;
         lock(&self.bank).received.push(pin.expose().to_owned());
         let accepted = pin.expose() == PIN;
+        if let Some(kind) = lock(&self.bank).login_fails {
+            return Err(BankError::new(kind, "not now"));
+        }
         op.emit(Event::PinChecked { login: offline_demo::LOGIN.into(), accepted });
         if accepted {
             Ok(())
@@ -1077,11 +1082,20 @@ impl Banking {
     }
 
     fn sync_plan(&self) -> ConnectionPlan {
+        self.sync_plan_on(self.today)
+    }
+
+    /// How many instant transfers tomorrow's sync asks about.
+    fn instant_orders_tomorrow(&self) -> usize {
+        self.sync_plan_on(self.today.add_days(1)).instant_orders.len()
+    }
+
+    fn sync_plan_on(&self, today: Date) -> ConnectionPlan {
         let operations = self.fixture.host.wait({
             let service = Rc::clone(&self.service);
             async move { service.capabilities().await }
         });
-        let options = SyncOptions { today: self.today, history_from: None };
+        let options = SyncOptions { today, history_from: None };
         let mut plans =
             self.read(|database| sync::plan(database, SyncScope::All, options, operations.unwrap().operations));
         assert_eq!(plans.len(), 1, "the demo connection");
@@ -1955,9 +1969,9 @@ fn a_sync_learns_what_became_of_an_instant_transfer() {
 }
 
 /// A TAN isn't asked for, and a question that ended the dialog or the helper
-/// gives the account data another chance: the transfer isn't asked about again.
+/// gives the next sync of the day a chance: it goes without them.
 #[test]
-fn a_question_about_an_instant_transfer_that_costs_something_is_given_up() {
+fn a_question_about_an_instant_transfer_that_costs_something_isnt_asked_again_that_day() {
     let banking = Banking::new("instant-given-up", full_sandbox());
     open_instant_transfer(&banking);
     banking.bank().instant_outcome = Some(InstantOutcome::WantsTan);
@@ -1966,9 +1980,10 @@ fn a_question_about_an_instant_transfer_that_costs_something_is_given_up() {
 
     let banking = Banking::new("instant-ended", full_sandbox());
     open_instant_transfer(&banking);
-    banking.bank().instant_outcome = Some(InstantOutcome::EndedDialog { by_bank: false });
+    banking.bank().instant_outcome = Some(InstantOutcome::EndedDialog);
     banking.synchronize();
-    assert_eq!(banking.sync_plan().instant_orders, [], "not on this day");
+    assert_eq!(banking.sync_plan().instant_orders, []);
+    assert_eq!(banking.instant_orders_tomorrow(), 1);
 
     let banking = Banking::new("instant-lost", full_sandbox());
     let id = open_instant_transfer(&banking);
@@ -1981,8 +1996,21 @@ fn a_question_about_an_instant_transfer_that_costs_something_is_given_up() {
     after_question.go_on();
     banking.fixture.host.run_until(|| report.borrow().is_some());
     assert_eq!(banking.sync_plan().instant_orders, []);
+    assert_eq!(banking.instant_orders_tomorrow(), 1);
     let status = banking.read(|db| db.payment_order(id).unwrap().instant_status());
     assert_eq!(status, Some(InstantStatus::InProcess));
+}
+
+/// A bank that turns a login away ("not now") was asked nothing.
+#[test]
+fn a_login_that_fails_leaves_an_instant_transfer_open() {
+    let banking = Banking::new("instant-login-failed", full_sandbox());
+    open_instant_transfer(&banking);
+    banking.bank().login_fails = Some(BankErrorKind::Backend);
+    for _ in 0..2 {
+        assert_eq!(banking.synchronize().failures.len(), 1);
+        assert_eq!(banking.instant_orders_tomorrow(), 1);
+    }
 }
 
 /// If the helper dies, perhaps over a list, the next sync of the day gets

@@ -110,7 +110,7 @@ fn ask_again<C: Connector>(
         // It hadn't before, or the turn would never have come.
         Some(Turn::Taken(Err(error))) if login.has_ended() => match error.kind {
             BankErrorKind::Cancelled => InstantOutcome::NotAnswered,
-            kind => InstantOutcome::EndedDialog { by_bank: !matches!(kind, BankErrorKind::Network) },
+            _ => InstantOutcome::EndedDialog,
         },
         _ => InstantOutcome::NotAnswered,
     }

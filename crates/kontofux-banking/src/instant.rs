@@ -44,9 +44,8 @@ pub enum InstantOutcome {
     /// The bank wants a TAN for that. The user wasn't asked for it.
     WantsTan,
     /// The question ended the dialog, and with it whatever was to come after
-    /// it. `by_bank`: by the bank's answer, so asking again would do the same;
-    /// otherwise the connection failed.
-    EndedDialog { by_bank: bool },
+    /// it: by the bank's answer, or because the connection failed.
+    EndedDialog,
     /// The bank said nothing: it doesn't offer the question, refused it, gave
     /// no status, or the operation ended before.
     NotAnswered,

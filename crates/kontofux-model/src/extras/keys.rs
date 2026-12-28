@@ -743,6 +743,8 @@ keys! {
     /// by the app only.
     INSTANT_STATUS_ASKED = 254: Number in [];
     /// Of an instant transfer's order: its bank isn't asked where it stands
-    /// before this day. Added by the app only.
+    /// before this day, as asking cost a synchronization something. Stays
+    /// until the bank answers: the next time, asking ends for good. Added by
+    /// the app only.
     INSTANT_STATUS_PAUSED_UNTIL = 255: Date in [];
 }

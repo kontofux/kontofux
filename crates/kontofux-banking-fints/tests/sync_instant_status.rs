@@ -185,14 +185,14 @@ fn a_question_that_ends_the_dialog_costs_no_account_data() {
     let closed = Reshape::add(Target::Message, ReturnCode::new(9800).unwrap());
     let at = || At::Transaction(STATUS);
     let banks = [
-        (bank(0).fault(at(), Fault::ConnectionLost(Delivery::Unknown)), false),
-        (bank(0).fault(at(), Fault::Garbage), true),
-        (bank(0).reject(STATUS, ReturnCode::new(9010).unwrap(), "Nein").reshape(at(), [closed]), true),
+        bank(0).fault(at(), Fault::ConnectionLost(Delivery::Unknown)),
+        bank(0).fault(at(), Fault::Garbage),
+        bank(0).reject(STATUS, ReturnCode::new(9010).unwrap(), "Nein").reshape(at(), [closed]),
     ];
-    for (scenario, by_bank) in banks {
+    for scenario in banks {
         let (data, outcomes) = sync(&mut App::new(scenario), vec![order(1), order(2)]);
 
-        assert_eq!(outcomes, [InstantOutcome::EndedDialog { by_bank }, InstantOutcome::NotAnswered]);
+        assert_eq!(outcomes, [InstantOutcome::EndedDialog, InstantOutcome::NotAnswered]);
         assert_eq!(data.statements[0].outcome, SyncStatements::NotTried);
     }
 }

@@ -983,6 +983,22 @@ fn a_paused_question_waits_for_the_next_day() {
     assert_eq!(settled.payment_order(id).unwrap(), &before);
 }
 
+/// Whatever happened once may have had another cause; the second time without
+/// an answer in between, asking isn't worth it.
+#[test]
+fn asking_that_cost_something_is_paused_first_and_then_given_up() {
+    let (mut db, id, _) = instant(Some(InstantStatus::InProcess));
+    db.instant_status_cost_something(id, TODAY);
+    assert_eq!([0, 1].map(|days| asked_by(&db, id, days)), [None, Some("IP-1")]);
+
+    assert!(!db.record_instant_status(id, InstantStatus::InProcess, Some(3), Timestamp(NOW.0 + DAY)));
+    db.instant_status_cost_something(id, TODAY.add_days(2));
+    assert_eq!([2, 3].map(|days| asked_by(&db, id, days)), [None, Some("IP-1")], "the bank had answered");
+
+    db.instant_status_cost_something(id, TODAY.add_days(3));
+    assert_eq!([3, 4, 10].map(|days| asked_by(&db, id, days)), [None; 3]);
+}
+
 /// Given up, because the bank wants a TAN for the answer or the account left
 /// the bank, a transfer keeps its last status, and a late answer is none.
 #[test]

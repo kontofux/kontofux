@@ -34,6 +34,7 @@
 use std::rc::Rc;
 
 use kontofux_banking::{BankErrorKind, FetchedData, InstantAnswer, Response, SyncStatements};
+use kontofux_banking_app::instant_orders::Breakdown;
 use kontofux_banking_app::statements::{self, FetchedWithSync};
 use kontofux_banking_app::sync::{self, AccountFailure, AccountReport, ConnectionPlan, SyncNotes};
 use kontofux_banking_app::{held_orders, instant_orders};
@@ -120,14 +121,14 @@ impl App {
                 report.statements_declined.push(self.connection_name(plan.connection_id));
             }
             Err(failure) => {
-                if broke_down(&failure) {
+                if let Some(breakdown) = broke_down(&failure) {
                     // Perhaps over the lists, the questions or the
                     // statements: without them today, the next sync brings
                     // at least the account data.
                     if !(plan.held_orders.is_empty() && plan.instant_orders.is_empty()) {
                         self.mutate(Change::Hidden, |db| {
                             held_orders::record_breakdown(db, plan.connection_id, &plan.held_orders, today);
-                            instant_orders::record_breakdown(db, &plan.instant_orders);
+                            instant_orders::record_breakdown(db, &plan.instant_orders, breakdown, today);
                         });
                     }
                     let failed = plan.statements.iter().map(|s| (s.account_id, Some(StatementOutcome::Failed)));
@@ -277,13 +278,15 @@ fn failed_instant_transfer_text(order: &PaymentOrder, settings: Settings) -> Str
         .replace("{payee}", order.payee_name())
 }
 
-/// Whether a request failed because the helper or the backend did, not by
-/// what the bank or the user said.
-fn broke_down(failure: &BankFailure) -> bool {
+/// How a request failed because the helper or the backend did, not by what
+/// the bank or the user said; `None` for any other failure.
+fn broke_down(failure: &BankFailure) -> Option<Breakdown> {
     match failure {
-        BankFailure::Interrupted(_) | BankFailure::NotResponding => true,
-        BankFailure::Bank(error) => matches!(error.kind, BankErrorKind::Backend | BankErrorKind::Protocol),
-        _ => false,
+        BankFailure::Interrupted(_) | BankFailure::NotResponding => Some(Breakdown::HelperLost),
+        BankFailure::Bank(error) if matches!(error.kind, BankErrorKind::Backend | BankErrorKind::Protocol) => {
+            Some(Breakdown::Reported)
+        }
+        _ => None,
     }
 }
 

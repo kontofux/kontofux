@@ -165,34 +165,68 @@ fn an_answer_for_another_transfer_changes_nothing() {
     assert_eq!([first, second].map(|id| status(&db, id)), [Some(InstantStatus::InProcess); 2]);
 }
 
-/// A question that ends the dialog costs the statements that come after it:
-/// once, not with every sync for two weeks.
+/// `outcomes` for `asked`, in order.
+fn answered(asked: &[InstantOrder], outcomes: &[InstantOutcome]) -> Vec<InstantAnswer> {
+    let answer = |(order, outcome): (&InstantOrder, &InstantOutcome)| InstantAnswer {
+        order_ref: order.order_ref,
+        outcome: *outcome,
+    };
+    asked.iter().zip(outcomes).map(answer).collect()
+}
+
+/// A question that ends the dialog costs the statements that come after it.
+/// Once that may have been anything; the second time all go, so that several
+/// transfers don't cost a sync each.
 #[test]
-fn a_question_that_ended_the_dialog_pauses_all_and_the_banks_no_is_final() {
-    for (by_bank, tomorrow) in [(true, vec![1, 3]), (false, vec![1, 2, 3])] {
-        let (mut db, [giro, _]) = database();
-        let ids = ["1", "2", "3"].map(|id| sent(&mut db, giro, id));
-        assert_eq!(ids, [1, 2, 3]);
-        let orders = asked(&db, &[giro], TODAY);
-        let in_process = InstantOutcome::Reported { status: InstantStatus::InProcess, code: Some(3) };
-        let outcomes = [in_process, InstantOutcome::EndedDialog { by_bank }, InstantOutcome::NotAnswered];
-        let answers = ids.iter().zip(outcomes).map(|(id, outcome)| InstantAnswer { order_ref: *id, outcome });
-        let answers = answers.collect();
-
-        assert_eq!(apply(&mut db, &orders, answers, TODAY, AT), []);
-
-        assert_eq!(asked(&db, &[giro], TODAY), [], "by_bank {by_bank}");
-        let refs: Vec<u64> = asked(&db, &[giro], TODAY.add_days(1)).iter().map(|order| order.order_ref).collect();
-        assert_eq!(refs, tomorrow, "by_bank {by_bank}");
+fn questions_that_end_the_dialog_are_paused_first_and_then_given_up() {
+    use InstantOutcome::{EndedDialog, NotAnswered};
+    let (mut db, [giro, _]) = database();
+    let ids = ["1", "2", "3"].map(|id| sent(&mut db, giro, id));
+    let refs = |db: &Database, days| -> Vec<u64> {
+        asked(db, &[giro], TODAY.add_days(days)).iter().map(|order| order.order_ref).collect()
+    };
+    for (day, outcomes, next) in
+        [(0, [EndedDialog, NotAnswered, NotAnswered], ids.to_vec()), (1, [EndedDialog; 3], vec![])]
+    {
+        let orders = asked(&db, &[giro], TODAY.add_days(day));
+        assert_eq!(orders.len(), 3);
+        apply(&mut db, &orders, answered(&orders, &outcomes), TODAY.add_days(day), AT);
+        assert_eq!(refs(&db, day), [], "not again on day {day}");
+        assert_eq!(refs(&db, day + 1), next, "after day {day}");
     }
 }
 
+/// One the bank answered isn't given up over another.
 #[test]
-fn a_breakdown_ends_the_questions() {
+fn an_answer_starts_the_count_again() {
     let (mut db, [giro, _]) = database();
-    let id = sent(&mut db, giro, "1");
-    let orders = asked(&db, &[giro], TODAY);
-    record_breakdown(&mut db, &orders);
-    assert_eq!(asked(&db, &[giro], TODAY), []);
-    assert_eq!(status(&db, id), Some(InstantStatus::InProcess), "as it stood");
+    let [good, bad] = ["1", "2"].map(|id| sent(&mut db, giro, id));
+    let in_process = InstantOutcome::Reported { status: InstantStatus::InProcess, code: Some(3) };
+    let refs = |orders: &[InstantOrder]| orders.iter().map(|order| order.order_ref).collect::<Vec<_>>();
+    for (day, expected) in [(0, vec![good, bad]), (1, vec![good, bad]), (2, vec![good])] {
+        let today = TODAY.add_days(day);
+        let orders = asked(&db, &[giro], today);
+        assert_eq!(refs(&orders), expected, "day {day}");
+        apply(&mut db, &orders, answered(&orders, &[in_process, InstantOutcome::EndedDialog]), today, AT);
+    }
+}
+
+/// The helper may have been lost over a question; an error it reported is
+/// most likely a login's that failed before any.
+#[test]
+fn a_breakdown_pauses_the_questions_and_only_a_second_lost_helper_ends_them() {
+    for (breakdown, days_asked) in [(Breakdown::HelperLost, 2), (Breakdown::Reported, 15)] {
+        let (mut db, [giro, _]) = database();
+        let id = sent(&mut db, giro, "1");
+        let mut asked_on = 0;
+        for day in 0..20 {
+            let today = TODAY.add_days(day);
+            let orders = asked(&db, &[giro], today);
+            asked_on += orders.len();
+            record_breakdown(&mut db, &orders, breakdown, today);
+            assert_eq!(asked(&db, &[giro], today), [], "the next sync of the day gets its data");
+        }
+        assert_eq!(asked_on, days_asked, "{breakdown:?}");
+        assert_eq!(status(&db, id), Some(InstantStatus::InProcess), "as it stood");
+    }
 }

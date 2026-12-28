@@ -44,9 +44,10 @@ pub fn planned(database: &Database, accounts: &[&PlannedAccount], today: Date) -
 
 /// Records what the bank answered `at`, on the local day `today`, about the
 /// transfers `asked`; `answers` are one per transfer, in order. Where a
-/// question ended the dialog, it cost the sync its statements: if by the
-/// bank's answer, that transfer isn't asked about again, and none of them on
-/// the same day. Returns the orders that turned out to have failed.
+/// question ended the dialog, it cost the sync its statements: that counts
+/// against all of them
+/// ([`Database::instant_status_cost_something`]), as none of them is worth
+/// another sync's. Returns the orders that turned out to have failed.
 pub fn apply(
     database: &mut Database,
     asked: &[InstantOrder],
@@ -55,7 +56,7 @@ pub fn apply(
     at: Timestamp,
 ) -> Vec<u64> {
     let mut failed = Vec::new();
-    let ended = answers.iter().any(|answer| matches!(answer.outcome, InstantOutcome::EndedDialog { .. }));
+    let ended = answers.iter().any(|answer| answer.outcome == InstantOutcome::EndedDialog);
     for (order, answer) in asked.iter().zip(answers).filter(|(order, answer)| answer.answers(order)) {
         database.note_instant_status_asked(order.order_ref, at);
         match answer.outcome {
@@ -65,23 +66,37 @@ pub fn apply(
                     failed.push(order.order_ref);
                 }
             }
-            InstantOutcome::WantsTan | InstantOutcome::EndedDialog { by_bank: true } => {
-                database.give_up_instant_status(order.order_ref);
-            }
-            InstantOutcome::EndedDialog { by_bank: false } | InstantOutcome::NotAnswered => {}
+            InstantOutcome::WantsTan => database.give_up_instant_status(order.order_ref),
+            InstantOutcome::EndedDialog | InstantOutcome::NotAnswered => {}
         }
-        if ended {
-            database.pause_instant_status(order.order_ref, today);
+    }
+    if ended {
+        for order in asked {
+            database.instant_status_cost_something(order.order_ref, today);
         }
     }
     failed
 }
 
-/// The banking backend broke down, perhaps over the transfers `asked`: they
-/// aren't asked about again, so that they can't cost the next sync its data.
-pub fn record_breakdown(database: &mut Database, asked: &[InstantOrder]) {
+/// How a sync that was to ask about instant transfers failed as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breakdown {
+    /// The helper was lost or stopped responding, perhaps over a question.
+    HelperLost,
+    /// The backend reported an error: most likely the login failed and
+    /// nothing was asked, but it may also have broken down over a question.
+    Reported,
+}
+
+/// The sync that was to ask about the transfers `asked` broke down on
+/// `today`: the next one that day goes without them, so that they can't cost
+/// it its data, too. An error the backend reported never gives them up.
+pub fn record_breakdown(database: &mut Database, asked: &[InstantOrder], breakdown: Breakdown, today: Date) {
     for order in asked {
-        database.give_up_instant_status(order.order_ref);
+        match breakdown {
+            Breakdown::HelperLost => database.instant_status_cost_something(order.order_ref, today),
+            Breakdown::Reported => database.pause_instant_status(order.order_ref, today),
+        }
     }
 }
 

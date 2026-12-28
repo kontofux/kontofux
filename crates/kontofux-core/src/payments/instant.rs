@@ -115,6 +115,8 @@ impl Database {
         let mut extras = order.extras.edit();
         extras.remove(keys::PAYMENT_STATUS.number());
         extras.remove(keys::INSTANT_STATUS_AT.number());
+        // Asking works (again): the next failure is the first one.
+        extras.remove(keys::INSTANT_STATUS_PAUSED_UNTIL.number());
         extras.put(keys::PAYMENT_STATUS, code).put(keys::INSTANT_STATUS_AT, at.0);
         order.extras = extras.build();
         status != InstantStatus::InProcess
@@ -129,8 +131,25 @@ impl Database {
         });
     }
 
-    /// Asks the bank where the instant transfer `id` stands no more on `today`:
-    /// a question cost the dialog. Nothing for one that is settled.
+    /// Notes that asking where instant transfers stand, `id` among them, cost a
+    /// synchronization something on `today`: the statements, or everything if
+    /// the helper was lost. The first time, that may have been anything, so it
+    /// is only paused ([`Self::pause_instant_status`]); the next time without an
+    /// answer in between it is given up ([`Self::give_up_instant_status`]).
+    /// Nothing for one that is settled.
+    pub fn instant_status_cost_something(&mut self, id: u64, today: Date) {
+        let paused_before =
+            self.payment_order(id).is_some_and(|order| order.extras.get(keys::INSTANT_STATUS_PAUSED_UNTIL).is_some());
+        if paused_before {
+            self.give_up_instant_status(id);
+        } else {
+            self.pause_instant_status(id, today);
+        }
+    }
+
+    /// Asks the bank where the instant transfer `id` stands no more on `today`.
+    /// That it was paused stays noted until the bank answers. Nothing for one
+    /// that is settled.
     pub fn pause_instant_status(&mut self, id: u64, today: Date) {
         self.edit_open_instant_status(id, |extras| {
             extras.remove(keys::INSTANT_STATUS_PAUSED_UNTIL.number());
@@ -147,9 +166,9 @@ impl Database {
     }
 
     /// Asks the bank no more where the instant transfer `id` stands: it wants
-    /// a TAN for that or closed the dialog over it, or the banking backend broke
-    /// down, perhaps over it.
-    /// Nothing for one that is settled.
+    /// a TAN for that, or asking cost a synchronization something again
+    /// ([`Self::instant_status_cost_something`]). Nothing for one that is
+    /// settled.
     pub fn give_up_instant_status(&mut self, id: u64) {
         if let Ok(order) = self.payment_order_mut(id) {
             order.give_up_instant_status();

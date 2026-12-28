@@ -4133,15 +4133,16 @@ Nobody is asked for a TAN: where `HIPINS` demands one for `HKIPS` the bank isn't
 asked, and a challenge that comes all the same is cancelled without a prompt
 (`Asking::Never`); both are `WantsTan`, also for the transfers after it. A
 question that ends the dialog, and so costs the sync its statements, is
-`EndedDialog`, which tells the bank's doing from a failed connection. Whatever
-else goes wrong is `NotAnswered`. The app
+`EndedDialog`. Whatever else goes wrong is `NotAnswered`. The app
 (`kontofux_banking_app::instant_orders`) asks about the open transfers of the
 accounts whose balances or transactions it reads, the one asked about longest
-ago first (no plugin's, not for older transactions). It records the answers,
-asks no more that day where a question ended the dialog, and never again about
-the transfer over which the bank ended it, and tells a transfer that failed
-after all as a notice of the sync; the other answers only show in the order's
-row.
+ago first (no plugin's, not for older transactions). It records the answers and
+tells a transfer that failed after all as a notice of the sync; the other
+answers only show in the order's row. Where a question ended the dialog or the
+helper was lost, all transfers asked about are paused until the next day, and
+given up if that happens again before the bank answered
+(`Database::instant_status_cost_something`). An error of the whole request
+(mostly a login that failed before anything was asked) only pauses them.
 
 **Kinds.** `OrderRequest::{Transfer(PaymentRequest { kind:
 PaymentKind::{Standard, Instant, Scheduled(date)} }), StandingOrder,
@@ -4348,10 +4349,10 @@ bank's rules, unsettled orders, stale, cancelled, other).
    counts as received. For one in process `PaymentOrder::open_instant_status`
    gives the bank's id by which to ask again with a sync, for 14 days; the
    status only goes forward (`Database::record_instant_status`), and asking ends
-   for good when the bank wants a TAN for it or closes the dialog over it, the
-   helper breaks down in a sync that asked, or the account's link ends
-   (`INSTANT_STATUS_GIVEN_UP`). When the order is removed, its matched
-   transaction keeps the status and its time (`Transaction::kept_instant_report`).
+   for good when the bank wants a TAN for it, when it cost a sync something
+   twice, or when the account's link ends (`INSTANT_STATUS_GIVEN_UP`). When
+   the order is removed, its matched transaction keeps the status and its time
+   (`Transaction::kept_instant_report`).
    An error response, a lost helper or a killed operation →
    `Unknown`; only a request that never reached a helper counts as not sent
    (`BankFailure::sent_nothing`: busy, locked, unavailable, demo bank only,
