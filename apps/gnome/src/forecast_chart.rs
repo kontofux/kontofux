@@ -19,11 +19,13 @@
  */
 
 // The forecast chart of the Reports tab: the balance of the current period
-// so far as a solid line, from today on the expected balance as a dashed
-// line in a shaded band (the likely range), and dots where payments are
-// due. One period fits the width, so it doesn't scroll. Hovering shows a
-// day's figures; the card writes everything out, and the chart describes
-// itself to screen readers (`report_text::forecast_summary`). What it shows
+// so far as a solid line, from today to the end of the next period the
+// expected balance as a dashed line in a shaded band (the likely range), dots
+// where payments are due, rings around the lowest balance of each period and
+// a line where the next one starts. Two periods fit the width, so it doesn't
+// scroll. Hovering shows a day's figures; the rows around it write everything
+// out, and the chart describes itself to screen readers
+// (`forecast_text::chart_summary`). What it shows
 // and the geometry are `kontofux_app::forecast_chart`, tested without a
 // display.
 
@@ -152,13 +154,11 @@ fn draw(
         // The expected balance.
         cr.set_line_width(2.0);
         cr.set_dash(&[6.0, 4.0], 0.0);
+        // Payments due by now lie between the balance and today's expected
+        // one.
+        cr.move_to(x(today), y(series.actual.last().copied().unwrap_or_default()));
         for (offset, day) in series.projected.iter().enumerate() {
-            let (px, py) = (x(today + offset), y(day.expected));
-            if offset == 0 {
-                cr.move_to(px, py);
-            } else {
-                cr.line_to(px, py);
-            }
+            cr.line_to(x(today + offset), y(day.expected));
         }
         style.accent(cr, 1.0);
         let _ = cr.stroke();
@@ -192,24 +192,37 @@ fn draw(
         }
     }
 
-    // Today's line and the labels: first day, today, last day.
-    style.text(cr, 0.35);
+    // The lowest balance of each period.
+    cr.set_line_width(2.0);
+    for &index in &series.lowest {
+        if let Some(value) = series.expected(index) {
+            cr.new_sub_path();
+            cr.arc(x(index), y(value), DOT_RADIUS * 2.0, 0.0, std::f64::consts::TAU);
+            style.text(cr, 1.0);
+            let _ = cr.stroke();
+        }
+    }
+
+    // Lines at today and at the start of the next period, and the labels.
     cr.set_line_width(1.0);
-    cr.move_to(x(today), PAD_TOP);
-    cr.line_to(x(today), PAD_TOP + plot_h);
-    let _ = cr.stroke();
+    for index in std::iter::once(today).chain(series.next_period) {
+        style.text(cr, 0.35);
+        cr.move_to(x(index), PAD_TOP);
+        cr.line_to(x(index), PAD_TOP + plot_h);
+        let _ = cr.stroke();
+    }
     let baseline = PAD_TOP + plot_h + label_band - 6.0;
     let mut placed: Vec<(f64, f64)> = Vec::new();
-    for (index, label) in [(today, &series.labels[1]), (0, &series.labels[0]), (count - 1, &series.labels[2])] {
+    for (index, label) in &series.labels {
         let Ok(extents) = cr.text_extents(label) else { continue };
-        let start = (x(index) - extents.width() / 2.0).clamp(left, (right - extents.width()).max(left));
+        let start = (x(*index) - extents.width() / 2.0).clamp(left, (right - extents.width()).max(left));
         let end = start + extents.width();
-        // Today's label wins over an edge label it would overlap.
+        // An earlier label wins over a later one it would overlap.
         if placed.iter().any(|&(a, b)| start < b + 6.0 && end + 6.0 > a) {
             continue;
         }
         placed.push((start, end));
-        style.text(cr, if index == today { 1.0 } else { 0.7 });
+        style.text(cr, if *index == today { 1.0 } else { 0.7 });
         cr.move_to(start, baseline);
         let _ = cr.show_text(label);
     }

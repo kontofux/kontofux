@@ -61,14 +61,16 @@ pub(crate) use builtin::default_categories;
 pub use builtin::{builtin_rules, BuiltinMatcher, BuiltinRule};
 pub use change::{Gap, GapReason, Moved, PeriodChange};
 pub use edit::{CategoryDeletion, CategoryPlacement, ConditionError, ReportDataError};
-pub use forecast::{AheadPayment, DuePayment, Forecast, ForecastDay, ProjectedDay, Projection, Shortfall};
+pub use forecast::{AheadPayment, ForecastDay, ProjectedDay, Shortfall};
 pub use model::{
     Budget, BudgetLimit, BuiltinCategory, Cadence, Category, CategoryColor, CategoryRole, CategoryRule, Direction,
     EarlierSeries, ManualRecurring, OtherAccount, OtherAccountKind, PayeeKey, PayerKey, PeriodMode, PeriodOwner,
     RecurringDecision, RecurringOverride, RejectedContinuation, ReportSettings, RuleCondition, SalaryChoice,
     ScopePeriod, SeriesKey, TransferMark,
 };
-pub use outlook::{BankList, ExpectedPayment, ExpectedSource, LateSalary, LowPoint, Outlook, OutlookPeriod};
+pub use outlook::{
+    AccountOutlook, BankList, ExpectedPayment, ExpectedSource, LateSalary, LowPoint, Outlook, OutlookPeriod,
+};
 pub use periods::{Month, NextSalary, Period, PeriodStart, MAX_PERIODS};
 pub(crate) use planned::awaited_transfers;
 pub use planned::Certainty;

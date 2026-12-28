@@ -48,6 +48,7 @@ use crate::reports_view::{
 use crate::transactions::TransactionSelection;
 use crate::widgets;
 use crate::window::KontofuxWindow;
+use kontofux_app::accounts::AccountFilter;
 use kontofux_app::change::{Change, Touched};
 use kontofux_app::reports::{
     always_account, automatic_category, period_index, report_error_message, set_scope_mode, trend_choices,
@@ -159,11 +160,18 @@ impl KontofuxWindow {
                 SeriesEdit::Unmark { key, name } => crate::recurring_dialog::remove(&win, &key, &name),
             }
         });
+        let weak = self.downgrade();
+        let on_account = Box::new(move |account| {
+            if let Some(win) = weak.upgrade() {
+                crate::accounts::select(&win.imp().account_list, AccountFilter::Account(account));
+            }
+        });
         self.imp().reports_view.set_callbacks(ReportsCallbacks {
             on_drill_down,
             on_period_changed,
             on_recurring,
             on_series_edit,
+            on_account,
         });
 
         let previous = gio::ActionEntry::builder("previous-period")

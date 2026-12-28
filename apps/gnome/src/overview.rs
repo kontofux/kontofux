@@ -45,7 +45,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_core::reports::{needs_attention, Analysis, Attention, Forecast, PeriodChange, PeriodMode, ReportScope};
+use kontofux_core::reports::{needs_attention, Analysis, Attention, Outlook, PeriodChange, PeriodMode, ReportScope};
 use kontofux_core::{Database, Date, MoneyError, Settings};
 
 use crate::chart;
@@ -66,7 +66,7 @@ pub(crate) struct Answer {
     /// The most urgent of what needs attention.
     attention: Option<Attention>,
     /// Of the current period, with an everyday account.
-    forecast: Option<Forecast>,
+    forecast: Option<Outlook>,
     salary_periods: bool,
 }
 
@@ -568,7 +568,7 @@ impl KontofuxWindow {
                     .unwrap_or_default(),
                 _ => String::new(),
             };
-            let end = answer.forecast.as_ref().map_or(today, |forecast| forecast.period_end);
+            let end = answer.forecast.as_ref().map_or(today, |forecast| forecast.periods[0].end);
             let words =
                 kontofux_app::report_text::attention_text(item, &category, answer.salary_periods, end, today, settings);
             let row = plain_text::action_row(&words.title, &words.subtitle);
@@ -872,7 +872,7 @@ fn query(analysis: &Analysis, scope: ReportScope, everyday: bool) -> Answer {
     let index = analysis.current_period(scope);
     let change = analysis.period_change(scope, index);
     let forecast = if everyday {
-        analysis.forecast(scope).unwrap_or_else(|error| {
+        analysis.outlook(scope).unwrap_or_else(|error| {
             log::error!("Computing the forecast failed: {error}");
             None
         })

@@ -18,12 +18,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The outlook over the current and the next period (design:
+// The forecast over the current and the next period (design:
 // docs/architecture.md, "Reports engine"): whether the money at hand and the
-// next salary cover what has to be paid, day by day, over the same accounts
-// as the forecast.
+// next salary cover what has to be paid, day by day, over the accounts money
+// is spent from (`forecast`, which has the parts it is made from).
 //
-// - It starts from the forecast's balance now. Entries the bank dates after
+// - It starts from the balance now. Entries the bank dates after
 //   the current period count on their day (one booked is in the balance).
 // - Payments to come, each once: those the user ordered (`planned`), those
 //   of reliable recurring series that aren't one of these, and in salary
@@ -37,12 +37,13 @@
 // - An account kept twice counts once: the copy its bank was asked for last.
 
 use super::aggregate::money;
-use super::forecast::{spendable_per_day, Accounts, ProjectedDay};
+use super::alerts::Attention;
+use super::forecast::{spendable_per_day, Accounts, AheadPayment, ForecastDay, ProjectedDay, Shortfall};
 use super::model::{Cadence, Direction, SeriesKey};
 use super::planned::{Certainty, PlannedSource};
 use super::scope::ReportScope;
 use super::{Analysis, Period};
-use crate::{Date, HeldKind, Money, MoneyError, StandingOrderPeriod, Timestamp};
+use crate::{AccountType, Date, HeldKind, Money, MoneyError, StandingOrderPeriod, Timestamp};
 
 /// The first days of the next period looked at on their own: rent and other
 /// bills are due then.
@@ -51,6 +52,12 @@ const START_DAYS: i64 = 7;
 /// What the current and the next period are expected to bring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outlook {
+    /// The accounts' booked balances plus pending entries dated up to the
+    /// current period's end.
+    pub balance_now: Money,
+    /// The balance at the end of each day of the current period so far (at
+    /// most the last 400), oldest first, the last one today's.
+    pub actual: Vec<ForecastDay>,
     /// The current period from today on, and the next one.
     pub periods: [OutlookPeriod; 2],
     /// The lowest balance of the next period's first week.
@@ -58,6 +65,10 @@ pub struct Outlook {
     /// Every payment to come, by the day it counts on, money in before money
     /// out.
     pub payments: Vec<ExpectedPayment>,
+    /// Entries the bank dates after the current period that no figure counts:
+    /// booked ones are in the balance already, pending ones come after the
+    /// next period.
+    pub ahead: Vec<AheadPayment>,
     /// The expected balance at the end of each day, from today to the next
     /// period's last.
     pub days: Vec<ProjectedDay>,
@@ -88,6 +99,37 @@ pub struct OutlookPeriod {
     pub expected_end: Money,
     pub low_end: Money,
     pub high_end: Money,
+    /// Its payments' money in, and out as a magnitude.
+    pub coming_in: Money,
+    pub going_out: Money,
+}
+
+/// The forecast of one of several accounts, over the periods of them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountOutlook {
+    pub account: u64,
+    pub periods: [OutlookPeriod; 2],
+}
+
+impl Outlook {
+    /// The first period in which the balance is expected to drop below zero,
+    /// as the warning it is.
+    pub fn shortfall(&self) -> Option<Attention> {
+        let [current, next] = self.periods.map(|period| period.lowest.shortfall());
+        current.map(Attention::Shortfall).or(next.map(Attention::NextShortfall))
+    }
+
+    /// The payments counted in the current (0) or the next (1) period.
+    pub fn payments_in(&self, period: usize) -> &[ExpectedPayment] {
+        let today = self.actual.last().map_or(self.periods[0].start, |day| day.date);
+        let split = self.payments.partition_point(|payment| payment.date.max(today) < self.periods[1].start);
+        let (current, next) = self.payments.split_at(split);
+        if period == 0 {
+            current
+        } else {
+            next
+        }
+    }
 }
 
 /// The lowest expected balance of some days.
@@ -99,6 +141,14 @@ pub struct LowPoint {
     pub balance: Money,
     /// The first day that ends below zero.
     pub below_zero_from: Option<Date>,
+}
+
+impl LowPoint {
+    /// Whether the balance drops below zero, and by how much at its lowest.
+    pub fn shortfall(&self) -> Option<Shortfall> {
+        let date = self.below_zero_from?;
+        Some(Shortfall { amount: self.balance.checked_abs().ok()?, date })
+    }
 }
 
 /// A salary that didn't come on its day.
@@ -140,7 +190,7 @@ pub enum ExpectedSource {
     /// An order sent with Kontofux, by id, that the balance doesn't show yet.
     Order(u64),
     /// A recurring payment.
-    Recurring { key: SeriesKey, cadence: Cadence, category: Option<u64> },
+    Recurring { key: SeriesKey, cadence: Cadence },
     /// The salary that starts the next period.
     Salary,
 }
@@ -164,7 +214,30 @@ impl Analysis {
     /// The outlook of `scope` over the current and the next period; `None`
     /// if the scope has no checking, credit card or cash account.
     pub fn outlook(&self, scope: ReportScope) -> Result<Option<Outlook>, MoneyError> {
-        let Some(accounts) = self.outlook_accounts(scope) else { return Ok(None) };
+        self.outlook_accounts(scope).map(|accounts| self.outlook_of(&accounts)).transpose()
+    }
+
+    /// The outlook of each checking account of `scope` on its own, over the
+    /// periods of `scope`: a sum can hide that one of them runs dry. None if
+    /// the outlook of `scope` is that of one account anyway.
+    pub fn account_outlooks(&self, scope: ReportScope) -> Result<Vec<AccountOutlook>, MoneyError> {
+        let Some(all) = self.outlook_accounts(scope) else { return Ok(Vec::new()) };
+        if all.spendable.iter().filter(|spendable| **spendable).count() < 2 {
+            return Ok(Vec::new());
+        }
+        let mut outlooks = Vec::new();
+        for (index, &account) in self.accounts.iter().enumerate().filter(|(index, _)| all.spendable[*index]) {
+            let checking = self.account_info[index].is_some_and(|info| info.account_type == AccountType::Checking);
+            let Some(mut accounts) = self.outlook_accounts(ReportScope::Account(account)).filter(|_| checking) else {
+                continue;
+            };
+            accounts.filter.plan = all.filter.plan;
+            outlooks.push(AccountOutlook { account, periods: self.outlook_of(&accounts)?.periods });
+        }
+        Ok(outlooks)
+    }
+
+    fn outlook_of(&self, accounts: &Accounts) -> Result<Outlook, MoneyError> {
         let currency = accounts.currency;
         let today = self.today;
         let plan = accounts.filter.plan;
@@ -175,15 +248,15 @@ impl Analysis {
         let days_until = |day: Date| today.days_until(day).max(0);
         let horizon = days_until(next.end);
 
-        let balance_now = self.balance_now(&accounts);
-        let mut payments = self.expected_payments(&accounts, &next)?;
+        let balance_now = self.balance_now(accounts);
+        let mut payments = self.expected_payments(accounts, &next)?;
         // Money in first: no payment shows a balance the day doesn't end with.
         payments.sort_by(|a, b| {
             let order = |p: &ExpectedPayment| (p.date.max(today), p.amount.is_negative(), p.date);
             order(a).cmp(&order(b)).then_with(|| a.name.cmp(&b.name))
         });
 
-        let everyday = self.everyday_rates(&accounts, index, horizon);
+        let everyday = self.everyday_rates(accounts, index, horizon);
         let spent = |day: i64| -> Spent { everyday.as_ref().map_or((0, 0, 0), |everyday| everyday.spent(day)) };
         let mut balance = balance_now;
         for payment in &mut payments {
@@ -216,16 +289,23 @@ impl Analysis {
             lowest(days.iter().filter(|day| (from..=to).contains(&day.date)).map(|day| (day.date, day.expected)))
                 .unwrap_or(LowPoint { date: first.date, balance: first.expected, below_zero_from: None })
         };
-        let period = |start: Date, end: Date| {
+        let sum = |from: Date, to: Date, coming_in: bool| {
+            let of_period =
+                on_day.iter().filter(|(day, amount)| (from..=to).contains(day) && (*amount > 0) == coming_in);
+            money(of_period.map(|(_, amount)| amount.abs()).sum(), currency)
+        };
+        let period = |start: Date, end: Date| -> Result<OutlookPeriod, MoneyError> {
             let last = days[usize::try_from(days_until(end)).unwrap_or(0).min(days.len() - 1)];
-            OutlookPeriod {
+            Ok(OutlookPeriod {
                 start,
                 end,
                 lowest: low_point(start, end),
                 expected_end: last.expected,
                 low_end: last.low,
                 high_end: last.high,
-            }
+                coming_in: sum(start, end, true)?,
+                going_out: sum(start, end, false)?,
+            })
         };
         let late_salary = match plan.next_salary.filter(|salary| salary.overdue) {
             None => None,
@@ -252,8 +332,8 @@ impl Analysis {
             _ => None,
         };
         let lists = self.planned.lists.iter().filter(|list| accounts.spendable[list.account as usize]);
-        Ok(Some(Outlook {
-            periods: [period(start, current_end), period(next.start, next.end)],
+        Ok(Outlook {
+            periods: [period(start, current_end)?, period(next.start, next.end)?],
             start_of_next: low_point(next.start, next.end.min(next.start.add_days(START_DAYS - 1))),
             everyday_from: everyday.as_ref().map(|everyday| everyday.periods),
             per_day,
@@ -267,9 +347,12 @@ impl Analysis {
                     outdated: list.outdated,
                 })
                 .collect(),
+            balance_now: money(balance_now, currency)?,
+            actual: self.actual_balances(accounts, start, balance_now)?,
+            ahead: self.ahead_payments(accounts, next.end),
             payments,
             days,
-        }))
+        })
     }
 
     /// The accounts of `scope` money is spent from; of one kept twice the
@@ -331,21 +414,22 @@ impl Analysis {
                 balance_after: zero,
             });
         }
-        for (index, due) in self.series_due(accounts, next.end)? {
+        for (index, date, amount) in self.series_due(accounts, next.end)? {
             // The copy that counts of the account the series is on.
             let bank = self.bank_accounts[self.recurring[index].account as usize];
             let counted = (0..)
                 .zip(&self.bank_accounts)
                 .find(|&(account, of)| *of == bank && accounts.spendable[account as usize]);
-            if counted.is_some_and(|(account, _)| self.planned.replaces(account, index, due.date)) {
+            if counted.is_some_and(|(account, _)| self.planned.replaces(account, index, date)) {
                 continue;
             }
+            let series = &self.recurring[index].series;
             payments.push(ExpectedPayment {
-                date: due.date,
-                amount: due.amount,
-                name: due.name,
-                account: self.recurring[index].series.account,
-                source: ExpectedSource::Recurring { key: due.key, cadence: due.cadence, category: due.category },
+                date,
+                amount,
+                name: series.name.clone(),
+                account: series.account,
+                source: ExpectedSource::Recurring { key: series.key.clone(), cadence: series.cadence },
                 certainty: Certainty::Expected,
                 balance_after: zero,
             });

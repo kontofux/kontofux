@@ -1065,8 +1065,10 @@ fn entries_dated_after_the_current_period_dont_count_in_it_yet() {
     assert!(analysis.periods(ReportScope::All)[current].end < date(2026, 12, 3));
     let report = analysis.period_report(ReportScope::All, current).unwrap().unwrap();
     assert_eq!((report.spending, report.pending_count), (eur(0), 0));
-    let forecast = analysis.forecast(ReportScope::All).unwrap().unwrap();
-    assert_eq!(forecast.ahead.iter().map(|p| p.transaction).collect::<Vec<_>>(), [hold, rent], "named there");
+    let forecast = analysis.outlook(ReportScope::All).unwrap().unwrap();
+    let hold = crate::reports::ExpectedSource::Entry { transaction: hold };
+    assert!(forecast.payments_in(1).iter().any(|payment| payment.source == hold), "it counts on its day");
+    assert_eq!(forecast.ahead.iter().map(|p| p.transaction).collect::<Vec<_>>(), [rent], "named there");
 }
 
 #[test]

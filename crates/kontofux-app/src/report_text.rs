@@ -29,16 +29,16 @@ use crate::i18n::{gettext, ngettext};
 use std::collections::HashMap;
 
 use kontofux_core::reports::{
-    AheadPayment, AlertLevel, AmountKind, Attention, Average, BudgetPace, BudgetStatus, Cadence, CategoryLine,
-    CategoryTrendPoint, Direction, DuePayment, Forecast, LineKind, NextSalary, Pace, PayDay, Period, PeriodMode,
-    PeriodReport, PeriodStart, PriceChange, RecurringReport, RecurringSeries, SalaryAnalysis, SeriesStatus, Shift,
-    Shortfall, SuggestionReason, TransferCounterpart, TransferFound, TransferSuggestion, TrendPoint, Usual,
-    UsualAmount, MAX_USUAL_PERIODS, MIN_USUAL_PERIODS,
+    AlertLevel, AmountKind, Attention, Average, BudgetPace, BudgetStatus, Cadence, CategoryLine, CategoryTrendPoint,
+    Direction, LineKind, NextSalary, Pace, PayDay, Period, PeriodMode, PeriodReport, PeriodStart, PriceChange,
+    RecurringReport, RecurringSeries, SalaryAnalysis, SeriesStatus, Shift, SuggestionReason, TransferCounterpart,
+    TransferFound, TransferSuggestion, TrendPoint, Usual, UsualAmount, MAX_USUAL_PERIODS, MIN_USUAL_PERIODS,
 };
 use kontofux_core::{Database, Date, Money, NumberFormat, Settings};
 
 use crate::dates;
 use crate::development::Development;
+use crate::forecast_text::{next_shortfall_badge, shortfall_badge};
 use crate::i18n;
 use crate::iban_text::{IbanText, Piece};
 
@@ -51,7 +51,7 @@ pub fn money_text(settings: Settings, amount: Money) -> String {
     format!("{} {}", settings.format_money(amount), i18n::currency_symbol(amount.currency().as_str()))
 }
 
-fn count(n: usize) -> u32 {
+pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -668,29 +668,6 @@ pub fn overspent_badge(amount: Money, settings: Settings) -> Badge {
     }
 }
 
-/// The badge of a forecast whose balance drops below zero before the
-/// period ends (`salary_periods`: before the next salary).
-pub fn shortfall_badge(shortfall: &Shortfall, salary_periods: bool, today: Date, settings: Settings) -> Badge {
-    let amount = magnitude_text(shortfall.amount, settings);
-    let date = day_text(shortfall.date, today);
-    let (text, accessible) = if salary_periods {
-        (
-            // Translators: a badge, {amount} e.g. "8,00 €".
-            gettext("Short by {amount} until your salary").replace("{amount}", &amount),
-            // Translators: what screen readers say for the badge; {date}
-            // e.g. "24 Nov".
-            gettext("Expected to be short by {amount} until your salary, from {date}"),
-        )
-    } else {
-        (
-            gettext("Short by {amount} before the period ends").replace("{amount}", &amount),
-            gettext("Expected to be short by {amount} before the period ends, from {date}"),
-        )
-    };
-    let accessible = accessible.replace("{amount}", &amount).replace("{date}", &date);
-    Badge { level: AlertLevel::Over, text, accessible }
-}
-
 /// What a "Needs Attention" row says: what is the matter, and where to
 /// look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -719,6 +696,10 @@ pub fn attention_text(
             // Translators: {date} e.g. "24 Nov".
             subtitle: gettext("Expected from {date}. The forecast lists the payments still due.")
                 .replace("{date}", &day_text(shortfall.date, today)),
+        },
+        Attention::NextShortfall(shortfall) => AttentionText {
+            title: next_shortfall_badge(shortfall, today, settings).text,
+            subtitle: gettext("Expected in the next period. The forecast lists the payments due."),
         },
         Attention::Overspent { amount } => AttentionText {
             title: overspent_badge(*amount, settings).text,
@@ -902,168 +883,8 @@ pub fn recurring_summary(report: &RecurringReport, settings: Settings) -> Option
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// A per-day amount as the forecast says it: whole currency units from
-/// ten on (rounded down, never promising more), else as it is.
-pub(crate) fn per_day_amount(amount: Money) -> Money {
-    let unit = 10i64.pow(amount.currency().exponent());
-    let minor = amount.minor();
-    if minor >= 10 * unit {
-        Money::from_minor(minor / unit * unit, amount.currency())
-    } else {
-        amount
-    }
-}
-
-/// What the forecast card says: a headline, lines under it and a note on
-/// what it is based on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForecastText {
-    pub headline: String,
-    pub lines: Vec<String>,
-    pub note: String,
-}
-
-/// The forecast in words; `salary_periods`: the period ends when the next
-/// salary arrives.
-pub fn forecast_text(forecast: &Forecast, salary_periods: bool, settings: Settings) -> ForecastText {
-    if forecast.salary_overdue {
-        return ForecastText {
-            headline: gettext("Your salary is late, so the end of this period can’t be forecast yet."),
-            lines: Vec::new(),
-            note: gettext("The forecast continues once it arrives."),
-        };
-    }
-    let Some(projection) = &forecast.projection else {
-        return ForecastText {
-            // Translators: {least} a number, e.g. 3.
-            headline: gettext("A forecast needs at least {least} complete periods of history.")
-                .replace("{least}", &MIN_USUAL_PERIODS.to_string()),
-            lines: Vec::new(),
-            note: gettext("Until then, only payments that are still due are shown."),
-        };
-    };
-    let expected = money_text(settings, projection.expected_end);
-    let headline = if salary_periods {
-        // Translators: {amount} e.g. "412,00 €".
-        gettext("Expected before your next salary: {amount}").replace("{amount}", &expected)
-    } else {
-        gettext("Expected at the end of the period: {amount}").replace("{amount}", &expected)
-    };
-    let mut lines = vec![
-        // Translators: {low} and {high} are amounts.
-        gettext("Likely between {low} and {high}")
-            .replace("{low}", &money_text(settings, projection.low_end))
-            .replace("{high}", &money_text(settings, projection.high_end)),
-    ];
-    if let Some(per_day) = projection.per_day {
-        lines.push(if per_day.is_zero() {
-            gettext("Nothing is left to spend per day after the payments still due.")
-        } else if salary_periods {
-            // Translators: {amount} e.g. "23 €".
-            gettext("About {amount} per day until your salary")
-                .replace("{amount}", &money_text(settings, per_day_amount(per_day)))
-        } else {
-            gettext("About {amount} per day until the end of the period")
-                .replace("{amount}", &money_text(settings, per_day_amount(per_day)))
-        });
-    }
-    let note = ngettext(
-        "From your regular payments and everyday spending in the last {n} period.",
-        "From your regular payments and everyday spending in the last {n} periods.",
-        count(projection.periods),
-    )
-    .replace("{n}", &projection.periods.to_string());
-    ForecastText { headline, lines, note }
-}
-
-/// The "Still due" row's subtitle, e.g. "820,00 € in 7 payments" or
-/// "Nothing more is due in this period".
-pub fn due_summary(forecast: &Forecast, settings: Settings) -> String {
-    let mut parts = Vec::new();
-    if forecast.due.is_empty() {
-        parts.push(gettext("Nothing more is due in this period."));
-    } else if forecast.due_out.is_zero() {
-        let n = forecast.due.len();
-        parts.push(ngettext("{n} payment", "{n} payments", count(n)).replace("{n}", &n.to_string()));
-    } else {
-        // The amount out is spread over the payments out only.
-        let n = forecast.due.iter().filter(|p| p.amount.is_negative()).count();
-        // Translators: {amount} e.g. "820,00 €", {n} the number of
-        // payments.
-        parts.push(
-            ngettext("{amount} in {n} payment", "{amount} in {n} payments", count(n))
-                .replace("{amount}", &money_text(settings, forecast.due_out))
-                .replace("{n}", &n.to_string()),
-        );
-    }
-    if !forecast.due_in.is_zero() {
-        // Translators: {amount} e.g. "250,00 €" of regular income.
-        parts.push(gettext("{amount} coming in").replace("{amount}", &money_text(settings, forecast.due_in)));
-    }
-    if !forecast.ahead.is_empty() {
-        let n = forecast.ahead.len();
-        // Translators: payments the bank already shows with a later date.
-        parts.push(
-            ngettext("{n} dated after this period", "{n} dated after this period", count(n))
-                .replace("{n}", &n.to_string()),
-        );
-    }
-    parts.join(" · ")
-}
-
-/// An entry the bank already dates after the period's end, e.g. "1 Jan ·
-/// after this period, not counted yet".
-pub fn ahead_subtitle(payment: &AheadPayment, today: Date) -> String {
-    let state = if payment.booked {
-        // Translators: an entry the bank booked with a date after this period.
-        gettext("after this period, already in the balance")
-    } else {
-        gettext("after this period, not counted yet")
-    };
-    format!("{} · {state}", day_text(payment.date, today))
-}
-
-/// A payment still due: when and how often, e.g. "3 Dec · Monthly" or
-/// "expected 3 Nov, late · Monthly".
-pub fn due_subtitle(payment: &DuePayment, today: Date) -> String {
-    let when = if payment.date < today {
-        // Translators: {date} e.g. "3 Nov".
-        gettext("expected {date}, late").replace("{date}", &day_text(payment.date, today))
-    } else {
-        day_text(payment.date, today)
-    };
-    format!("{when} · {}", cadence_text(payment.cadence))
-}
-
-/// What the forecast chart shows, for screen readers.
-pub fn forecast_summary(forecast: &Forecast, today: Date, settings: Settings) -> Option<String> {
-    let now = forecast.actual.last()?;
-    // Translators: {amount} the balance today.
-    let mut text = gettext("Balance today {amount}.").replace("{amount}", &money_text(settings, now.balance));
-    if let Some(projection) = &forecast.projection {
-        text.push(' ');
-        // Translators: the forecast chart for screen readers; {date} the
-        // period's last day, the others amounts.
-        text.push_str(
-            &gettext("Expected {expected} on {date}, likely between {low} and {high}.")
-                .replace("{expected}", &money_text(settings, projection.expected_end))
-                .replace("{date}", &day_text(forecast.period_end, today))
-                .replace("{low}", &money_text(settings, projection.low_end))
-                .replace("{high}", &money_text(settings, projection.high_end)),
-        );
-    }
-    if !forecast.due.is_empty() {
-        text.push(' ');
-        text.push_str(
-            &ngettext("{n} payment still due.", "{n} payments still due.", count(forecast.due.len()))
-                .replace("{n}", &forecast.due.len().to_string()),
-        );
-    }
-    Some(text)
-}
-
 /// An amount without its sign.
-fn magnitude_text(amount: Money, settings: Settings) -> String {
+pub(crate) fn magnitude_text(amount: Money, settings: Settings) -> String {
     amount.checked_abs().map_or_else(|_| "—".to_string(), |amount| money_text(settings, amount))
 }
 
@@ -1248,7 +1069,7 @@ pub fn suggestion_subtitle(suggestion: &TransferSuggestion, settings: Settings) 
 
 #[cfg(test)]
 mod tests {
-    use kontofux_core::reports::{Month, SalaryAnchor, SalaryCandidate};
+    use kontofux_core::reports::{Month, SalaryAnchor, SalaryCandidate, Shortfall};
     use kontofux_core::{Currency, DecimalSeparator};
 
     use super::*;
@@ -1866,110 +1687,6 @@ mod tests {
             recurring_summary(&saving, Settings::default()).as_deref(),
             Some("Regular savings: about 500,00 € per month.")
         );
-    }
-
-    #[test]
-    fn per_day_amounts_drop_cents_from_ten_on() {
-        assert_eq!(per_day_amount(eur(2_399)), eur(2_300), "rounded down");
-        assert_eq!(per_day_amount(eur(1_000)), eur(1_000));
-        assert_eq!(per_day_amount(eur(999)), eur(999), "small amounts keep their cents");
-        assert_eq!(per_day_amount(eur(0)), eur(0));
-    }
-
-    fn forecast(projection: Option<kontofux_core::reports::Projection>, overdue: bool) -> Forecast {
-        Forecast {
-            currency: Currency::EUR,
-            period_end: date(2026, 11, 27),
-            days_left: 10,
-            balance_now: euros(1_000),
-            due: Vec::new(),
-            due_in: eur(0),
-            due_out: eur(0),
-            ahead: Vec::new(),
-            salary_overdue: overdue,
-            projection,
-            actual: vec![kontofux_core::reports::ForecastDay { date: date(2026, 11, 17), balance: euros(1_000) }],
-        }
-    }
-
-    fn projection(expected: i64, per_day: Option<i64>) -> kontofux_core::reports::Projection {
-        kontofux_core::reports::Projection {
-            expected_end: euros(expected),
-            low_end: euros(expected - 130),
-            high_end: euros(expected + 120),
-            everyday_out: euros(200),
-            per_day: per_day.map(euros),
-            periods: 6,
-            days: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn the_forecast_names_the_expected_end_its_range_and_what_is_left_per_day() {
-        let settings = Settings::default();
-        let text = forecast_text(&forecast(Some(projection(412, Some(23))), false), true, settings);
-        assert_eq!(text.headline, "Expected before your next salary: 412,00 €");
-        assert_eq!(text.lines, ["Likely between 282,00 € and 532,00 €", "About 23,00 € per day until your salary"]);
-        assert_eq!(text.note, "From your regular payments and everyday spending in the last 6 periods.");
-
-        let calendar = forecast_text(&forecast(Some(projection(-50, Some(0))), false), false, settings);
-        assert_eq!(calendar.headline, "Expected at the end of the period: -50,00 €");
-        assert_eq!(calendar.lines[1], "Nothing is left to spend per day after the payments still due.");
-
-        let without_checking = forecast_text(&forecast(Some(projection(412, None)), false), true, settings);
-        assert_eq!(without_checking.lines.len(), 1);
-    }
-
-    #[test]
-    fn the_forecast_is_honest_about_a_late_salary_and_too_little_history() {
-        let settings = Settings::default();
-        let late = forecast_text(&forecast(Some(projection(412, Some(23))), true), true, settings);
-        assert!(late.headline.starts_with("Your salary is late"), "{}", late.headline);
-        assert!(late.lines.is_empty());
-        let new = forecast_text(&forecast(None, false), true, settings);
-        assert_eq!(new.headline, "A forecast needs at least 3 complete periods of history.");
-        assert_eq!(
-            forecast_summary(&forecast(None, false), date(2026, 11, 17), settings).as_deref(),
-            Some("Balance today 1.000,00 €.")
-        );
-    }
-
-    #[test]
-    fn payments_still_due_are_summed_and_dated() {
-        use kontofux_core::reports::{Direction, PayeeKey, SeriesKey};
-        let today = date(2026, 11, 17);
-        let payment = |day: u32, minor: i64| DuePayment {
-            date: date(2026, 11, day),
-            amount: eur(minor),
-            name: "Telekom".into(),
-            category: None,
-            cadence: Cadence::Monthly,
-            key: SeriesKey {
-                payee: PayeeKey::Name("telekom".into()),
-                direction: Direction::Out,
-                amount: eur(minor.abs()),
-            },
-        };
-        let mut due = forecast(None, false);
-        assert_eq!(due_summary(&due, Settings::default()), "Nothing more is due in this period.");
-        due.due = vec![payment(15, -3_995), payment(20, -78_005), payment(25, 25_000)];
-        due.due_out = eur(82_000);
-        due.due_in = eur(25_000);
-        assert_eq!(due_summary(&due, Settings::default()), "820,00 € in 2 payments · 250,00 € coming in");
-        let ahead = AheadPayment {
-            transaction: 9,
-            date: date(2026, 12, 1),
-            amount: euros(-950),
-            name: "Vermieter".into(),
-            booked: false,
-        };
-        assert_eq!(ahead_subtitle(&ahead, today), "1 Dec · after this period, not counted yet");
-        let booked = AheadPayment { booked: true, ..ahead.clone() };
-        assert_eq!(ahead_subtitle(&booked, today), "1 Dec · after this period, already in the balance");
-        due.ahead = vec![ahead];
-        assert!(due_summary(&due, Settings::default()).ends_with(" · 1 dated after this period"));
-        assert_eq!(due_subtitle(&due.due[0], today), "expected 15 Nov, late · Monthly");
-        assert_eq!(due_subtitle(&due.due[1], today), "20 Nov · Monthly");
     }
 
     #[test]

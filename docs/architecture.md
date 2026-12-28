@@ -993,7 +993,7 @@ count on today), then:
   and the word "Gehalt" and a salary's amount, never by a word part.
   A property test checks that every booked transaction of every scope is in
   exactly one figure or internal with its other side present. An entry dated
-  after the current period's end isn't counted yet (`Forecast::ahead`).
+  after the current period's end isn't counted yet (the forecast lists it).
   `PeriodReport::overspent` (the "more spent than received" warning) needs
   the balance to have dropped too, and never applies to credit cards alone.
   Sums are `i128` and overflow is a `MoneyError`. Reports binary-search the
@@ -1072,42 +1072,40 @@ count on today), then:
   `recurring(scope)` lists them with monthly totals (savings plans apart from
   fixed costs); `series_transactions`
   resolves a series key for drill-downs.
-- **Forecast** (`reports/forecast.rs`): current period only, over the scope's
-  checking, credit card and cash accounts: booked balances plus pending
-  entries (those dated after the period's end are only listed, `ahead`), the
-  payments of reliable series (active, confidence ≥ 60) still
-  due by the period's end, a late one for at most `MAX_LATE_DAYS` (15) after
-  its day, while its series' status keeps going by the cadence (a booked one
-  moved its series' next date, so nothing counts twice; the salary of salary periods and transfers among
-  these accounts left out), and everyday money out (net, without reliable
-  series, salaries and money moved to or from savings) of the periods
-  `reports/usual.rs` picks, scaled to the days left: median expected,
-  quartiles as the range. `per_day` (checking accounts
-  only) is the most that can be spent per day, today included, without the
-  balance plus the payments due by then dropping below zero on any day
-  (money coming in later isn't spendable before it arrives), never
-  negative. Fewer than three complete periods: payments due
-  only; an overdue salary: no projection. Daily balances so far are those of
-  "Past balances" plus the pending entries up to the day, from the first day
-  all of these accounts are known on.
-- **Outlook** (`reports/outlook.rs`, `Analysis::outlook(scope)`): the balance
-  expected on every day of the current and the next period (`ScopePlan::next`:
-  from the next salary to the day before the one after, else the next month),
-  over the forecast's accounts, from its balance now. Every payment to come is
-  one `ExpectedPayment` with its source, how sure it is and the balance after
-  it: pending entries dated after the current period, what the user ordered
-  (below), the payments of reliable series that aren't one of these, and in
-  salary periods the next salary (its series' amount, else the latest six's
-  median), if it is paid to one of the accounts. A late payment counts today.
-  A salary that is due today or late is assumed for the next banking day, and
-  `LateSalary::without` is the lowest balance if it doesn't come. Everyday
-  spending goes on at the rate per day the forecast uses (without the past
-  payments of standing orders); with fewer than three complete periods the
+- **Forecast** (`reports/outlook.rs`, `Analysis::outlook(scope)`, an `Outlook`;
+  the parts it is made from in `reports/forecast.rs`): the balance expected on
+  every day of the current and the next period (`ScopePlan::next`: from the
+  next salary to the day before the one after, else the next month), over the
+  scope's checking, credit card and cash accounts. It starts from the booked
+  balances plus the pending entries dated up to the current period's end. Every
+  payment to come is one `ExpectedPayment` with its source, how sure it is and
+  the balance after it: pending entries dated after the current period, what
+  the user ordered (below), the payments of reliable series (active, confidence
+  ≥ 60) that aren't one of these, and in salary periods the next salary (its
+  series' amount, else the latest six's median), if it is paid to one of the
+  accounts. Transfers among these accounts are left out. A late payment counts
+  today, one of a series for at most `MAX_LATE_DAYS` (15) after its day, while
+  its series' status keeps going by the cadence; a booked one moved its series'
+  next date, so nothing counts twice. A salary that is due today or late is
+  assumed for the next banking day, and `LateSalary::without` is the lowest
+  balance if it doesn't come. Everyday money out (net, without reliable series,
+  past payments of standing orders, salaries and money moved to or from
+  savings) of the periods `reports/usual.rs` picks goes on per day: median
+  expected, quartiles as the range; with fewer than three complete periods the
   figures are those of the payments alone. Each period has its lowest balance
-  with the day and the first day below zero, as does the first week of the
-  next one. Of an account kept twice the copy its bank was asked for last
+  with the day and the first day below zero, as does the first week of the next
+  one. `per_day` (checking accounts only) is the most that can be spent per day
+  until the current period ends, today included, without the balance plus the
+  payments due by then dropping below zero on any day (money coming in later
+  isn't spendable before it arrives), never negative. Booked entries dated
+  after the current period, and pending ones after the next, are only listed
+  (`ahead`). Daily balances so far are those of "Past balances" plus the
+  pending entries up to the day, from the first day all of these accounts are
+  known on. Of an account kept twice the copy its bank was asked for last
   counts, in the balance and the everyday spending; what was ordered from any
-  copy, and a series found on any, counts once.
+  copy, and a series found on any, counts once. `Analysis::account_outlooks`
+  gives the periods of each checking account of a selection with several, over
+  the selection's periods.
 - **What the user ordered** (`reports/planned.rs`, made with the `Analysis`):
   a payment to come has one source, the first of these that knows it: an
   entry, the bank's list of transfers on a later date, that of standing
@@ -1239,12 +1237,13 @@ count on today), then:
   edited in `budget_dialog.rs`, uncategorised groups get rules in
   `categorise_dialog.rs` (refreshed from every new analysis). A drill-down
   targets a period's selection or a recurring payment's transactions
-  (`DrillTarget`). Words and numbers are pure functions in `report_text.rs`,
-  the charts' geometry in `report_charts.rs` and `forecast_chart.rs`,
-  colours in `chart_style.rs`; spending is drawn in the colour of negative
+  (`DrillTarget`). Words and numbers are pure functions in `report_text.rs`
+  and `forecast_text.rs`, the charts' geometry in `report_charts.rs` and
+  `forecast_chart.rs`, colours in `chart_style.rs`; spending is drawn in the colour of negative
   amounts. Warnings: core decides them where it computes the figures
   (`BudgetPace::{Near, AbovePace, Over}` with `BUDGET_NEAR_PERMILLE`,
-  `Forecast::shortfall`, `AlertLevel`) and `reports::needs_attention` picks at
+  `Outlook::shortfall`: red before the current period ends, amber if only in the
+  next one; `AlertLevel`) and `reports::needs_attention` picks at
   most three for "Needs Attention"; the view shows them as badges
   (`style::badge`, texts in `report_text`) and budget bars
   (`chart_style::budget_bar`), and rows lead to their targets. Colours that
@@ -1267,7 +1266,7 @@ count on today), then:
   `overview.rs`): the balance and its history come from the database at
   once; the current period's change and its parts (`period_change`), the
   attention row (`reports::needs_attention`, only with an everyday
-  account) and Coming Up (`Forecast::due`) are queried on a worker and
+  account) and Coming Up (`Outlook::payments_in(0)`) are queried on a worker and
   cached per analysis and selection. `overview::AnswerGate` keeps only the
   answer to the newest request, for the selection and analysis it was asked
   for (every update asks, also on a cache hit), and is cleared on lock;

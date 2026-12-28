@@ -27,7 +27,7 @@ use crate::reports::planned::tests::{
     TODAY,
 };
 use crate::reports::salary::add_months;
-use crate::reports::{PayDay, PeriodMode, Shift};
+use crate::reports::{PayDay, PeriodMode, PeriodOwner, Shift};
 use crate::{AccountType, BookingStatus, Currency, Database, HeldItems, Transaction};
 
 const SATURDAY: Date = Date::new(2026, 11, 14).unwrap();
@@ -139,17 +139,49 @@ fn the_worked_example_to_the_cent() {
 }
 
 #[test]
-fn the_forecast_of_the_current_period_stays_as_it_was() {
-    let database = example(SATURDAY);
+fn the_periods_payments_add_up() {
+    let outlook = outlook(&example(SATURDAY), SATURDAY, ReportScope::Account(GIRO));
+    let [current, next] = outlook.periods;
+    assert_eq!((current.coming_in, current.going_out), (eur(0), eur(10_000)));
+    assert_eq!((next.coming_in, next.going_out), (eur(280_000), eur(164_000 + 78_000 + 10_000)));
+    assert_eq!((outlook.payments_in(0).len(), outlook.payments_in(1).len()), (2, 7));
+    assert_eq!(outlook.payments_in(1)[0].source, ExpectedSource::Salary);
+    assert_eq!(outlook.balance_now, eur(90_000));
+    // 800 € are left after the bills, for 16 days with today.
+    assert_eq!(outlook.per_day, Some(eur(80_000 / 16)));
+}
+
+#[test]
+fn a_shortage_only_in_the_next_period_is_the_lesser_warning() {
+    let mut database = example(SATURDAY);
+    let outlook = |database: &Database| outlook(database, SATURDAY, ReportScope::Account(GIRO)).shortfall();
+    let short = |minor, day| Shortfall { amount: eur(minor), date: day };
+    assert_eq!(outlook(&database), Some(Attention::NextShortfall(short(27_000, date(2026, 12, 23)))));
+    database.account_mut(GIRO).unwrap().balance = eur(40_000);
+    assert_eq!(outlook(&database), Some(Attention::Shortfall(short(15_000, date(2026, 11, 25)))));
+    database.account_mut(GIRO).unwrap().balance = eur(500_000);
+    assert_eq!(outlook(&database), None);
+}
+
+#[test]
+fn a_sum_does_not_hide_the_account_that_runs_dry() {
+    let mut database = example(SATURDAY);
     let analysis = Analysis::build(&database, SATURDAY);
-    let forecast = analysis.forecast(ReportScope::Account(GIRO)).unwrap().unwrap();
-    assert_eq!(forecast.period_end, date(2026, 11, 29));
-    assert_eq!((forecast.due_out, forecast.due_in), (eur(10_000), eur(0)));
-    let projection = forecast.projection.unwrap();
-    assert_eq!(projection.expected_end, eur(35_000));
-    let outlook = analysis.outlook(ReportScope::Account(GIRO)).unwrap().unwrap();
-    assert_eq!(outlook.per_day, projection.per_day);
-    assert_eq!(outlook.days[..projection.days.len()], projection.days);
+    assert_eq!(analysis.account_outlooks(ReportScope::All).unwrap(), [], "only one account: the forecast is its");
+    let second = database.add_account("Bank", "Second".to_string(), AccountType::Checking, eur(500_000));
+    database.add_account("Bank", "Visa".to_string(), AccountType::CreditCard, eur(-1_000));
+    // An account alone may follow other periods; its row doesn't.
+    database.set_scope_period_mode(PeriodOwner::Account(GIRO), Some(PeriodMode::CalendarMonth)).unwrap();
+    let analysis = Analysis::build(&database, SATURDAY);
+    let all = analysis.outlook(ReportScope::All).unwrap().unwrap();
+    assert_eq!(all.shortfall(), None);
+    let accounts = analysis.account_outlooks(ReportScope::All).unwrap();
+    assert_eq!(accounts.iter().map(|one| one.account).collect::<Vec<_>>(), [GIRO, second], "not the card");
+    assert_eq!(accounts[0].periods[1].lowest.balance, eur(-27_000));
+    assert_eq!(accounts[1].periods[1].lowest.balance, eur(500_000));
+    for account in accounts {
+        assert_eq!(account.periods.map(|period| (period.start, period.end)), all.periods.map(|p| (p.start, p.end)));
+    }
 }
 
 #[test]
