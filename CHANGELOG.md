@@ -30,7 +30,8 @@ A release's section is also its release notes on GitHub.
   Debit** shows about how much is debited next and when, and the forecast counts
   the bill on that day instead of the card's balance today: what is on it, and
   what you usually spend until the statement day. A bill that is booked, paid
-  early or paid by a standing order isn't counted again.
+  early or paid by a standing order isn't counted again; one whose direct debit
+  came back is, with the next bill.
 - **Internal transfers.** Between your own accounts with the same bank login,
   New Transfer offers **Internal Transfer** where your bank does: usually without
   a check of the recipient's name, and at many banks without a TAN. If your

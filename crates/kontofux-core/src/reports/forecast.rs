@@ -283,7 +283,11 @@ impl Analysis {
             .iter()
             .filter(|row| self.counts(row.account, row.currency, accounts) && !row.salary)
             .filter(|row| !self.moves_savings(row))
-            .filter(|row| !accounts.cards.iter().any(|card| self.pays_card(row, card.bank, accounts)))
+            .filter(|row| {
+                // Neither a card's bill nor the money of one that came back.
+                let bill = self.returned_bills.get(&row.transaction).map_or(*row, |back| &self.rows[back.bill]);
+                !accounts.cards.iter().any(|card| self.pays_card(bill, card.bank, accounts))
+            })
             .filter(|row| {
                 // Payments of confident series and standing orders are due
                 // payments, not everyday ones (also when they ended: they

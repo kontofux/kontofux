@@ -41,6 +41,11 @@
 //   the card shows it, one only its account shows counts there already, and one
 //   only the card shows is still expected on the account it is paid from until
 //   that would show it.
+// - A bill whose debit came back is owed again: from the day its money is back
+//   on the account it is on the card like a purchase, and so on the next bill
+//   made up. Nobody knows when the bank tries again, but a card that shows the
+//   return has it in its balance from then on; so each card counts it once, in
+//   the same bill. What was only ordered to be returned changes nothing yet.
 // - The bills found among the account's past payments (`Analysis::pays_card`)
 //   are neither recurring payments nor everyday spending then, and the card's
 //   own balance isn't money at hand: its bills count instead. A card without
@@ -57,6 +62,7 @@ use super::recurring::about_the_amount;
 use super::salary::{add_months, banking_day_on_or_after, banking_day_on_or_before, month_day};
 use super::scope::ReportScope;
 use super::transfers::PAIR_WINDOW_DAYS;
+use crate::payments::may_give_back;
 use crate::{AccountType, CardPayment, Database, Date, Money, MoneyError, Repayment};
 
 /// So long after its day a bill that isn't booked is still expected.
@@ -158,6 +164,15 @@ pub enum EarlierBills {
     Missing,
 }
 
+/// What a booking gave back of a card's bill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReturnedBill {
+    /// Index of the bill in `Analysis::rows`.
+    pub bill: usize,
+    /// The day the money came back.
+    pub day: Date,
+}
+
 /// A credit card whose bills can be foreseen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LinkedCard {
@@ -246,6 +261,8 @@ struct Payments {
     /// Those of them the card's balance doesn't have yet. Below zero are those
     /// it has already, but the account they are paid from doesn't show.
     to_come: Vec<Paid>,
+    /// What came back of them: the day and the amount, above zero.
+    returned: Vec<(Date, i128)>,
 }
 
 impl Analysis {
@@ -472,6 +489,16 @@ impl Analysis {
             let silent = !shows && self.account_earliest[card].is_some_and(|earliest| earliest <= days.previous);
             let (owed, estimate) = if silent {
                 let bought = self.bought(linked.card, days.previous, days.statement, accounts, &shown);
+                // Paid again if the same was paid since, but not by the bill
+                // before this one.
+                let again = |back: &&(Date, i128)| {
+                    !payments.all.iter().any(|paid| {
+                        let since = paid.day >= back.0 && paid.day <= days.statement && paid.day != used;
+                        since && paid.booked && paid.amount == back.1
+                    })
+                };
+                let back = payments.returned.iter().filter(|(day, _)| *day > days.previous && *day <= days.statement);
+                let bought = bought + back.filter(again).map(|(_, amount)| amount).sum::<i128>();
                 (bought, usual(known_to.max(days.previous).days_until(days.statement)))
             } else {
                 let booked = if days.statement >= known_to { now } else { owed_after(days.statement) };
@@ -569,12 +596,52 @@ impl Analysis {
         of_payer.filter(move |row| self.pays_card(row, bank, accounts))
     }
 
+    /// Which bookings gave back which card's bill. If several bills fit, it is
+    /// the last one before; each comes back once.
+    pub(super) fn find_returned_bills(&self, database: &Database) -> HashMap<u64, ReturnedBill> {
+        let of_card = |row: &Row| match row.counterpart {
+            Counterpart::Account(account) => {
+                self.account_info[account as usize].is_some_and(|info| info.account_type == AccountType::CreditCard)
+            }
+            _ => row.bill != NONE,
+        };
+        let bills = self.rows.iter().enumerate().filter(|(_, row)| row.amount < 0 && !row.pending && of_card(row));
+        let bills: HashMap<u64, usize> = bills.map(|(index, row)| (row.transaction, index)).collect();
+        let transactions = || database.transactions.iter();
+        let mut paid: Vec<_> = transactions().filter_map(|tx| Some((tx, *bills.get(&tx.id)?))).collect();
+        paid.sort_by_key(|(tx, _)| std::cmp::Reverse((tx.booking_date, tx.id)));
+        let mut credits: Vec<_> =
+            transactions().filter(|tx| tx.amount.minor() > 0 && tx.is_return_or_reversal()).collect();
+        credits.sort_by_key(|tx| (tx.booking_date, tx.id));
+        let mut returned = HashMap::new();
+        for credit in credits {
+            if let Some(index) = paid.iter().position(|(debit, _)| may_give_back(credit, debit)) {
+                let (_, bill) = paid.remove(index);
+                returned.insert(credit.id, ReturnedBill { bill, day: credit.booking_date });
+            }
+        }
+        returned
+    }
+
+    /// The payments from `payer` to `card` that came back, and on which day.
+    fn returned_to(&self, payer: u32, card: u32, accounts: &Accounts) -> Vec<(&Row, Date)> {
+        let bank = self.bank_accounts[card as usize];
+        let returned = self.returned_bills.values().map(|back| (&self.rows[back.bill], back.day));
+        returned
+            .filter(|(row, _)| row.account == payer && row.currency == accounts.currency)
+            .filter(|(row, _)| self.pays_card(row, bank, accounts))
+            .collect()
+    }
+
     /// The entries of `card` that are payments to it: known as such, or of the
-    /// amount and about the day of one from `payer`, whatever their text.
+    /// amount and about the day of one from `payer`, whatever their text; and
+    /// those that took one back.
     fn shown_payments(&self, card: u32, payer: u32, accounts: &Accounts) -> HashSet<u64> {
         let from_payer: Vec<&Row> = self.paid_by(payer, card, accounts).collect();
+        let returned = self.returned_to(payer, card, accounts);
         let is_payment = |row: &&Row| {
             row.amount > 0 && (self.is_card_payment(row) || from_payer.iter().any(|paid| is_same_payment(paid, row)))
+                || returned.iter().any(|(paid, day)| takes_back(row, paid, *day))
         };
         self.card_rows(card, accounts).filter(is_payment).map(|row| row.transaction).collect()
     }
@@ -612,7 +679,7 @@ impl Analysis {
         });
         let mut all: Vec<Paid> = from_payer.collect();
         let mut not_debited = Vec::new();
-        for row in self.card_rows(card, accounts).filter(|row| shown.contains(&row.transaction)) {
+        for row in self.card_rows(card, accounts).filter(|row| row.amount > 0 && shown.contains(&row.transaction)) {
             let (day, amount) = (row.booked, i128::from(row.amount));
             let same = |paid: &&mut Paid| {
                 paid.on_card.is_none() && paid.amount == amount && paid.day.days_until(day).abs() <= PAIR_WINDOW_DAYS
@@ -633,6 +700,18 @@ impl Analysis {
         let mut to_come: Vec<Paid> =
             all.iter().filter(|paid| paid.on_card.is_none() && paid.day >= recent).copied().collect();
         to_come.extend(not_debited);
+        // Nor does it show yet that one came back.
+        let returned = self.returned_to(payer, card, accounts);
+        for (row, day) in returned.iter().filter(|(_, day)| *day >= recent) {
+            let amount = -i128::from(row.amount);
+            let known = all.iter().any(|paid| {
+                paid.day == row.booked && paid.amount == amount && (paid.on_card.is_some() || paid.day >= recent)
+            });
+            if known && !self.card_rows(card, accounts).any(|one| takes_back(one, row, *day)) {
+                to_come.push(Paid { day: *day, on_card: None, amount: -amount, booked: true, standing: false });
+            }
+        }
+        let returned = returned.into_iter().map(|(row, day)| (day, -i128::from(row.amount))).collect();
         for planned in &self.planned.payments {
             let to_card = planned.counterpart.account();
             if planned.account == payer
@@ -651,8 +730,14 @@ impl Analysis {
             }
         }
         all.sort_by_key(|paid| paid.day);
-        Payments { all, to_come }
+        Payments { all, to_come, returned }
     }
+}
+
+/// Whether `row` on a card takes back the payment `paid`, whose money its
+/// account had again on `day`.
+fn takes_back(row: &Row, paid: &Row, day: Date) -> bool {
+    row.amount == paid.amount && day.days_until(row.booked).abs() <= PAIR_WINDOW_DAYS
 }
 
 /// Whether `row` on a card can be the payment `paid` of its account.

@@ -1189,6 +1189,14 @@ count on today), then:
     only the card shows ends the expectation on the paying account once that is
     known up to five days (`PAIR_WINDOW_DAYS`) later: until then it may only not
     have been read there yet.
+  - *Returned.* A bill whose money the bank gave back (`Analysis::returned_bills`:
+    a booked return or reversal of its amount on the paying account that names
+    nothing else, `payments::may_give_back`) is owed again from that day on, like
+    a purchase, so it is on the next bill made up. A card that shows the return has
+    it in its balance; for one that doesn't yet, or never does, it is added,
+    unless the same amount was paid since. One returned after a statement day is
+    therefore not on that day's bill but on the one after it. The credit doesn't lower everyday
+    spending. An order to return a debit changes nothing before that credit.
   - *Once.* Past bills on the paying account (`Analysis::pays_card`: transfers to
     the card, a text that can only mean it, and one that could mean several
     cards where `share_bills` finds this one: about the amount of its purchases

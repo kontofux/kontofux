@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::card_bills::LinkedCard;
+use super::card_bills::{LinkedCard, ReturnedBill};
 use super::change::DepotFacts;
 use super::model::{Budget, BuiltinCategory, CategoryRole, OtherAccountKind, PeriodMode};
 use super::periods::{self, NextSalary, Period};
@@ -225,6 +225,9 @@ pub struct Analysis {
     /// By transaction id: the card (its account at the bank, by index) a bill
     /// pays whose text could mean several of them.
     pub(super) shared_bills: HashMap<u64, u32>,
+    /// The bookings that gave the money of a card's bill back
+    /// (`reports::card_bills`).
+    pub(super) returned_bills: HashMap<u64, ReturnedBill>,
     /// Entries the bank dates after today, by
     /// transaction id: their counterparty.
     pub(super) ahead: HashMap<u64, String>,
@@ -475,6 +478,7 @@ impl Analysis {
             planned: Plans::default(),
             linked_cards,
             shared_bills: HashMap::new(),
+            returned_bills: HashMap::new(),
             ahead,
             trade_depots,
             bill_cards,
@@ -519,6 +523,7 @@ impl Analysis {
         analysis.group_plans = group_plans;
         analysis.add_recurring(occurrences, database);
         analysis.shared_bills = analysis.share_bills(&analysis.linked_cards);
+        analysis.returned_bills = analysis.find_returned_bills(database);
         analysis.planned = Plans::new(&Source {
             database,
             today,

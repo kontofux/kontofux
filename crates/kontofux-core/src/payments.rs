@@ -34,6 +34,7 @@
 
 mod instant;
 mod returned;
+pub(crate) use returned::may_give_back;
 
 pub use instant::InstantReport;
 

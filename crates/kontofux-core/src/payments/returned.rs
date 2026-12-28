@@ -153,6 +153,18 @@ impl<'a> DebitData<'a> {
     }
 }
 
+/// Whether `credit` is money the bank gives back that may be that of `debit`:
+/// a booked return or reversal of its amount, not before it, that names nothing
+/// else than it.
+pub(crate) fn may_give_back(credit: &Transaction, debit: &Transaction) -> bool {
+    credit.account_id == debit.account_id
+        && credit.status.is_booked()
+        && credit.is_return_or_reversal()
+        && (debit.booking_date..=debit.booking_date.add_days(RETURNABLE_DAYS)).contains(&credit.booking_date)
+        && DebitData::of_booking(debit)
+            .is_some_and(|debit| debit.agrees(&DebitData::of_credit(credit), Compared::Loosely))
+}
+
 impl PaymentOrder {
     /// The return of `debit`, which the bank listed for `account_id`, for
     /// `reason`; `transaction` is the debit's booking, if known. Everything

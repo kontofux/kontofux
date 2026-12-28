@@ -193,6 +193,9 @@ counts it on its day:
 card's bill is paid in instalments, leave the days at **Not Set**: the monthly
 payment is a recurring one then.
 
+If a bill's direct debit came back, you still owe the money: the forecast counts
+it with the next bill, unless you have paid it since.
+
 If Kontofux finds no earlier bill on the account, it says so there: it would
 count your past bills as everyday spending or a recurring payment and the
 next one on top. Give the last ones the category **Credit Card Statement**. With

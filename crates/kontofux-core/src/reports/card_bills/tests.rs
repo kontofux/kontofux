@@ -642,6 +642,99 @@ fn only_a_card_paid_in_full_from_a_checking_account_in_its_currency_is_foreseen(
     });
 }
 
+/// The bank gives back what was debited for a bill.
+fn credit(minor: i64, day: Date) -> Transaction {
+    Transaction { return_reason: Some("AC04".to_string()), ..tx(BILL, None, minor, day) }
+}
+
+#[test]
+fn a_bill_that_came_back_is_on_the_next_one_of_a_card_that_shows_it() {
+    let next = |so_far, usual| [(date(2027, 1, 4), so_far, usual)];
+    let mut database = history(nov(22));
+    pay(&mut database, CARD, 52_000, dec(2));
+    assert_eq!(only_bills(&database, dec(7)), next(0, 14_000));
+    add(&mut database, credit(52_000, dec(5)));
+    assert_eq!(only_bills(&database, dec(7)), next(52_000, 14_000), "the card doesn't show it yet");
+    on_card(&mut database, CARD, "Rücklastschrift", -52_000, dec(6));
+    assert_eq!(only_bills(&database, dec(7)), next(52_000, 14_000), "once");
+    // The bank tries again.
+    pay(&mut database, CARD, 52_000, dec(10));
+    assert_eq!(only_bills(&database, dec(11)), next(0, 10_000));
+
+    // Neither the payment nor its return are on the card yet.
+    let mut lagging = history(nov(22));
+    add(&mut lagging, tx(BILL, None, -52_000, dec(2)));
+    add(&mut lagging, credit(52_000, dec(5)));
+    assert_eq!(only_bills(&lagging, dec(7)), next(52_000, 14_000));
+}
+
+#[test]
+fn a_bill_that_came_back_is_on_the_next_one_of_a_card_that_shows_no_payments() {
+    let next = |so_far, usual| [(date(2027, 1, 4), so_far, usual)];
+    let mut database = history_with(nov(22), on_giro);
+    on_giro(&mut database, CARD, 52_000, dec(2));
+    let paid = database.clone();
+    assert_eq!(only_bills(&paid, dec(7)), next(0, 14_000));
+    add(&mut database, credit(52_000, dec(5)));
+    buy(&mut database, CARD, 3_000, dec(6));
+    assert_eq!(only_bills(&database, dec(7)), next(55_000, 14_000));
+    // Another payment isn't the one that came back; the same amount is.
+    let mut other = database.clone();
+    on_giro(&mut other, CARD, 1_000, dec(10));
+    assert_eq!(only_bills(&other, dec(11)), next(55_000, 10_000));
+    on_giro(&mut database, CARD, 52_000, dec(10));
+    assert_eq!(only_bills(&database, dec(11)), next(3_000, 10_000));
+
+    // The bill of the month before came back: that of 2 December doesn't pay
+    // it again, though it is as high.
+    let mut before = history_with(nov(22), on_giro);
+    on_card(&mut before, CARD, "Erstattung", 21_000, nov(13));
+    add(&mut before, credit(31_000, nov(25)));
+    on_giro(&mut before, CARD, 31_000, dec(2));
+    assert_eq!(only_bills(&before, dec(3)), next(31_000, 18_000));
+}
+
+#[test]
+fn only_money_that_is_back_makes_a_bill_owed_again() {
+    let mut paid = history_with(nov(22), on_giro);
+    on_giro(&mut paid, CARD, 52_000, dec(2));
+    let bill = paid.transactions.last().unwrap().id;
+    let index = paid.transactions.iter().position(|tx| tx.id == bill).unwrap();
+    paid.transactions.make_mut(index).mandate_reference = Some("M-1".to_string());
+    let bills = |credit: Transaction| {
+        let mut database = paid.clone();
+        add(&mut database, credit);
+        bills_in(&outlook(&database, dec(7), ReportScope::Account(GIRO)))
+    };
+    let next = |so_far| [(date(2027, 1, 4), so_far, 14_000)];
+    let of = |mandate: &str| Transaction { mandate_reference: Some(mandate.to_string()), ..credit(52_000, dec(5)) };
+    assert_eq!(bills(of("M-1")), next(52_000));
+    assert_eq!(bills(credit(52_000, dec(5))), next(52_000), "it doesn't say which");
+    assert_eq!(bills(of("M-2")), next(0), "another debit");
+    assert_eq!(bills(tx(BILL, None, 52_000, dec(5))), next(0), "no return");
+    assert_eq!(bills(credit(51_000, dec(5))), next(0));
+    assert_eq!(bills(credit(52_000, dec(1))), next(0), "before the bill");
+    assert_eq!(bills(Transaction { status: BookingStatus::Pending, ..credit(52_000, dec(5)) }), next(0));
+}
+
+#[test]
+fn a_bill_that_came_back_changes_no_usual_spending() {
+    let mut ordinary = history(TODAY);
+    for month in 7..=10 {
+        add(&mut ordinary, tx("Supermarkt", None, -40_000, date(2026, month, 10)));
+    }
+    let mut returned = ordinary.clone();
+    add(&mut returned, credit(30_000, date(2026, 10, 5)));
+    on_card(&mut returned, CARD, "Rücklastschrift", -30_000, date(2026, 10, 5));
+    pay(&mut returned, CARD, 30_000, date(2026, 10, 9));
+    let of = |database: &Database| outlook(database, TODAY, ReportScope::Account(GIRO));
+    let (ordinary, returned) = (of(&ordinary), of(&returned));
+    assert_eq!(bills_in(&returned), bills_in(&ordinary));
+    assert_eq!(bills_in(&returned), [(dec(2), 52_000, 5_000)]);
+    assert!(ordinary.periods[1].expected_end.minor() < 200_000 - 57_000, "there is everyday spending");
+    assert_eq!(returned.periods[1].expected_end, ordinary.periods[1].expected_end);
+}
+
 fn preview(database: &Database, today: Date, card: u64, payer: u64, payment: CardPayment) -> CardBillPreview {
     Analysis::build(database, today).card_bill_preview(card, payer, payment).unwrap()
 }
