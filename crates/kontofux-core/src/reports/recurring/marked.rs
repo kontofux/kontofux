@@ -109,7 +109,7 @@ impl<'a> Mark<'a> {
 
     /// Whether `o` is rather a payment by one of its earlier keys than one of
     /// about `amount`.
-    fn is_by_an_earlier_key(&self, o: &Occurrence, amount: i128) -> bool {
+    pub(super) fn is_by_an_earlier_key(&self, o: &Occurrence, amount: i128) -> bool {
         self.earlier.iter().any(|(earlier, payees)| {
             same_way(o, &earlier.key)
                 && payees.contains(&o.payee)

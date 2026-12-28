@@ -468,6 +468,66 @@ fn every_payment_near_marks_of_one_payee_stays_in_a_series() {
     assert_each_in_one(&database, day);
 }
 
+#[test]
+fn a_mark_that_is_due_comes_before_one_that_is_not() {
+    let mut database = database();
+    let paid = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    push(&mut database, paid(-50_000, date(2025, 2, 1)));
+    push(&mut database, paid(-60_000, date(2025, 4, 1)));
+    mark_on(&mut database, &[1], Cadence::Yearly, date(2025, 4, 2));
+    mark_on(&mut database, &[2], Cadence::Yearly, date(2025, 4, 2));
+    push(&mut database, paid(-56_000, date(2026, 2, 1)));
+    for day in [date(2026, 2, 2), date(2026, 2, 20)] {
+        assert_eq!(due(&database, day)[..2], [(date(2026, 4, 1), 60_000), (date(2027, 2, 1), 56_000)]);
+        assert_eq!(with(&database, 1, day).transactions, [1, 3]);
+    }
+    push(&mut database, paid(-60_000, date(2026, 4, 1)));
+    let day = date(2026, 4, 2);
+    assert_eq!(due(&database, day), [(date(2027, 2, 1), 56_000), (date(2027, 4, 1), 60_000)]);
+    assert_eq!(with(&database, 2, day).transactions, [2, 4]);
+    assert_each_in_one(&database, day);
+}
+
+#[test]
+fn a_mark_that_is_due_comes_first_even_if_the_other_has_the_same_amount() {
+    let mut database = database();
+    let paid = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    push(&mut database, paid(-50_000, date(2024, 2, 1)));
+    push(&mut database, paid(-60_000, date(2024, 4, 1)));
+    mark_on(&mut database, &[1], Cadence::Yearly, date(2024, 4, 2));
+    mark_on(&mut database, &[2], Cadence::Yearly, date(2024, 4, 2));
+    push(&mut database, paid(-50_000, date(2025, 2, 1)));
+    push(&mut database, paid(-57_000, date(2025, 4, 1)));
+    // The first now costs what the second does.
+    push(&mut database, paid(-57_000, date(2026, 2, 1)));
+    for day in [date(2026, 2, 2), date(2026, 2, 20)] {
+        assert_eq!(with(&database, 1, day).transactions, [1, 3, 5]);
+        assert_eq!(due(&database, day)[..2], [(date(2026, 4, 1), 57_000), (date(2027, 2, 1), 57_000)]);
+        assert_each_in_one(&database, day);
+    }
+}
+
+#[test]
+fn a_payment_after_a_late_one_goes_to_the_mark_with_its_amount() {
+    // 600 € on the 3rd, marked first, and 500 €, later 560 €, on the 1st.
+    let mut database = database();
+    contracts(&mut database, 9, &[&[(1, -50_000), (3, -60_000)]]);
+    let day = date(2026, 9, 5);
+    mark_on(&mut database, &[2], Cadence::Monthly, day);
+    mark_on(&mut database, &[1], Cadence::Monthly, day);
+    // November's comes on the 12th.
+    contracts(&mut database, 10, &[&[(1, -56_000), (3, -60_000)], &[(3, -60_000), (12, -56_000)], &[(1, -56_000)]]);
+    let day = date(2026, 12, 2);
+    assert_eq!(with(&database, 1, day).transactions, [1, 3, 6, 7]);
+    assert!(due(&database, day).contains(&(date(2026, 12, 3), 60_000)), "{:?}", due(&database, day));
+    push(&mut database, by_iban("Allianz", TELEKOM_IBAN, -60_000, date(2026, 12, 3)));
+    let day = date(2026, 12, 4);
+    assert_eq!(with(&database, 1, day).transactions, [1, 3, 6, 7]);
+    assert_eq!(with(&database, 2, day).transactions, [2, 4, 5, 8]);
+    assert_eq!(due(&database, day)[..2], [(date(2027, 1, 1), 56_000), (date(2027, 1, 3), 60_000)]);
+    assert_each_in_one(&database, day);
+}
+
 /// Payments one month apart from January 2026 on, the first `marked` of them
 /// paid when the last of those was marked with its amount.
 fn marked_after(marked: usize, amounts: &[i64], payment: impl Fn(i64, Date) -> Transaction) -> Database {
