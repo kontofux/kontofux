@@ -4215,10 +4215,10 @@ failed or that an older complete one stayed; no dialog opens for it.
 one each). The adapter (`orders::instant::fetch_with_sync`) asks once about
 each, after the lists of held orders and before the statements, without a login
 of its own. An answer about another id than the one asked for counts as none.
-Nobody is asked for a TAN: where `HIPINS` demands one for `HKIPS` the bank isn't
-asked, and a challenge that comes all the same is cancelled without a prompt
-(`Asking::Never`); both are `WantsTan`, also for the transfers after it. A
-question that ends the dialog, and so costs the sync its statements, is
+Nobody is asked for a TAN (`Session::run_without_tan`): where `HIPINS` demands
+one for `HKIPS` the library doesn't ask the bank, and one that wants a TAN
+unannounced (9075) isn't asked again in the form that would start an approval;
+both are `WantsTan`, also for the transfers after it. A question that ends the dialog, and so costs the sync its statements, is
 `EndedDialog`. Whatever else goes wrong is `NotAnswered`. The app
 (`kontofux_banking_app::instant_orders`) asks about the open transfers of the
 accounts whose balances or transactions it reads, the one asked about longest

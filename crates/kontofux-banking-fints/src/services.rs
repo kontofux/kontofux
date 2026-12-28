@@ -185,15 +185,6 @@ pub(crate) const INTERNAL_RECIPIENTS: SegmentId = SegmentId::from_static("HKCUB"
 /// The request segment of an internal transfer.
 pub(crate) const INTERNAL_TRANSFER: SegmentId = SegmentId::from_static("HKCUM");
 
-/// The request segment of an instant transfer's status.
-const INSTANT_STATUS: SegmentId = SegmentId::from_static("HKIPS");
-
-/// Whether the bank's parameters require a TAN each time it says where an
-/// instant transfer stands.
-pub fn instant_status_needs_tan(capabilities: &Capabilities<'_>) -> bool {
-    capabilities.segment_tan_need(INSTANT_STATUS) == TanNeed::Required
-}
-
 /// The orders [`noted_orders`] names, by their request segments: the bank's own
 /// list of pending transactions (HKVMK), the accounts it takes internal
 /// transfers to (HKCUB) and such a transfer (HKCUM), and the messages in its
