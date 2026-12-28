@@ -35,6 +35,12 @@ A release's section is also its release notes on GitHub.
   synchronization, with what to do. **Payment Orders** and the transaction's
   details say when your bank last answered, and the details keep the status
   when the order is removed.
+- **A recurring payment that changes goes on.** If an insurance becomes much
+  dearer, or its payee, IBAN or mandate changes, choose **Mark as Recurring…**
+  for the new payment and pick the existing one under **Belongs To**: the new
+  amount is expected from then on, the old one no longer, and the earlier
+  payments stay with it. That works after the first changed payment, also for
+  yearly ones, and **Remove Mark** undoes it.
 
 ### Changed
 
@@ -46,6 +52,10 @@ A release's section is also its release notes on GitHub.
   both. Where you have such an account, existing figures change: the
   recurring payments and their sums, everyday spending and with it the
   forecast and the usual values of budgets.
+- Recurring payments you marked by hand learn from new payments: the amount
+  you confirmed counts until the next payment, then the latest one is
+  expected. For recurring payments you marked earlier, the expected amount, and
+  with it the forecast, may therefore change after the update.
 - **Standing Orders** and **Scheduled Transfers** show the last list of your
   bank at once, with its date, also without a connection. A synchronization
   brings new lists along where your bank offers them without a TAN; a list

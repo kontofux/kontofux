@@ -1752,6 +1752,47 @@ fn a_payment_marked_as_recurring_stays_so_when_a_copy_names_its_payee_differentl
 }
 
 #[test]
+fn a_continued_payment_keeps_its_past_when_a_copy_that_names_its_payee_comes_or_goes() {
+    for earlier in [vec![], vec![date(2026, 3, 15), date(2026, 6, 15)]] {
+        let (mut both, key) = insured(&earlier);
+        if earlier.is_empty() {
+            let transaction = both.transactions.iter().find(|tx| tx.amount == eur(-30_000)).unwrap().id;
+            let mark = ManualRecurring { key, cadence: Cadence::Quarterly, next: None, transaction, earlier: vec![] };
+            both.set_manual_recurring(None, mark).unwrap();
+        }
+        entry(&mut both, "Neue AG", None, -40_000, nov(10));
+        let changed = both.transactions.iter().find(|tx| tx.amount == eur(-40_000)).unwrap().id;
+        let copy = both.accounts().map(|account| account.id).max().unwrap();
+        let mut files = both.clone();
+        files.remove_account(copy);
+        // Continued with one or with both of the copies there.
+        for database in [&files, &both] {
+            let mut continued = database.clone();
+            let analysis = Analysis::build(&continued, TODAY);
+            let proposal = analysis.recurring_proposal(&[continued.transaction(changed).unwrap()]).unwrap();
+            let candidates = analysis.recurring_candidates(&proposal);
+            let old = candidates.into_iter().find(|series| series.name == "Versicherung AG").unwrap();
+            let joined = analysis.joined(&proposal, old).unwrap();
+            let marked = joined.manual(joined.cadence, eur(40_000), date(2027, 2, 10));
+            continued.save_recurring(&joined, marked).unwrap();
+            for shown in [&files, &both] {
+                let mut shown = shown.clone();
+                shown.report_settings = continued.report_settings.clone();
+                assert_eq!(all(&shown, TODAY), [], "the old amount isn't expected any more");
+                assert_eq!(insurances(&shown), []);
+                let analysis = Analysis::build(&shown, TODAY);
+                let series = analysis.series_of_transaction(changed).unwrap();
+                assert_eq!(series.transactions.len(), earlier.len() + 2);
+                assert_eq!((series.expected_amount, series.next_date), (eur(40_000), date(2027, 2, 10)));
+                for insurance in shown.transactions.iter().filter(|tx| tx.amount == eur(-30_000)) {
+                    assert_eq!(analysis.series_of_transaction(insurance.id), Some(series), "also of the copy");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_decision_about_a_series_stays_when_a_copy_names_its_payee_differently() {
     let (database, key) = insured(&[date(2026, 3, 15), date(2026, 6, 15)]);
     assert_eq!(all(&database, TODAY), [(dec(15), -30_000)]);

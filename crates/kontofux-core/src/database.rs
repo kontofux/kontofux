@@ -999,6 +999,12 @@ impl Database {
     /// (No order is matched with a pending entry.)
     pub(crate) fn rename_transaction(&mut self, old: u64, new: u64) {
         self.rename_returned_debit(old, new);
+        // The booking may name the payee differently: the mark finds it by its id.
+        for marked in &mut self.report_settings.manual_recurring {
+            if marked.transaction == old {
+                marked.transaction = new;
+            }
+        }
         for rejected in &mut self.report_settings.rejected_continuations {
             if rejected.transaction == old {
                 rejected.transaction = new;

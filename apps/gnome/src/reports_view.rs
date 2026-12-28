@@ -1773,8 +1773,8 @@ enum RowMenu {
         decided: Option<SeriesKey>,
         /// The latest payment ("Has Ended" ends it with this one).
         last: Date,
-        /// The user marked it as recurring.
-        manual: bool,
+        /// The key the user marked it as recurring with.
+        manual: Option<Box<SeriesKey>>,
     },
 }
 
@@ -1874,10 +1874,10 @@ impl RowContext<'_> {
             }
         });
         actions.add_action(&show);
-        if let RowMenu::Series { key, name, last, decided, .. } = &menu {
+        if let RowMenu::Series { key, name, last, decided, manual, .. } = &menu {
             for (action, edit) in [
                 ("edit", SeriesEdit::Change(key.clone())),
-                ("unmark", SeriesEdit::Unmark { key: key.clone(), name: name.clone() }),
+                ("unmark", SeriesEdit::Unmark { key: manual.as_deref().unwrap_or(key).clone(), name: name.clone() }),
             ] {
                 let entry = gio::SimpleAction::new(action, None);
                 let view = self.view.clone();
@@ -1949,7 +1949,7 @@ impl RowContext<'_> {
                 }
                 // Marked by the user: taking the mark back, not "not
                 // recurring", which the mark would override.
-                if manual {
+                if manual.is_some() {
                     decide.append_item(&item(gettext("Remove _Mark"), "row.unmark", None));
                 } else {
                     decide.append_item(&item(gettext("_Not Recurring"), "row.not-recurring", None));
@@ -2157,7 +2157,7 @@ fn series_row(series: &RecurringSeries, context: &RowContext<'_>) -> adw::Action
         status: series.status,
         decided: series.decision.as_ref().map(|decision| decision.key.clone()),
         last: series.last_date,
-        manual: series.manual.is_some(),
+        manual: series.manual.as_ref().map(|manual| Box::new(manual.key.clone())),
     };
     context.connect(&row, context.series_drill_down(&series.key, &series.name, &cadence), Some(menu));
     row

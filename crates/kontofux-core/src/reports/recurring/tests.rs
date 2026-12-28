@@ -29,22 +29,22 @@ const GIRO: u64 = 1;
 const SAVINGS: u64 = 2;
 const GIRO_IBAN: &str = "DE89370400440532013000";
 const SAVINGS_IBAN: &str = "DE02120300000000202051";
-const TELEKOM_IBAN: &str = "DE75512108001245126199";
+pub(super) const TELEKOM_IBAN: &str = "DE75512108001245126199";
 const TODAY: (i32, u32, u32) = (2026, 11, 17);
 
-fn date(year: i32, month: u32, day: u32) -> Date {
+pub(super) fn date(year: i32, month: u32, day: u32) -> Date {
     Date::new(year, month, day).unwrap()
 }
 
-fn today() -> Date {
+pub(super) fn today() -> Date {
     date(TODAY.0, TODAY.1, TODAY.2)
 }
 
-fn eur(minor: i64) -> Money {
+pub(super) fn eur(minor: i64) -> Money {
     Money::from_minor(minor, Currency::EUR)
 }
 
-fn database() -> Database {
+pub(super) fn database() -> Database {
     let mut database = Database::empty();
     database.add_account("Bank", "Giro".to_string(), AccountType::Checking, eur(0));
     database.add_account("Bank", "Savings".to_string(), AccountType::Savings, eur(0));
@@ -54,7 +54,7 @@ fn database() -> Database {
     database
 }
 
-fn tx(counterparty: &str, minor: i64, day: Date) -> Transaction {
+pub(super) fn tx(counterparty: &str, minor: i64, day: Date) -> Transaction {
     Transaction {
         account_id: GIRO,
         counterparty: counterparty.to_string(),
@@ -65,7 +65,7 @@ fn tx(counterparty: &str, minor: i64, day: Date) -> Transaction {
     }
 }
 
-fn debit(counterparty: &str, creditor: &str, mandate: &str, minor: i64, day: Date) -> Transaction {
+pub(super) fn debit(counterparty: &str, creditor: &str, mandate: &str, minor: i64, day: Date) -> Transaction {
     Transaction {
         creditor_id: Some(creditor.to_string()),
         mandate_reference: Some(mandate.to_string()),
@@ -73,22 +73,22 @@ fn debit(counterparty: &str, creditor: &str, mandate: &str, minor: i64, day: Dat
     }
 }
 
-fn push(database: &mut Database, mut tx: Transaction) {
+pub(super) fn push(database: &mut Database, mut tx: Transaction) {
     tx.id = database.transactions.len() as u64 + 1;
     database.transactions.push(tx);
 }
 
 /// Day `day` of the month `offset` months after `start` (clamped).
-fn monthly(start: (i32, u32), offset: i64, day: u32) -> Date {
+pub(super) fn monthly(start: (i32, u32), offset: i64, day: u32) -> Date {
     let (year, month) = add_months(i64::from(start.0), start.1, offset);
     month_day(year, month, day)
 }
 
-fn series(database: &Database, today: Date) -> Vec<RecurringSeries> {
+pub(super) fn series(database: &Database, today: Date) -> Vec<RecurringSeries> {
     Analysis::build(database, today).recurring(ReportScope::All).unwrap().series
 }
 
-fn only(database: &Database, today: Date) -> RecurringSeries {
+pub(super) fn only(database: &Database, today: Date) -> RecurringSeries {
     let mut found = series(database, today);
     assert_eq!(found.len(), 1, "{found:#?}");
     found.remove(0)
@@ -570,7 +570,7 @@ fn a_decision_stays_with_its_series_when_a_second_one_appears_nearby() {
     assert_eq!(found.expected_amount, eur(299), "the 0.99 € one stays hidden, the new one shows");
 }
 
-fn by_iban(counterparty: &str, iban: &str, minor: i64, day: Date) -> Transaction {
+pub(super) fn by_iban(counterparty: &str, iban: &str, minor: i64, day: Date) -> Transaction {
     Transaction { counterparty_iban: Some(iban.to_string()), ..tx(counterparty, minor, day) }
 }
 
@@ -581,7 +581,7 @@ fn mark(database: &mut Database, ids: &[u64], cadence: Cadence) -> RecurringProp
 }
 
 /// [`mark`] on `day`.
-fn mark_on(database: &mut Database, ids: &[u64], cadence: Cadence, day: Date) -> RecurringProposal {
+pub(super) fn mark_on(database: &mut Database, ids: &[u64], cadence: Cadence, day: Date) -> RecurringProposal {
     let analysis = Analysis::build(database, day);
     let chosen: Vec<&Transaction> = database.transactions.iter().filter(|tx| ids.contains(&tx.id)).collect();
     let proposal = analysis.recurring_proposal(&chosen).unwrap();
@@ -869,7 +869,9 @@ fn a_marked_series_takes_later_payments_of_about_its_amount() {
 
     assert_eq!(found.transactions, [1, 2]);
     assert_eq!((found.last_date, found.next_date), (date(2026, 10, 6), date(2026, 11, 6)));
-    assert_eq!(found.expected_amount, eur(8_000), "the amount the user confirmed");
+    assert_eq!(found.expected_amount, eur(8_400), "the user's amount counts until a later payment");
+    database.transactions.retain(|tx| tx.id == 1);
+    assert_eq!(only(&database, today()).expected_amount, eur(8_000));
 }
 
 #[test]

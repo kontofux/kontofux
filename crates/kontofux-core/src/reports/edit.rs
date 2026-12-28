@@ -561,8 +561,9 @@ impl Database {
     /// Marks a recurring payment by hand, or (`previous`: its key as
     /// stored) changes one marked before. It replaces any other marked for
     /// the same series (payee, direction, currency, an amount within 15 %
-    /// or two currency units) and takes back decisions that it isn't
-    /// recurring or has ended. Of its earlier keys, the latest
+    /// or two currency units), but not one it continues or one that itself
+    /// continues another, and takes back decisions that it isn't recurring or
+    /// has ended. Of its earlier keys, the latest
     /// [`ManualRecurring::MAX_EARLIER`] are kept.
     pub fn set_manual_recurring(
         &mut self,
@@ -578,12 +579,18 @@ impl Database {
                 return Err(ReportDataError::UnknownSeries);
             }
         }
-        let replaced = |key: &SeriesKey| Some(key) == previous || same_series(key, &series.key);
-        let kept = settings.manual_recurring.iter().filter(|manual| !replaced(&manual.key)).count();
+        let replaced = |manual: &ManualRecurring| {
+            let continued = series.earlier.iter().any(|earlier| same_series(&manual.key, &earlier.key));
+            let another = !manual.earlier.is_empty() || continued;
+            Some(&manual.key) == previous
+                || manual.key == series.key
+                || (same_series(&manual.key, &series.key) && !another)
+        };
+        let kept = settings.manual_recurring.iter().filter(|manual| !replaced(manual)).count();
         if kept >= MAX_MANUAL_RECURRING {
             return Err(ReportDataError::TooManyManualRecurring);
         }
-        settings.manual_recurring.retain(|manual| !replaced(&manual.key));
+        settings.manual_recurring.retain(|manual| !replaced(manual));
         settings.recurring.retain(|decided| !same_series(&decided.key, &series.key));
         series.earlier.sort_by_key(|earlier| earlier.until);
         series.earlier.drain(..series.earlier.len().saturating_sub(ManualRecurring::MAX_EARLIER));

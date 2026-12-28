@@ -75,7 +75,7 @@ pub use periods::{Month, NextSalary, Period, PeriodStart, MAX_PERIODS};
 pub(crate) use planned::awaited_transfers;
 pub use planned::Certainty;
 pub use recurring::{
-    AmountKind, PriceChange, ProposalError, RecurringProposal, RecurringReport, RecurringSeries, SeriesStatus,
+    AmountKind, Continued, PriceChange, ProposalError, RecurringProposal, RecurringReport, RecurringSeries, SeriesStatus,
     MAX_LATE_DAYS, MIN_FORECAST_CONFIDENCE,
 };
 pub use rules::{suggest_rule, Assignment, AssignmentSource, Categoriser};
