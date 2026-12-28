@@ -720,18 +720,23 @@ fn only_money_that_is_back_makes_a_bill_owed_again() {
 #[test]
 fn a_bill_that_came_back_changes_no_usual_spending() {
     let mut ordinary = history(TODAY);
-    for month in 7..=10 {
-        add(&mut ordinary, tx("Supermarkt", None, -40_000, date(2026, month, 10)));
+    // At another shop each month, so that it is no recurring payment.
+    for (month, shop) in [(7, "Supermarkt"), (8, "Baumarkt"), (9, "Reisebüro"), (10, "Möbelhaus")] {
+        add(&mut ordinary, tx(shop, None, -40_000, date(2026, month, 10)));
     }
     let mut returned = ordinary.clone();
-    add(&mut returned, credit(30_000, date(2026, 10, 5)));
-    on_card(&mut returned, CARD, "Rücklastschrift", -30_000, date(2026, 10, 5));
-    pay(&mut returned, CARD, 30_000, date(2026, 10, 9));
+    // Most months, as what is usual doesn't follow a single odd one.
+    for (month, minor) in [(8, 10_000), (9, 31_000), (10, 30_000)] {
+        add(&mut returned, credit(minor, date(2026, month, 5)));
+        on_card(&mut returned, CARD, "Rücklastschrift", -minor, date(2026, month, 5));
+        pay(&mut returned, CARD, minor, date(2026, month, 9));
+    }
     let of = |database: &Database| outlook(database, TODAY, ReportScope::Account(GIRO));
     let (ordinary, returned) = (of(&ordinary), of(&returned));
     assert_eq!(bills_in(&returned), bills_in(&ordinary));
     assert_eq!(bills_in(&returned), [(dec(2), 52_000, 5_000)]);
-    assert!(ordinary.periods[1].expected_end.minor() < 200_000 - 57_000, "there is everyday spending");
+    let everyday = 200_000 - 57_000 - ordinary.periods[1].expected_end.minor();
+    assert!(everyday >= 40_000 && ordinary.payments.len() == 1, "{everyday}, {:#?}", ordinary.payments);
     assert_eq!(returned.periods[1].expected_end, ordinary.periods[1].expected_end);
 }
 
