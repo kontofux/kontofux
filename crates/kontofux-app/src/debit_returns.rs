@@ -14,7 +14,7 @@
 // what it says about returns already sent is noted
 // (`App::note_listed_debits`).
 
-use kontofux_banking::{OrderKind, OrderSummary};
+use kontofux_banking::{HeldListing, OrderKind, OrderSummary};
 use kontofux_core::extras::Moment;
 use kontofux_core::{
     Database, Date, DebitDetails, HeldPayment, NotReturnable, PaymentOrder, PaymentOrderKind, PaymentOrderState,
@@ -50,19 +50,20 @@ pub enum DebitStatus {
     /// The bank lists it as returned, on this day if it says so.
     Returned(Option<Date>),
     BusinessToBusiness,
-    /// The user returned it with Kontofux.
+    /// The user returned it with Kontofux, or one with the same data, which
+    /// can't be told apart ([`Database::earlier_return`]).
     Accepted,
     /// The same, but nobody knows whether the bank carried it out.
     Unknown,
 }
 
 impl DebitStatus {
-    /// Of `debit`, one of the bank's list `listed` for the account.
-    pub fn of(database: &Database, account_id: u64, debit: &ReturnableDebit, listed: &[ReturnableDebit]) -> Self {
+    /// Of `debit`, which the bank listed for the account.
+    pub fn of(database: &Database, account_id: u64, debit: &ReturnableDebit) -> Self {
         match debit.check_returnable() {
             Err(NotReturnable::Returned) => Self::Returned(debit.returned_on),
             Err(NotReturnable::BusinessToBusiness) => Self::BusinessToBusiness,
-            Ok(()) => match database.earlier_return(account_id, debit, listed).map(PaymentOrder::state) {
+            Ok(()) => match database.earlier_return(account_id, debit).map(PaymentOrder::state) {
                 None => Self::Returnable,
                 Some(PaymentOrderState::Accepted) => Self::Accepted,
                 Some(_) => Self::Unknown,
@@ -80,12 +81,22 @@ impl DebitStatus {
             Self::BusinessToBusiness => {
                 gettext("A direct debit between companies: your bank doesn't take it back.")
             }
-            Self::Accepted => gettext("Your bank accepted the return."),
+            Self::Accepted => gettext("Your bank accepted the return of this direct debit, or of one with the same details."),
             Self::Unknown => gettext(
-                "A return was sent, but it isn't known whether your bank has carried it out. Check with your bank, then record what you found in Payment Orders.",
+                "The return of this direct debit, or of one with the same details, was sent, but it isn't known whether your bank has carried it out. Check with your bank, then record what you found in Payment Orders.",
             ),
         })
     }
+}
+
+/// The lines below the creditor in a debit's row: amount and day, the
+/// purpose, and why it can't be returned.
+pub fn row_lines(settings: Settings, debit: &ReturnableDebit, status: Option<DebitStatus>) -> String {
+    let amount = format_amount(settings, debit.payment.amount);
+    let what = format!("{amount} · {}", format_date(debit.details.booked_on));
+    let purpose = Some(debit.payment.purpose.clone()).filter(|text| !text.trim().is_empty());
+    let lines = [Some(what), purpose, status.and_then(DebitStatus::text)];
+    lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
 }
 
 /// Whom a debit paid, for its row: the name, or what else the bank says.
@@ -111,10 +122,10 @@ pub fn debit_of_transaction(
 ) -> Result<ReturnableDebit, String> {
     let debit = database.listed_debit_of(transaction_id, listed).ok_or_else(|| {
         gettext(
-            "Kontofux didn't find exactly one direct debit in your bank's list that is this transaction. If you see it in the list, return it there. If not, your bank may no longer take it back; ask your bank.",
+            "Kontofux found no direct debit in your bank's list that is clearly this transaction. If you see it in the list, return it there. If not, your bank may no longer take it back; ask your bank.",
         )
     })?;
-    match DebitStatus::of(database, account_id, debit, listed).text() {
+    match DebitStatus::of(database, account_id, debit).text() {
         None => Ok(debit.clone()),
         Some(why) => Err(why),
     }
@@ -165,8 +176,9 @@ pub fn debit_rows(settings: Settings, payment: &HeldPayment, details: &DebitDeta
     .collect()
 }
 
-/// The rows of a return's review (title, value), all as it will be sent;
-/// `None` for any other order.
+/// The rows of a return's review (title, value): the debit as the prepared
+/// order names it, the reason and the price; `None` for any other order. The
+/// backend may leave out of the message what the bank doesn't ask for.
 pub fn review_rows(settings: Settings, summary: &OrderSummary) -> Option<Vec<(String, String)>> {
     let OrderKind::ReturnDebit { details, reason } = &summary.kind else { return None };
     let payment = HeldPayment {
@@ -206,10 +218,15 @@ pub fn order_rows(order: &PaymentOrder) -> Vec<(String, String)> {
 
 impl App {
     /// Notes what the bank's list just fetched for the account says about the
-    /// returns whose outcome isn't known. Saves only if it says anything.
-    pub fn note_listed_debits(&self, account_id: u64, listed: &[ReturnableDebit]) {
+    /// returns whose outcome isn't known; nothing if it lacks any debit, as
+    /// the one it lacks may be the one returned. Saves only if it says
+    /// anything.
+    pub fn note_listed_debits(&self, account_id: u64, listing: &HeldListing<ReturnableDebit>) {
+        if listing.cut_short || listing.left_out > 0 {
+            return;
+        }
         let _ = self.try_mutate(Change::Hidden, |database| {
-            database.confirm_listed_returns(account_id, listed, Timestamp::now()).then_some(()).ok_or(())
+            database.confirm_listed_returns(account_id, &listing.orders, Timestamp::now()).then_some(()).ok_or(())
         });
     }
 }
@@ -311,8 +328,7 @@ mod tests {
     #[test]
     fn each_listed_debit_says_whether_it_can_be_returned() {
         let (mut db, account) = database();
-        let status =
-            |db: &Database, debit: &ReturnableDebit| DebitStatus::of(db, account, debit, std::slice::from_ref(debit));
+        let status = |db: &Database, debit: &ReturnableDebit| DebitStatus::of(db, account, debit);
         let open = debit("1");
         assert_eq!(status(&db, &open), DebitStatus::Returnable);
         assert_eq!(DebitStatus::Returnable.text(), None);
@@ -330,6 +346,10 @@ mod tests {
         returned(&mut db, account, &debit("4"), None, PaymentOrderState::Accepted);
         assert_eq!(status(&db, &debit("4")), DebitStatus::Accepted);
         assert_eq!(status(&db, &debit("5")), DebitStatus::Returnable, "another one");
+        let renamed =
+            ReturnableDebit { details: DebitDetails { bank_id: Some("9".into()), ..debit("4").details }, ..debit("4") };
+        let text = status(&db, &renamed).text().unwrap();
+        assert!(text.contains("or of one with the same details"), "true for a twin, too: {text}");
     }
 
     #[test]
@@ -355,13 +375,13 @@ mod tests {
         let tx = booked(&mut db, account, &debit("1"));
         let find = |db: &Database, listed: &[ReturnableDebit]| debit_of_transaction(db, account, tx, listed);
         assert_eq!(find(&db, &[debit("2"), debit("1")]), Ok(debit("1")));
-        assert!(find(&db, &[debit("2")]).unwrap_err().contains("exactly one"));
+        assert!(find(&db, &[debit("2")]).unwrap_err().contains("no direct debit"));
         assert!(find(&db, &[]).is_err());
         let twin = |id: &str| ReturnableDebit {
             details: DebitDetails { bank_id: Some(id.into()), ..debit("1").details },
             ..debit("1")
         };
-        assert!(find(&db, &[twin("a"), twin("b")]).unwrap_err().contains("exactly one"));
+        assert!(find(&db, &[twin("a"), twin("b")]).unwrap_err().contains("clearly this"));
         let gone = ReturnableDebit { returned: true, ..debit("1") };
         assert!(find(&db, &[gone]).unwrap_err().contains("Returned"));
         returned(&mut db, account, &debit("1"), Some(tx), PaymentOrderState::Accepted);
@@ -419,6 +439,17 @@ mod tests {
         assert_eq!(review_rows(settings, &bare).unwrap().len(), rows.len() - 4, "nothing is made up");
         let other = OrderSummary { kind: OrderKind::DeleteScheduled, ..summary };
         assert_eq!(review_rows(settings, &other), None);
+    }
+
+    #[test]
+    fn a_row_says_what_was_debited_and_why_it_cant_be_returned() {
+        let settings = Settings::default();
+        let mut listed = debit("1");
+        let what = format!("{} · {}", format_amount(settings, listed.payment.amount), format_date(day()));
+        assert_eq!(row_lines(settings, &listed, Some(DebitStatus::Returnable)), format!("{what}\nAbschlag"));
+        listed.payment.purpose.clear();
+        assert_eq!(row_lines(settings, &listed, None), what);
+        assert!(row_lines(settings, &listed, Some(DebitStatus::BusinessToBusiness)).contains("between companies"));
     }
 
     #[test]

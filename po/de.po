@@ -5026,34 +5026,40 @@ msgstr "Bereits zurückgegeben."
 msgid "A direct debit between companies: your bank doesn't take it back."
 msgstr "Eine Firmenlastschrift: Ihre Bank nimmt sie nicht zurück."
 
-#: crates/kontofux-app/src/debit_returns.rs:83
-msgid "Your bank accepted the return."
-msgstr "Ihre Bank hat die Rückgabe angenommen."
-
-#: crates/kontofux-app/src/debit_returns.rs:85
+#: crates/kontofux-app/src/debit_returns.rs:84
 msgid ""
-"A return was sent, but it isn't known whether your bank has carried it out. "
-"Check with your bank, then record what you found in Payment Orders."
+"Your bank accepted the return of this direct debit, or of one with the same "
+"details."
 msgstr ""
-"Eine Rückgabe wurde gesendet, aber es ist nicht bekannt, ob Ihre Bank sie "
-"ausgeführt hat. Fragen Sie bei Ihrer Bank nach und halten Sie das Ergebnis "
-"dann unter Zahlungsaufträge fest."
+"Ihre Bank hat die Rückgabe dieser Lastschrift oder einer mit denselben "
+"Angaben angenommen."
+
+#: crates/kontofux-app/src/debit_returns.rs:86
+msgid ""
+"The return of this direct debit, or of one with the same details, was sent, "
+"but it isn't known whether your bank has carried it out. Check with your "
+"bank, then record what you found in Payment Orders."
+msgstr ""
+"Die Rückgabe dieser Lastschrift oder einer mit denselben Angaben wurde "
+"gesendet, aber es ist nicht bekannt, ob Ihre Bank sie ausgeführt hat. Fragen "
+"Sie bei Ihrer Bank nach und halten Sie das Ergebnis dann unter "
+"Zahlungsaufträge fest."
 
 #. Translators: a direct debit whose creditor the bank doesn't name.
 #: crates/kontofux-app/src/debit_returns.rs:97
 msgid "Unknown Creditor"
 msgstr "Unbekannter Zahlungsempfänger"
 
-#: crates/kontofux-app/src/debit_returns.rs:114
+#: crates/kontofux-app/src/debit_returns.rs:125
 msgid ""
-"Kontofux didn't find exactly one direct debit in your bank's list that is "
-"this transaction. If you see it in the list, return it there. If not, your "
-"bank may no longer take it back; ask your bank."
+"Kontofux found no direct debit in your bank's list that is clearly this "
+"transaction. If you see it in the list, return it there. If not, your bank "
+"may no longer take it back; ask your bank."
 msgstr ""
-"Kontofux hat in der Liste Ihrer Bank nicht genau eine Lastschrift gefunden, "
-"die diese Buchung ist. Wenn Sie sie in der Liste sehen, geben Sie sie dort "
-"zurück. Wenn nicht, nimmt Ihre Bank sie möglicherweise nicht mehr zurück; "
-"fragen Sie Ihre Bank."
+"Kontofux hat in der Liste Ihrer Bank keine Lastschrift gefunden, die "
+"eindeutig diese Buchung ist. Wenn Sie sie in der Liste sehen, geben Sie sie "
+"dort zurück. Wenn nicht, nimmt Ihre Bank sie möglicherweise nicht mehr "
+"zurück; fragen Sie Ihre Bank."
 
 #: crates/kontofux-app/src/debit_returns.rs:126
 msgid "You object to the direct debit"
@@ -8668,12 +8674,14 @@ msgstr ""
 
 #: crates/kontofux-app/src/order_review.rs:105
 msgid ""
-"This direct debit was returned already, or a return of it was sent and it "
-"isn't known whether your bank has carried it out. See Payment Orders."
+"The return of this direct debit, or of one with the same details, was "
+"accepted already, or was sent and it isn't known whether your bank has "
+"carried it out. See Payment Orders. Nothing was sent now."
 msgstr ""
-"Diese Lastschrift wurde bereits zurückgegeben, oder eine Rückgabe wurde "
-"gesendet und es ist nicht bekannt, ob Ihre Bank sie ausgeführt hat. Siehe "
-"Zahlungsaufträge."
+"Die Rückgabe dieser Lastschrift oder einer mit denselben Angaben wurde "
+"bereits angenommen, oder sie wurde gesendet und es ist nicht bekannt, ob "
+"Ihre Bank sie ausgeführt hat. Siehe Zahlungsaufträge. Jetzt wurde nichts "
+"gesendet."
 
 #: crates/kontofux-app/src/order_review.rs:117
 msgid ""

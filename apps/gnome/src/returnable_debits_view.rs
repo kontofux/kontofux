@@ -30,11 +30,11 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::bank_service::BankFailure;
-use kontofux_app::dates::format_date;
-use kontofux_app::debit_returns::{creditor, debit_of_transaction, debit_rows, reason_note, reason_text, DebitStatus};
+use kontofux_app::debit_returns::{
+    creditor, debit_of_transaction, debit_rows, reason_note, reason_text, row_lines, DebitStatus,
+};
 use kontofux_app::held_orders::ListState;
 use kontofux_app::payment_dialog::PaymentFeature;
-use kontofux_app::payment_form::format_amount;
 
 /// Opens the returnable direct debits of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
@@ -115,7 +115,7 @@ impl View {
         match self.base.fetch(request, None).await {
             Ok(Response::ReturnableDebits(listing)) => {
                 if let Some(app) = self.base.app.upgrade() {
-                    app.core().note_listed_debits(self.base.account_id, &listing.orders);
+                    app.core().note_listed_debits(self.base.account_id, &listing);
                 }
                 self.debits.replace(ListState::fetched(listing, Timestamp::now()));
                 self.refresh();
@@ -155,15 +155,8 @@ impl View {
 
     fn row(self: &Rc<Self>, app: &KontofuxApplication, debit: &ReturnableDebit) -> adw::ActionRow {
         let account_id = self.base.account_id;
-        let status = app.with_database(|db| DebitStatus::of(db, account_id, debit, self.debits.borrow().orders()));
-        let amount = format_amount(app.settings(), debit.payment.amount);
-        let what = format!("{amount} · {}", format_date(debit.details.booked_on));
-        let why = status.and_then(DebitStatus::text);
-        let subtitle = [Some(what), Some(debit.payment.purpose.clone()).filter(|text| !text.is_empty()), why]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let status = app.with_database(|db| DebitStatus::of(db, account_id, debit));
+        let subtitle = row_lines(app.settings(), debit, status);
         let name = creditor(debit);
         let row = plain_text::action_row(&name, &subtitle);
         if status == Some(DebitStatus::Returnable) {

@@ -4292,18 +4292,35 @@ The app offers it only where the bank reported both services
 (`AccountServices::offers_debit_returns`; nothing reported means no), and
 `payments::check_return` checks that and that the debit wasn't returned before
 (`Database::is_returned_again`) when it prepares and when it stores and sends;
-`add_payment_order` has the last word (`PaymentOrderError::AlreadyReturned`). A
-debit is the same as an earlier one if its id and day are, or, where either
-has no id, if day and amount are and no reference, mandate or creditor IBAN
-contradicts (`core::payments::returned`). As some banks give new ids with each
-list, `earlier_return` also tells a debit apart that has the data of a returned
-one under another id, unless the list still has that one. The transaction of a
-debit is found by the same comparison, only where exactly one fits
-(`listed_debit_of`, `booking_of_debit`). An unknown outcome is settled by the
-bank's list (`confirm_listed_returns`: it lists the debit as returned) or by the
-booking of the money coming back (`match_returned_debits`: a return or
-reversal of the amount with the debit's reference or mandate, where one booking
-fits one order), never as "not carried out". The view is
+`add_payment_order` has the last word (`PaymentOrderError::AlreadyReturned`).
+The rule: no second return while the first may have reached the bank; wrongly
+refusing one is the smaller harm. So a debit counts as returned if day and amount
+are those of an earlier return and no creditor IBAN, reference or mandate
+contradicts (`core::payments::returned`). The bank's ids don't count: some banks
+number each list anew, so that another id proves no other debit and the same id no
+same one. Two debits with the same data can't be told apart, by the list
+neither; once one was returned, the other can only be returned at the bank, and
+the texts say "or of one with the same details". A debit only announced when it
+was returned may be booked up to 5 days later. Returns count for every copy of an
+account kept twice (`bank_account_of`).
+
+A transaction's debit is found by the same comparison (`listed_debit_of`,
+`booking_of_debit`): exactly one listed debit fits, it fits no other booking, and
+both name the same creditor, reference or mandate, as a list may lack the right
+one. An unknown outcome is settled in two ways, never as "not carried out", and
+stays unknown in doubt:
+
+- by the bank's list, if whole (`confirm_listed_returns`): it lists the debit as
+  returned, no other debit and no other return fits, the id isn't another one, and
+  the day it names isn't before the order's (without a day the ids must be the same);
+- by the money coming back to the order's account (`match_returned_debits`): a
+  booking the bank marks as return or reversal, with the amount and the debit's
+  reference or mandate and nothing that contradicts it. Not if another booked debit
+  of that creditor could be the one that came back, e.g. another month's of the same
+  amount where the booking names only the mandate, or the creditor uses one
+  reference for all.
+
+The view is
 `returnable_debits_view.rs` in the frame of the held orders' views (its
 `ListedItem` is no `HeldOrder`, as nothing is kept), its texts and rows
 `kontofux_app::debit_returns`.

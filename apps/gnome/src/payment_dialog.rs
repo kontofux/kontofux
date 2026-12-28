@@ -49,7 +49,9 @@ use gtk::glib;
 use kontofux_banking::{Capabilities, PreparedOrder, Response};
 use kontofux_banking_app::payments::{self, BeginError, Delivery};
 use kontofux_core::recipients::{self, RecipientChoice, RecipientSource};
-use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp};
+use kontofux_core::{
+    Availability, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp,
+};
 
 use crate::address_book;
 use crate::application::KontofuxApplication;
@@ -646,6 +648,7 @@ pub(crate) async fn send_order(
         Some(Err(BeginError::NotInternal)) => {
             return SendResult::NotInternal;
         }
+        Some(Err(BeginError::Order(PaymentOrderError::AlreadyReturned))) => return SendResult::AlreadyReturned,
         Some(Err(e)) => {
             let why = begin_error_text(&e).unwrap_or_else(|| {
                 log::error!("A payment order could not be stored: {e:?}");

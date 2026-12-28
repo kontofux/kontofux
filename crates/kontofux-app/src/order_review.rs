@@ -102,7 +102,7 @@ pub fn begin_error_text(error: &BeginError) -> Option<String> {
             Some(gettext("Your bank doesn't offer to return direct debits of this account."))
         }
         BeginError::Order(PaymentOrderError::AlreadyReturned) => Some(gettext(
-            "This direct debit was returned already, or a return of it was sent and it isn't known whether your bank has carried it out. See Payment Orders.",
+            "The return of this direct debit, or of one with the same details, was accepted already, or was sent and it isn't known whether your bank has carried it out. See Payment Orders. Nothing was sent now.",
         )),
         _ => None,
     }
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn an_order_that_cant_begin_says_why() {
         let again = begin_error_text(&BeginError::Order(PaymentOrderError::AlreadyReturned)).unwrap();
-        assert!(again.contains("returned already"), "{again}");
+        assert!(again.contains("accepted already"), "{again}");
         assert!(begin_error_text(&BeginError::ReturnsNotOffered).unwrap().contains("doesn't offer"));
         assert!(begin_error_text(&BeginError::NotInternal).is_some());
         assert_eq!(begin_error_text(&BeginError::NotReviewed("x")), None);

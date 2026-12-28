@@ -37,9 +37,11 @@ use kontofux_app::password_dialog::{ChangePasswordError, PasswordChanged};
 use kontofux_app::saver::SAVE_DELAY;
 use kontofux_app::undo::UndoOutcome;
 use kontofux_app::unlock_page::{Converted, CreateError, FirstPage, StartOverError, UnlockError, UnlockStage};
+use kontofux_banking::HeldListing;
 use kontofux_core::{
-    AccountType, AutoLock, Currency, Database, DatabaseError, Leftovers, Money, PaymentDraft, PaymentOrder,
-    PaymentOrderKind, PaymentOrderState, PaymentRules, Settings, Timestamp,
+    AccountType, AutoLock, Currency, Database, DatabaseError, DebitDetails, HeldPayment, Leftovers, Money,
+    PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, ReturnReason, ReturnableDebit,
+    Settings, Timestamp,
 };
 
 use support::{Fixture, PASSWORD};
@@ -124,6 +126,62 @@ fn payments_interrupted_last_time_are_told_with_the_start_of_the_session() {
     fixture.app.request_lock(LockTrigger::User);
     fixture.wait_to_hear("locked: User");
     assert_eq!(payment_state(&reopen(&fixture, PASSWORD).unwrap(), order), PaymentOrderState::Unknown);
+}
+
+/// The bank's list settles a return of unknown outcome, but not one that
+/// lacks debits; a list that says nothing new saves nothing.
+#[test]
+fn a_fetched_list_of_debits_settles_a_return_only_if_it_is_whole() {
+    let fixture = Fixture::unlocked("returned-debit");
+    let app = &fixture.app;
+    let today = kontofux_app::dates::today();
+    let debit = ReturnableDebit {
+        payment: HeldPayment {
+            payee_name: "Stadtwerke".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: Money::from_minor(7_800, Currency::EUR),
+            purpose: String::new(),
+            end_to_end_reference: None,
+        },
+        details: DebitDetails {
+            booked_on: today.add_days(-3),
+            booked_time: None,
+            bank_id: Some("1".into()),
+            transaction_code: None,
+            mandate_reference: Some("MANDAT".into()),
+            creditor_id: None,
+            value_date: None,
+        },
+        returned: false,
+        returned_on: None,
+    };
+    let (account, order) = app
+        .mutate(Change::Hidden, |db| {
+            let account = add_account(db, "Checking");
+            let now = Timestamp::now();
+            let order = PaymentOrder::for_returned_debit(account, &debit, ReturnReason::Disputed, None, now).unwrap();
+            let id = db.add_payment_order(order, now).unwrap();
+            db.record_payment_in_doubt(id, now).unwrap();
+            (account, id)
+        })
+        .unwrap();
+    let state = || app.with_database(|db| payment_state(db, order)).unwrap();
+    assert_eq!(state(), PaymentOrderState::Unknown);
+    fixture.host.advance(SAVE_DELAY);
+    fixture.host.run_until(|| !app.save_busy());
+
+    let returned = ReturnableDebit { returned: true, ..debit.clone() };
+    for (orders, cut_short, left_out) in
+        [(vec![debit], false, 0), (vec![returned.clone()], true, 0), (vec![returned.clone()], false, 1)]
+    {
+        app.note_listed_debits(account, &HeldListing { orders, cut_short, left_out });
+        assert_eq!(state(), PaymentOrderState::Unknown, "{cut_short} {left_out}");
+        assert!(!app.save_busy(), "nothing to save");
+    }
+    app.note_listed_debits(account, &HeldListing::all(vec![returned]));
+    assert_eq!(state(), PaymentOrderState::Accepted);
+    assert!(app.save_busy());
 }
 
 #[test]

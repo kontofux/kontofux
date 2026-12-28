@@ -140,6 +140,42 @@ fn a_lost_answer_leaves_the_return_unknown_and_sends_it_once() {
     assert!(matches!(statuses(&app)[..], [(Some(5), TrackedStatus::InDoubt(_))]), "{:?}", statuses(&app));
 }
 
+/// The answer to the TAN is lost: the bank may have carried the return out.
+#[test]
+fn a_connection_lost_after_the_tan_leaves_the_return_unknown() {
+    let lost = Fault::ConnectionLost(Delivery::Unknown);
+    let mut app = App::new(bank().sca(LIST, Sca::Exempt).fault(At::Authorisation, lost));
+    let debit = the_debit(&mut app);
+
+    let result = app.send(&return_of(&debit, 5, ReturnReason::Disputed));
+
+    assert_eq!(result.outcome, PaymentOutcome::Unknown);
+    assert_eq!((app.mock.ledger().submissions(RETURN), app.executed()), (1, 1), "it was carried out");
+    assert!(matches!(statuses(&app)[..], [(Some(5), TrackedStatus::InDoubt(_))]), "{:?}", statuses(&app));
+}
+
+#[test]
+fn a_return_without_the_right_tan_is_certainly_not_carried_out() {
+    for (secrets, cancelled) in [(&[][..], true), (&[fixtures::PIN][..], true), (&[fixtures::PIN, "000000"][..], false)]
+    {
+        let mut app = App::new(bank());
+        let debit = the_debit(&mut app);
+        let order = return_of(&debit, 5, ReturnReason::Disputed);
+        let prepared = app.prepare(&order).unwrap();
+
+        let result = app.submit(&order, &prepared, |script| answers(script, secrets));
+
+        if cancelled {
+            assert_eq!(result.outcome, PaymentOutcome::Cancelled, "{secrets:?}");
+        } else {
+            assert!(matches!(result.outcome, PaymentOutcome::Rejected { over_tan: true, .. }), "{result:?}");
+        }
+        assert_eq!(app.executed(), 0, "{secrets:?}");
+        assert!(app.tracked().is_empty(), "nothing in doubt");
+        assert!(!the_debit(&mut app).returned);
+    }
+}
+
 #[test]
 fn a_refused_return_is_refused_with_the_banks_words() {
     let expired = Scenario::new().returnable_debit(mock_debit("D-1").expired());

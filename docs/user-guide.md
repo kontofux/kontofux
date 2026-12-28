@@ -1468,8 +1468,8 @@ bank offers this online, open the transaction and choose **Return…** next to
 **Direct Debit**, or **Returnable Direct Debits** in the account's context menu.
 Kontofux then fetches your bank's list of the direct debits you can return,
 which may ask for your PIN and a TAN. It isn't kept: what can be returned
-changes by the day. For a transaction, Kontofux goes on only if exactly one
-debit in the list is that transaction; otherwise look for it in the list yourself.
+changes by the day. For a transaction, Kontofux goes on only if one debit in the
+list clearly is that transaction; otherwise look for it in the list yourself.
 
 Choose why you return it: you **object** to it (within eight weeks after the
 booking, without giving a reason), or you **gave no mandate** for it (up to 13
@@ -1485,7 +1485,9 @@ that is shown, too. Only **Return Direct Debit** sends the return.
   out. Kontofux never sends it again by itself, and doesn't let you return the
   same debit again, until you recorded what you found in **Payment Orders**. If
   your bank's list shows the debit as returned later, or the money comes back,
-  Kontofux records it itself.
+  Kontofux records it itself, unless it could be another debit's.
+- Kontofux can't tell two debits apart that have the same day, amount, creditor and
+  references. After returning one, return the other in your bank's online banking.
 
 ### Choosing a recipient
 

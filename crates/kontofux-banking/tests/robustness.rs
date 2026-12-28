@@ -387,8 +387,6 @@ fn held_standing_order() -> kontofux_model::HeldStandingOrder {
     kontofux_model::HeldStandingOrder { backend_ref: "STO-1".into(), payment: held_payment(), schedule: schedule() }
 }
 
-/// The orders on what the bank holds: changing a standing order, deleting
-/// a transfer on a later date.
 fn returnable_debit() -> kontofux_model::ReturnableDebit {
     kontofux_model::ReturnableDebit {
         payment: held_payment(),
@@ -406,6 +404,8 @@ fn returnable_debit() -> kontofux_model::ReturnableDebit {
     }
 }
 
+/// The orders on what the bank holds: changing a standing order, deleting
+/// a transfer on a later date.
 fn held_orders() -> [OrderRequest; 3] {
     let standing = kontofux_banking::StandingOrderRequest {
         order_ref: 10,

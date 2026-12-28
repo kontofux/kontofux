@@ -15,11 +15,12 @@
 use std::collections::HashSet;
 
 use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, RequestProblem, Response};
-use kontofux_banking_app::payments::Delivery;
+use kontofux_banking_app::payments::{BeginError, Delivery};
 use kontofux_core::extras::keys;
 use kontofux_core::recipients::sends_transfers;
 use kontofux_core::{
-    Database, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings,
+    Database, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState,
+    Settings,
 };
 
 use crate::bank_prompts::payee_finding_stands_out;
@@ -28,6 +29,7 @@ use crate::dates::format_timestamp;
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
 use crate::instant_status::InstantTransferStatus;
+use crate::order_review::begin_error_text;
 use crate::payment_form::format_amount;
 use crate::payment_orders_view::{not_sent_text, order_title, state_label};
 
@@ -127,6 +129,9 @@ pub enum SendResult {
     /// An internal transfer, not sent: its bank doesn't offer them for the
     /// payee any more ([`kontofux_banking_app::payments::BeginError::NotInternal`]).
     NotInternal,
+    /// A return, not sent: the debit was returned before, or may have been
+    /// ([`kontofux_core::PaymentOrderError::AlreadyReturned`]).
+    AlreadyReturned,
 }
 
 /// A request that never reached a helper sent nothing (the failure says
@@ -317,7 +322,7 @@ pub fn blocked_by_unsettled_orders(result: &SendResult) -> bool {
 pub fn result_status(result: &SendResult) -> Option<DetailTexts> {
     match result {
         SendResult::Recorded { instant_status, .. } => instant_status.map(InstantTransferStatus::result_row),
-        SendResult::NotStored(_) | SendResult::NotInternal => None,
+        SendResult::NotStored(_) | SendResult::NotInternal | SendResult::AlreadyReturned => None,
     }
 }
 
@@ -327,6 +332,11 @@ pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static st
     let nothing = &texts.nothing;
     match result {
         SendResult::NotStored(reason) => ("dialog-error-symbolic", texts.not_sent_title, format!("{reason} {nothing}")),
+        // Not "nothing was changed at your bank": the earlier return may have.
+        SendResult::AlreadyReturned => {
+            let refused = BeginError::Order(PaymentOrderError::AlreadyReturned);
+            ("dialog-error-symbolic", texts.not_sent_title, begin_error_text(&refused).unwrap_or_default())
+        }
         SendResult::NotInternal => {
             let reason = request_problem_text(RequestProblem::NotAnInternalRecipient);
             ("dialog-error-symbolic", texts.not_sent_title, format!("{reason} {nothing}"))
@@ -472,7 +482,7 @@ pub fn offers_correction(kind: &PaymentOrderKind, result: &SendResult) -> bool {
             PaymentOrderState::NotSent { reason, .. } => *reason != NotSentReason::OrdersUnsettled,
             _ => false,
         },
-        SendResult::NotStored(_) => false,
+        SendResult::NotStored(_) | SendResult::AlreadyReturned => false,
         SendResult::NotInternal => true,
     };
     new_transfer && nothing_sent && !blocked_by_unsettled_orders(result)
@@ -489,7 +499,7 @@ pub fn proposes_normal_transfer(kind: &PaymentOrderKind, result: &SendResult) ->
         SendResult::Recorded { outcome: Some(PaymentOutcome::NotSent(error)), .. } => {
             error.problem == Some(RequestProblem::NotAnInternalRecipient)
         }
-        SendResult::Recorded { .. } | SendResult::NotStored(_) => false,
+        SendResult::Recorded { .. } | SendResult::NotStored(_) | SendResult::AlreadyReturned => false,
     };
     *kind == PaymentOrderKind::InternalTransfer && not_taken
 }
@@ -981,6 +991,18 @@ mod tests {
         ] {
             assert_eq!(offered.shown(internal, instant), shown, "{offered:?} {internal} {instant}");
         }
+    }
+
+    /// The earlier return may have changed something at the bank.
+    #[test]
+    fn a_return_refused_as_a_second_one_doesnt_say_that_nothing_changed() {
+        let summary =
+            OrderSummary { amount: "1 €".into(), payee: "Max".into(), subject: PaymentSubject::DebitReturn };
+        let (_, title, text) = result_texts(&summary, &SendResult::AlreadyReturned);
+        assert_eq!(title, "Return Not Sent");
+        assert!(text.contains("accepted already") && !text.contains("Nothing was changed"), "{text}");
+        let (_, _, unknown) = result_texts(&summary, &recorded(PaymentOrderState::Unknown, None));
+        assert!(unknown.contains("before sending it again"), "{unknown}");
     }
 
     #[test]
