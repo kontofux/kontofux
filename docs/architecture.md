@@ -470,6 +470,13 @@ the same change that stores the order as being sent, and again once it is
 accepted or in doubt (a sync may have stored a list read before); the list
 itself is never changed by guess, and a refusal doesn't take the mark back.
 
+Banks drop a transfer on a later date from the list on its day or the evening
+before, before its booking arrives. One whose day is at most the day after the
+new list was read is therefore kept although that list lacks it
+(`reports::awaited_transfers`), until an entry is it, it was changed or deleted
+with Kontofux, or 15 days have passed. Nothing marks it: its execution date
+tells it. One of a later day is gone.
+
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
 and for a week not after it failed on three days. One that needs a TAN is asked
@@ -988,7 +995,7 @@ count on today), then:
   and the word "Gehalt" and a salary's amount, never by a word part.
   A property test checks that every booked transaction of every scope is in
   exactly one figure or internal with its other side present. An entry dated
-  after the current period's end isn't counted yet (`Forecast::ahead`).
+  after the current period's end isn't counted yet (the forecast lists it).
   `PeriodReport::overspent` (the "more spent than received" warning) needs
   the balance to have dropped too, and never applies to credit cards alone.
   Sums are `i128` and overflow is a `MoneyError`. Reports binary-search the
@@ -1036,7 +1043,13 @@ count on today), then:
   view of the same payments if it has the same cadence; plus entries dated up to 45 days ahead, with
   their own dates),
   both directions, own transfers included (for the forecast; never listed),
-  excluded categories (card statements) left out. Grouped by payee (creditor
+  excluded categories (card statements) left out, and a payment both copies of
+  an account kept twice have (same day, amount and payee; what is left then
+  without the payee, which one copy may know by IBAN and the other only by
+  name) taken once; what else that copy has of the payee gets the name the
+  other one gives it, if they agree on one (`without_copies`). What the user
+  marked or decided stays stored under the payee's name of then and applies to
+  the payments under the other one, too (`Copies::other_names`). Grouped by payee (creditor
   id + mandate, IBAN, else name key), currency and direction; a group is one
   series or, failing that, split into amount clusters (within 15 % or two
   units of the cluster median: a subscription among one-off purchases), and
@@ -1063,24 +1076,96 @@ count on today), then:
   `recurring(scope)` lists them with monthly totals (savings plans apart from
   fixed costs); `series_transactions`
   resolves a series key for drill-downs.
-- **Forecast** (`reports/forecast.rs`): current period only, over the scope's
-  checking, credit card and cash accounts: booked balances plus pending
-  entries (those dated after the period's end are only listed, `ahead`), the
-  payments of reliable series (active, confidence ≥ 60) still
-  due by the period's end, a late one for at most `MAX_LATE_DAYS` (15) after
-  its day, while its series' status keeps going by the cadence (a booked one
-  moved its series' next date, so nothing counts twice; the salary of salary periods and transfers among
-  these accounts left out), and everyday money out (net, without reliable
-  series, salaries and money moved to or from savings) of the periods
-  `reports/usual.rs` picks, scaled to the days left: median expected,
-  quartiles as the range. `per_day` (checking accounts
-  only) is the most that can be spent per day, today included, without the
-  balance plus the payments due by then dropping below zero on any day
-  (money coming in later isn't spendable before it arrives), never
-  negative. Fewer than three complete periods: payments due
-  only; an overdue salary: no projection. Daily balances so far are those of
-  "Past balances" plus the pending entries up to the day, from the first day
-  all of these accounts are known on.
+- **Forecast** (`reports/outlook.rs`, `Analysis::outlook(scope)`, an `Outlook`;
+  the parts it is made from in `reports/forecast.rs`): the balance expected on
+  every day of the current and the next period (`ScopePlan::next`: from the
+  next salary to the day before the one after, else the next month), over the
+  scope's checking, credit card and cash accounts. It starts from the booked
+  balances plus the pending entries dated up to the current period's end. Every
+  payment to come is one `ExpectedPayment` with its source, how sure it is and
+  the balance after it: pending entries dated after the current period, what
+  the user ordered (below), the payments of reliable series (active, confidence
+  ≥ 60) that aren't one of these, and in salary periods the next salary (its
+  series' amount, else the latest six's median), if it is paid to one of the
+  accounts. Transfers among these accounts are left out. A late payment counts
+  today, one of a series for at most `MAX_LATE_DAYS` (15) after its day, while
+  its series' status keeps going by the cadence; a booked one moved its series'
+  next date, so nothing counts twice. A salary that is due today or late is
+  assumed for the next banking day, and `LateSalary::without` is the lowest
+  balance if it doesn't come. Everyday money out (net, without reliable series,
+  past payments of standing orders, salaries and money moved to or from
+  savings) of the periods `reports/usual.rs` picks goes on per day: median
+  expected, quartiles as the range; with fewer than three complete periods the
+  figures are those of the payments alone. Each period has its lowest balance
+  with the day and the first day below zero, as does the first week of the next
+  one. `per_day` (checking accounts only) is the most that can be spent per day
+  until the current period ends, today included, without the balance plus the
+  payments due by then dropping below zero on any day (money coming in later
+  isn't spendable before it arrives), never negative. Booked entries dated
+  after the current period, and pending ones after the next, are only listed
+  (`ahead`). Daily balances so far are those of "Past balances" plus the
+  pending entries up to the day, from the first day all of these accounts are
+  known on. Of an account kept twice the copy its bank was asked for last
+  counts, in the balance and the everyday spending; what was ordered from any
+  copy, and a series found on any, counts once. `Analysis::account_outlooks`
+  gives the periods of each checking account of a selection with several, over
+  the selection's periods.
+- **What the user ordered** (`reports/planned.rs`, made with the `Analysis`):
+  a payment to come has one source, the first of these that knows it: an
+  entry, the bank's list of transfers on a later date, that of standing
+  orders, an order sent since the list was read, a recurring series.
+  - *Entries.* One entry is one payment: the order it is known to have booked,
+    else the same end-to-end reference and amount (a reference made by
+    Kontofux is enough), else the same payee (IBAN, by name only where one
+    has none) and exactly the amount, from 1 day before to 5 days after its day,
+    from the banking day before for a standing order at a month's end; for a
+    standing order also about the amount or what it paid before a change, so
+    that the last payment before a change isn't late. The surest pairs come
+    first, then the nearest in time. A payment without an entry is waited for
+    until the bank was asked for the account more than 15 days
+    (`MAX_LATE_DAYS`) after its day: a balance read before says nothing about
+    it (standing orders at most 62 days).
+  - *Orders since the list.* Those last sent after the list was read are laid
+    over it, in the order they were sent; the list is never changed. An
+    accepted change pays the old form before its day and the new one from then
+    on, a deletion the old form before its day; a suspension leaves out its
+    executions only. Where the outcome isn't known (`Certainty`), the careful
+    side counts: a new order does, a deleted or suspended one still does, and
+    of a change the dearer form until the end of the next period. A complete
+    list read later decides (about an accepted new standing order one of a
+    later day: a bank may not list it at once), but an accepted transfer stays
+    until it is booked, and one whose day had come when the list was read isn't
+    decided by it. Neither is a change or deletion of a standing order that
+    applies on a day after that: it is laid over what the list shows. A deleted
+    order the list lacks stays as one that ends on the day it was deleted for,
+    and one changed to another payee keeps what it paid before
+    (`keep_what_is_gone`), else their recurring payments would come back. What
+    Kontofux set up or changed to another payee pays that one from its first
+    execution or the change on (`as_named`), so what was paid before is no
+    payment of it. An incomplete list decides only about what it shows.
+  - *Carried out at once.* A transfer counts until an entry is it or the
+    account was read after it was sent (one the bank books on the next banking
+    day: when both the last sync and the balance's date are later than that
+    day), for 15 days at most as above. A failed
+    instant transfer doesn't count, nor do orders that pay nobody.
+  - *Series.* One that is a standing order gives way to it: same account, payee
+    and rhythm, about the same amount (15 % or two units), one each, the
+    nearest amount first, from the order's first execution on, also where the
+    order is suspended; to one that ended only if that made its last payment.
+    Where the amount was changed at the bank, nobody says what the order paid
+    before: on a complete list, if it is the payee's only order, its only reliable series with that rhythm and
+    about that day is it whatever the amount, unless Kontofux set the order up
+    like that or it paid its own amount beside the series
+    (`find_changes_at_the_bank`). A single transfer takes the place of one
+    payment of a series with that payee and amount, the nearest within 15 days
+    or less than half the rhythm. A series no list shows stays. The user's
+    other account expects only what a standing order to it surely still pays
+    (`stop_receiving`).
+  - *Lists* that are incomplete or outdated, or whose newest reading failed, are
+    marked in `Outlook::lists`; `list_missing`: one was asked for and never
+    came. The forecast's note says both.
+  - *Suspensions* the bank gives without a readable length leave out nothing
+    and are marked (`Certainty::SuspensionUnclear`).
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the
@@ -1161,12 +1246,13 @@ count on today), then:
   edited in `budget_dialog.rs`, uncategorised groups get rules in
   `categorise_dialog.rs` (refreshed from every new analysis). A drill-down
   targets a period's selection or a recurring payment's transactions
-  (`DrillTarget`). Words and numbers are pure functions in `report_text.rs`,
-  the charts' geometry in `report_charts.rs` and `forecast_chart.rs`,
-  colours in `chart_style.rs`; spending is drawn in the colour of negative
+  (`DrillTarget`). Words and numbers are pure functions in `report_text.rs`
+  and `forecast_text.rs`, the charts' geometry in `report_charts.rs` and
+  `forecast_chart.rs`, colours in `chart_style.rs`; spending is drawn in the colour of negative
   amounts. Warnings: core decides them where it computes the figures
   (`BudgetPace::{Near, AbovePace, Over}` with `BUDGET_NEAR_PERMILLE`,
-  `Forecast::shortfall`, `AlertLevel`) and `reports::needs_attention` picks at
+  `Outlook::shortfall`: red before the current period ends, amber if only in the
+  next one; `AlertLevel`) and `reports::needs_attention` picks at
   most three for "Needs Attention"; the view shows them as badges
   (`style::badge`, texts in `report_text`) and budget bars
   (`chart_style::budget_bar`), and rows lead to their targets. Colours that
@@ -1189,7 +1275,7 @@ count on today), then:
   `overview.rs`): the balance and its history come from the database at
   once; the current period's change and its parts (`period_change`), the
   attention row (`reports::needs_attention`, only with an everyday
-  account) and Coming Up (`Forecast::due`) are queried on a worker and
+  account) and Coming Up (`Outlook::payments_in(0)`) are queried on a worker and
   cached per analysis and selection. `overview::AnswerGate` keeps only the
   answer to the newest request, for the selection and analysis it was asked
   for (every update asks, also on a cache hit), and is cleared on lock;

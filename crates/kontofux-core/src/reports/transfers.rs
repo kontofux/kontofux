@@ -196,9 +196,14 @@ impl OwnIbans {
     /// account itself on fees or interest) is no transfer between two
     /// accounts.
     pub(super) fn counterpart(&self, tx: &Transaction) -> Option<TransferCounterpart> {
-        let iban = normalize_iban(tx.counterparty_iban.as_deref()?);
+        self.counterpart_of(tx.counterparty_iban.as_deref()?, tx.account_id)
+    }
+
+    /// The other of the user's accounts `iban` is, seen from `account_id`.
+    pub(super) fn counterpart_of(&self, iban: &str, account_id: u64) -> Option<TransferCounterpart> {
+        let iban = normalize_iban(iban);
         if let Some(owners) = self.tracked.get(&iban) {
-            let own = self.bank_account_of(tx.account_id);
+            let own = self.bank_account_of(account_id);
             return owners.iter().copied().find(|&account| account != own).map(TransferCounterpart::Account);
         }
         self.other.get(&iban).map(|&id| TransferCounterpart::OtherAccount(id))

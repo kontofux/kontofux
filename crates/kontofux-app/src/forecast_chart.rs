@@ -10,7 +10,7 @@
 // projection with its range, the days with payments due, and where each
 // day is across the plot's width.
 
-use kontofux_core::reports::Forecast;
+use kontofux_core::reports::Outlook;
 use kontofux_core::{Date, Settings};
 
 use crate::i18n::gettext;
@@ -28,18 +28,23 @@ pub struct Projected {
     pub high: f64,
 }
 
-/// What the chart shows: one value per day of the period.
+/// What the chart shows: one value per day of the current and the next
+/// period.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ForecastSeries {
     /// The balance at the end of each day so far, the last one today's.
     pub actual: Vec<f64>,
-    /// From today (the same as the last actual value) to the period's
-    /// end; empty without a projection.
+    /// From today, with the payments due by now, to the next period's end.
     pub projected: Vec<Projected>,
-    /// Day indices (from the first day) with payments due.
+    /// The day the next period starts on.
+    pub next_period: Option<usize>,
+    /// The days with the lowest balance of each period.
+    pub lowest: Vec<usize>,
+    /// Day indices (from the first day) with payments due, by day.
     pub due: Vec<usize>,
-    /// Under the plot: the first day, today and the last day.
-    pub labels: [String; 3],
+    /// Under the plot, by day, the most important first: where two don't fit
+    /// beside each other, the later one is left out.
+    pub labels: Vec<(usize, String)>,
     /// Per day, shown on hover.
     pub tooltips: Vec<String>,
 }
@@ -55,7 +60,7 @@ impl ForecastSeries {
         self.actual.len().saturating_sub(1)
     }
 
-    /// The expected value on day `index` (the actual one up to today).
+    /// The expected value on day `index` (the actual one before today).
     pub fn expected(&self, index: usize) -> Option<f64> {
         match index.checked_sub(self.today()) {
             Some(offset) if !self.projected.is_empty() => self.projected.get(offset).map(|p| p.expected),
@@ -68,20 +73,19 @@ impl ForecastSeries {
     }
 }
 
-/// The chart's days from `forecast` (none without a balance so far).
-pub fn forecast_series(forecast: &Forecast, today: Date, settings: Settings) -> Option<ForecastSeries> {
-    let first = forecast.actual.first()?;
-    let projected: Vec<Projected> = forecast
-        .projection
-        .iter()
-        .flat_map(|projection| &projection.days)
-        .map(|day| Projected {
-            expected: day.expected.to_major_f64(),
-            low: day.low.to_major_f64(),
-            high: day.high.to_major_f64(),
-        })
-        .collect();
-    let mut tooltips: Vec<String> = forecast
+/// The chart's days from `outlook` (none without a balance so far).
+pub fn forecast_series(outlook: &Outlook, today: Date, settings: Settings) -> Option<ForecastSeries> {
+    let first = outlook.actual.first()?;
+    let last = outlook.days.last()?;
+    let today_index = outlook.actual.len() - 1;
+    // Late payments show today, as the forecast counts them.
+    let index = |date: Date| today_index + usize::try_from(today.days_until(date).max(0)).unwrap_or(0);
+    let projected = outlook.days.iter().map(|day| Projected {
+        expected: day.expected.to_major_f64(),
+        low: day.low.to_major_f64(),
+        high: day.high.to_major_f64(),
+    });
+    let mut tooltips: Vec<String> = outlook
         .actual
         .iter()
         .map(|day| {
@@ -91,41 +95,29 @@ pub fn forecast_series(forecast: &Forecast, today: Date, settings: Settings) -> 
                 .replace("{amount}", &money_text(settings, day.balance))
         })
         .collect();
-    for day in forecast.projection.iter().flat_map(|projection| projection.days.iter().skip(1)) {
-        // Translators: a day still to come in the forecast chart's tooltip;
-        // {low} and {high} are amounts.
-        tooltips.push(
+    tooltips.extend(outlook.days.iter().skip(1).map(|day| {
+        let text = if outlook.everyday_from.is_some() {
+            // Translators: a day still to come in the forecast chart's
+            // tooltip; {low} and {high} are amounts.
             gettext("{date}\nExpected {amount}\nLikely between {low} and {high}")
-                .replace("{date}", &day_text(day.date, today))
-                .replace("{amount}", &money_text(settings, day.expected))
                 .replace("{low}", &money_text(settings, day.low))
-                .replace("{high}", &money_text(settings, day.high)),
-        );
-    }
-    let today_index = forecast.actual.len() - 1;
-    let due = if projected.len() > 1 {
-        // Late payments (and those due today) show from tomorrow, as the
-        // projection counts them.
-        let mut due: Vec<usize> = forecast
-            .due
-            .iter()
-            .map(|payment| {
-                let offset = usize::try_from(today.days_until(payment.date).max(1)).unwrap_or(usize::MAX);
-                today_index.saturating_add(offset)
-            })
-            .filter(|&index| index < today_index + projected.len())
-            .collect();
-        due.dedup();
-        due
-    } else {
-        Vec::new()
-    };
-    let last = forecast.projection.as_ref().and_then(|p| p.days.last()).map_or(today, |day| day.date);
+                .replace("{high}", &money_text(settings, day.high))
+        } else {
+            gettext("{date}\nExpected {amount}")
+        };
+        text.replace("{date}", &day_text(day.date, today)).replace("{amount}", &money_text(settings, day.expected))
+    }));
+    let mut due: Vec<usize> = outlook.payments.iter().map(|payment| index(payment.date)).collect();
+    due.dedup();
+    let next = outlook.periods[1].start;
+    let label = |date: Date| (index(date), day_text(date, today));
     Some(ForecastSeries {
-        actual: forecast.actual.iter().map(|day| day.balance.to_major_f64()).collect(),
-        projected,
+        actual: outlook.actual.iter().map(|day| day.balance.to_major_f64()).collect(),
+        projected: projected.collect(),
+        next_period: Some(index(next)),
+        lowest: outlook.periods.iter().map(|period| index(period.lowest.date)).collect(),
         due,
-        labels: [day_text(first.date, today), gettext("Today"), day_text(last, today)],
+        labels: vec![(today_index, gettext("Today")), label(next), label(last.date), (0, day_text(first.date, today))],
         tooltips,
     })
 }
@@ -152,81 +144,38 @@ pub fn day_at(x: f64, count: usize, left: f64, right: f64) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use kontofux_core::reports::{
-        Cadence, Direction, DuePayment, Forecast, ForecastDay, PayeeKey, Projection, SeriesKey,
-    };
-    use kontofux_core::{Currency, Money};
-
     use super::*;
+    use crate::forecast_text::tests::{outlook, TODAY};
 
-    fn date(month: u32, day: u32) -> Date {
-        Date::new(2026, month, day).unwrap()
-    }
+    #[test]
+    fn the_chart_spans_both_periods() {
+        let outlook = outlook();
+        let series = forecast_series(&outlook, TODAY, Settings::default()).unwrap();
 
-    fn eur(minor: i64) -> Money {
-        Money::from_minor(minor, Currency::EUR)
-    }
-
-    fn forecast(projection: bool) -> Forecast {
-        let today = date(11, 17);
-        let due = |date: Date| DuePayment {
-            date,
-            amount: eur(-1_000),
-            name: "Telekom".into(),
-            category: None,
-            cadence: Cadence::Monthly,
-            key: SeriesKey { payee: PayeeKey::Name("telekom".into()), direction: Direction::Out, amount: eur(1_000) },
-        };
-        Forecast {
-            currency: Currency::EUR,
-            period_end: date(11, 20),
-            days_left: 3,
-            balance_now: eur(10_000),
-            due: vec![due(date(11, 15)), due(date(11, 19))],
-            due_in: eur(0),
-            due_out: eur(2_000),
-            ahead: Vec::new(),
-            salary_overdue: false,
-            projection: projection.then(|| Projection {
-                expected_end: eur(7_000),
-                low_end: eur(6_000),
-                high_end: eur(7_500),
-                everyday_out: eur(1_000),
-                per_day: None,
-                periods: 3,
-                days: (0..4)
-                    .map(|offset| kontofux_core::reports::ProjectedDay {
-                        date: today.add_days(offset),
-                        expected: eur(10_000 - offset * 1_000),
-                        low: eur(10_000 - offset * 1_300),
-                        high: eur(10_000 - offset * 800),
-                    })
-                    .collect(),
-            }),
-            actual: (15..=17).map(|day| ForecastDay { date: date(11, day), balance: eur(10_000) }).collect(),
-        }
+        assert_eq!(series.actual, [950.0, 900.0]);
+        assert_eq!(series.today(), 1);
+        assert_eq!(series.days(), 5, "13 to 17 November");
+        assert_eq!(series.tooltips.len(), 5);
+        assert_eq!(series.next_period, Some(3));
+        assert_eq!(series.lowest, [2, 4]);
+        assert_eq!(series.due, [1, 3, 4], "the late payment shows today");
+        assert_eq!(series.labels.iter().map(|(day, _)| *day).collect::<Vec<_>>(), [1, 3, 4, 0]);
+        assert_eq!(series.labels[0].1, "Today");
+        assert_eq!(series.expected(1), Some(860.0), "with what is late");
+        assert_eq!(series.expected(0), Some(950.0));
+        assert!(series.tooltips[4].contains("Likely between"), "{}", series.tooltips[4]);
+        let scale = series.scale();
+        assert!(scale.data_min <= -300.0, "the likely range fits");
     }
 
     #[test]
-    fn the_chart_spans_the_days_so_far_and_to_come() {
-        let series = forecast_series(&forecast(true), date(11, 17), Settings::default()).unwrap();
-
-        assert_eq!(series.actual, [100.0, 100.0, 100.0]);
-        assert_eq!(series.projected.len(), 4, "today to 20 November");
-        assert_eq!(series.days(), 6, "15 to 20 November");
-        assert_eq!(series.tooltips.len(), 6);
-        assert_eq!(series.due, [3, 4], "the late payment shows tomorrow, the other on its day");
-        assert_eq!(series.labels[1], "Today");
-        assert_eq!(series.expected(4), Some(80.0));
-        assert_eq!(series.expected(1), Some(100.0));
-    }
-
-    #[test]
-    fn without_a_projection_only_the_days_so_far_show() {
-        let series = forecast_series(&forecast(false), date(11, 17), Settings::default()).unwrap();
-
-        assert_eq!(series.days(), 3);
-        assert!(series.projected.is_empty() && series.due.is_empty());
+    fn without_an_estimate_the_tooltips_name_no_range() {
+        let mut outlook = outlook();
+        outlook.everyday_from = None;
+        let series = forecast_series(&outlook, TODAY, Settings::default()).unwrap();
+        assert!(!series.tooltips[4].contains("between"), "{}", series.tooltips[4]);
+        outlook.actual.clear();
+        assert_eq!(forecast_series(&outlook, TODAY, Settings::default()), None);
     }
 
     #[test]

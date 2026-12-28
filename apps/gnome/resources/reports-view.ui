@@ -409,7 +409,7 @@
                           </object>
                         </child>
 
-                        <!-- Forecast, current period only -->
+                        <!-- Forecast over this and the next period, shown with the current one -->
                         <child>
                           <object class="GtkBox" id="forecast_section">
                             <property name="orientation">vertical</property>
@@ -425,6 +425,22 @@
                               </object>
                             </child>
                             <child>
+                              <object class="GtkBox" id="forecast_badge_slot">
+                                <property name="visible">False</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="forecast_periods">
+                                <property name="selection-mode">none</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Expected Balances of Each Period</property>
+                                </accessibility>
+                              </object>
+                            </child>
+                            <child>
                               <object class="GtkBox">
                                 <property name="orientation">vertical</property>
                                 <property name="spacing">10</property>
@@ -432,30 +448,11 @@
                                   <class name="card"/>
                                 </style>
                                 <child>
-                                  <object class="GtkLabel" id="forecast_headline">
-                                    <property name="wrap">True</property>
-                                    <property name="xalign">0</property>
+                                  <object class="GtkBox" id="forecast_details">
+                                    <property name="orientation">vertical</property>
                                     <property name="margin-start">18</property>
                                     <property name="margin-end">18</property>
                                     <property name="margin-top">16</property>
-                                    <style>
-                                      <class name="title-4"/>
-                                    </style>
-                                  </object>
-                                </child>
-                                <child>
-                                  <object class="GtkBox" id="forecast_badge_slot">
-                                    <property name="visible">False</property>
-                                    <property name="margin-start">18</property>
-                                    <property name="margin-end">18</property>
-                                  </object>
-                                </child>
-                                <child>
-                                  <object class="GtkLabel" id="forecast_details">
-                                    <property name="wrap">True</property>
-                                    <property name="xalign">0</property>
-                                    <property name="margin-start">18</property>
-                                    <property name="margin-end">18</property>
                                   </object>
                                 </child>
                                 <child>
@@ -466,6 +463,12 @@
                                     <property name="margin-end">12</property>
                                     <child>
                                       <object class="GtkBox" id="forecast_legend">
+                                        <property name="spacing">16</property>
+                                        <property name="margin-start">6</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkBox" id="forecast_marks">
                                         <property name="spacing">16</property>
                                         <property name="margin-start">6</property>
                                       </object>
@@ -495,6 +498,18 @@
                                     </style>
                                   </object>
                                 </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkListBox" id="forecast_accounts">
+                                <property name="selection-mode">none</property>
+                                <property name="visible">False</property>
+                                <style>
+                                  <class name="boxed-list"/>
+                                </style>
+                                <accessibility>
+                                  <property name="label" translatable="yes">Lowest Balance of Each Account</property>
+                                </accessibility>
                               </object>
                             </child>
                             <child>

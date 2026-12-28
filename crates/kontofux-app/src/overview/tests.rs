@@ -447,3 +447,27 @@ fn the_period_note_names_the_currencies_left_out() {
     assert_eq!(period_note(&change).as_deref(), Some("Transactions in USD are left out: the parts show EUR only."));
     assert_eq!(period_note(&example()), None);
 }
+
+#[test]
+fn coming_up_shows_the_payments_until_the_salary() {
+    use kontofux_core::reports::ExpectedSource;
+    let mut outlook = crate::forecast_text::tests::outlook();
+    let today = day(11, 14);
+    let telekom = outlook.payments[0].clone();
+    let sent = |date, name: &str| {
+        let source = ExpectedSource::Order(7);
+        kontofux_core::reports::ExpectedPayment { date, name: name.to_string(), source, ..telekom.clone() }
+    };
+    outlook.payments.splice(1..1, [sent(day(11, 13), "Verein"), sent(today, "")]);
+    let (rows, summary) = coming_up(&outlook, true, today, settings());
+    let shown: Vec<(&str, &str)> = rows.iter().map(|row| (row.day.as_str(), row.name.as_str())).collect();
+    // Neither the salary nor what comes after it; what was sent yesterday
+    // isn't late.
+    assert_eq!(shown, [("late, 10 Nov", "Telekom"), ("Yesterday", "Verein"), ("Today", "Unknown")]);
+    assert!(rows.iter().all(|row| row.negative && row.amount == "-40,00 €"));
+    assert_eq!(summary, "Still due before your salary: 40,00 €");
+
+    outlook.payments.retain(|payment| payment.source == ExpectedSource::Salary);
+    let (rows, summary) = coming_up(&outlook, true, today, settings());
+    assert_eq!((rows, summary.as_str()), (Vec::new(), "Nothing more is due in this period."));
+}

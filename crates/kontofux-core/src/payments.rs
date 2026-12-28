@@ -62,7 +62,7 @@ const NO_ACCOUNT: u64 = 0;
 /// gives (`KFX` and 24 upper-case hex digits). A reference the user typed
 /// may start with `KFX` too (e.g. "KFX-2026-1"); only the full form is
 /// taken as unique to its order.
-fn is_generated_reference(reference: &str) -> bool {
+pub(crate) fn is_generated_reference(reference: &str) -> bool {
     reference.strip_prefix(REFERENCE_PREFIX).is_some_and(|digits| {
         digits.len() == REFERENCE_DIGITS && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
     })
@@ -515,6 +515,13 @@ impl PaymentOrder {
     /// Every state the order went through, oldest first.
     pub fn history(&self) -> &[PaymentOrderEvent] {
         &self.history
+    }
+
+    /// When it was last handed to the bank; of one a restore settled before
+    /// that ([`Database::settle_after_restore`]) when that was.
+    pub(crate) fn sent_at(&self) -> Timestamp {
+        let sent = self.history.iter().rev().find(|event| event.state == PaymentOrderState::Sending);
+        sent.or(self.history.last()).map_or(self.created_at, |event| event.at)
     }
 
     /// The current state: the last entry of the history.
@@ -1324,7 +1331,7 @@ impl PaymentOrder {
 }
 
 /// The UTC calendar day of a timestamp.
-fn date_of(timestamp: Timestamp) -> Date {
+pub(crate) fn date_of(timestamp: Timestamp) -> Date {
     Date::from_day_number(timestamp.0.div_euclid(86_400))
 }
 

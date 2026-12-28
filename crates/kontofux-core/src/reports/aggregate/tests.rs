@@ -618,13 +618,14 @@ fn a_large_history_is_analysed_quickly() {
     let _ = analysis.budget_suggestion(ReportScope::All, groceries).unwrap();
     let uncategorised = analysis.uncategorised_groups(ReportScope::All, 200).unwrap();
     let recurring = analysis.recurring(ReportScope::All).unwrap();
-    let forecast = analysis.forecast(ReportScope::All).unwrap().expect("a checking account");
-    let _ = analysis.forecast(ReportScope::Account(SAVINGS)).unwrap();
+    let forecast = analysis.outlook(ReportScope::All).unwrap().expect("a checking account");
+    let _ = analysis.outlook(ReportScope::Account(SAVINGS)).unwrap();
+    let _ = analysis.account_outlooks(ReportScope::All).unwrap();
     let _ = analysis.trend(ReportScope::Group(bank), usize::MAX).unwrap();
     let elapsed = started.elapsed();
 
     assert!(recurring.series.iter().any(|s| s.name == "ACME GmbH" && s.salary), "{:?}", recurring.series.len());
-    assert!(forecast.projection.is_some());
+    assert!(forecast.everyday_from.is_some());
 
     assert_eq!(budgets.len(), 2);
     assert!(uncategorised.total_groups > 0);
@@ -711,8 +712,8 @@ fn a_card_in_salary_periods_follows_the_salary_on_another_account() {
     assert_eq!(current.spending, eur(9_000), "since the salary, not since 1 November");
     let budget = &analysis.budgets(scope, index).unwrap().unwrap()[0];
     assert_eq!((budget.spent, budget.limit), (eur(9_000), eur(20_000)));
-    let forecast = analysis.forecast(scope).unwrap().expect("a credit card");
-    assert_eq!(forecast.period_end, period.end, "until the next salary");
+    let forecast = analysis.outlook(scope).unwrap().expect("a credit card");
+    assert_eq!(forecast.periods[0].end, period.end, "until the next salary");
     assert_eq!(analysis.trend(scope, usize::MAX).unwrap()[0].period_index, index - 1, "since its first purchase");
     let trend = analysis.category_trend(scope, fashion, usize::MAX).unwrap();
     assert_eq!(trend.last().map(|point| point.amount), Some(eur(9_000)));

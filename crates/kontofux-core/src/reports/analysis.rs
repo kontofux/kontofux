@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::change::DepotFacts;
 use super::model::{Budget, BuiltinCategory, CategoryRole, OtherAccountKind, PeriodMode};
 use super::periods::{self, NextSalary, Period};
+use super::planned::{Plans, Source};
 use super::recurring::{self, Detected, Occurrence};
 use super::rules::{self, Assignment, AssignmentSource, Categoriser};
 use super::salary::{self, Payment, SalaryAnalysis, Signals};
@@ -52,7 +53,7 @@ use super::uncategorised::{Collected, Collector, Member};
 use crate::depot::{DepotPaymentSuggestion, SecuritiesTrades};
 use crate::known_balance::BalanceTrace;
 use crate::sepa::validate_any_iban;
-use crate::{AccountType, Currency, Database, Date, Money, Transaction};
+use crate::{AccountType, Currency, Database, Date, Money, Timestamp, Transaction};
 
 /// From this many transactions in a usual period on, a checking account is
 /// in regular use, so a period without any is a gap in its history.
@@ -154,6 +155,8 @@ pub(super) struct ScopePlan {
     pub gaps: Vec<Vec<u32>>,
     /// In salary mode with a salary: when the next one is due.
     pub next_salary: Option<NextSalary>,
+    /// The period after the current one.
+    pub next: Period,
 }
 
 /// Everything reports need from one database state, as of one day. See
@@ -181,6 +184,11 @@ pub struct Analysis {
     pub(super) account_info: Vec<Option<AccountInfo>>,
     /// Per account index: what its balance was, if it is a known account.
     pub(super) traces: Vec<Option<BalanceTrace>>,
+    /// Per account index: the account it is at the bank, itself unless it is
+    /// a separate copy (`Database::bank_account_of`).
+    pub(super) bank_accounts: Vec<u32>,
+    /// Per account index: when its bank was last asked, if ever.
+    pub(super) last_read: Vec<Option<Timestamp>>,
     /// Per account index: its group, if it is a known account.
     pub(super) account_groups: Vec<Option<u64>>,
     /// The earliest booking date of any transaction (`today` without).
@@ -206,6 +214,8 @@ pub struct Analysis {
     /// The recurring payments over all accounts, sorted (see
     /// `RecurringReport::series`).
     pub(super) recurring: Vec<Detected>,
+    /// What the user ordered and the banks still have to pay.
+    pub(super) planned: Plans,
     /// Entries the bank dates after today, by
     /// transaction id: their counterparty.
     pub(super) ahead: HashMap<u64, String>,
@@ -412,6 +422,17 @@ impl Analysis {
             database.balance_traces(None, today).into_iter().map(|trace| (trace.account_id, trace)).collect();
         let traces = accounts.iter().map(|id| known.remove(id)).collect();
 
+        let links: HashMap<u64, Option<Timestamp>> =
+            database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect();
+        let last_read = accounts.iter().map(|id| links.get(id).copied().flatten()).collect();
+        let originals = database.originals_of_copies();
+        let bank_accounts = (0..)
+            .zip(&accounts)
+            .map(|(index, id)| {
+                originals.get(id).and_then(|original| account_index.get(original)).copied().unwrap_or(index)
+            })
+            .collect();
+
         let mut analysis = Analysis {
             today,
             earliest: rows.first().map_or(today, |row| row.day),
@@ -425,6 +446,8 @@ impl Analysis {
             books_payments,
             account_info,
             traces,
+            bank_accounts,
+            last_read,
             account_groups,
             salary: SalaryAnalysis::default(),
             plans: Vec::new(),
@@ -437,6 +460,7 @@ impl Analysis {
             transfer_suggestions: group_suggestions(suggestions),
             depot_payment_suggestions,
             recurring: Vec::new(),
+            planned: Plans::default(),
             ahead,
             trade_depots,
             bill_cards,
@@ -462,7 +486,7 @@ impl Analysis {
             }
             let plan = periods::build(mode, anchor, analysis.earliest, today);
             let gaps = analysis.history_gaps(&plan.periods);
-            plans.push(ScopePlan { mode, periods: plan.periods, gaps, next_salary: plan.next_salary });
+            plans.push(ScopePlan { mode, periods: plan.periods, gaps, next_salary: plan.next_salary, next: plan.next });
             (plans.len() - 1) as u32
         };
         plan_of(database.scope_period_mode(ReportScope::All).mode);
@@ -480,6 +504,17 @@ impl Analysis {
         analysis.account_plans = account_plans;
         analysis.group_plans = group_plans;
         analysis.add_recurring(occurrences, database);
+        analysis.planned = Plans::new(&Source {
+            database,
+            today,
+            until: analysis.plans.iter().map(|plan| plan.next.end).max().unwrap_or(today),
+            ibans: categoriser.own_ibans(),
+            accounts: &analysis.accounts,
+            banks: &analysis.bank_accounts,
+            earliest: &analysis.account_earliest,
+            other_accounts: &other_index,
+            series: &analysis.recurring,
+        });
         analysis
     }
 
@@ -544,6 +579,7 @@ impl Analysis {
     /// Detects the recurring payments among `occurrences` and marks the
     /// rows of salaries and series.
     fn add_recurring(&mut self, occurrences: Vec<Occurrence>, database: &Database) {
+        let (occurrences, copies) = recurring::without_copies(occurrences, &self.bank_accounts);
         let salary: HashSet<u64> = self
             .salary
             .anchor
@@ -551,8 +587,9 @@ impl Analysis {
             .map(|anchor| anchor.payments.iter().map(|p| p.transaction).collect())
             .unwrap_or_default();
         let settings = &database.report_settings;
+        let paid: HashSet<u64> = salary.iter().map(|&id| copies.of(id)).collect();
         self.recurring =
-            recurring::detect(occurrences, &settings.recurring, &settings.manual_recurring, self.today, &salary);
+            recurring::detect(occurrences, &settings.recurring, &settings.manual_recurring, self.today, &paid, &copies);
         let mut series_of: HashMap<u64, u32> = HashMap::new();
         for (index, detected) in self.recurring.iter_mut().enumerate() {
             detected.series.account = self.accounts[detected.account as usize];
@@ -561,6 +598,11 @@ impl Analysis {
                 category.is_some_and(|&index| self.categories[index as usize].role == CategoryRole::Saving);
             for &transaction in &detected.series.transactions {
                 series_of.insert(transaction, index as u32);
+            }
+        }
+        for (copy, same) in copies.same {
+            if let Some(&index) = series_of.get(&same) {
+                series_of.insert(copy, index);
             }
         }
         for row in &mut self.rows {

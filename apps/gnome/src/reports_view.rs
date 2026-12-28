@@ -23,7 +23,8 @@
 // scope. Top to bottom: the period bar, a salary hint when one applies,
 // what needs attention (current period: the most urgent warnings, each
 // leading to its row), the summary (with "since your salary you spent…"
-// in the current salary period), the forecast (current period), a hint
+// in the current salary period), the forecast (current period: until its end
+// and over the next one, and of each checking account of a group), a hint
 // when many transactions have no category, the budgets, spending and
 // income by category, where money was moved, income and spending over all
 // periods, one category over all periods, and the recurring payments. Warnings are badges
@@ -52,9 +53,9 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_core::reports::{
-    needs_attention, AlertLevel, Analysis, Attention, BudgetStatus, CategoryColor, CategoryLine, CategoryRole,
-    CategoryTrendPoint, Direction, Forecast, LineKind, PausedBudget, Period, PeriodChange, PeriodMode, PeriodReport,
-    RecurringDecision, RecurringReport, RecurringSeries, ReportScope, Selection, SeriesKey, SeriesStatus,
+    needs_attention, AccountOutlook, AlertLevel, Analysis, Attention, BudgetStatus, CategoryColor, CategoryLine,
+    CategoryRole, CategoryTrendPoint, Direction, LineKind, Outlook, PausedBudget, Period, PeriodChange, PeriodMode,
+    PeriodReport, RecurringDecision, RecurringReport, RecurringSeries, ReportScope, Selection, SeriesKey, SeriesStatus,
     TransferCounterpart, TrendPoint, Usual,
 };
 use kontofux_core::{Date, Money, MoneyError, Settings};
@@ -65,6 +66,7 @@ use crate::plain_text;
 use crate::report_charts::PeriodChart;
 use crate::style;
 use kontofux_app::development::Development;
+use kontofux_app::forecast_text::{self, LeadsTo};
 use kontofux_app::report_charts::{Bar, BarValues, Decor};
 use kontofux_app::report_text::{self, money_text, Badge, Comparison, ReportList};
 
@@ -157,6 +159,8 @@ pub(crate) struct ReportsCallbacks {
     pub(crate) on_recurring: Box<dyn Fn(RecurringChoice)>,
     /// The user wants to change or unmark a recurring payment.
     pub(crate) on_series_edit: Box<dyn Fn(SeriesEdit)>,
+    /// Select this account.
+    pub(crate) on_account: Box<dyn Fn(u64)>,
 }
 
 /// Where a "Needs Attention" row leads.
@@ -173,7 +177,7 @@ enum AttentionTarget {
 impl AttentionTarget {
     fn of(item: &Attention) -> Self {
         match item {
-            Attention::Shortfall(_) => AttentionTarget::Forecast,
+            Attention::Shortfall(_) | Attention::NextShortfall(_) => AttentionTarget::Forecast,
             Attention::Overspent { .. } => AttentionTarget::Spending,
             Attention::Budget(status) => AttentionTarget::Budget(status.budget_id),
         }
@@ -191,6 +195,20 @@ type SharedRecurring = Arc<Result<RecurringReport, MoneyError>>;
 type SeriesFilter = fn(&RecurringSeries) -> bool;
 /// The recurring payments, category names and settings rows were made from.
 type RecurringShown = (SharedRecurring, Rc<HashMap<u64, CategoryDisplay>>, Settings);
+
+/// The forecast of the scope, and of each of its checking accounts if there
+/// are several to spend from.
+struct Forecast {
+    outlook: Outlook,
+    accounts: Vec<AccountOutlook>,
+}
+
+impl Forecast {
+    fn of(analysis: &Analysis, scope: ReportScope) -> Result<Option<Forecast>, MoneyError> {
+        let Some(outlook) = analysis.outlook(scope)? else { return Ok(None) };
+        Ok(Some(Forecast { outlook, accounts: analysis.account_outlooks(scope)? }))
+    }
+}
 
 /// One period's figures, the budgets and the trends, as queried on a
 /// worker.
@@ -357,19 +375,23 @@ mod imp {
         #[template_child]
         pub forecast_section: TemplateChild<gtk::Box>,
         #[template_child]
-        pub forecast_headline: TemplateChild<gtk::Label>,
-        #[template_child]
         pub forecast_badge_slot: TemplateChild<gtk::Box>,
         #[template_child]
-        pub forecast_details: TemplateChild<gtk::Label>,
+        pub forecast_periods: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub forecast_details: TemplateChild<gtk::Box>,
         #[template_child]
         pub forecast_chart_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub forecast_legend: TemplateChild<gtk::Box>,
         #[template_child]
+        pub forecast_marks: TemplateChild<gtk::Box>,
+        #[template_child]
         pub forecast_plot: TemplateChild<gtk::DrawingArea>,
         #[template_child]
         pub forecast_note: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub forecast_accounts: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub forecast_due_list: TemplateChild<gtk::ListBox>,
         #[template_child]
@@ -473,7 +495,15 @@ mod imp {
                     (gettext("Balance"), LegendMark::Balance),
                     (gettext("Expected"), LegendMark::Expected),
                     (gettext("Likely range"), LegendMark::Range),
+                ],
+            );
+            build_legend(
+                &self.forecast_marks,
+                &[
                     (gettext("Payment due"), LegendMark::Due),
+                    // Translators: a mark in the forecast chart: the lowest
+                    // balance of a period.
+                    (gettext("Lowest balance"), LegendMark::Lowest),
                 ],
             );
             self.trend_dropdown.set_expression(Some(crate::widgets::string_expression()));
@@ -605,8 +635,6 @@ impl KontofuxReportsView {
             &*imp.transfers_label,
             &*imp.chart_footer,
             &*imp.trend_footer,
-            &*imp.forecast_headline,
-            &*imp.forecast_details,
             &*imp.forecast_note,
             &*imp.recurring_summary,
         ] {
@@ -620,7 +648,10 @@ impl KontofuxReportsView {
         imp.spending_list.remove_all();
         imp.income_list.remove_all();
         imp.moved_list.remove_all();
-        imp.forecast_due_list.remove_all();
+        crate::widgets::remove_children(&imp.forecast_details);
+        for list in [&*imp.forecast_periods, &*imp.forecast_accounts, &*imp.forecast_due_list] {
+            list.remove_all();
+        }
         self.clear_warnings();
         imp.recurring_list.remove_all();
         imp.recurring_other_list.remove_all();
@@ -747,7 +778,7 @@ impl KontofuxReportsView {
                     }),
                     report,
                     category_trend,
-                    forecast: (index == analysis.current_period(scope)).then(|| analysis.forecast(scope)),
+                    forecast: (index == analysis.current_period(scope)).then(|| Forecast::of(&analysis, scope)),
                     change,
                     recurring: cached_recurring.unwrap_or_else(|| Arc::new(analysis.recurring(scope))),
                 }
@@ -953,7 +984,11 @@ impl KontofuxReportsView {
         let paused = if input.everyday { analysis.paused_budgets() } else { Vec::new() };
         let budget_rows = fill_budgets(&imp.budget_list, budgets, &paused, &context);
         imp.budget_rows.replace(budget_rows);
-        let attention = if input.everyday { needs_attention(report, budgets, forecast) } else { Vec::new() };
+        let attention = if input.everyday {
+            needs_attention(report, budgets, forecast.map(|forecast| &forecast.outlook))
+        } else {
+            Vec::new()
+        };
         self.render_attention(&attention, &context);
         fill_list(
             &imp.spending_list,
@@ -1117,74 +1152,89 @@ impl KontofuxReportsView {
         imp.moved_section.set_visible(imp.moved_list.first_child().is_some());
     }
 
-    /// Shows the forecast card for `forecast` (hidden without one: past
-    /// periods, no account money is spent from).
+    /// Shows the forecast (hidden without one: past periods, no account
+    /// money is spent from).
     fn render_forecast(&self, forecast: Option<&Forecast>, context: &RowContext<'_>) {
         let imp = self.imp();
-        let Some(forecast) = forecast else {
-            imp.forecast_section.set_visible(false);
-            return;
-        };
+        imp.forecast_section.set_visible(forecast.is_some());
+        let Some(Forecast { outlook, accounts }) = forecast else { return };
         let input = context.input;
-        let analysis = &input.analysis;
         let settings = input.settings;
-        let today = analysis.today();
+        let today = input.analysis.today();
         let salary_periods = salary_periods(input);
-        let text = report_text::forecast_text(forecast, salary_periods, settings);
-        imp.forecast_headline.set_label(&text.headline);
-        // The expected end is a negative amount (the badge warns).
-        let below_zero = forecast.projection.as_ref().is_some_and(|projection| projection.expected_end.is_negative());
-        style::mark_negative(&*imp.forecast_headline, below_zero);
-        let shortfall = forecast.shortfall();
-        let badge =
-            shortfall.map(|shortfall| report_text::shortfall_badge(&shortfall, salary_periods, today, settings));
+        let badge = forecast_text::forecast_badge(outlook, salary_periods, today, settings);
         show_badge(&imp.forecast_badge_slot, badge.as_ref());
-        imp.forecast_details.set_label(&text.lines.join("\n"));
-        imp.forecast_details.set_visible(!text.lines.is_empty());
-        imp.forecast_note.set_label(&text.note);
 
-        let series = forecast
-            .projection
-            .as_ref()
-            .and_then(|_| kontofux_app::forecast_chart::forecast_series(forecast, today, settings));
+        imp.forecast_periods.remove_all();
+        for balance in forecast_text::period_rows(outlook, salary_periods, today, settings) {
+            let row = plain_text::action_row(&balance.title, &balance.subtitle);
+            style::mark_negative(&row, balance.subtitle_negative);
+            row.add_suffix(&figures(balance.balance, None, settings));
+            imp.forecast_periods.append(&row);
+        }
+
+        crate::widgets::remove_children(&imp.forecast_details);
+        for line in forecast_text::details(outlook, salary_periods, today, settings) {
+            let label = gtk::Label::builder().label(&line.text).wrap(true).xalign(0.0).build();
+            style::mark_negative(&label, line.negative);
+            imp.forecast_details.append(&label);
+        }
+        imp.forecast_note.set_label(&forecast_text::note(outlook));
+        let series = kontofux_app::forecast_chart::forecast_series(outlook, today, settings);
         imp.forecast_chart_box.set_visible(series.is_some());
         if let (Some(chart), Some(series)) = (imp.forecast_chart.get(), series) {
-            let description = report_text::forecast_summary(forecast, today, settings);
+            let description = forecast_text::chart_summary(outlook, salary_periods, today, settings);
             chart.set(series, description.as_deref(), settings.number_format());
         }
 
-        let list = &imp.forecast_due_list;
-        list.remove_all();
-        let summary = report_text::due_summary(forecast, settings);
-        if forecast.due.is_empty() && forecast.ahead.is_empty() {
-            let row = plain_text::action_row(&gettext("Still Due"), &summary);
-            list.append(&row);
-        } else {
-            let row = plain_text::expander_row(&gettext("Still Due"), &summary);
-            for payment in &forecast.due {
-                let child = plain_text::action_row(&payment.name, &report_text::due_subtitle(payment, today));
-                let amount = gtk::Label::builder().label(money_text(settings, payment.amount)).xalign(1.0).build();
-                amount.add_css_class("numeric");
-                style::mark_negative(&amount, payment.amount.is_negative());
-                child.add_suffix(&amount);
-                let cadence = report_text::cadence_text(payment.cadence);
-                context.connect(&child, context.series_drill_down(&payment.key, &payment.name, &cadence), None);
-                row.add_row(&child);
-            }
-            for payment in &forecast.ahead {
-                let name = if payment.name.is_empty() { gettext("Unknown") } else { payment.name.clone() };
-                let child = plain_text::action_row(&name, &report_text::ahead_subtitle(payment, today));
-                let amount = gtk::Label::builder().label(money_text(settings, payment.amount)).xalign(1.0).build();
-                amount.add_css_class("numeric");
-                style::mark_negative(&amount, payment.amount.is_negative());
-                child.add_suffix(&amount);
-                let target = DrillTarget::Transactions(vec![payment.transaction]);
-                context.connect(&child, DrillDown { target, label: name }, None);
-                row.add_row(&child);
-            }
-            list.append(&row);
+        // A sum can hide that one of the accounts runs dry.
+        imp.forecast_accounts.remove_all();
+        imp.forecast_accounts.set_visible(!accounts.is_empty());
+        for account in accounts {
+            let text = forecast_text::account_row(account, today);
+            let name = input.accounts.get(&TransferCounterpart::Account(text.account)).cloned().unwrap_or_default();
+            let row = plain_text::action_row(&name, &text.subtitle);
+            let [current, next] = text.lowest;
+            row.add_suffix(&figures(current, Some(next), settings));
+            let arrow = gtk::Image::from_icon_name("go-next-symbolic");
+            arrow.set_accessible_role(gtk::AccessibleRole::Presentation);
+            row.add_suffix(&arrow);
+            row.set_activatable(true);
+            row.set_tooltip_text(Some(&gettext("Show This Account")));
+            let view = self.downgrade();
+            row.connect_activated(move |_| {
+                let Some(view) = view.upgrade() else { return };
+                if let Some(callbacks) = view.imp().callbacks.get() {
+                    (callbacks.on_account)(text.account);
+                }
+            });
+            imp.forecast_accounts.append(&row);
         }
-        imp.forecast_section.set_visible(true);
+
+        imp.forecast_due_list.remove_all();
+        for group in forecast_text::due_groups(outlook, salary_periods, today, settings) {
+            if group.rows.is_empty() {
+                imp.forecast_due_list.append(&plain_text::action_row(&group.title, &group.summary));
+                continue;
+            }
+            let row = plain_text::expander_row(&group.title, &group.summary);
+            for due in &group.rows {
+                let child = due_row(due, settings);
+                let drill_down = match &due.leads_to {
+                    LeadsTo::Nothing => None,
+                    LeadsTo::Entry { transaction } => {
+                        let target = DrillTarget::Transactions(vec![*transaction]);
+                        Some(DrillDown { target, label: due.name.clone() })
+                    }
+                    LeadsTo::Recurring { key, cadence } => Some(context.series_drill_down(key, &due.name, cadence)),
+                };
+                if let Some(drill_down) = drill_down {
+                    context.connect(&child, drill_down, None);
+                }
+                row.add_row(&child);
+            }
+            imp.forecast_due_list.append(&row);
+        }
     }
 
     /// Fills the recurring payments card: fixed costs and subscriptions,
@@ -1492,6 +1542,34 @@ fn show_comparison(label: &gtk::Label, comparison: Option<Comparison>, developme
     style::mark_development(label, development);
 }
 
+/// `amount` at the end of a row, below it the balance expected `then`;
+/// negative ones in red.
+fn figures(amount: Money, then: Option<Money>, settings: Settings) -> gtk::Box {
+    let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    let label = |text: &str, negative: bool| {
+        let label = gtk::Label::builder().label(text).xalign(1.0).css_classes(["numeric"]).build();
+        style::mark_negative(&label, negative);
+        label
+    };
+    figures.append(&label(&money_text(settings, amount), amount.is_negative()));
+    if let Some(balance) = then {
+        let then = label(&forecast_text::balance_after_text(balance, settings), balance.is_negative());
+        then.add_css_class("caption");
+        if !balance.is_negative() {
+            then.add_css_class("dim-label");
+        }
+        figures.append(&then);
+    }
+    figures
+}
+
+/// A payment to come: its amount, below it the balance it leaves.
+fn due_row(due: &forecast_text::DueRow, settings: Settings) -> adw::ActionRow {
+    let row = plain_text::action_row(&due.name, &due.subtitle);
+    row.add_suffix(&figures(due.amount, due.balance_after, settings));
+    row
+}
+
 /// Shows `badge` in `slot` (hidden without one).
 fn show_badge(slot: &gtk::Box, badge: Option<&Badge>) {
     crate::widgets::remove_children(slot);
@@ -1593,6 +1671,8 @@ enum LegendMark {
     Range,
     /// A dot.
     Due,
+    /// A ring.
+    Lowest,
 }
 
 fn legend_mark(mark: LegendMark) -> gtk::DrawingArea {
@@ -1650,6 +1730,12 @@ fn legend_mark(mark: LegendMark) -> gtk::DrawingArea {
                 cr.arc(width / 2.0, height / 2.0, 3.5, 0.0, std::f64::consts::TAU);
                 style.text(cr, 1.0);
                 let _ = cr.fill();
+            }
+            LegendMark::Lowest => {
+                cr.set_line_width(2.0);
+                cr.arc(width / 2.0, height / 2.0, 4.0, 0.0, std::f64::consts::TAU);
+                style.text(cr, 1.0);
+                let _ = cr.stroke();
             }
         }
     });
@@ -2133,6 +2219,28 @@ mod tests {
 
     fn analysis() -> Arc<Analysis> {
         Arc::new(Analysis::build(&Database::default(), Date::new(2026, 3, 20).unwrap()))
+    }
+
+    #[test]
+    fn a_payment_to_come_fits_the_least_window_with_large_text() {
+        use kontofux_core::Currency;
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let due = forecast_text::DueRow {
+                    name: "Hausverwaltung Musterstadt GmbH & Co. KG".to_string(),
+                    subtitle: "Dec 1, 2026 · Standing order, monthly · It isn’t known whether it was ordered"
+                        .to_string(),
+                    amount: Money::from_minor(-1_234_567, Currency::EUR),
+                    balance_after: Some(Money::from_minor(-12_345_678, Currency::EUR)),
+                    leads_to: LeadsTo::Nothing,
+                };
+                let row = due_row(&due, Settings::default());
+                // GNOME's least window, less the page's margins at that width.
+                let (least, ..) = row.measure(gtk::Orientation::Horizontal, -1);
+                assert!(least <= 360 - 2 * 12, "{least} pixels at {scale}");
+            }
+        });
     }
 
     fn trend() -> SharedCategoryTrend {

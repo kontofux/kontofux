@@ -783,7 +783,7 @@ fn a_cancelled_yearly_contract_is_no_longer_relied_on() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!((found[0].cadence, found[0].status), (Cadence::Yearly, SeriesStatus::PossiblyEnded));
     assert!(!found[0].is_reliable());
-    let forecast = analysis.forecast(ReportScope::All).unwrap().unwrap();
+    let forecast = crate::reports::forecast::tests::current(&analysis, ReportScope::All).unwrap();
     assert!(forecast.due.iter().all(|payment| payment.name != "Zeitschrift Abo"), "{:#?}", forecast.due);
 }
 
@@ -846,7 +846,7 @@ fn a_payment_marked_as_recurring_is_reliable_and_due_after_one_payment() {
     let insurance = found.iter().find(|s| s.name == "Kfz Versicherung").unwrap();
     assert_eq!((insurance.next_date, insurance.status), (date(2027, 3, 1), SeriesStatus::Active));
     assert_eq!(analysis.series_of_transaction(1).map(|s| s.key.clone()), Some(cleaner.key.clone()));
-    let forecast = analysis.forecast(ReportScope::All).unwrap().unwrap();
+    let forecast = crate::reports::forecast::tests::current(&analysis, ReportScope::All).unwrap();
     assert!(
         forecast.due.iter().any(|p| p.name == "Putzfrau Anna" && p.date == date(2026, 11, 20)),
         "{:#?}",

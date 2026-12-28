@@ -40,12 +40,13 @@
 // Reports.
 
 use kontofux_core::depot::change::Unknown;
-use kontofux_core::reports::{DuePayment, Forecast, Gap, GapReason, Period, PeriodChange};
+use kontofux_core::reports::{Gap, GapReason, Outlook, Period, PeriodChange};
 use kontofux_core::{AccountType, Database, Date, Money, Settings, Transaction, UnknownBalance};
 
 use crate::dates;
 use crate::depot_rows::{self, UNKNOWN};
 use crate::development::Development;
+use crate::forecast_text;
 use crate::i18n::{gettext, ngettext};
 use crate::report_text::money_text;
 
@@ -699,30 +700,32 @@ pub struct DueRow {
 
 /// What is still due: the next payments and how much goes out until the
 /// period ends, e.g. "Still due before your salary: 1.020,00 €".
-pub fn coming_up(forecast: &Forecast, salary_periods: bool, today: Date, settings: Settings) -> (Vec<DueRow>, String) {
-    let rows = forecast
-        .due
+pub fn coming_up(outlook: &Outlook, salary_periods: bool, today: Date, settings: Settings) -> (Vec<DueRow>, String) {
+    // What comes after the salary has its place in the Reports.
+    let due = outlook.payments_in(0);
+    let rows = due
         .iter()
         .take(COMING_UP)
-        .map(|payment: &DuePayment| DueRow {
-            day: if payment.date < today {
+        .map(|payment| DueRow {
+            day: if forecast_text::is_late(payment, today) {
                 // Translators: a payment expected earlier, e.g. "late, 3 Dec".
                 gettext("late, {day}").replace("{day}", &relative_day(payment.date, today))
             } else {
                 relative_day(payment.date, today)
             },
-            name: payment.name.clone(),
+            name: forecast_text::name_or_unknown(&payment.name),
             amount: money_text(settings, payment.amount),
             negative: payment.amount.is_negative(),
         })
         .collect();
-    let summary = if forecast.due.is_empty() {
+    let going_out = money_text(settings, outlook.periods[0].going_out);
+    let summary = if due.is_empty() {
         gettext("Nothing more is due in this period.")
     } else if salary_periods {
         // Translators: {amount} e.g. "1.020,00 €" still to pay.
-        gettext("Still due before your salary: {amount}").replace("{amount}", &money_text(settings, forecast.due_out))
+        gettext("Still due before your salary: {amount}").replace("{amount}", &going_out)
     } else {
-        gettext("Still due in this period: {amount}").replace("{amount}", &money_text(settings, forecast.due_out))
+        gettext("Still due in this period: {amount}").replace("{amount}", &going_out)
     };
     (rows, summary)
 }
@@ -824,8 +827,8 @@ pub fn no_transactions_text() -> String {
 
 /// The heading of the payments still due, with how many there are beyond
 /// those listed, e.g. "Coming Up" or "Coming Up (7)".
-pub fn coming_up_heading(forecast: &Forecast) -> String {
-    let n = forecast.due.len();
+pub fn coming_up_heading(outlook: &Outlook) -> String {
+    let n = outlook.payments_in(0).len();
     if n > COMING_UP {
         ngettext("Coming Up ({n})", "Coming Up ({n})", u32::try_from(n).unwrap_or(u32::MAX))
             .replace("{n}", &n.to_string())

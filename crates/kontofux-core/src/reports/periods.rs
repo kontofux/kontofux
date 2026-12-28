@@ -34,7 +34,7 @@
 // At most the newest `MAX_PERIODS` periods, like the balance history.
 
 use super::model::PeriodMode;
-use super::salary::{add_months, month_day, PayDay, SalaryAnchor};
+use super::salary::{add_months, banking_day_on_or_after, month_day, PayDay, SalaryAnchor};
 use crate::Date;
 
 /// Most periods kept (the newest).
@@ -105,6 +105,9 @@ pub struct NextSalary {
 pub(crate) struct PeriodPlan {
     pub periods: Vec<Period>,
     pub next_salary: Option<NextSalary>,
+    /// The period after the current one, as far as it can be told. While
+    /// the salary is late, it starts on the day it is assumed for.
+    pub next: Period,
 }
 
 /// The periods from `earliest` (at most `today`) to `today` in `mode`;
@@ -159,8 +162,10 @@ fn monthly_periods(day: u32, kind: PeriodStart, earliest: Date, today: Date) -> 
         month = add_months(month.0, month.1, 1);
     }
     let (year, month) = add_months(i64::from(last.year()), last.month(), 1);
-    let current_end = month_day(year, month, day).add_days(-1);
-    PeriodPlan { periods: periods_from(boundaries, current_end), next_salary: None }
+    let next = month_day(year, month, day);
+    let (year, month) = add_months(year, month, 1);
+    let next = period(next, month_day(year, month, day).add_days(-1), kind);
+    PeriodPlan { periods: periods_from(boundaries, next.start.add_days(-1)), next_salary: None, next }
 }
 
 /// Periods from salary to salary; `None` if the anchor has no salary up
@@ -206,7 +211,24 @@ fn salary_periods(anchor: &SalaryAnchor, pay_day: PayDay, earliest: Date, today:
     let expected = next_expected?;
     let next_salary = NextSalary { expected, overdue: today > expected };
     let current_end = expected.add_days(-1).max(today);
-    Some(PeriodPlan { periods: periods_from(boundaries, current_end), next_salary: Some(next_salary) })
+    let start = assumed_salary_day(expected, today);
+    let following = [expected, start].into_iter().map(|day| pay_day.next_after(day)).find(|day| *day > start);
+    let next = period(start, following?.add_days(-1), PeriodStart::Estimated);
+    Some(PeriodPlan { periods: periods_from(boundaries, current_end), next_salary: Some(next_salary), next })
+}
+
+fn period(start: Date, end: Date, start_kind: PeriodStart) -> Period {
+    Period { start, end, start_kind, label_month: label_month(start, end) }
+}
+
+/// The day a salary due on `expected` is counted on, as of `today`: its own
+/// if that is still to come, else the next banking day.
+fn assumed_salary_day(expected: Date, today: Date) -> Date {
+    if expected > today {
+        expected
+    } else {
+        banking_day_on_or_after(today.add_days(1))
+    }
 }
 
 /// Adds an estimated start at each pay day after the salary paid on
@@ -239,7 +261,7 @@ fn periods_from(mut boundaries: Vec<(Date, PeriodStart)>, current_end: Date) -> 
                 Some(&(next, _)) => next.add_days(-1),
                 None => current_end.max(start),
             };
-            Period { start, end, start_kind, label_month: label_month(start, end) }
+            period(start, end, start_kind)
         })
         .collect()
 }

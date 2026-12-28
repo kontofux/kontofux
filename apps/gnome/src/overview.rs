@@ -45,7 +45,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_core::reports::{needs_attention, Analysis, Attention, Forecast, PeriodChange, PeriodMode, ReportScope};
+use kontofux_core::reports::{needs_attention, Analysis, Attention, Outlook, PeriodChange, PeriodMode, ReportScope};
 use kontofux_core::{Database, Date, MoneyError, Settings};
 
 use crate::chart;
@@ -66,8 +66,10 @@ pub(crate) struct Answer {
     /// The most urgent of what needs attention.
     attention: Option<Attention>,
     /// Of the current period, with an everyday account.
-    forecast: Option<Forecast>,
+    forecast: Option<Outlook>,
     salary_periods: bool,
+    /// The last day of the current period, as the Reports name it.
+    period_end: Date,
 }
 
 /// What an answer is for: the selection (and whether it has an everyday
@@ -568,9 +570,14 @@ impl KontofuxWindow {
                     .unwrap_or_default(),
                 _ => String::new(),
             };
-            let end = answer.forecast.as_ref().map_or(today, |forecast| forecast.period_end);
-            let words =
-                kontofux_app::report_text::attention_text(item, &category, answer.salary_periods, end, today, settings);
+            let words = kontofux_app::report_text::attention_text(
+                item,
+                &category,
+                answer.salary_periods,
+                answer.period_end,
+                today,
+                settings,
+            );
             let row = plain_text::action_row(&words.title, &words.subtitle);
             row.set_activatable(true);
             let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
@@ -872,7 +879,7 @@ fn query(analysis: &Analysis, scope: ReportScope, everyday: bool) -> Answer {
     let index = analysis.current_period(scope);
     let change = analysis.period_change(scope, index);
     let forecast = if everyday {
-        analysis.forecast(scope).unwrap_or_else(|error| {
+        analysis.outlook(scope).unwrap_or_else(|error| {
             log::error!("Computing the forecast failed: {error}");
             None
         })
@@ -890,7 +897,8 @@ fn query(analysis: &Analysis, scope: ReportScope, everyday: bool) -> Answer {
         _ => None,
     };
     let salary_periods = analysis.period_mode(scope) == PeriodMode::Salary && analysis.next_salary(scope).is_some();
-    Answer { change, attention, forecast, salary_periods }
+    let period_end = analysis.periods(scope).get(index).map_or(analysis.today(), |period| period.end);
+    Answer { change, attention, forecast, salary_periods, period_end }
 }
 
 /// A position's or securities account's row: name, gain in its colour,

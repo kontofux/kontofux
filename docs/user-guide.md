@@ -400,24 +400,53 @@ selection, decides it yourself, and your decision always wins. After marking
 a transaction to or from an IBAN that isn't yours yet, **Always…** offers to
 add it to your other accounts.
 
-**Forecast** (current period). What your checking, credit card and cash
-accounts are expected to hold when the period ends (before your next salary,
-in salary periods), with a likely range, and about how much you can spend
-per day until then. It starts from today's balance (pending transactions
-included), takes off the regular payments still due before the period ends
-(listed under **Still Due**: a payment already booked, also one your bank
-shows ahead of its date, isn't counted again, and a late one is waited for up
-to 15 days), and the everyday spending of the periods that make what is usual: the usual amount gives the expected
-balance, cheaper and more expensive periods the range. Entries your bank
-already dates after the end of the period are listed there too, but belong
-to the next period: "after this period, already in the balance" when booked,
-"not counted yet" when pending. The chart shows the balance so far,
-the expected balance as a dashed line in the shaded range and dots where
-payments are due. With less than three complete periods of history only the
-payments still due are shown, and while your salary is late there is no
-forecast until it arrives. The per-day amount is never below zero, and money
-still to come in (in calendar months, for example, your salary at the end of
-the month) only counts from the day it arrives.
+**Forecast** (shown with the current period). Whether the money on your
+checking, credit card and cash accounts and your next salary cover what has
+to be paid, until the current period ends and over the next one. It starts
+from today's balance (pending transactions included, also money still to
+come in that the bank shows with a later day of this period) and adds every
+payment to come, each once:
+
+- the transfers on a later date and standing orders your bank listed, and
+  what you ordered with Kontofux since. A standing order your bank lists
+  takes the place of the recurring payment found for it;
+- recurring payments Kontofux is sure about, in and out;
+- your next salary, if it comes as usual;
+- everyday spending as in the periods that make what is usual: the usual
+  amount gives the expected balance, cheaper and more expensive periods the
+  likely range.
+
+The rows at the top name the **lowest balance** of each period, with its day,
+and the balance expected at its end. Below them stands what the first week
+after your salary leaves (rent and other bills are due then) and about how
+much you can spend per day until then. The per-day amount is never below
+zero, and money still to come in only counts from the day it arrives. The
+chart shows the balance so far, the expected balance as a dashed line in the
+shaded range, dots where payments are due, a ring at the lowest balance of
+each period and a line where the next period starts.
+
+If a balance drops below zero, a badge says so: red if it happens before the
+current period ends, amber if only in the next one, as an estimate that far
+ahead is less sure. With **All Accounts** or a group, each checking account
+has a row of its own with its lowest balance until the current period ends
+and, below it, in the next one, because a sum can hide that one of them runs
+dry; choosing it shows that account's forecast.
+
+**Still Due** and **Due in the Next Period** list the payments, where each is
+known from, and the balance expected after it. A payment that is booked
+already, also one your bank shows ahead of its date, isn't counted again. A
+late one counts today and is waited for up to 15 days, longer if your bank
+wasn't asked for the account since. "Outcome unknown" marks an order your
+bank gave no clear answer to: the forecast counts the more careful case.
+Entries your bank has booked with a date after the current period are listed
+as "already in the balance".
+
+If your salary is late, the forecast assumes it for the next banking day, says
+so, and names the lowest balance without it. As nobody knows how long the money
+has to last, there is no amount per day until it is there. With less than three
+complete periods of history there is no estimate of everyday spending: the
+forecast then counts the payments alone. The line at the bottom says what it is
+based on and of when your bank's lists are.
 
 **Budgets** set a limit per period for a category (and its subcategories):
 **Add Budget…** suggests what you usually spent, and **Carry Over** adds

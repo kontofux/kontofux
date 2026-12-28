@@ -1103,8 +1103,8 @@ mod tests {
             assert!(names.contains(&expected), "{expected} in {names:?}");
         }
         assert!(recurring.series.iter().any(|s| s.price_change.is_some()));
-        let forecast = analysis.forecast(crate::reports::ReportScope::All).unwrap().unwrap();
-        assert!(forecast.projection.is_some_and(|p| p.per_day.is_some()));
+        let forecast = analysis.outlook(crate::reports::ReportScope::All).unwrap().unwrap();
+        assert!(forecast.per_day.is_some());
     }
 
     #[test]

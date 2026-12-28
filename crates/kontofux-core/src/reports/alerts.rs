@@ -21,12 +21,13 @@
 // Which figures of a period need the user's attention, and how urgently
 // (design: docs/architecture.md, "Reports in the GNOME app"). The thresholds live where
 // the figures are computed: a budget's pace (`budgets`), the forecast's
-// shortfall (`forecast`); this picks the few the current period should
+// lowest balances (`outlook`); this picks the few the current period should
 // point out first.
 
 use super::aggregate::PeriodReport;
 use super::budgets::BudgetStatus;
-use super::forecast::{Forecast, Shortfall};
+use super::forecast::Shortfall;
+use super::outlook::Outlook;
 use crate::Money;
 
 /// The most items [`needs_attention`] lists.
@@ -36,7 +37,8 @@ pub const MAX_ATTENTION_ITEMS: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AlertLevel {
     /// Getting close: a budget nearly used up or spent faster than the
-    /// period allows.
+    /// period allows, or the balance expected below zero in the next period
+    /// only (an estimate over that long is less sure).
     Approaching,
     /// Past a limit: a budget exceeded, more spent than received, or the
     /// balance expected below zero before the period ends.
@@ -48,6 +50,8 @@ pub enum AlertLevel {
 pub enum Attention {
     /// The balance is expected to drop below zero before the period ends.
     Shortfall(Shortfall),
+    /// It is expected to drop below zero only in the next period.
+    NextShortfall(Shortfall),
     /// More spent than received so far, by `amount` (above zero): see
     /// [`PeriodReport::overspent`].
     Overspent { amount: Money },
@@ -60,6 +64,7 @@ impl Attention {
     pub fn level(&self) -> AlertLevel {
         match self {
             Attention::Shortfall(_) | Attention::Overspent { .. } => AlertLevel::Over,
+            Attention::NextShortfall(_) => AlertLevel::Approaching,
             Attention::Budget(status) => status.pace.level().unwrap_or(AlertLevel::Approaching),
         }
     }
@@ -69,15 +74,14 @@ impl Attention {
 /// most [`MAX_ATTENTION_ITEMS`]: only the current period has any (a past
 /// one can't be changed any more). Over a limit before approaching one;
 /// among those the shortfall, then more spent than earned, then the
-/// budgets by how far over (or how much used) they are.
-pub fn needs_attention(report: &PeriodReport, budgets: &[BudgetStatus], forecast: Option<&Forecast>) -> Vec<Attention> {
+/// budgets by how far over (or how much used) they are; a shortfall in the
+/// next period only before the budgets that approach their limit.
+pub fn needs_attention(report: &PeriodReport, budgets: &[BudgetStatus], forecast: Option<&Outlook>) -> Vec<Attention> {
     if !report.is_current {
         return Vec::new();
     }
     let mut items = Vec::new();
-    if let Some(shortfall) = forecast.and_then(Forecast::shortfall) {
-        items.push(Attention::Shortfall(shortfall));
-    }
+    items.extend(forecast.and_then(Outlook::shortfall));
     items.extend(report.overspent().map(|amount| Attention::Overspent { amount }));
     let mut warned: Vec<&BudgetStatus> = budgets.iter().filter(|status| status.pace.level().is_some()).collect();
     // The most urgent first, then the furthest over or most used; the
@@ -96,7 +100,7 @@ pub fn needs_attention(report: &PeriodReport, budgets: &[BudgetStatus], forecast
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reports::{BudgetPace, Month, Period, PeriodStart};
+    use crate::reports::{BudgetPace, LowPoint, Month, Period, PeriodStart};
     use crate::{Currency, Date};
 
     fn eur(minor: i64) -> Money {
@@ -160,33 +164,40 @@ mod tests {
         }
     }
 
-    fn forecast(balance_now: i64, due: &[(u32, i64)]) -> Forecast {
-        Forecast {
-            currency: Currency::EUR,
-            period_end: date(30),
-            days_left: 20,
-            balance_now: eur(balance_now),
-            due: due
-                .iter()
-                .map(|&(day, minor)| crate::reports::DuePayment {
-                    date: date(day),
-                    amount: eur(minor),
-                    name: "Rent".into(),
-                    category: None,
-                    cadence: crate::reports::Cadence::Monthly,
-                    key: crate::reports::SeriesKey {
-                        payee: crate::reports::PayeeKey::Name("rent".into()),
-                        direction: crate::reports::Direction::Out,
-                        amount: eur(minor.abs()),
-                    },
-                })
-                .collect(),
-            due_in: eur(0),
-            due_out: eur(0),
+    /// A forecast whose lowest balance is `lowest` in the current and the
+    /// next period, below zero from the 20th of each.
+    fn forecast(lowest: [i64; 2]) -> Outlook {
+        let period = |month: u32, lowest: i64| {
+            let day = |day| Date::new(2026, month, day).unwrap();
+            crate::reports::OutlookPeriod {
+                start: day(1),
+                end: day(30),
+                lowest: LowPoint {
+                    date: day(25),
+                    balance: eur(lowest),
+                    below_zero_from: (lowest < 0).then_some(day(20)),
+                },
+                expected_end: eur(0),
+                low_end: eur(0),
+                high_end: eur(0),
+                coming_in: eur(0),
+                going_out: eur(0),
+            }
+        };
+        let periods = [period(11, lowest[0]), period(12, lowest[1])];
+        Outlook {
+            balance_now: eur(0),
+            actual: Vec::new(),
+            periods,
+            start_of_next: periods[1].lowest,
+            payments: Vec::new(),
             ahead: Vec::new(),
-            salary_overdue: false,
-            projection: None,
-            actual: vec![crate::reports::ForecastDay { date: date(10), balance: eur(balance_now) }],
+            days: Vec::new(),
+            everyday_from: None,
+            per_day: None,
+            late_salary: None,
+            lists: Vec::new(),
+            list_missing: false,
         }
     }
 
@@ -195,6 +206,7 @@ mod tests {
             .iter()
             .map(|item| match item {
                 Attention::Shortfall(shortfall) => format!("short {}", shortfall.amount.minor()),
+                Attention::NextShortfall(shortfall) => format!("short later {}", shortfall.amount.minor()),
                 Attention::Overspent { amount } => format!("overspent {}", amount.minor()),
                 Attention::Budget(status) => format!("budget {} {:?}", status.budget_id, status.pace),
             })
@@ -212,36 +224,21 @@ mod tests {
 
     #[test]
     fn a_shortfall_is_the_lowest_balance_below_zero_from_the_first_day_below_it() {
-        let shortfall = forecast(10_000, &[(12, -8_000), (15, -5_000), (20, 2_000)]).shortfall().unwrap();
-        assert_eq!(shortfall, Shortfall { amount: eur(3_000), date: date(15) });
-        assert_eq!(forecast(10_000, &[(12, -10_000)]).shortfall(), None, "exactly zero is not below it");
-        let late = forecast(1_000, &[(3, -2_000)]).shortfall().unwrap();
-        assert_eq!(late.date, date(10), "a late payment counts today");
-        let overdrawn = forecast(-500, &[]).shortfall().unwrap();
-        assert_eq!((overdrawn.amount, overdrawn.date), (eur(500), date(10)));
+        let point = |minor, from| LowPoint { date: date(25), balance: eur(minor), below_zero_from: from };
+        let expected = Shortfall { amount: eur(3_000), date: date(15) };
+        assert_eq!(point(-3_000, Some(date(15))).shortfall(), Some(expected));
+        assert_eq!(point(0, None).shortfall(), None, "exactly zero is not below it");
     }
 
     #[test]
-    fn a_projection_decides_the_shortfall_day_by_day_and_an_overdue_salary_has_none() {
-        let mut with_projection = forecast(10_000, &[(12, -50_000)]);
-        let day = |day: u32, minor: i64| crate::reports::ProjectedDay {
-            date: date(day),
-            expected: eur(minor),
-            low: eur(minor - 1_000),
-            high: eur(minor + 1_000),
-        };
-        with_projection.projection = Some(crate::reports::Projection {
-            expected_end: eur(400),
-            low_end: eur(-600),
-            high_end: eur(1_400),
-            everyday_out: eur(1_000),
-            per_day: None,
-            periods: 3,
-            days: vec![day(10, 10_000), day(11, -800), day(12, -1_200), day(13, 400)],
-        });
-        assert_eq!(with_projection.shortfall(), Some(Shortfall { amount: eur(1_200), date: date(11) }));
-        with_projection.salary_overdue = true;
-        assert_eq!(with_projection.shortfall(), None);
+    fn a_shortage_in_the_next_period_warns_less_and_only_alone() {
+        let budgets = [budget(1, 390, 400, BudgetPace::Near), budget(2, 450, 400, BudgetPace::Over)];
+        let items = |lowest| needs_attention(&report(100, true), &budgets, Some(&forecast(lowest)));
+        let next = items([100, -700]);
+        assert_eq!(kinds(&next), ["budget 2 Over", "short later 700", "budget 1 Near"]);
+        assert_eq!(next[1].level(), AlertLevel::Approaching);
+        assert_eq!(kinds(&items([-600, -700])), ["short 600", "budget 2 Over", "budget 1 Near"]);
+        assert_eq!(kinds(&items([0, 0])), ["budget 2 Over", "budget 1 Near"]);
     }
 
     #[test]
@@ -263,7 +260,7 @@ mod tests {
         let items = needs_attention(&report(100, true), &budgets, None);
         assert_eq!(kinds(&items), ["budget 4 Over", "budget 2 Over", "budget 1 Near"]);
 
-        let items = needs_attention(&report(-2_500, true), &budgets, Some(&forecast(100, &[(20, -700)])));
+        let items = needs_attention(&report(-2_500, true), &budgets, Some(&forecast([-600, 100])));
         assert_eq!(kinds(&items), ["short 600", "overspent 2500", "budget 4 Over"]);
         assert!(items.iter().all(|item| item.level() == AlertLevel::Over));
     }

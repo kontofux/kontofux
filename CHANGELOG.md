@@ -9,6 +9,21 @@ A release's section is also its release notes on GitHub.
 
 ### Added
 
+- **The forecast looks over the next period, too.** In the Reports it now
+  answers whether your balance and your next salary cover the rent and other
+  bills at the start of the month: the lowest balance until your salary and
+  in the next period, each with its day, and what the first week after your
+  salary leaves. The chart shows both periods, every payment still due shows
+  the balance it leaves, and your salary is one of them. If the money runs
+  short only in the next period, an amber warning says so.
+- With **All Accounts** or a group, the forecast has a row for each checking
+  account with its own lowest balance; choosing it shows that account's
+  forecast.
+- The forecast counts what you have ordered: transfers on a later date and
+  standing orders from your bank's lists, and orders sent with Kontofux that
+  aren't booked yet. Each payment counts once, also if it is a recurring
+  payment as well. A scheduled transfer your bank drops from its list on its
+  day stays until it is booked.
 - **Internal transfers.** Between your own accounts with the same bank login,
   New Transfer offers **Internal Transfer** where your bank does: usually without
   a check of the recipient's name, and at many banks without a TAN. If your
@@ -23,6 +38,14 @@ A release's section is also its release notes on GitHub.
 
 ### Changed
 
+- If your salary is late, there still is a forecast: it assumes the salary for
+  the next banking day and names the lowest balance without it. With less than
+  three complete periods it counts the payments still due.
+- Recurring payments of an account you keep twice are found once, also where
+  the two copies name the payee differently, and recognized as recurring in
+  both. Where you have such an account, existing figures change: the
+  recurring payments and their sums, everyday spending and with it the
+  forecast and the usual values of budgets.
 - **Standing Orders** and **Scheduled Transfers** show the last list of your
   bank at once, with its date, also without a connection. A synchronization
   brings new lists along where your bank offers them without a TAN; a list

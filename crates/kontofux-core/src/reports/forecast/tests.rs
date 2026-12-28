@@ -18,11 +18,13 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// The forecast on small hand-made histories with an injected today.
+// The forecast's figures for the current period, on small hand-made
+// histories with an injected today. Those over two periods are tested in
+// `outlook`.
 
 use super::*;
 use crate::reports::salary::add_months;
-use crate::reports::{ManualRecurring, PayDay, PayeeKey, SeriesStatus, Shift};
+use crate::reports::{Cadence, ExpectedPayment, ManualRecurring, PayDay, PayeeKey, SeriesKey, SeriesStatus, Shift};
 use crate::{BookingStatus, TransactionProvenance, TransactionSource};
 use crate::{Database, Transaction};
 
@@ -80,8 +82,63 @@ fn history() -> Database {
     database
 }
 
-fn forecast(database: &Database, today: Date, scope: ReportScope) -> Forecast {
-    Analysis::build(database, today).forecast(scope).unwrap().expect("a checking account")
+/// What the outlook says about the current period.
+#[derive(Debug)]
+pub(in crate::reports) struct Current {
+    pub period_end: Date,
+    pub days_left: i64,
+    pub balance_now: Money,
+    pub due: Vec<ExpectedPayment>,
+    pub due_in: Money,
+    pub due_out: Money,
+    pub ahead: Vec<AheadPayment>,
+    pub projection: Option<Projection>,
+    pub actual: Vec<ForecastDay>,
+    pub shortfall: Option<Shortfall>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::reports) struct Projection {
+    pub expected_end: Money,
+    pub low_end: Money,
+    pub high_end: Money,
+    /// Usual everyday money out over the days left.
+    pub everyday_out: Money,
+    pub per_day: Option<Money>,
+    pub periods: usize,
+    pub days: Vec<ProjectedDay>,
+}
+
+pub(in crate::reports) fn current(analysis: &Analysis, scope: ReportScope) -> Option<Current> {
+    let outlook = analysis.outlook(scope).unwrap()?;
+    let period = outlook.periods[0];
+    let today = analysis.today();
+    let expected = outlook.balance_now.minor() + period.coming_in.minor() - period.going_out.minor();
+    let projection = outlook.everyday_from.map(|periods| Projection {
+        expected_end: period.expected_end,
+        low_end: period.low_end,
+        high_end: period.high_end,
+        everyday_out: Money::from_minor(expected - period.expected_end.minor(), period.expected_end.currency()),
+        per_day: outlook.per_day,
+        periods,
+        days: outlook.days.iter().copied().filter(|day| day.date <= period.end).collect(),
+    });
+    Some(Current {
+        period_end: period.end,
+        days_left: today.days_until(period.end),
+        balance_now: outlook.balance_now,
+        due: outlook.payments_in(0).to_vec(),
+        due_in: period.coming_in,
+        due_out: period.going_out,
+        ahead: outlook.ahead,
+        projection,
+        actual: outlook.actual,
+        shortfall: period.lowest.shortfall(),
+    })
+}
+
+fn forecast(database: &Database, today: Date, scope: ReportScope) -> Current {
+    current(&Analysis::build(database, today), scope).expect("a checking account")
 }
 
 #[test]
@@ -269,7 +326,7 @@ fn card_bills_paired_with_the_card_cancel_and_the_estimate_follows_the_balance()
     // than without the card: (60,000 + 6,000) × 13 / 30 days.
     let expected = eur(28_600);
     for scope in [ReportScope::All, ReportScope::Account(GIRO)] {
-        let forecast = analysis.forecast(scope).unwrap().expect("a checking account");
+        let forecast = current(&analysis, scope).expect("a checking account");
         assert_eq!(forecast.projection.unwrap().everyday_out, expected, "{scope:?}");
     }
 }
@@ -278,8 +335,8 @@ fn card_bills_paired_with_the_card_cancel_and_the_estimate_follows_the_balance()
 fn a_scope_without_a_spending_account_has_no_forecast() {
     let analysis = Analysis::build(&history(), date(2026, 11, 17));
 
-    assert_eq!(analysis.forecast(ReportScope::Account(SAVINGS)).unwrap(), None);
-    assert!(analysis.forecast(ReportScope::Account(GIRO)).unwrap().is_some());
+    assert!(current(&analysis, ReportScope::Account(SAVINGS)).is_none());
+    assert!(current(&analysis, ReportScope::Account(GIRO)).is_some());
 }
 
 /// A salary on the last banking day of each month since August 2025.
@@ -306,25 +363,13 @@ fn the_salary_that_starts_the_next_period_is_left_out() {
     let database = salaried(today);
 
     let analysis = Analysis::build(&database, today);
-    let forecast = analysis.forecast(ReportScope::All).unwrap().unwrap();
+    let forecast = current(&analysis, ReportScope::All).unwrap();
 
     assert_eq!(analysis.periods(ReportScope::All)[analysis.current_period(ReportScope::All)].start, date(2026, 10, 30));
     assert_eq!(forecast.period_end, date(2026, 11, 29), "the day before the salary on 30 November");
     assert!(forecast.due.iter().all(|p| p.name != "ACME GmbH"), "{:#?}", forecast.due);
     assert_eq!(forecast.due_in, eur(0));
     assert!(forecast.projection.is_some());
-    assert!(!forecast.salary_overdue);
-}
-
-#[test]
-fn an_overdue_salary_has_no_projection() {
-    // The November salary (30 November) hasn't come by 3 December.
-    let database = salaried(date(2026, 11, 29));
-    let forecast = forecast(&database, date(2026, 12, 3), ReportScope::All);
-
-    assert!(forecast.salary_overdue);
-    assert_eq!(forecast.projection, None);
-    assert_eq!(forecast.days_left, 0);
 }
 
 #[test]
@@ -420,8 +465,12 @@ fn a_payment_dated_after_the_period_end_is_named_but_still_there_at_its_end() {
     assert!(forecast.due.iter().all(|p| p.name != "Hausverwaltung"), "{:#?}", forecast.due);
     assert_eq!(forecast.actual.last().map(|d| d.balance), Some(eur(200_000)));
     assert_eq!(forecast.actual[0].balance, eur(200_000), "as it was");
-    let ahead: Vec<_> = forecast.ahead.iter().map(|p| (p.name.as_str(), p.date, p.amount)).collect();
-    assert_eq!(ahead, [("Hausverwaltung", date(2026, 12, 1), eur(-95_000))]);
+    assert!(forecast.ahead.is_empty(), "it counts in the next period");
+    let analysis = Analysis::build(&database, date(2026, 11, 28));
+    let next = analysis.outlook(ReportScope::All).unwrap().unwrap();
+    let next: Vec<_> = next.payments_in(1).iter().map(|p| (p.name.as_str(), p.date, p.amount)).collect();
+    assert_eq!(next[0], ("Hausverwaltung", date(2026, 12, 1), eur(-95_000)));
+    assert_eq!(next.iter().filter(|(name, ..)| *name == "Hausverwaltung").count(), 1);
 }
 
 #[test]
@@ -466,7 +515,6 @@ fn other_currencies_are_left_out_of_the_forecast() {
 
     let forecast = forecast(&database, date(2026, 11, 17), ReportScope::All);
 
-    assert_eq!(forecast.currency, Currency::EUR);
     assert_eq!(forecast.balance_now, eur(200_000), "the dollar account isn't added");
     assert!(forecast.due.iter().all(|p| p.amount.currency() == Currency::EUR), "{:#?}", forecast.due);
     assert_eq!(forecast.projection.unwrap().everyday_out, eur(26_000));
@@ -505,15 +553,14 @@ fn a_late_yearly_payment_is_waited_for_fifteen_days_not_half_a_year() {
         let analysis = Analysis::build(&database, today);
         let series = analysis.recurring(ReportScope::All).unwrap().series;
         assert_eq!((series.len(), series[0].status), (1, SeriesStatus::Active), "{today:?}");
-        (analysis.forecast(ReportScope::All).unwrap().unwrap(), series[0].is_missed(today))
+        (current(&analysis, ReportScope::All).unwrap(), series[0].is_missed(today))
     };
 
     let (late, missed) = on(date(2026, 12, 10));
     assert!(!missed, "the 15th day");
     assert_eq!((late.due.len(), late.due_out), (1, eur(48_000)));
-    let shortfall = late.shortfall().unwrap();
-    // Late payments show from tomorrow.
-    assert_eq!((shortfall.amount, shortfall.date), (eur(38_000), date(2026, 12, 11)));
+    let shortfall = late.shortfall.unwrap();
+    assert_eq!((shortfall.amount, shortfall.date), (eur(38_000), date(2026, 12, 10)), "it counts today");
 
     // On the 16th day, on the 20th and until the series may have ended: in
     // no figure and no warning, but still a yearly payment.
@@ -521,7 +568,7 @@ fn a_late_yearly_payment_is_waited_for_fifteen_days_not_half_a_year() {
         let (forecast, missed) = on(today);
         assert!(missed, "{today:?}");
         assert_eq!((forecast.due.len(), forecast.due_out), (0, eur(0)), "{today:?}");
-        assert_eq!(forecast.shortfall(), None, "{today:?}");
+        assert_eq!(forecast.shortfall, None, "{today:?}");
     }
 }
 
@@ -547,11 +594,13 @@ fn a_quarterly_payment_marked_by_hand_is_waited_for_as_long() {
 }
 
 #[test]
-fn while_the_salary_is_late_only_late_payments_are_due() {
+fn while_the_salary_is_late_late_payments_are_due_and_it_is_not_among_them() {
+    // The November salary (30 November) hasn't come by Thursday 3 December.
     let database = salaried(date(2026, 11, 29));
     let forecast = forecast(&database, date(2026, 12, 3), ReportScope::All);
 
-    assert!(forecast.salary_overdue);
+    assert_eq!(forecast.period_end, date(2026, 12, 3), "it is assumed for the next banking day");
+    assert!(forecast.projection.is_some());
     assert!(forecast.due.iter().all(|p| p.date <= date(2026, 12, 3)), "{:#?}", forecast.due);
     assert!(forecast.due.iter().all(|p| p.name != "ACME GmbH"));
 }

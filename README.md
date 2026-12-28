@@ -49,8 +49,8 @@ live service.
   week, month, quarter or year.
 - Automatic categorisation with built-in and your own rules; reports from
   salary to salary (or by calendar month) with spending by category,
-  trends, budgets, recurring payments and a forecast to the end of the
-  period.
+  trends, budgets, recurring payments and a forecast over the current
+  and the next period.
 
 **Online banking (FinTS PIN/TAN)**
 - Guided setup of a bank connection from the bank code or an IBAN: the
