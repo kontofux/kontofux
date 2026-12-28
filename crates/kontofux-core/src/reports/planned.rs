@@ -1180,7 +1180,9 @@ impl AccountPlan {
                             self.agreements[at].forms[0].from = form.from;
                         }
                     }
-                    if shown.is_some() || list.complete {
+                    // A bank may list it from the next day on only.
+                    let too_early = !in_doubt && date_of(list.at) <= date_of(order.sent_at());
+                    if shown.is_some() || list.complete && !too_early {
                         return;
                     }
                 }
@@ -1265,14 +1267,15 @@ impl AccountPlan {
     }
 
     /// Of the orders that aren't among the first `listed`, those of a complete
-    /// list, only what they paid before is left: one deleted pays until the
+    /// list, only what they paid before is left (but one set up on the day the
+    /// list was read, which it may not show yet, stays): one deleted pays until the
     /// day it was deleted for, even if the bank no longer shows it, and of one
     /// that was changed what it paid to others before. If the payee stayed,
     /// its recurring payment counts on: the bank may only write the order
     /// another way.
     fn keep_what_is_gone(&mut self, listed: usize) {
         for mut gone in self.agreements.split_off(listed) {
-            if gone.forms.last().is_some_and(|last| last.before.is_none()) {
+            if !gone.set_up_here && gone.forms.last().is_some_and(|last| last.before.is_none()) {
                 let last = gone.forms.pop();
                 let paid = |payee: &Payee| {
                     let mut listed = self.agreements.iter().flat_map(|listed| &listed.forms).chain(&last);

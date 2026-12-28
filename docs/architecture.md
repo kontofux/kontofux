@@ -1130,15 +1130,17 @@ count on today), then:
     executions only. Where the outcome isn't known (`Certainty`), the careful
     side counts: a new order does, a deleted or suspended one still does, and
     of a change the dearer form until the end of the next period. A complete
-    list read later decides, but an accepted transfer stays until it is booked,
-    and one whose day had come when the list was read isn't decided by it.
-    Neither is a change or deletion of a standing order that applies on a day
-    after that: it is laid over what the list shows. A deleted order the list
-    lacks stays as one that ends on the day it was deleted for, and one changed
-    to another payee keeps what it paid before (`keep_what_is_gone`), else
-    their recurring payments would come back. What Kontofux set up or changed
-    to another payee pays that one from its first execution or the change on
-    (`as_named`), so what was paid before is no payment of it. An incomplete list decides only about what it shows.
+    list read later decides (about an accepted new standing order one of a
+    later day: a bank may not list it at once), but an accepted transfer stays
+    until it is booked, and one whose day had come when the list was read isn't
+    decided by it. Neither is a change or deletion of a standing order that
+    applies on a day after that: it is laid over what the list shows. A deleted
+    order the list lacks stays as one that ends on the day it was deleted for,
+    and one changed to another payee keeps what it paid before
+    (`keep_what_is_gone`), else their recurring payments would come back. What
+    Kontofux set up or changed to another payee pays that one from its first
+    execution or the change on (`as_named`), so what was paid before is no
+    payment of it. An incomplete list decides only about what it shows.
   - *Carried out at once.* A transfer counts until an entry is it or the
     account was read after it was sent (one the bank books on the next banking
     day: when both the last sync and the balance's date are later than that

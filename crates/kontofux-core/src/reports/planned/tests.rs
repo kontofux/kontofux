@@ -912,6 +912,26 @@ fn a_new_standing_order_counts_before_a_list_shows_it() {
     assert_eq!(coming_on(&database, TODAY).len(), 2, "not shown, but not all is");
 }
 
+#[test]
+fn a_list_of_the_day_a_standing_order_was_sent_need_not_show_it_yet() {
+    let club = payment("Verein", CLUB, 5_000);
+    let schedule = StandingOrderSchedule { first_execution: Some(dec(5)), ..monthly(5) };
+    let sent = after_the_list(PaymentOrderKind::StandingOrder(schedule.clone()), &club, ACCEPTED);
+    let rent = || listed(payment("Hausverwaltung", LANDLORD, 95_000), monthly(1));
+    let both = [(dec(1), -95_000), (dec(5), -5_000)];
+    let without = then_listed(&sent, vec![rent()], TODAY);
+    assert_eq!(sure(&without), both);
+    assert_eq!(sure(&then_listed(&sent, vec![rent(), listed(club.clone(), schedule.clone())], TODAY)), both, "once");
+    let next_day = then_listed(&without, vec![rent()], nov(17));
+    assert_eq!(sure_on(&next_day, nov(17)), [(dec(1), -95_000)], "that list decides");
+    // Taken back the same day, it is gone.
+    let mut deleted = without;
+    let delete = PaymentOrderKind::StandingOrderDeletion { held: held(&club, &schedule), effective: None };
+    send(&mut deleted, delete, &club, None, at(TODAY, 9), ACCEPTED);
+    assert_eq!(sure(&deleted), [(dec(1), -95_000)]);
+    assert_eq!(sure(&then_listed(&deleted, vec![rent()], nov(17))), [(dec(1), -95_000)]);
+}
+
 /// Replaces the last list by one with an unreadable order.
 fn store_incomplete_over(database: &mut Database, items: HeldItems, read: Timestamp) {
     let read = ReadHeldOrders { items, at: read, day: date_of(read), cut_short: false, left_out: 1 };
