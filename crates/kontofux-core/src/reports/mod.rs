@@ -26,7 +26,8 @@
 // `salary` which income starts report periods and `periods` lays them
 // out. `Analysis` (`analysis`) is the snapshot reports are computed from,
 // `aggregate`, `budgets`, `uncategorised`, `recurring`, `forecast` and
-// `outlook` its queries; `planned` finds what the user ordered; `usual` says what earlier periods let expect and `alerts` picks
+// `outlook` its queries; `planned` finds what the user ordered and `card_bills`
+// what credit cards will debit; `usual` says what earlier periods let expect and `alerts` picks
 // what needs attention.
 
 mod aggregate;
@@ -34,6 +35,7 @@ mod alerts;
 mod analysis;
 mod budgets;
 mod builtin;
+mod card_bills;
 mod change;
 mod edit;
 mod forecast;
@@ -69,7 +71,7 @@ pub use model::{
     ScopePeriod, SeriesKey, TransferMark,
 };
 pub use outlook::{
-    AccountOutlook, BankList, ExpectedPayment, ExpectedSource, LateSalary, LowPoint, Outlook, OutlookPeriod,
+    AccountOutlook, BankList, ExpectedPayment, ExpectedSource, LateSalary, LaterBill, LowPoint, Outlook, OutlookPeriod,
 };
 pub use periods::{Month, NextSalary, Period, PeriodStart, MAX_PERIODS};
 pub(crate) use planned::awaited_transfers;

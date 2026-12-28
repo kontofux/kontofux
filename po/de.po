@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 02:53+0100\n"
+"POT-Creation-Date: 2026-12-28 03:15+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -5947,7 +5947,7 @@ msgid "Other"
 msgstr "Sonstiges"
 
 #: crates/kontofux-app/src/depot_edit.rs:1021
-#: crates/kontofux-app/src/forecast_text.rs:337
+#: crates/kontofux-app/src/forecast_text.rs:346
 #: crates/kontofux-app/src/i18n.rs:179
 msgid "Unknown"
 msgstr "Unbekannt"
@@ -6733,17 +6733,23 @@ msgstr "Etwa {amount} pro Tag bis zu Ihrem Gehalt"
 msgid "About {amount} per day until the end of the period"
 msgstr "Etwa {amount} pro Tag bis zum Ende des Zeitraums"
 
+#. Translators: which purchases with a credit card the forecast leaves
+#. out; {card} the card's name, {date} and {debit} e.g. "21 Nov".
+#: crates/kontofux-app/src/forecast_text.rs:197
+msgid "What you buy with {card} after {date} is debited on {debit}, after this forecast."
+msgstr "Was Sie nach dem {date} mit {card} kaufen, wird am {debit} abgebucht, nach dieser Prognose."
+
 #. Translators: {date} e.g. "1 Dec".
-#: crates/kontofux-app/src/forecast_text.rs:199
+#: crates/kontofux-app/src/forecast_text.rs:208
 msgid "Your salary is late and assumed for {date}."
 msgstr "Ihr Gehalt ist überfällig und wird für den {date} angenommen."
 
 #. Translators: the lowest balance if a late salary doesn't come.
-#: crates/kontofux-app/src/forecast_text.rs:204
+#: crates/kontofux-app/src/forecast_text.rs:213
 msgid "Without your salary, the lowest balance is {amount}."
 msgstr "Ohne Ihr Gehalt ist der tiefste Kontostand {amount}."
 
-#: crates/kontofux-app/src/forecast_text.rs:216
+#: crates/kontofux-app/src/forecast_text.rs:225
 msgid ""
 "From your regular payments and everyday spending in the last {n} period."
 msgid_plural ""
@@ -6756,7 +6762,7 @@ msgstr[1] ""
 "Zeiträumen."
 
 #. Translators: {least} a number, e.g. 3.
-#: crates/kontofux-app/src/forecast_text.rs:222
+#: crates/kontofux-app/src/forecast_text.rs:231
 msgid ""
 "From your payments only: everyday spending can be estimated after {least} "
 "complete periods."
@@ -6766,62 +6772,62 @@ msgstr ""
 
 #. Translators: {time} e.g. "14.11.2026 06:00", when the bank's
 #. list was read.
-#: crates/kontofux-app/src/forecast_text.rs:231
+#: crates/kontofux-app/src/forecast_text.rs:240
 msgid "Standing orders as of {time}."
 msgstr "Stand der Daueraufträge: {time}."
 
-#: crates/kontofux-app/src/forecast_text.rs:232
+#: crates/kontofux-app/src/forecast_text.rs:241
 msgid "Scheduled transfers as of {time}."
 msgstr "Stand der Terminüberweisungen: {time}."
 
-#: crates/kontofux-app/src/forecast_text.rs:233
+#: crates/kontofux-app/src/forecast_text.rs:242
 msgid "Standing orders and scheduled transfers as of {time}."
 msgstr "Stand der Daueraufträge und Terminüberweisungen: {time}."
 
-#: crates/kontofux-app/src/forecast_text.rs:237
+#: crates/kontofux-app/src/forecast_text.rs:246
 msgid "Some may be missing or have changed since."
 msgstr "Einige können fehlen oder sich seitdem geändert haben."
 
 #. Translators: the lists of standing orders and scheduled transfers.
-#: crates/kontofux-app/src/forecast_text.rs:242
+#: crates/kontofux-app/src/forecast_text.rs:251
 msgid "A list of orders couldn’t be fetched from your bank yet."
 msgstr ""
 "Eine Liste der Aufträge konnte noch nicht von Ihrer Bank abgerufen werden."
 
-#: crates/kontofux-app/src/forecast_text.rs:286
+#: crates/kontofux-app/src/forecast_text.rs:295
 msgid "Still Due Until Your Salary"
 msgstr "Noch fällig bis zu Ihrem Gehalt"
 
-#: crates/kontofux-app/src/forecast_text.rs:286
+#: crates/kontofux-app/src/forecast_text.rs:295
 msgid "Still Due in This Period"
 msgstr "Noch fällig in diesem Zeitraum"
 
-#: crates/kontofux-app/src/forecast_text.rs:287
+#: crates/kontofux-app/src/forecast_text.rs:296
 msgid "Due in the Next Period"
 msgstr "Fällig im nächsten Zeitraum"
 
-#: crates/kontofux-app/src/forecast_text.rs:298
+#: crates/kontofux-app/src/forecast_text.rs:307
 msgid "Nothing is due in the next period yet."
 msgstr "Im nächsten Zeitraum ist noch nichts fällig."
 
-#: crates/kontofux-app/src/forecast_text.rs:313
+#: crates/kontofux-app/src/forecast_text.rs:322
 #: crates/kontofux-app/src/overview.rs:723
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
-#: crates/kontofux-app/src/forecast_text.rs:318
+#: crates/kontofux-app/src/forecast_text.rs:327
 msgid "{amount} in {n} payment"
 msgid_plural "{amount} in {n} payments"
 msgstr[0] "{amount} in {n} Zahlung"
 msgstr[1] "{amount} in {n} Zahlungen"
 
 #. Translators: {amount} e.g. "250,00 €" of regular income.
-#: crates/kontofux-app/src/forecast_text.rs:325
+#: crates/kontofux-app/src/forecast_text.rs:334
 msgid "{amount} coming in"
 msgstr "{amount} gehen ein"
 
 #. Translators: payments the bank already shows with a later date.
-#: crates/kontofux-app/src/forecast_text.rs:329
+#: crates/kontofux-app/src/forecast_text.rs:338
 msgid "{n} not counted"
 msgid_plural "{n} not counted"
 msgstr[0] "{n} nicht gezählt"
@@ -6829,94 +6835,107 @@ msgstr[1] "{n} nicht gezählt"
 
 #. Translators: where an expected payment is known from: the bank
 #. shows it, but hasn't booked it yet.
-#: crates/kontofux-app/src/forecast_text.rs:347
+#: crates/kontofux-app/src/forecast_text.rs:356
 #: crates/kontofux-app/src/import_table.rs:540
 #: crates/kontofux-app/src/import_table.rs:828 apps/gnome/src/overview.rs:463
 #: crates/kontofux-app/src/transaction_rows.rs:431
 msgid "Pending"
 msgstr "Vorgemerkt"
 
-#: crates/kontofux-app/src/forecast_text.rs:348
+#: crates/kontofux-app/src/forecast_text.rs:357
 msgid "Scheduled transfer"
 msgstr "Terminüberweisung"
 
-#: crates/kontofux-app/src/forecast_text.rs:349
+#: crates/kontofux-app/src/forecast_text.rs:358
 msgid "Standing order"
 msgstr "Dauerauftrag"
 
 #. Translators: a transfer sent with Kontofux.
-#: crates/kontofux-app/src/forecast_text.rs:351
+#: crates/kontofux-app/src/forecast_text.rs:360
 msgid "Sent, not booked yet"
 msgstr "Gesendet, noch nicht gebucht"
 
+#. Translators: a credit card's bill; {date} the day it was made
+#. up on, e.g. "21 Nov".
+#: crates/kontofux-app/src/forecast_text.rs:365
+msgid "Card bill of {date}"
+msgstr "Kartenabrechnung vom {date}"
+
+#. Translators: a credit card's next bill: what is on it so far,
+#. e.g. "520,00 €", and what the card usually spends until the
+#. day it is made up on, e.g. "21 Nov".
+#: crates/kontofux-app/src/forecast_text.rs:371
+msgid "Card bill: {amount} so far, about {more} until {date}"
+msgstr "Kartenabrechnung: bisher {amount}, bis {date} noch etwa {more}"
+
 #. Translators: a payment the forecast expects.
-#: crates/kontofux-app/src/forecast_text.rs:354
+#: crates/kontofux-app/src/forecast_text.rs:377
 msgid "Your salary, if it comes as usual"
 msgstr "Ihr Gehalt, wenn es wie üblich kommt"
 
 #. Translators: an order whose outcome the bank didn't tell.
-#: crates/kontofux-app/src/forecast_text.rs:360
+#: crates/kontofux-app/src/forecast_text.rs:383
 #: crates/kontofux-app/src/payment_orders_view.rs:135
 msgid "outcome unknown"
 msgstr "Ergebnis unbekannt"
 
 #. Translators: a standing order the bank may leave out.
-#: crates/kontofux-app/src/forecast_text.rs:362
+#: crates/kontofux-app/src/forecast_text.rs:385
 msgid "may be suspended"
 msgstr "evtl. ausgesetzt"
 
 #. Translators: {date} e.g. "3 Nov".
-#: crates/kontofux-app/src/forecast_text.rs:392
+#: crates/kontofux-app/src/forecast_text.rs:416
 msgid "expected {date}, late"
 msgstr "erwartet am {date}, verspätet"
 
 #. Translators: an entry the bank booked with a later date.
-#: crates/kontofux-app/src/forecast_text.rs:403
+#: crates/kontofux-app/src/forecast_text.rs:427
 msgid "already in the balance"
 msgstr "schon im Kontostand"
 
 #. Translators: an entry the bank dates after both periods.
-#: crates/kontofux-app/src/forecast_text.rs:406
+#: crates/kontofux-app/src/forecast_text.rs:430
 msgid "after this period, not counted yet"
 msgstr "nach diesem Zeitraum, noch nicht gezählt"
 
 #. Translators: a balance expected later, below a payment's amount or an
 #. earlier balance; {amount} e.g. "640,00 €".
-#: crates/kontofux-app/src/forecast_text.rs:422
+#: crates/kontofux-app/src/forecast_text.rs:446
 msgid "then {amount}"
 msgstr "danach {amount}"
 
 #. Translators: when an account's balance is lowest; dates like
 #. "29 Dec".
-#: crates/kontofux-app/src/forecast_text.rs:442
+#: crates/kontofux-app/src/forecast_text.rs:466
 msgid "Lowest on {date}, in the next period on {next}"
 msgstr "Tiefststand am {date}, im nächsten Zeitraum am {next}"
 
 #. Translators: the forecast chart for screen readers.
-#: crates/kontofux-app/src/forecast_text.rs:458
+#: crates/kontofux-app/src/forecast_text.rs:482
 msgid "Lowest until your salary: {amount} on {date}."
 msgstr "Tiefststand bis zu Ihrem Gehalt: {amount} am {date}."
 
-#: crates/kontofux-app/src/forecast_text.rs:460
+#: crates/kontofux-app/src/forecast_text.rs:484
 msgid "Lowest in this period: {amount} on {date}."
 msgstr "Tiefststand in diesem Zeitraum: {amount} am {date}."
 
 #. Translators: {amount} the balance today.
-#: crates/kontofux-app/src/forecast_text.rs:464
+#: crates/kontofux-app/src/forecast_text.rs:488
 msgid "Balance today {amount}."
 msgstr "Kontostand heute {amount}."
 
-#: crates/kontofux-app/src/forecast_text.rs:466
+#: crates/kontofux-app/src/forecast_text.rs:490
 msgid "Lowest in the next period: {amount} on {date}."
 msgstr "Tiefststand im nächsten Zeitraum: {amount} am {date}."
 
 #. Translators: the forecast chart for screen readers; {date} the
 #. next period's last day.
-#: crates/kontofux-app/src/forecast_text.rs:469
+#: crates/kontofux-app/src/forecast_text.rs:493
 msgid "Expected {expected} on {date}."
 msgstr "Erwartet {expected} am {date}."
 
-#: crates/kontofux-app/src/forecast_text.rs:476
+#: crates/kontofux-app/src/forecast_text.rs:500
 msgid "{n} payment still due."
 msgid_plural "{n} payments still due."
 msgstr[0] "{n} Zahlung noch fällig."

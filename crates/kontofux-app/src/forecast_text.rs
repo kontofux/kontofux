@@ -191,6 +191,15 @@ pub fn details(outlook: &Outlook, salary_periods: bool, today: Date, settings: S
             text.replace("{amount}", &money_text(settings, per_day_amount(per_day)))
         });
     }
+    for bill in &outlook.later_bills {
+        // Translators: which purchases with a credit card the forecast leaves
+        // out; {card} the card's name, {date} and {debit} e.g. "21 Nov".
+        let text = gettext("What you buy with {card} after {date} is debited on {debit}, after this forecast.");
+        let text = text
+            .replace("{date}", &day_text(bill.bought_after, today))
+            .replace("{debit}", &day_text(bill.debit, today));
+        add(text.replace("{card}", &bill.card));
+    }
     lines
 }
 
@@ -291,7 +300,7 @@ pub fn due_groups(outlook: &Outlook, salary_periods: bool, today: Date, settings
         let payments = outlook.payments_in(period);
         // Entries dated after the current period belong to the next one.
         let ahead = if period == 1 { outlook.ahead.as_slice() } else { &[] };
-        let rows = payments.iter().map(|payment| due_row(payment, today));
+        let rows = payments.iter().map(|payment| due_row(payment, today, settings));
         DueGroup {
             title: titles.next().unwrap_or_default(),
             summary: if payments.is_empty() && ahead.is_empty() && period == 1 {
@@ -340,7 +349,7 @@ pub(crate) fn name_or_unknown(name: &str) -> String {
     }
 }
 
-fn due_row(payment: &ExpectedPayment, today: Date) -> DueRow {
+fn due_row(payment: &ExpectedPayment, today: Date, settings: Settings) -> DueRow {
     let source = match &payment.source {
         // Translators: where an expected payment is known from: the bank
         // shows it, but hasn't booked it yet.
@@ -350,6 +359,20 @@ fn due_row(payment: &ExpectedPayment, today: Date) -> DueRow {
         // Translators: a transfer sent with Kontofux.
         ExpectedSource::Order(_) => gettext("Sent, not booked yet"),
         ExpectedSource::Recurring { cadence, .. } => cadence_text(*cadence),
+        ExpectedSource::CardBill { statement, until_then, .. } if until_then.is_zero() => {
+            // Translators: a credit card's bill; {date} the day it was made
+            // up on, e.g. "21 Nov".
+            gettext("Card bill of {date}").replace("{date}", &day_text(*statement, today))
+        }
+        ExpectedSource::CardBill { statement, so_far, until_then, .. } => {
+            // Translators: a credit card's next bill: what is on it so far,
+            // e.g. "520,00 €", and what the card usually spends until the
+            // day it is made up on, e.g. "21 Nov".
+            gettext("Card bill: {amount} so far, about {more} until {date}")
+                .replace("{amount}", &money_text(settings, *so_far))
+                .replace("{more}", &money_text(settings, *until_then))
+                .replace("{date}", &day_text(*statement, today))
+        }
         // Translators: a payment the forecast expects.
         ExpectedSource::Salary => gettext("Your salary, if it comes as usual"),
     };
@@ -374,6 +397,7 @@ fn due_row(payment: &ExpectedPayment, today: Date) -> DueRow {
             ExpectedSource::ScheduledTransfer
             | ExpectedSource::StandingOrder { .. }
             | ExpectedSource::Order(_)
+            | ExpectedSource::CardBill { .. }
             | ExpectedSource::Salary => LeadsTo::Nothing,
         },
     }

@@ -37,7 +37,7 @@ pub(in crate::reports) const SAVINGS: u64 = 2;
 pub(in crate::reports) const SAVINGS_IBAN: &str = "DE02120300000000202051";
 const GIRO_IBAN: &str = "DE02500105170137075030";
 pub(in crate::reports) const LANDLORD: &str = "AT611904300234573201";
-pub(super) const CLUB: &str = "NL91ABNA0417164300";
+pub(in crate::reports) const CLUB: &str = "NL91ABNA0417164300";
 
 pub(in crate::reports) const TODAY: Date = Date::new(2026, 11, 16).unwrap();
 

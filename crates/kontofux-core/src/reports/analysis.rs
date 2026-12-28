@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::card_bills::LinkedCard;
 use super::change::DepotFacts;
 use super::model::{Budget, BuiltinCategory, CategoryRole, OtherAccountKind, PeriodMode};
 use super::periods::{self, NextSalary, Period};
@@ -216,6 +217,8 @@ pub struct Analysis {
     pub(super) recurring: Vec<Detected>,
     /// What the user ordered and the banks still have to pay.
     pub(super) planned: Plans,
+    /// The credit cards whose bills can be foreseen.
+    pub(super) linked_cards: Vec<LinkedCard>,
     /// Entries the bank dates after today, by
     /// transaction id: their counterparty.
     pub(super) ahead: HashMap<u64, String>,
@@ -405,6 +408,7 @@ impl Analysis {
             .filter(|suggestion| assignments.get(&suggestion.transaction).is_none_or(|a| a.transfer.is_none()))
             .collect();
 
+        let linked_cards = LinkedCard::all(database, |id| account_index.get(&id).copied());
         account_groups.resize(accounts.len(), None);
         let (uncategorised, uncategorised_ungrouped) = uncategorised.finish();
         let mut currency_counts = vec![BTreeMap::new(); accounts.len()];
@@ -414,8 +418,7 @@ impl Analysis {
             *currency_counts[row.account as usize].entry(row.currency).or_insert(0) += 1;
             // Rows are by day: the first one of an account is its earliest.
             account_earliest[row.account as usize].get_or_insert(row.day);
-            let excluded = row.category != NONE && categories[row.category as usize].role == CategoryRole::Excluded;
-            books_payments[row.account as usize] |= row.amount > 0 && (row.counterpart.is_transfer() || excluded);
+            books_payments[row.account as usize] |= is_payment_in(row, &categories);
         }
 
         let mut known: HashMap<u64, BalanceTrace> =
@@ -461,6 +464,7 @@ impl Analysis {
             depot_payment_suggestions,
             recurring: Vec::new(),
             planned: Plans::default(),
+            linked_cards,
             ahead,
             trade_depots,
             bill_cards,
@@ -650,6 +654,11 @@ impl Analysis {
         &self.categories[index as usize]
     }
 
+    /// Whether `row`, an entry of a credit card, is a payment to it.
+    pub(super) fn is_card_payment(&self, row: &Row) -> bool {
+        is_payment_in(row, &self.categories)
+    }
+
     /// The day the analysis was made for.
     pub fn today(&self) -> Date {
         self.today
@@ -801,6 +810,13 @@ impl Analysis {
         let to = self.rows.partition_point(|row| row.day <= end);
         &self.rows[from..to.max(from)]
     }
+}
+
+/// Whether `row` is money in from the user's other accounts or of an excluded
+/// category.
+fn is_payment_in(row: &Row, categories: &[CategoryNode]) -> bool {
+    let excluded = row.category != NONE && categories[row.category as usize].role == CategoryRole::Excluded;
+    row.amount > 0 && (row.counterpart.is_transfer() || excluded)
 }
 
 /// The credit cards in Kontofux by the card schemes their names show, to

@@ -29,6 +29,8 @@
 //   of reliable recurring series that aren't one of these, and in salary
 //   periods the salary, which starts the next period. A late payment counts
 //   today. What stays among the accounts is left out.
+// - The bills of a credit card the user said how it is paid (`card_bills`).
+//   Its own balance is no money at hand then.
 // - A salary that is late is assumed for the next banking day, and the
 //   lowest balance without it is given too.
 // - Everyday spending goes on at the usual rate per day (see `forecast`), so
@@ -38,6 +40,7 @@
 
 use super::aggregate::money;
 use super::alerts::Attention;
+use super::analysis::ScopePlan;
 use super::forecast::{spendable_per_day, Accounts, AheadPayment, ForecastDay, ProjectedDay, Shortfall};
 use super::model::{Cadence, Direction, SeriesKey};
 use super::planned::{Certainty, PlannedSource};
@@ -87,6 +90,18 @@ pub struct Outlook {
     pub lists: Vec<BankList>,
     /// A bank was asked for a list and never gave one.
     pub list_missing: bool,
+    /// The bills that come after the next period.
+    pub later_bills: Vec<LaterBill>,
+}
+
+/// The first bill of a credit card no figure of an [`Outlook`] has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaterBill {
+    /// The card's name.
+    pub card: String,
+    /// What is bought after this day is on it.
+    pub bought_after: Date,
+    pub debit: Date,
 }
 
 /// A period of an [`Outlook`].
@@ -194,6 +209,10 @@ pub enum ExpectedSource {
     Order(u64),
     /// A recurring payment.
     Recurring { key: SeriesKey, cadence: Cadence },
+    /// The bill of the credit card `card` (its account) of the day
+    /// `statement`: what is on it so far, and what the card usually spends
+    /// until then (zero once that day is over); both above zero.
+    CardBill { card: u64, statement: Date, so_far: Money, until_then: Money },
     /// The salary that starts the next period.
     Salary,
 }
@@ -218,24 +237,23 @@ impl Analysis {
     /// The outlook of `scope` over the current and the next period; `None`
     /// if the scope has no checking, credit card or cash account.
     pub fn outlook(&self, scope: ReportScope) -> Result<Option<Outlook>, MoneyError> {
-        self.outlook_accounts(scope).map(|accounts| self.outlook_of(&accounts)).transpose()
+        self.outlook_accounts(scope, None).map(|accounts| self.outlook_of(&accounts)).transpose()
     }
 
     /// The outlook of each checking account of `scope` on its own, over the
     /// periods of `scope`: a sum can hide that one of them runs dry. None if
     /// the outlook of `scope` is that of one account anyway.
     pub fn account_outlooks(&self, scope: ReportScope) -> Result<Vec<AccountOutlook>, MoneyError> {
-        let Some(all) = self.outlook_accounts(scope) else { return Ok(Vec::new()) };
+        let Some(all) = self.outlook_accounts(scope, None) else { return Ok(Vec::new()) };
         if all.spendable.iter().filter(|spendable| **spendable).count() < 2 {
             return Ok(Vec::new());
         }
         let mut outlooks = Vec::new();
         for (index, &account) in self.accounts.iter().enumerate().filter(|(index, _)| all.spendable[*index]) {
             let checking = self.account_info[index].is_some_and(|info| info.account_type == AccountType::Checking);
-            let Some(mut accounts) = self.outlook_accounts(ReportScope::Account(account)).filter(|_| checking) else {
-                continue;
-            };
-            accounts.filter.plan = all.filter.plan;
+            let plan = Some(all.filter.plan).filter(|_| checking);
+            let Some(plan) = plan else { continue };
+            let Some(accounts) = self.outlook_accounts(ReportScope::Account(account), Some(plan)) else { continue };
             outlooks.push(AccountOutlook { account, periods: self.outlook_of(&accounts)?.periods });
         }
         Ok(outlooks)
@@ -352,6 +370,14 @@ impl Analysis {
                 })
                 .collect(),
             list_missing: self.planned.list_missing.iter().any(|&account| accounts.spendable[account as usize]),
+            later_bills: accounts
+                .cards
+                .iter()
+                .filter_map(|card| {
+                    let (bought_after, debit) = card.later?;
+                    Some(LaterBill { card: card.name.clone(), bought_after, debit })
+                })
+                .collect(),
             balance_now: money(balance_now, currency)?,
             actual: self.actual_balances(accounts, start, balance_now)?,
             ahead: self.ahead_payments(accounts, next.end),
@@ -361,11 +387,13 @@ impl Analysis {
     }
 
     /// The accounts of `scope` money is spent from; of one kept twice the
-    /// copy its bank was asked for last (see [`Database::original_of`]).
+    /// copy its bank was asked for last (see [`Database::original_of`]); over
+    /// the periods of `plan`, or else those of `scope`.
     ///
     /// [`Database::original_of`]: crate::Database::original_of
-    fn outlook_accounts(&self, scope: ReportScope) -> Option<Accounts<'_>> {
+    fn outlook_accounts<'a>(&'a self, scope: ReportScope, plan: Option<&'a ScopePlan>) -> Option<Accounts<'a>> {
         let mut accounts = self.forecast_accounts(scope)?;
+        accounts.filter.plan = plan.unwrap_or(accounts.filter.plan);
         let kept = |bank: u32, accounts: &Accounts| {
             (0..self.accounts.len())
                 .filter(|&index| accounts.spendable[index] && self.bank_accounts[index] == bank)
@@ -378,6 +406,7 @@ impl Analysis {
             // A transfer to it names the original, whichever copy counts.
             accounts.among[index] = kept.is_some();
         }
+        self.foresee_card_bills(&mut accounts);
         Some(accounts)
     }
 
@@ -438,6 +467,24 @@ impl Analysis {
                 certainty: Certainty::Expected,
                 balance_after: zero,
             });
+        }
+        for card in &accounts.cards {
+            for bill in &card.bills {
+                payments.push(ExpectedPayment {
+                    date: bill.debit,
+                    amount: money(-bill.amount(), accounts.currency)?,
+                    name: card.name.clone(),
+                    account: self.accounts[card.payer as usize],
+                    source: ExpectedSource::CardBill {
+                        card: self.accounts[card.card as usize],
+                        statement: bill.statement,
+                        so_far: money(bill.so_far, accounts.currency)?,
+                        until_then: money(bill.until_then, accounts.currency)?,
+                    },
+                    certainty: Certainty::Expected,
+                    balance_after: zero,
+                });
+            }
         }
         payments.extend(self.next_salary_payment(accounts, next.start));
         Ok(payments)

@@ -21,7 +21,8 @@
 // What a forecast (`outlook`) is made from (design: docs/architecture.md,
 // "Reports engine"), over the scope's accounts money is spent from: checking,
 // credit card and cash accounts (a savings account's or a loan's balance
-// isn't money for this month).
+// isn't money for this month). A credit card whose bills are foreseen
+// (`card_bills`) isn't one of them: its bills count.
 //
 // - Now: their booked balances plus their pending entries (also those the
 //   bank dates ahead, up to the current period's end: they count on today,
@@ -36,10 +37,10 @@
 // - Everyday money out: per complete period (those `reports::usual` looks
 //   at, at least three) the net money out of these accounts that isn't a
 //   confident series' payment (also of one that ended), one of a standing
-//   order, the salary or money moved to or from savings (one large transfer
-//   says nothing about the days to come), scaled to the days to come; the
-//   median is expected, the quartiles give the range. Yearly payments aren't
-//   spread here: they are due on their day.
+//   order, a foreseen card's bill, the salary or money moved to or from
+//   savings (one large transfer says nothing about the days to come), scaled
+//   to the days to come; the median is expected, the quartiles give the range.
+//   Yearly payments aren't spread here: they are due on their day.
 // - Per day: what is left after the payments still due, divided by the
 //   days until the period ends (today included), never below zero; money
 //   coming in later can't be spent before it arrives, so no day before it
@@ -48,6 +49,7 @@
 use super::aggregate::money;
 use super::aggregate::Filter;
 use super::analysis::{Analysis, Counterpart, Row, NONE};
+use super::card_bills::BilledCard;
 use super::model::{Direction, PeriodMode};
 use super::periods::Period;
 use super::recurring::MIN_FORECAST_CONFIDENCE;
@@ -108,6 +110,8 @@ pub(super) struct Accounts<'a> {
     pub(super) among: Vec<bool>,
     pub(super) has_checking: bool,
     pub(super) currency: Currency,
+    /// The cards that aren't among them as their bills count.
+    pub(super) cards: Vec<BilledCard>,
     /// The scope's accounts, currency and periods.
     pub(super) filter: Filter<'a>,
 }
@@ -120,6 +124,18 @@ pub(super) struct EverydayRates {
 }
 
 impl EverydayRates {
+    /// From what `out` says went out in each of `periods`, over the ones
+    /// `reports::usual` picks for the next `days` days; `None` with fewer than
+    /// three.
+    pub(super) fn over(periods: &[Period], days: i64, out: impl Fn(&Period) -> i128) -> Option<EverydayRates> {
+        let mut rates: Vec<(i128, i128)> =
+            periods.iter().map(|period| (out(period), i128::from(period.days().max(1)))).collect();
+        let scaled: Vec<i128> = rates.iter().map(|(out, period)| div_round(out * i128::from(days), *period)).collect();
+        let usual = typical(&scaled)?;
+        rates.drain(..rates.len().saturating_sub(usual.periods));
+        Some(EverydayRates { rates, periods: usual.periods })
+    }
+
     /// What is spent in `days` days: as in cheaper periods (lower quartile),
     /// as usual (median) and as in dearer ones (upper quartile).
     pub(super) fn spent(&self, days: i64) -> (i128, i128, i128) {
@@ -139,6 +155,7 @@ impl Analysis {
             among: Vec::new(),
             has_checking: false,
             currency: filter.currency,
+            cards: Vec::new(),
             filter,
         };
         for (index, info) in self.account_info.iter().enumerate() {
@@ -225,6 +242,7 @@ impl Analysis {
             && self.counts_at_bank(detected.account, detected.currency(), accounts)
             && !(series.salary && salary_periods)
             && !self.internal(detected.counterpart, accounts)
+            && !accounts.cards.iter().any(|card| card.series.contains(&index))
     }
 
     /// Whether a transfer to or from `counterpart` stays among the
@@ -260,6 +278,7 @@ impl Analysis {
             .iter()
             .filter(|row| self.counts(row.account, row.currency, accounts) && !row.salary)
             .filter(|row| !self.moves_savings(row))
+            .filter(|row| !accounts.cards.iter().any(|card| self.pays_card(row, card.bank)))
             .filter(|row| {
                 // Payments of confident series and standing orders are due
                 // payments, not everyday ones (also when they ended: they
@@ -278,16 +297,8 @@ impl Analysis {
     /// ones `reports::usual` picks for the next `days` days; `None` with fewer
     /// than three complete ones.
     pub(super) fn everyday_rates(&self, accounts: &Accounts, index: usize, days: i64) -> Option<EverydayRates> {
-        let mut rates: Vec<(i128, i128)> = accounts
-            .filter
-            .complete_before(index)
-            .iter()
-            .map(|period| (self.everyday_out(accounts, period), i128::from(period.days().max(1))))
-            .collect();
-        let scaled: Vec<i128> = rates.iter().map(|(out, period)| div_round(out * i128::from(days), *period)).collect();
-        let usual = typical(&scaled)?;
-        rates.drain(..rates.len().saturating_sub(usual.periods));
-        Some(EverydayRates { rates, periods: usual.periods })
+        let periods = accounts.filter.complete_before(index);
+        EverydayRates::over(&periods, days, |period| self.everyday_out(accounts, period))
     }
 
     /// The accounts' balance at the end of each day from `start` (at most

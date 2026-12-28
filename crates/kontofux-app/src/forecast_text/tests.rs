@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use kontofux_core::reports::{BankList, Cadence, Direction, ForecastDay, PayeeKey, ProjectedDay};
+use kontofux_core::reports::{BankList, Cadence, Direction, ForecastDay, LaterBill, PayeeKey, ProjectedDay};
 use kontofux_core::{Currency, StandingOrderPeriod, Timestamp};
 
 use super::*;
@@ -74,6 +74,7 @@ pub(crate) fn outlook() -> Outlook {
         late_salary: None,
         lists: Vec::new(),
         list_missing: false,
+        later_bills: Vec::new(),
     }
 }
 
@@ -257,7 +258,7 @@ fn payments_are_listed_by_period_with_what_they_leave() {
 fn a_payment_says_where_it_is_known_from_and_how_sure_it_is() {
     let subtitle = |day, source, certainty| {
         let payment = ExpectedPayment { certainty, ..expected(day, -5, 0, "Verein", source) };
-        due_row(&payment, TODAY).subtitle
+        due_row(&payment, TODAY, settings()).subtitle
     };
     let sure = Certainty::Expected;
     assert_eq!(subtitle(17, ExpectedSource::Entry { transaction: 3 }, sure), "17 Nov · Pending");
@@ -269,6 +270,25 @@ fn a_payment_says_where_it_is_known_from_and_how_sure_it_is() {
     );
     let order = ExpectedSource::StandingOrder { period: StandingOrderPeriod::Weekly, cycle: 2 };
     assert_eq!(subtitle(17, order, Certainty::SuspensionUnclear), "17 Nov · Standing order · may be suspended");
+}
+
+#[test]
+fn a_card_bill_says_what_is_on_it_and_what_is_still_to_come() {
+    let bill = |until_then| {
+        let source =
+            ExpectedSource::CardBill { card: 3, statement: nov(16), so_far: eur(520), until_then: eur(until_then) };
+        due_row(&expected(17, -520 - until_then, 0, "Visa", source), TODAY, settings())
+    };
+    assert_eq!(bill(260).subtitle, "17 Nov · Card bill: 520,00 € so far, about 260,00 € until 16 Nov");
+    assert_eq!(bill(0).subtitle, "17 Nov · Card bill of 16 Nov");
+    assert_eq!((bill(0).name.as_str(), bill(0).leads_to), ("Visa", LeadsTo::Nothing));
+
+    let mut outlook = outlook();
+    let before = details(&outlook, true, TODAY, settings()).len();
+    outlook.later_bills = vec![LaterBill { card: "Visa {date}".to_string(), bought_after: nov(16), debit: nov(17) }];
+    let lines = details(&outlook, true, TODAY, settings());
+    let text = "What you buy with Visa {date} after 16 Nov is debited on 17 Nov, after this forecast.";
+    assert_eq!((lines.len(), lines[before].text.as_str()), (before + 1, text));
 }
 
 #[test]

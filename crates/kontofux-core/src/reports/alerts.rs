@@ -198,6 +198,7 @@ mod tests {
             late_salary: None,
             lists: Vec::new(),
             list_missing: false,
+            later_bills: Vec::new(),
         }
     }
 

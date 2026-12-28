@@ -1085,7 +1085,8 @@ count on today), then:
   payment to come is one `ExpectedPayment` with its source, how sure it is and
   the balance after it: pending entries dated after the current period, what
   the user ordered (below), the payments of reliable series (active, confidence
-  ≥ 60) that aren't one of these, and in salary periods the next salary (its
+  ≥ 60) that aren't one of these, credit card bills (below), and in salary
+  periods the next salary (its
   series' amount, else the latest six's median), if it is paid to one of the
   accounts. Transfers among these accounts are left out. A late payment counts
   today, one of a series for at most `MAX_LATE_DAYS` (15) after its day, while
@@ -1166,6 +1167,29 @@ count on today), then:
     came. The forecast's note says both.
   - *Suspensions* the bank gives without a readable length leave out nothing
     and are marked (`Certainty::SuspensionUnclear`).
+- **Credit card bills** (`reports/card_bills.rs`, made for each outlook): a
+  card with both days in `Account.card_payment` that is paid in full from a
+  checking account in its currency has its bills foreseen
+  (`ExpectedSource::CardBill`), if that account is in the selection. A bill is
+  what is owed at the end of its statement day: until then what is owed on the
+  day the card was last read and its usual spending from there, afterwards the
+  balance traced back. A card whose bank never books its payments
+  (`books_payments`) owes its purchases between two statement days. Every bill
+  debited up to the forecast's end counts, on the banking day of its debit.
+  - *Paid.* What was paid to the card since the statement day, or is ordered to
+    be, lowers the bill. An entry from the banking day before the debit on, of at
+    least half of what is left, is the bill, whatever its amount; so is a
+    standing order to the card up to the next statement day. What isn't paid by
+    then stays owed and is on the next bill, as is a bill not booked 10 days
+    after its day. A payment only the card shows ends the expectation on the
+    paying account once that was read five days (`PAIR_WINDOW_DAYS`) later: until
+    then it may only not have been read there yet.
+  - *Once.* Past bills on the paying account (transfers to the card, or a text
+    that can only mean it: `Analysis::pays_card`) are neither a recurring payment
+    nor everyday spending of the forecast then. A card with a bill foreseen or
+    paid lately leaves the money at hand, with its purchases; any other counts
+    with its balance, so that no debt is in neither. `Outlook::later_bills` says
+    from which day on purchases are debited after the forecast.
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the
