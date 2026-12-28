@@ -1034,7 +1034,9 @@ count on today), then:
   view of the same payments if it has the same cadence; plus entries dated up to 45 days ahead, with
   their own dates),
   both directions, own transfers included (for the forecast; never listed),
-  excluded categories (card statements) left out. Grouped by payee (creditor
+  excluded categories (card statements) left out, and a payment both copies of
+  an account kept twice have (same day, payee and amount) taken once
+  (`without_copies`). Grouped by payee (creditor
   id + mandate, IBAN, else name key), currency and direction; a group is one
   series or, failing that, split into amount clusters (within 15 % or two
   units of the cluster median: a subscription among one-off purchases), and
@@ -1079,6 +1081,59 @@ count on today), then:
   only; an overdue salary: no projection. Daily balances so far are those of
   "Past balances" plus the pending entries up to the day, from the first day
   all of these accounts are known on.
+- **Outlook** (`reports/outlook.rs`, `Analysis::outlook(scope)`): the balance
+  expected on every day of the current and the next period (`ScopePlan::next`:
+  from the next salary to the day before the one after, else the next month),
+  over the forecast's accounts, from its balance now. Every payment to come is
+  one `ExpectedPayment` with its source, how sure it is and the balance after
+  it: pending entries dated after the current period, what the user ordered
+  (below), the payments of reliable series that aren't one of these, and in
+  salary periods the next salary (its series' amount, else the latest six's
+  median), if it is paid to one of the accounts. A late payment counts today.
+  A salary that is due today or late is assumed for the next banking day, and
+  `LateSalary::without` is the lowest balance if it doesn't come. Everyday
+  spending goes on at the rate per day the forecast uses (without the past
+  payments of standing orders); with fewer than three complete periods the
+  figures are those of the payments alone. Each period has its lowest balance
+  with the day and the first day below zero, as does the first week of the
+  next one. Of an account kept twice the copy its bank was asked for last
+  counts, in the balance and the everyday spending; what was ordered from any
+  copy, and a series found on any, counts once.
+- **What the user ordered** (`reports/planned.rs`, made with the `Analysis`):
+  a payment to come has one source, the first of these that knows it: an
+  entry, the bank's list of transfers on a later date, that of standing
+  orders, an order sent since the list was read, a recurring series.
+  - *Entries.* One entry is one payment: the order it is known to have booked,
+    else the same end-to-end reference and amount (a reference made by
+    Kontofux is enough), else the same payee (IBAN, by name only where one
+    has none) and exactly the amount, from 1 day before to 5 days after its day,
+    from the banking day before for a standing order at a month's end; for a
+    standing order also about the amount or what it paid before a change made
+    with Kontofux, so that the last payment before a change isn't late. The
+    surest pairs come first, then the nearest in time. A payment without an
+    entry is waited for 15 days (`MAX_LATE_DAYS`).
+  - *Orders since the list.* Those last sent after the list was read are laid
+    over it, in the order they were sent; the list is never changed. An
+    accepted change pays the old form before its day and the new one from then
+    on, a deletion the old form before its day; a suspension leaves out its
+    executions only. Where the outcome isn't known (`Certainty`), the careful
+    side counts: a new order does, a deleted or suspended one still does, and
+    of a change the dearer form until the end of the next period. A complete
+    list read later decides, but an accepted transfer stays until it is booked,
+    and one whose day had come when the list was read isn't decided by it. An
+    incomplete list decides only about what it shows.
+  - *Carried out at once.* A transfer counts until an entry is it or the
+    account was read after it was sent (one the bank books on the next banking
+    day: on that day or later); without a bank to ask for 15 days. A failed
+    instant transfer doesn't count, nor do orders that pay nobody.
+  - *Series.* One that is a standing order gives way to it: same account,
+    payee and rhythm, about the same amount (15 % or two units), one each, the
+    nearest amount first, from the order's first execution on, also where the
+    order is suspended. A single transfer takes the place of one payment of a
+    series with that payee and amount, the nearest within 15 days or less than
+    half the rhythm. A series no list shows stays.
+  - *Suspensions* the bank gives without a readable length leave out nothing
+    and are marked (`Certainty::SuspensionUnclear`).
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the

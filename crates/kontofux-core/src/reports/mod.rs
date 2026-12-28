@@ -25,8 +25,8 @@
 // `edit`; `rules` computes which category a transaction counts under,
 // `salary` which income starts report periods and `periods` lays them
 // out. `Analysis` (`analysis`) is the snapshot reports are computed from,
-// `aggregate`, `budgets`, `uncategorised`, `recurring` and `forecast` its
-// queries; `usual` says what earlier periods let expect and `alerts` picks
+// `aggregate`, `budgets`, `uncategorised`, `recurring`, `forecast` and
+// `outlook` its queries; `planned` finds what the user ordered; `usual` says what earlier periods let expect and `alerts` picks
 // what needs attention.
 
 mod aggregate;
@@ -38,7 +38,9 @@ mod change;
 mod edit;
 mod forecast;
 mod model;
+mod outlook;
 mod periods;
+mod planned;
 mod recurring;
 mod rules;
 mod salary;
@@ -66,7 +68,9 @@ pub use model::{
     RecurringDecision, RecurringOverride, RejectedContinuation, ReportSettings, RuleCondition, SalaryChoice,
     ScopePeriod, SeriesKey, TransferMark,
 };
+pub use outlook::{BankList, ExpectedPayment, ExpectedSource, LateSalary, LowPoint, Outlook, OutlookPeriod};
 pub use periods::{Month, NextSalary, Period, PeriodStart, MAX_PERIODS};
+pub use planned::Certainty;
 pub use recurring::{
     AmountKind, PriceChange, ProposalError, RecurringProposal, RecurringReport, RecurringSeries, SeriesStatus,
     MAX_LATE_DAYS, MIN_FORECAST_CONFIDENCE,

@@ -81,6 +81,8 @@ pub(super) const LONG_LOOKBACK_DAYS: i64 = 1_461;
 const LONG_CADENCES: [Cadence; 2] = [Cadence::HalfYearly, Cadence::Yearly];
 /// Entries the bank dates further ahead than this are left out.
 pub(super) const LOOKAHEAD_DAYS: i64 = 45;
+/// The most payments of one series looked at ahead.
+const MAX_DUE: usize = 400;
 /// The forecast relies on series at least this confident.
 pub const MIN_FORECAST_CONFIDENCE: u8 = 60;
 /// A payment is still waited for this many days after the day it was
@@ -218,7 +220,7 @@ impl Cadence {
 
     /// The cadence whose gap range holds `gap`, else the one whose usual
     /// gap is nearest.
-    fn nearest(gap: i64) -> Cadence {
+    pub(super) fn nearest(gap: i64) -> Cadence {
         Cadence::ALL
             .into_iter()
             .find(|cadence| {
@@ -424,6 +426,17 @@ impl Detected {
         self.series.expected_amount.currency()
     }
 
+    /// The days its next payments are due on, up to `end`, without those too
+    /// late on `today` to be waited for.
+    pub(super) fn due(&self, today: Date, end: Date) -> impl Iterator<Item = Date> + '_ {
+        // A weekly series has a few payments in a period; the bound only
+        // guards odd dates.
+        std::iter::successors(Some(self.series.next_date), |date| Some(self.next_after(*date)))
+            .take(MAX_DUE)
+            .take_while(move |date| *date <= end)
+            .filter(move |date| !missed(*date, today))
+    }
+
     /// The payment expected after one on `date`.
     pub(super) fn next_after(&self, date: Date) -> Date {
         next_after(self.series.cadence, self.typical_day, date)
@@ -454,6 +467,39 @@ struct AmountChange {
     to: i128,
     /// Index of the first payment of the new amount.
     first: usize,
+}
+
+/// `occurrences` without those another copy of the same account has too
+/// (`banks`: per account index the account it is at the bank): same day,
+/// payee and amount, as often as one copy has it. Also which one each of these
+/// is, by transaction.
+pub(super) fn without_copies(occurrences: Vec<Occurrence>, banks: &[u32]) -> (Vec<Occurrence>, HashMap<u64, u64>) {
+    let kept_twice = |account: u32| banks.iter().filter(|bank| **bank == banks[account as usize]).count() > 1;
+    let kept_twice: Vec<bool> = (0..).zip(banks).map(|(account, _)| kept_twice(account)).collect();
+    let mut copies = HashMap::new();
+    if !kept_twice.contains(&true) {
+        return (occurrences, copies);
+    }
+    type Payment = (u32, Date, i64, Currency, PayeeKey);
+    let mut kept: HashMap<Payment, Vec<u64>> = HashMap::new();
+    let mut seen: HashMap<(Payment, u32), usize> = HashMap::new();
+    let mut single = Vec::with_capacity(occurrences.len());
+    for one in occurrences {
+        if kept_twice[one.account as usize] {
+            let bank = banks[one.account as usize];
+            let payment: Payment = (bank, one.date, one.amount, one.currency, one.payee.clone());
+            let kept = kept.entry(payment.clone()).or_default();
+            let seen = seen.entry((payment, one.account)).or_default();
+            *seen += 1;
+            if let Some(&same) = kept.get(*seen - 1) {
+                copies.insert(one.transaction, same);
+                continue;
+            }
+            kept.push(one.transaction);
+        }
+        single.push(one);
+    }
+    (single, copies)
 }
 
 /// The payments of one payee in one currency and direction, by date.
@@ -688,6 +734,12 @@ pub(crate) fn same_series(key: &SeriesKey, other: &SeriesKey) -> bool {
         && key.direction == other.direction
         && key.amount.currency() == currency
         && near((i128::from(key.amount.minor()) - wanted).abs(), wanted, currency, CLUSTER)
+}
+
+/// Whether an amount `difference` away from `reference` may be a payment of
+/// the same series or order.
+pub(super) fn about_the_amount(difference: i128, reference: i128, currency: Currency) -> bool {
+    near(difference, reference, currency, CLUSTER)
 }
 
 /// Whether two amounts `difference` apart are close for `reference`.
