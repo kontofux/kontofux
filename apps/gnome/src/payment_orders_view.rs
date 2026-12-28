@@ -48,8 +48,8 @@ use kontofux_app::payment_dialog::PayeeResult;
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::{
-    count_u32, executed_despite_text, kind_label, needs_attention, not_sent_text, order_title, reference_rows,
-    sent_from, state_label, unrecognised_title, Listed, PAGE_SIZE,
+    count_u32, executed_despite_text, kind_label, needs_attention, not_sent_text, order_state_label, order_title,
+    reference_rows, sent_from, state_label, unrecognised_title, Listed, PAGE_SIZE,
 };
 
 fn state_icon(order: &PaymentOrder) -> &'static str {
@@ -346,12 +346,12 @@ impl View {
         // Translators: "<amount> · <state> · <date>" of a payment order.
         let subtitle = gettext("{amount} · {state} · {date}")
             .replace("{amount}", &format_amount(app.settings(), order.amount()))
-            .replace("{state}", &state_label(order.state()))
+            .replace("{state}", &order_state_label(&order))
             .replace("{date}", &format_timestamp(order.created_at()));
         row.set_subtitle(&subtitle);
         crate::iban_text::say_dates(&row, &title, &subtitle);
         let icon = gtk::Image::from_icon_name(state_icon(&order));
-        icon.update_property(&[gtk::accessible::Property::Label(&state_label(order.state()))]);
+        icon.update_property(&[gtk::accessible::Property::Label(&order_state_label(&order))]);
         if *order.state() == PaymentOrderState::Unknown || order.executed_despite().is_some() {
             icon.add_css_class("warning");
         }

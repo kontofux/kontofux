@@ -104,7 +104,7 @@ impl InstantTransferStatus {
                 DetailTexts::new(title(), &text).marked(StatusMark::Unknown).with_note(at.map(note))
             }
             Self::Failed => self.result_row().with_note(Some(gettext(
-                "It failed after your bank had accepted it: the money should come back to your account.",
+                "It failed after your bank had accepted it: the money should come back to your account. Check that it did before you send it again.",
             ))),
             Self::Received | Self::NotReported => self.result_row(),
         }

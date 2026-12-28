@@ -8060,10 +8060,15 @@ msgstr "Letzte Antwort Ihrer Bank: {date}"
 #: crates/kontofux-app/src/instant_status.rs:105
 msgid ""
 "It failed after your bank had accepted it: the money should come back to "
-"your account."
+"your account. Check that it did before you send it again."
 msgstr ""
 "Sie ist fehlgeschlagen, nachdem Ihre Bank sie angenommen hatte: Das Geld "
-"sollte auf Ihr Konto zurückkommen."
+"sollte auf Ihr Konto zurückkommen. Prüfen Sie das, bevor Sie sie erneut "
+"senden."
+
+#: crates/kontofux-app/src/payment_orders_view.rs:99
+msgid "Instant transfer failed"
+msgstr "Echtzeitüberweisung fehlgeschlagen"
 
 #: crates/kontofux-app/src/instant_status.rs:113
 msgid "Instant Transfer Status"
