@@ -238,6 +238,12 @@ fn unreadable_orders_and_a_cut_list_are_told_apart() {
     let data = sync(&mut App::new(bank().reshape(At::Transaction(SCHEDULED), [cut])), &request());
     assert_eq!(lists(&data), [(all(3), Became::Read(0, true, 0)), (all(1), all(0))]);
     assert!(statements_fetched(&data));
+
+    // Orders, and the word that there are more.
+    let more = Reshape::add(Target::Segment(SegmentId::from_static("HKCDB")), ReturnCode::new(3080).unwrap());
+    let one = FetchRequest { held_orders: vec![both_lists(fixtures::SECOND_IBAN)], ..request() };
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(STANDING), [more])), &one);
+    assert_eq!(lists(&data), [(Became::Read(1, true, 0), all(0))]);
 }
 
 /// That there are no orders is for the bank to say: with the code for it, or
