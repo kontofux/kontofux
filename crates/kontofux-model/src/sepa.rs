@@ -472,6 +472,59 @@ fn runs_on(period: StandingOrderPeriod, cycle: u8, execution_day: u8, first: Opt
     }
 }
 
+/// The days from `from` to `to`, both inclusive, on which a standing order
+/// with `schedule` runs, oldest first. If the first execution isn't known, a
+/// cycle of several weeks or months has none to count from: then every day it
+/// may run on.
+pub fn executions_between(
+    schedule: &StandingOrderSchedule,
+    from: Date,
+    to: Date,
+) -> impl Iterator<Item = Date> + use<> {
+    let from = schedule.first_execution.map_or(from, |first| first.max(from));
+    let to = schedule.last_execution.map_or(to, |last| last.min(to));
+    rhythm_between(schedule, from, to)
+}
+
+/// As [`executions_between`], but also before the first and after the last
+/// execution: banks may name the next one as the first, so the order can
+/// have run before.
+pub fn rhythm_between(schedule: &StandingOrderSchedule, from: Date, to: Date) -> impl Iterator<Item = Date> + use<> {
+    let StandingOrderSchedule { period, cycle, execution_day, first_execution, .. } = *schedule;
+    // Some banks name a first execution on another weekday (moved for a
+    // holiday); weeks are counted from the one it was meant for.
+    let first_execution = match period {
+        StandingOrderPeriod::Weekly => {
+            first_execution.and_then(|first| next_execution_date(period, execution_day, first))
+        }
+        StandingOrderPeriod::Monthly => first_execution,
+    };
+    // One day per week or month is a candidate: the first in `from`'s, then
+    // step by step.
+    let mut next = (0..7).map(|offset| from.add_days(offset)).find(|day| match period {
+        StandingOrderPeriod::Weekly => is_execution_day(period, execution_day, *day),
+        StandingOrderPeriod::Monthly => true,
+    });
+    std::iter::from_fn(move || {
+        let day = next.filter(|day| *day <= to)?;
+        next = match period {
+            StandingOrderPeriod::Weekly => Some(day.add_days(7)),
+            // The first of the next month.
+            StandingOrderPeriod::Monthly => Some(day.add_days(i64::from(day.days_in_month() - day.day()) + 1)),
+        }
+        .filter(|next| *next > day);
+        Some(match period {
+            StandingOrderPeriod::Weekly => Some(day),
+            StandingOrderPeriod::Monthly => (day.day()..=day.days_in_month())
+                .filter_map(|of_month| Date::new(day.year(), day.month(), of_month))
+                .find(|of_month| is_execution_day(period, execution_day, *of_month))
+                .filter(|of_month| *of_month <= to),
+        })
+    })
+    .flatten()
+    .filter(move |day| runs_on(period, cycle, execution_day, first_execution, *day))
+}
+
 /// The first day on or after `from` on which a standing order with
 /// `execution_day` runs (see [`validate_schedule`]: FinTS requires a new
 /// order's first execution to be such a day, and leaves computing it to
@@ -671,6 +724,63 @@ mod tests {
 
     fn schedule(period: StandingOrderPeriod, cycle: u8, day: u8, first: Option<Date>) -> StandingOrderSchedule {
         StandingOrderSchedule { period, cycle, execution_day: day, first_execution: first, last_execution: None }
+    }
+
+    #[test]
+    fn executions_are_exactly_the_days_the_schedule_runs_on() {
+        let (from, to) = (d(2027, 11, 3), d(2028, 5, 17));
+        let every_day = |from: Date, to: Date| (0..=from.days_until(to)).map(move |offset| from.add_days(offset));
+        let mut compared = 0;
+        let weekly = (1..=7).map(|day| (StandingOrderPeriod::Weekly, day));
+        let monthly = (1..=30).chain(97..=99).map(|day| (StandingOrderPeriod::Monthly, day));
+        for (period, day) in weekly.chain(monthly) {
+            for cycle in [1, 2, 3, 12] {
+                let known = next_execution_date(period, day, d(2027, 9, 20));
+                let later = next_execution_date(period, day, d(2028, 1, 10));
+                for first in [None, known, later] {
+                    for last in [None, Some(d(2028, 3, 31))] {
+                        let schedule =
+                            StandingOrderSchedule { last_execution: last, ..schedule(period, cycle, day, first) };
+                        let runs: Vec<Date> =
+                            every_day(from, to).filter(|date| runs_on(period, cycle, day, first, *date)).collect();
+                        assert_eq!(rhythm_between(&schedule, from, to).collect::<Vec<_>>(), runs, "{schedule:?}");
+                        let within = |date: &Date| {
+                            first.is_none_or(|first| *date >= first) && last.is_none_or(|last| *date <= last)
+                        };
+                        let runs: Vec<Date> = runs.into_iter().filter(within).collect();
+                        assert_eq!(executions_between(&schedule, from, to).collect::<Vec<_>>(), runs, "{schedule:?}");
+                        compared += runs.len();
+                    }
+                }
+            }
+        }
+        assert!(compared > 1_000, "{compared}");
+    }
+
+    #[test]
+    fn executions_at_the_months_and_years_end() {
+        let days = |cycle, day, first, from, to| {
+            let schedule = schedule(StandingOrderPeriod::Monthly, cycle, day, first);
+            executions_between(&schedule, from, to).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            days(1, 30, None, d(2026, 12, 30), d(2027, 3, 30)),
+            [d(2026, 12, 30), d(2027, 1, 30), d(2027, 2, 28), d(2027, 3, 30)]
+        );
+        assert_eq!(days(1, 99, None, d(2028, 1, 31), d(2028, 2, 29)), [d(2028, 1, 31), d(2028, 2, 29)]);
+        assert_eq!(days(3, 1, Some(d(2026, 10, 1)), d(2026, 11, 1), d(2027, 4, 1)), [d(2027, 1, 1), d(2027, 4, 1)]);
+        assert_eq!(days(1, 15, None, d(2026, 11, 16), d(2026, 12, 14)), []);
+        assert_eq!(days(1, 15, None, d(2026, 11, 16), d(2026, 11, 1)), [], "nothing before its start");
+        assert_eq!(days(0, 15, None, d(2026, 11, 1), d(2026, 12, 31)), [], "a cycle that never comes");
+        assert_eq!(days(1, 45, None, d(2026, 4, 1), d(2026, 4, 30)), [d(2026, 4, 30)], "beyond every month");
+    }
+
+    #[test]
+    fn a_weekly_order_whose_first_execution_was_moved_still_runs() {
+        // Fridays every two weeks, the first moved to Monday 4 January 2027.
+        let schedule = schedule(StandingOrderPeriod::Weekly, 2, 5, Some(d(2027, 1, 4)));
+        let days: Vec<Date> = executions_between(&schedule, d(2027, 1, 1), d(2027, 2, 6)).collect();
+        assert_eq!(days, [d(2027, 1, 8), d(2027, 1, 22), d(2027, 2, 5)]);
     }
 
     #[test]
