@@ -139,8 +139,19 @@ struct Setup {
     second: u64,
 }
 
+/// The id of [`Setup::first`].
+const FIRST: u64 = 1;
+
+/// `items`, read through the first connection without a TAN.
 fn read(items: HeldItems) -> ReadHeldOrders {
-    ReadHeldOrders { items, at: Timestamp(1_780_000_000), day: day(29), cut_short: false, left_out: 0 }
+    ReadHeldOrders {
+        connection_id: FIRST,
+        items,
+        at: Timestamp(1_780_000_000),
+        day: day(29),
+        cut_short: false,
+        left_out: 0,
+    }
 }
 
 fn setup() -> Setup {
@@ -158,6 +169,7 @@ fn setup() -> Setup {
         db.add_bank_connection(name.to_string(), kind, BackendId::new("test").unwrap(), Some(name.to_string()))
     };
     let (first, other) = (connection("first"), connection("other"));
+    assert_eq!(first, FIRST);
     let zero = Money::zero(Currency::EUR);
     let giro = db.add_account("Bank", "Giro".to_string(), AccountType::Checking, zero);
     let second = db.add_account("Bank", "Second".to_string(), AccountType::Checking, zero);
@@ -192,6 +204,7 @@ fn a_list_never_read_is_not_an_empty_one() {
 
     db.record_held_attempt(
         giro,
+        FIRST,
         HeldKind::StandingOrders,
         HeldAttempt { day: day(29), outcome: HeldOutcome::NeedsTan },
     );
@@ -267,7 +280,7 @@ fn failed_attempts_count_once_a_day_and_keep_the_list() {
     let Setup { mut db, giro, .. } = setup();
     let kind = HeldKind::StandingOrders;
     let mut attempt = |on, outcome| {
-        db.record_held_attempt(giro, kind, HeldAttempt { day: day(on), outcome });
+        db.record_held_attempt(giro, FIRST, kind, HeldAttempt { day: day(on), outcome });
         let HeldList::Read { orders: [_], outdated: false, .. } = db.held_standing_orders(giro) else {
             panic!("the list stays");
         };
@@ -294,6 +307,40 @@ fn a_list_with_orders_left_out_replaces_a_complete_one() {
         panic!("the new list")
     };
     assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 1);
+}
+
+/// But one of which no order could be read says nothing about them.
+#[test]
+fn a_list_with_every_order_left_out_never_replaces_a_complete_one() {
+    let Setup { mut db, giro, .. } = setup();
+    let unread = || ReadHeldOrders { left_out: 1, ..read(HeldItems::StandingOrders(vec![])) };
+    assert_eq!(db.store_held_orders(giro, unread()), HeldStored::LastKept);
+    let HeldList::Read { orders: [_], complete: true, outdated: true, .. } = db.held_standing_orders(giro) else {
+        panic!("the last list stays")
+    };
+    let failed = HeldAttempt { day: day(29), outcome: HeldOutcome::Failed };
+    assert_eq!(db.held_orders_attempt(giro, HeldKind::StandingOrders), (Some(failed), 1));
+
+    // Where there is no such list, it is kept as what it is: not complete.
+    db.held_orders.clear();
+    assert_eq!(db.store_held_orders(giro, unread()), HeldStored::Stored);
+    assert!(matches!(db.held_standing_orders(giro), HeldList::Read { orders: [], complete: false, .. }));
+    assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 1);
+}
+
+/// The last order of an account goes with the list that says there are none,
+/// and no sync takes that for a failure.
+#[test]
+fn a_complete_list_of_none_empties_the_last_one() {
+    let Setup { mut db, giro, .. } = setup();
+    let HeldList::Read { orders: [_], complete: true, .. } = db.held_standing_orders(giro) else { panic!("one order") };
+    let stored = db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    assert_eq!(stored, HeldStored::Stored);
+    let HeldList::Read { orders: [], complete: true, outdated: false, .. } = db.held_standing_orders(giro) else {
+        panic!("none is left")
+    };
+    let (attempt, failed_days) = db.held_orders_attempt(giro, HeldKind::StandingOrders);
+    assert_eq!((attempt.map(|attempt| attempt.outcome), failed_days), (Some(HeldOutcome::Done), 0));
 }
 
 /// The bank still executes the orders a list cut short doesn't name: they
@@ -328,6 +375,10 @@ fn a_list_cut_short_never_replaces_a_complete_one() {
         };
         assert_eq!(orders.len(), count);
     }
+    // A complete one without orders names none that could seem gone.
+    db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+    assert_eq!(db.store_held_orders(giro, cut(2, 1_790_000_000)), HeldStored::Stored);
+    assert!(matches!(db.held_standing_orders(giro), HeldList::Read { orders: [_, _], complete: false, .. }));
     // A complete one again.
     db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
     assert!(db.held_standing_orders(giro).is_known_empty());
@@ -338,8 +389,9 @@ fn a_sync_stops_asking_for_a_list_that_keeps_failing_or_wants_a_tan() {
     let Setup { mut db, giro, .. } = setup();
     let kind = HeldKind::StandingOrders;
     let asks = |db: &Database, on| db.asks_for_held_orders(giro, kind, day(on));
-    let attempt =
-        |db: &mut Database, on, outcome| db.record_held_attempt(giro, kind, HeldAttempt { day: day(on), outcome });
+    let attempt = |db: &mut Database, on, outcome| {
+        db.record_held_attempt(giro, FIRST, kind, HeldAttempt { day: day(on), outcome })
+    };
     for on in [1, 2] {
         attempt(&mut db, on, HeldOutcome::Failed);
         assert_eq!([on, on + 1].map(|on| asks(&db, on)), [false, true], "not again on day {on}");
@@ -355,12 +407,29 @@ fn a_sync_stops_asking_for_a_list_that_keeps_failing_or_wants_a_tan() {
     assert!(asks(&db, 29), "fetched by hand");
     for outcome in [HeldOutcome::NeedsTan, HeldOutcome::NotOffered] {
         attempt(&mut db, 29, outcome);
-        assert!(asks(&db, 29), "{outcome:?}: told without asking the bank");
+        assert!(asks(&db, 29), "{outcome:?}: asking costs nobody a TAN");
     }
-    attempt(&mut db, 1, HeldOutcome::Declined);
-    assert!(!asks(&db, 29), "however long ago");
-    db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
-    assert!(asks(&db, 29));
+}
+
+/// The account went to another connection while the list was read: it is the
+/// old bank's.
+#[test]
+fn a_list_of_a_connection_the_account_left_is_not_kept() {
+    let Setup { mut db, first, other, giro, .. } = setup();
+    db.link_bank_accounts(first, &[(remote(GIRO), LinkDecision::Skip)]).unwrap();
+    let late = |db: &mut Database| {
+        let orders = HeldItems::StandingOrders(vec![standing_order(None)]);
+        assert_eq!(db.store_held_orders(giro, read(orders)), HeldStored::NotLinked);
+        let attempt = HeldAttempt { day: day(1), outcome: HeldOutcome::Declined };
+        db.record_held_attempt(giro, FIRST, HeldKind::StandingOrders, attempt);
+        assert_eq!(db.held_standing_orders(giro), HeldList::NeverRead);
+        assert_eq!(db.held_orders_attempt(giro, HeldKind::StandingOrders), (None, 0));
+    };
+    late(&mut db);
+    db.link_bank_accounts(other, &[(remote(GIRO), LinkDecision::Link(giro))]).unwrap();
+    late(&mut db);
+    let now = ReadHeldOrders { connection_id: other, ..read(HeldItems::StandingOrders(vec![])) };
+    assert_eq!(db.store_held_orders(giro, now), HeldStored::Stored);
 }
 
 #[test]
@@ -369,7 +438,7 @@ fn an_account_without_a_bank_has_no_list() {
     let cash = db.add_account("Bank", "Cash".to_string(), AccountType::Cash, Money::zero(Currency::EUR));
     assert_eq!(db.store_held_orders(cash, read(HeldItems::StandingOrders(vec![]))), HeldStored::NotLinked);
     let attempt = HeldAttempt { day: day(1), outcome: HeldOutcome::Failed };
-    db.record_held_attempt(cash, HeldKind::StandingOrders, attempt);
+    db.record_held_attempt(cash, FIRST, HeldKind::StandingOrders, attempt);
     assert_eq!(db.held_orders_attempt(cash, HeldKind::StandingOrders), (None, 0));
 }
 
@@ -514,14 +583,28 @@ fn an_order_being_sent_outdates_the_list_it_may_change() {
         assert_eq!(doubt.confirm_payment_accepted(id, SENT_AT), Ok(false));
         assert_eq!(outdated(&doubt), [], "nothing new {kind:?}");
 
-        // What else may have outdated the list isn't kept: it stays marked.
-        let refused = PaymentOutcome {
-            state: PaymentOrderState::Rejected { reason: None },
+        // A sync that read the list before the bank had the order may end
+        // between the sending and its outcome, or before a crash.
+        let outcome = |state| PaymentOutcome {
+            state,
             payee_verification: None,
             payee_warning_accepted: false,
             instant_status: None,
             extras: BankExtras::default(),
         };
+        for state in [PaymentOrderState::Accepted, PaymentOrderState::Unknown] {
+            let mut sent = db.clone();
+            refresh(&mut sent);
+            sent.record_payment_outcome(id, outcome(state.clone()), SENT_AT).unwrap();
+            assert_eq!(outdated(&sent), expected, "{state:?} {kind:?}");
+        }
+        let mut crashed = db.clone();
+        refresh(&mut crashed);
+        assert_eq!(crashed.recover_interrupted_payments(SENT_AT), [id]);
+        assert_eq!(outdated(&crashed), expected, "interrupted {kind:?}");
+
+        // What else may have outdated the list isn't kept: it stays marked.
+        let refused = outcome(PaymentOrderState::Rejected { reason: None });
         db.record_payment_outcome(id, refused, SENT_AT).unwrap();
         assert_eq!(outdated(&db), expected, "refused {kind:?}");
     }

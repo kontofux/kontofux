@@ -145,6 +145,9 @@ pub const MAX_HELD_ORDERS: usize = 1_000;
 /// ([`crate::protocol::ServiceMessage::HeldOrders`]), so this bounds memory,
 /// not a frame. A backend leaves out what is beyond.
 pub const MAX_HELD_ORDERS_TOTAL: usize = 10_000;
+/// Most instant transfers a sync asks a bank about
+/// ([`crate::FetchRequest::instant_orders`]).
+pub const MAX_INSTANT_ORDERS: usize = 10;
 /// Longest backend reference of a held order, in bytes: it may carry the
 /// order as the bank listed it (a single payment is a few KiB).
 pub const MAX_HELD_REF_LEN: usize = 16 << 10;

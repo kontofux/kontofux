@@ -101,6 +101,13 @@ impl HeldItems {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        match self {
+            HeldItems::StandingOrders(orders) => orders.is_empty(),
+            HeldItems::ScheduledTransfers(transfers) => transfers.is_empty(),
+        }
+    }
+
     fn none_of(kind: HeldKind) -> Self {
         match kind {
             HeldKind::StandingOrders => HeldItems::StandingOrders(Vec::new()),
@@ -144,12 +151,11 @@ pub enum HeldOutcome {
     /// The bank answered with an error, or with a list cut short that
     /// couldn't take the place of the last one.
     Failed,
-    /// The list needs a TAN; a sync leaves it out without asking. No
-    /// failure.
+    /// The bank gives the list only with a TAN; a sync leaves it out without
+    /// asking for one. No failure.
     NeedsTan,
-    /// The bank asked for a TAN it hadn't announced and a sync gave it up,
-    /// or the user skipped the TAN or the PIN; not asked again until the list
-    /// is fetched by hand, as every time would send a TAN. No failure.
+    /// The user skipped the TAN or the PIN. No failure. A sync asks for
+    /// neither on behalf of a list, so nothing notes this now.
     Declined,
     /// The bank doesn't offer the list for this account.
     NotOffered,
@@ -181,6 +187,8 @@ impl<T> HeldList<'_, T> {
 /// A list as a bank gave it, to be kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadHeldOrders {
+    /// The connection it was read through.
+    pub connection_id: u64,
     pub items: HeldItems,
     pub at: Timestamp,
     /// The local day of `at`.
@@ -197,10 +205,11 @@ pub struct ReadHeldOrders {
 pub enum HeldStored {
     /// It is the account's list now.
     Stored,
-    /// It was cut short, and the last one, a complete one, stays: marked as
-    /// outdated.
+    /// It was cut short, or none of its orders could be read, and the last
+    /// one, a complete one, stays: marked as outdated.
     LastKept,
-    /// The account has no link to a bank: nothing is kept.
+    /// The account isn't linked to the connection the list was read through
+    /// (any more): nothing is kept.
     NotLinked,
 }
 
@@ -268,9 +277,9 @@ impl Database {
     }
 
     /// The account's entry for `kind`, made if it has none; `None` if the
-    /// account isn't linked to a bank.
-    fn held_orders_mut(&mut self, account_id: u64, kind: HeldKind) -> Option<&mut HeldOrders> {
-        let connection_id = self.account_link(account_id)?.connection_id;
+    /// account isn't linked to the connection `connection_id`.
+    fn held_orders_mut(&mut self, account_id: u64, connection_id: u64, kind: HeldKind) -> Option<&mut HeldOrders> {
+        self.account_link(account_id).filter(|link| link.connection_id == connection_id)?;
         let key = (account_id, kind);
         let index = match self.held_orders.iter().position(|held| held.key() == key) {
             Some(index) => index,
@@ -314,53 +323,56 @@ impl Database {
 
     /// Keeps the list the account's bank gave, in place of the last one of
     /// its kind: at most [`MAX_HELD_ORDERS`], without the backend's
-    /// references.
+    /// references. Nothing if the account went to another connection while
+    /// the list was read.
     ///
     /// Orders left out are counted: the list is still what the bank holds
-    /// now. One cut short only takes the place of none or of one that isn't
-    /// complete either: orders would seem to be gone that the bank still
-    /// executes.
+    /// now. One cut short, or of which no order could be read, never takes the
+    /// place of a complete one with orders: some would seem to be gone that the
+    /// bank still executes.
     ///
     /// A transfer whose day has come, or comes the day after the list was
-    /// read, is kept although the bank no longer lists it, until it is booked
-    /// or can't be waited for any more.
+    /// read, is kept although a list that is stored lacks it, until it is
+    /// booked or can't be waited for any more.
     pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> HeldStored {
-        let ReadHeldOrders { mut items, at, day, cut_short, left_out } = read;
+        let ReadHeldOrders { connection_id, mut items, at, day, cut_short, left_out } = read;
+        let kind = items.kind();
         let awaited = match (&items, self.held_scheduled_transfers(account_id)) {
             (HeldItems::ScheduledTransfers(new), HeldList::Read { orders, .. }) => {
                 awaited_transfers(self, account_id, orders, new, day)
             }
             _ => Vec::new(),
         };
-        let Some(held) = self.held_orders_mut(account_id, items.kind()) else {
+        let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else {
             return HeldStored::NotLinked;
         };
-        if cut_short && held.complete {
+        let nothing_read = items.is_empty() && left_out > 0;
+        if (cut_short || nothing_read) && held.complete && !held.items.is_empty() {
             held.outdated = true;
             held.record(HeldAttempt { day, outcome: HeldOutcome::Failed });
-            return HeldStored::LastKept;
+            HeldStored::LastKept
+        } else {
+            let cut = u32::try_from(items.limit()).unwrap_or(u32::MAX);
+            held.left_out = left_out.saturating_add(cut);
+            held.complete = !cut_short && held.left_out == 0;
+            if let HeldItems::ScheduledTransfers(transfers) = &mut items {
+                transfers.extend(awaited.into_iter().take(MAX_HELD_ORDERS.saturating_sub(transfers.len())));
+            }
+            held.items = items;
+            held.fetched_at = Some(at);
+            held.outdated = false;
+            held.record(HeldAttempt { day, outcome: HeldOutcome::Done });
+            HeldStored::Stored
         }
-        let cut = u32::try_from(items.limit()).unwrap_or(u32::MAX);
-        held.left_out = left_out.saturating_add(cut);
-        held.complete = !cut_short && held.left_out == 0;
-        if let HeldItems::ScheduledTransfers(transfers) = &mut items {
-            transfers.extend(awaited.into_iter().take(MAX_HELD_ORDERS.saturating_sub(transfers.len())));
-        }
-        held.items = items;
-        held.fetched_at = Some(at);
-        held.outdated = false;
-        held.record(HeldAttempt { day, outcome: HeldOutcome::Done });
-        HeldStored::Stored
     }
 
     /// Whether a sync on `today` asks the account's bank for the list: not
-    /// after a TAN for it was given up, until it is fetched by hand; not
     /// again on a day it failed, so that a list over which the whole sync
     /// breaks down can't cost the next one its data too; and for a week not
-    /// after it failed on several days.
+    /// after it failed on several days. One that needs a TAN is asked for
+    /// again: that causes none, and tells when the bank wants it no more.
     pub fn asks_for_held_orders(&self, account_id: u64, kind: HeldKind, today: Date) -> bool {
         match self.held_orders_attempt(account_id, kind) {
-            (Some(HeldAttempt { outcome: HeldOutcome::Declined, .. }), _) => false,
             (Some(HeldAttempt { day, outcome: HeldOutcome::Failed }), failed_days) => {
                 let pause = if failed_days >= MAX_FAILED_DAYS { PAUSE_DAYS } else { 1 };
                 // Asks also if the clock was wrong and the attempt lies ahead.
@@ -370,12 +382,12 @@ impl Database {
         }
     }
 
-    /// Keeps that a list was to be read and wasn't; the last list stays.
-    /// Nothing for an account without a link to a bank.
-    pub fn record_held_attempt(&mut self, account_id: u64, kind: HeldKind, attempt: HeldAttempt) {
-        if let Some(held) = self.held_orders_mut(account_id, kind) {
-            held.record(attempt);
-        }
+    /// Keeps that a list was to be read through `connection_id` and wasn't;
+    /// the last list stays. Nothing for an account that isn't linked to that
+    /// connection (any more).
+    pub fn record_held_attempt(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, attempt: HeldAttempt) {
+        let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else { return };
+        held.record(attempt);
     }
 
     /// Marks the account's list as outdated: an order was sent that may

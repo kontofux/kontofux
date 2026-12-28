@@ -24,10 +24,11 @@
 //! The user asks for one list ([`standing_orders`],
 //! [`scheduled_transfers`]). A sync brings those of several accounts along
 //! ([`fetch_with_sync`]), in its dialog and after all account data, and
-//! whatever goes wrong with one is only its own result. Nobody is asked for
-//! a TAN for them: a list the bank announces one for isn't asked for, and a
-//! challenge that comes all the same is given up unseen. Nor do they log in
-//! again where something before them ended the dialog.
+//! whatever goes wrong with one is only its own result. They never cause a TAN
+//! or an approval: a list the bank announces one for isn't asked for, and the
+//! others are asked for without one, so that a bank that wants one all the same
+//! can only refuse. Nor do they log in again where something before them ended
+//! the dialog.
 //!
 //! Only counts and times are logged, never what an order says.
 
@@ -40,7 +41,7 @@ use kontofux_banking::{
     SyncHeldOrders,
 };
 use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
-use kontofux_fints_banking::{Account, Error, Gap, Listed, Payment, Reply};
+use kontofux_fints_banking::{Account, Error, Gap, Listed, NotOffered, Payment, Reply};
 use kontofux_model::{
     Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer,
     StandingOrderSuspension,
@@ -131,42 +132,39 @@ pub fn fetch_with_sync<C: Connector>(
     wanted: &[HeldOrdersFetch],
 ) -> Vec<AccountHeldOrders> {
     let mut room = Room(MAX_HELD_ORDERS_TOTAL);
-    login.without_asking(|login| {
-        (0_u32..)
-            .zip(wanted)
-            .map(|(account, fetch)| AccountHeldOrders {
-                account: fetch.account.clone(),
-                standing_orders: fetch.standing_orders.then(|| {
-                    read_along(login, accounts, &fetch.account, HeldList::StandingOrders, &mut room, |login, known| {
-                        login.op().emit(Event::Progress(Progress::StandingOrders { account }));
-                        let mut read = read_standing_orders(login, known)?;
-                        read.orders.iter_mut().for_each(|order| order.backend_ref = None);
-                        Ok(read)
-                    })
-                }),
-                scheduled_transfers: fetch.scheduled_transfers.then(|| {
-                    read_along(
-                        login,
-                        accounts,
-                        &fetch.account,
-                        HeldList::ScheduledTransfers,
-                        &mut room,
-                        |login, known| {
-                            login.op().emit(Event::Progress(Progress::ScheduledTransfers { account }));
-                            let mut read = read_scheduled_transfers(login, known)?;
-                            read.orders.iter_mut().for_each(|transfer| transfer.backend_ref = None);
-                            Ok(read)
-                        },
-                    )
-                }),
-            })
-            .collect()
-    })
+    (0_u32..)
+        .zip(wanted)
+        .map(|(account, fetch)| AccountHeldOrders {
+            account: fetch.account.clone(),
+            standing_orders: fetch.standing_orders.then(|| {
+                read_along(login, accounts, &fetch.account, HeldList::StandingOrders, &mut room, |login, known| {
+                    login.op().emit(Event::Progress(Progress::StandingOrders { account }));
+                    let listed = login
+                        .session()
+                        .run_without_tan(|bank, credentials| bank.standing_orders_without_tan(credentials, known));
+                    let mut read = read(listed, standing_order)?;
+                    read.orders.iter_mut().for_each(|order| order.backend_ref = None);
+                    Ok(read)
+                })
+            }),
+            scheduled_transfers: fetch.scheduled_transfers.then(|| {
+                read_along(login, accounts, &fetch.account, HeldList::ScheduledTransfers, &mut room, |login, known| {
+                    login.op().emit(Event::Progress(Progress::ScheduledTransfers { account }));
+                    let listed = login
+                        .session()
+                        .run_without_tan(|bank, credentials| bank.scheduled_transfers_without_tan(credentials, known));
+                    let mut read = read(listed, scheduled_transfer)?;
+                    read.orders.iter_mut().for_each(|transfer| transfer.backend_ref = None);
+                    Ok(read)
+                })
+            }),
+        })
+        .collect()
 }
 
 /// Reads one `list` of the account `wanted` with `read` along with a sync,
-/// where the bank offers it without a TAN; as many orders as there is `room`
-/// for.
+/// where the bank gives it without a TAN; as many orders as there is `room`
+/// for in the response.
 fn read_along<C: Connector, T>(
     login: &mut LoginOperation<'_, C>,
     accounts: &[Account],
@@ -190,8 +188,10 @@ fn read_along<C: Connector, T>(
                 _ if needs_tan => Ok(SyncHeldOrders::NeedsTan),
                 _ => match read(login, account) {
                     Ok(read) => Ok(SyncHeldOrders::Read(room.take(read))),
+                    Err(Failure::Bank(Error::NotOffered(NotOffered::AuthenticationRequired { .. }))) => {
+                        Ok(SyncHeldOrders::NeedsTan)
+                    }
                     Err(Failure::Bank(Error::NotOffered(_))) => Ok(SyncHeldOrders::NotOffered),
-                    Err(Failure::Skipped) => Ok(SyncHeldOrders::Skipped),
                     Err(failure) => Err(failure),
                 },
             }
@@ -207,13 +207,17 @@ fn read_along<C: Connector, T>(
     result
 }
 
-/// How many orders the response may still carry, over all its lists.
+/// How many orders a sync's response may still carry, over all its lists.
 struct Room(usize);
 
 impl Room {
-    /// The list `read` as far as there is room for it.
+    /// The list `read` as far as there is room for it. One that would have
+    /// had more orders if it were the only one is cut short like one the bank
+    /// cut: it doesn't show what the bank holds for the account.
     fn take<T>(&mut self, read: Read<T>) -> HeldListing<T> {
-        let listing = read.up_to(MAX_HELD_ORDERS.min(self.0));
+        let lacks_room = self.0 < MAX_HELD_ORDERS && read.beyond(self.0) > 0;
+        let mut listing = read.up_to(MAX_HELD_ORDERS.min(self.0));
+        listing.cut_short |= lacks_room;
         self.0 -= listing.orders.len();
         listing
     }
@@ -229,8 +233,7 @@ fn outcome_text<T>(result: &SyncHeldOrders<T>) -> String {
             if listing.cut_short { ", cut short" } else { "" }
         ),
         SyncHeldOrders::NotOffered => "not offered".into(),
-        SyncHeldOrders::NeedsTan => "not asked for, needs a TAN".into(),
-        SyncHeldOrders::Skipped => "given up, the bank asked for a TAN".into(),
+        SyncHeldOrders::NeedsTan => "not read, the bank wants a TAN".into(),
         SyncHeldOrders::Failed(error) => format!("failed ({:?})", error.kind),
         SyncHeldOrders::NotTried => "not read, the operation ended".into(),
     }
@@ -277,13 +280,15 @@ fn read_scheduled_transfers<C: Connector>(
 }
 
 /// The orders the bank `listed` in the app's form (`order`), also those of an
-/// incomplete list.
+/// incomplete list. That there are none is for the bank to say (3010, or that
+/// it did what was asked): the library refuses an answer that neither lists an
+/// order nor says so ([`Error::Rejected`]), as it may hide some.
 fn read<V: 'static, T>(
     listed: Result<Reply<Vec<V>>, Failure>,
     order: impl Fn(&V) -> Option<T>,
 ) -> Result<Read<T>, Failure> {
     let (listed, missing) = match listed {
-        Ok(reply) => (reply.into_value(), Missing::default()),
+        Ok(reply) => (reply.into_value(), Missing { cut_short: false, unreadable: 0 }),
         Err(Failure::Bank(Error::Incomplete(incomplete))) => {
             let missing = Missing::of(incomplete.gaps());
             match incomplete.into_partial::<Vec<V>>() {
@@ -299,7 +304,7 @@ fn read<V: 'static, T>(
 }
 
 /// What the library says is missing in a list.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Missing {
     cut_short: bool,
     unreadable: u32,
@@ -447,12 +452,18 @@ mod tests {
         let full = MAX_HELD_ORDERS_TOTAL / MAX_HELD_ORDERS;
         for _ in 1..full {
             let listing = room.take(read(MAX_HELD_ORDERS + 1));
-            assert_eq!((listing.orders.len(), listing.left_out), (MAX_HELD_ORDERS, 1));
+            let limited = (MAX_HELD_ORDERS, 1, false);
+            assert_eq!((listing.orders.len(), listing.left_out, listing.cut_short), limited, "the list's own limit");
         }
-        assert_eq!(room.take(read(MAX_HELD_ORDERS - 1)).left_out, 0);
-        let last = room.take(read(5));
-        assert_eq!((last.orders.len(), last.left_out), (1, 4));
-        assert_eq!(room.take(read(5)).left_out, 5);
+        let mut take = |count| {
+            let listing = room.take(read(count));
+            (listing.orders.len(), listing.left_out, listing.cut_short)
+        };
+        assert_eq!(take(MAX_HELD_ORDERS - 2), (MAX_HELD_ORDERS - 2, 0, false));
+        assert_eq!(take(1), (1, 0, false));
+        assert_eq!(take(5), (1, 4, true), "no fault of the list");
+        assert_eq!(take(5), (0, 5, true), "not a list of none");
+        assert_eq!(take(0), (0, 0, false));
     }
 
     #[test]

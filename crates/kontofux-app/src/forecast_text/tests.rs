@@ -73,6 +73,7 @@ pub(crate) fn outlook() -> Outlook {
         per_day: Some(eur(23)),
         late_salary: None,
         lists: Vec::new(),
+        list_missing: false,
     }
 }
 
@@ -204,6 +205,9 @@ fn the_note_says_what_the_forecast_is_based_on_and_how_old_the_lists_are() {
         outlook.lists[0] = list(new, complete, outdated);
         assert_eq!(note(&outlook), format!("{as_of} Some may be missing or have changed since."));
     }
+    outlook.lists.clear();
+    outlook.list_missing = true;
+    assert_eq!(note(&outlook), format!("{spending} A list of orders couldn’t be fetched from your bank yet."));
 }
 
 #[test]

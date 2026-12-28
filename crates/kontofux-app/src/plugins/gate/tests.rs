@@ -138,7 +138,13 @@ fn fetch_of(connection: ConnectionRef, accounts: Vec<AccountRef>) -> Request {
     let accounts = accounts.into_iter().map(account_fetch).collect();
     Request::FetchAccountData {
         connection,
-        fetch: FetchRequest { held_orders: vec![], accounts, statements: vec![], movements_without_tan: false },
+        fetch: FetchRequest {
+            held_orders: vec![],
+            instant_orders: vec![],
+            accounts,
+            statements: vec![],
+            movements_without_tan: false,
+        },
     }
 }
 

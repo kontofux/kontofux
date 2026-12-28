@@ -22,8 +22,8 @@ use kontofux_banking::types::{
 };
 use kontofux_banking::validate::Validate;
 use kontofux_banking::{
-    AccountHeldOrders, AccountRef, BankBackend, BankError, BankErrorKind, Operation, SetupRequest, SetupResponse,
-    SyncHeldOrders,
+    AccountHeldOrders, AccountRef, BankBackend, BankError, BankErrorKind, InstantAnswer, InstantOutcome, Operation,
+    SetupRequest, SetupResponse, SyncHeldOrders,
 };
 use kontofux_model::extras::{keys, ExactAmount};
 use kontofux_model::{
@@ -390,7 +390,13 @@ impl BankBackend for PluginBackend {
                 scheduled_transfers: asked.scheduled_transfers.then_some(SyncHeldOrders::NotOffered),
             })
             .collect();
-        Ok(FetchedData { held_orders, ..FetchedData::from(accounts) })
+        // Nor do they send transfers.
+        let instant_orders = fetch
+            .instant_orders
+            .iter()
+            .map(|asked| InstantAnswer { order_ref: asked.order_ref, outcome: InstantOutcome::NotAnswered })
+            .collect();
+        Ok(FetchedData { held_orders, instant_orders, ..FetchedData::from(accounts) })
     }
 }
 

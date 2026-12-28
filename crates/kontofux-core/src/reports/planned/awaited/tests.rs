@@ -47,6 +47,20 @@ fn a_transfer_the_bank_dropped_on_its_day_is_still_due() {
 }
 
 #[test]
+fn a_list_that_is_not_kept_settles_no_transfer() {
+    let mut database = world();
+    let on = |day| scheduled(payment("Verein", CLUB, 5_000), nov(day));
+    store(&mut database, GIRO, transfers(vec![on(13), on(30)]), at(nov(10), 6));
+    let cut = crate::ReadHeldOrders { cut_short: true, ..a_list(&database, GIRO, transfers(vec![]), at(TODAY, 6)) };
+    assert_eq!(database.store_held_orders(GIRO, cut), crate::HeldStored::LastKept);
+    let both = [(nov(13), -5_000), (nov(30), -5_000)];
+    assert_eq!(sure(&database), both);
+    // The next whole one decides about the later one only.
+    store(&mut database, GIRO, transfers(vec![]), at(TODAY, 7));
+    assert_eq!(sure(&database), both[..1]);
+}
+
+#[test]
 fn a_transfer_deleted_with_kontofux_is_not_waited_for() {
     let club = payment("Verein", CLUB, 5_000);
     let mut database = world();

@@ -116,6 +116,7 @@ fn logged_with(scenario: Scenario, pending_list: bool) -> (Vec<String>, usize) {
     };
     let fetch = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: vec![wanted],
         movements_without_tan: false,
         statements: Vec::new(),
@@ -234,12 +235,13 @@ fn an_mt940_answer_says_its_format() {
     assert!(lines[0].contains("format MT940; document of pending transactions: none sent"), "{lines:?}");
 }
 
-/// Also of orders the library doesn't know, from the bank's parameters and the
+/// Also of orders Kontofux doesn't use, from the bank's parameters and the
 /// account's.
 #[test]
 fn the_orders_the_bank_offers_for_the_account_are_named() {
-    let orders = |scenario| {
-        let (lines, _) = logged(scenario);
+    let orders = |scenario: Scenario| {
+        let recipients = [Transaction::RecipientAccounts, Transaction::InternalTransfer];
+        let (lines, _) = logged(recipients.into_iter().fold(scenario, Scenario::not_offered));
         let line = lines.into_iter().find(|line| !line.starts_with(START)).unwrap();
         line.strip_prefix("account 1 of the synchronization: orders of the bank: ").unwrap().to_owned()
     };

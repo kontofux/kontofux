@@ -1430,6 +1430,25 @@ it (to a later one only if there is none before). Kontofux says so below the dat
 **Continue** asks you to look at it once before it goes on. If you change the
 schedule afterwards, the day you entered counts again.
 
+**Standing Orders** and **Scheduled Transfers** open at once with the list
+your bank last sent; below the title, "As of …" says when that was. A synchronization
+brings new lists along where your bank offers them, and never asks you for a
+TAN or an approval because of them. If your bank wants one for a list, the
+synchronization leaves that list out; fetch it with the button at the top left.
+An older list stays when a new one can't be fetched, or when your bank sends
+only a part of it. A note above the list says when it may not be up to date: after you sent
+an order that changes it, after restoring a backup, when the last fetch
+failed, or when your bank may hold more orders than it shows. "No Standing
+Orders" appears only if your bank said that there are none. A scheduled
+transfer whose day has passed is **Due since** that day: fetch the list to see
+whether it was executed.
+
+If you change, suspend or delete an order of an older list, Kontofux fetches
+the list again first, which may ask for your PIN and a TAN, and goes on only
+if your bank still holds exactly that order. If it was changed or executed
+meanwhile, or if your bank holds two that are the same, Kontofux says so and
+shows the new list, in which you choose the order again.
+
 To send money to one of your own accounts or to a contact of your address
 book, press **Choose…** next to **Recipient** and pick it: the list holds
 your accounts in Kontofux (in euro, with an IBAN; not securities accounts)
@@ -1510,10 +1529,14 @@ says what the bank reported: **Received by Payee**, **Not Confirmed Yet** (the
 bank had no final answer), **Failed** (in red: the money should come back to
 your account) or **Not Reported by Bank**. Once the transfer is booked and
 Kontofux recognised the booking, the details of its transaction show the
-status as well, and so does **Payment Orders**. Kontofux doesn't ask again
-later: there, a transfer without a final answer says **Not Confirmed When Last
-Asked**; your account or the payee can tell. That the transfer is booked only
-means that the money left your account.
+status as well, and so does **Payment Orders**; the details keep it when you
+remove the order. Where the bank had no final answer, Kontofux asks again with
+each synchronization of the account, for two weeks and never with a TAN. Until
+then it says **Not Confirmed When Last Asked** and when your bank last answered;
+your account or the payee can tell more. If the transfer turns out to have
+failed, Kontofux tells you after the synchronization: check that the money came
+back before you send it again. That the transfer is booked only means that the
+money left your account.
 
 Sent orders are listed under **Payment Orders**, the newest first; **Show
 Older Orders** at the end of the list adds older ones. An order you should

@@ -237,6 +237,10 @@ pub fn note(outlook: &Outlook) -> String {
             parts.push(gettext("Some may be missing or have changed since."));
         }
     }
+    if outlook.list_missing {
+        // Translators: the lists of standing orders and scheduled transfers.
+        parts.push(gettext("A list of orders couldn’t be fetched from your bank yet."));
+    }
     parts.join(" ")
 }
 

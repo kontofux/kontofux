@@ -9,15 +9,17 @@
 // in the result after sending, in the details of the transaction it was
 // booked as, and in Payment Orders.
 //
-// The bank is asked only right after sending. So the result may say "not
-// yet", but what is shown any time later says that a status that wasn't
-// final is the one of back then, not that something is still going on.
+// The bank is asked right after sending, and for a while with every
+// synchronization. The result may say "not yet", but what is shown any time
+// later says that a status that wasn't final is the one the bank last named,
+// and when, not that something is still going on.
 //
 // Only what the bank reported counts. A booking on the user's account shows
 // that the money left it, never that the payee has it.
 
-use kontofux_core::{InstantStatus, PaymentOrder, PaymentOrderKind, PaymentOrderState};
+use kontofux_core::{InstantReport, InstantStatus, PaymentOrder, PaymentOrderKind, PaymentOrderState, Timestamp};
 
+use crate::dates::format_timestamp;
 use crate::detail_row::{DetailTexts, StatusMark};
 use crate::i18n::gettext;
 
@@ -44,17 +46,15 @@ impl InstantTransferStatus {
         if *kind != PaymentOrderKind::InstantTransfer || *state != PaymentOrderState::Accepted {
             return None;
         }
-        Some(match reported {
-            Some(InstantStatus::Executed) => Self::Received,
-            Some(InstantStatus::InProcess) => Self::NotConfirmed,
-            Some(InstantStatus::Failed) => Self::Failed,
-            None => Self::NotReported,
-        })
+        Some(reported.map_or(Self::NotReported, Self::reported))
     }
 
-    /// The status of `order`, see [`Self::of`].
-    pub fn of_order(order: &PaymentOrder) -> Option<Self> {
-        Self::of(order.kind(), order.state(), order.instant_status())
+    fn reported(status: InstantStatus) -> Self {
+        match status {
+            InstantStatus::Executed => Self::Received,
+            InstantStatus::InProcess => Self::NotConfirmed,
+            InstantStatus::Failed => Self::Failed,
+        }
     }
 
     /// The status in a few words, right after sending.
@@ -90,23 +90,37 @@ impl InstantTransferStatus {
     }
 
     /// The row "Instant Transfer Status" any time later: a status that
-    /// wasn't final is worded as of the last query, and a failure says what
-    /// it means for the money.
-    pub fn recorded_row(self) -> DetailTexts {
+    /// wasn't final is worded as of the bank's last answer, given `at`, and a
+    /// failure says what it means for the money.
+    pub fn recorded_row(self, at: Option<Timestamp>) -> DetailTexts {
         match self {
             Self::NotConfirmed => {
                 // Translators: status of an instant transfer: the bank hadn't
                 // said whether the money arrived when Kontofux last asked, which
                 // may be long ago.
                 let text = gettext("Not Confirmed When Last Asked");
-                DetailTexts::new(title(), &text).marked(StatusMark::Unknown)
+                // Translators: {date} is a date and a time.
+                let note = |at| gettext("Last answer of your bank: {date}").replace("{date}", &format_timestamp(at));
+                DetailTexts::new(title(), &text).marked(StatusMark::Unknown).with_note(at.map(note))
             }
             Self::Failed => self.result_row().with_note(Some(gettext(
-                "It failed after your bank had accepted it: the money should come back to your account.",
+                "It failed after your bank had accepted it: the money should come back to your account. Check that it did before you send it again.",
             ))),
             Self::Received | Self::NotReported => self.result_row(),
         }
     }
+}
+
+/// The row for `order` ([`InstantTransferStatus::recorded_row`]); `None` for
+/// one without a status ([`InstantTransferStatus::of`]).
+pub fn order_row(order: &PaymentOrder) -> Option<DetailTexts> {
+    let status = InstantTransferStatus::of(order.kind(), order.state(), order.instant_status())?;
+    Some(status.recorded_row(order.instant_report().and_then(|report| report.at)))
+}
+
+/// The row for a status kept without its order.
+pub fn kept_row(report: InstantReport) -> DetailTexts {
+    InstantTransferStatus::reported(report.status).recorded_row(report.at)
 }
 
 fn title() -> String {
@@ -167,27 +181,27 @@ mod tests {
         assert_eq!(rows[0].value.text, "Received by Payee");
     }
 
-    /// Nothing asks the bank again later, so it must not read as if the
+    /// Asking the bank again ends some day, so it must not read as if the
     /// transfer were still under way.
     #[test]
     fn later_a_status_that_was_not_final_is_the_one_of_the_last_query() {
         for status in ALL {
-            let (result, recorded) = (status.result_row(), status.recorded_row());
+            let (result, recorded) = (status.result_row(), status.recorded_row(None));
             let same = (&result.value, result.mark) == (&recorded.value, recorded.mark);
             assert_eq!(same, status != InstantTransferStatus::NotConfirmed, "{status:?}");
         }
-        let recorded = InstantTransferStatus::NotConfirmed.recorded_row();
+        let recorded = InstantTransferStatus::NotConfirmed.recorded_row(None);
         assert_eq!(recorded.value.text, "Not Confirmed When Last Asked");
         assert_eq!(recorded.mark, Some(StatusMark::Unknown), "neither waiting nor failed");
     }
 
     #[test]
-    fn only_a_failure_is_explained() {
-        for status in ALL {
-            let note = status.recorded_row().note;
-            assert_eq!(note.is_some(), status == InstantTransferStatus::Failed, "{status:?}: {note:?}");
-        }
-        let note = InstantTransferStatus::Failed.recorded_row().note.unwrap();
-        assert!(note.contains("come back"), "{note}");
+    fn a_failure_is_explained_and_an_open_status_dated() {
+        let at = Timestamp(1_798_000_000);
+        let notes = ALL.map(|status| status.recorded_row(Some(at)).note);
+        let [None, Some(open), Some(failed), None] = &notes else { panic!("{notes:?}") };
+        assert!(open.starts_with("Last answer of your bank: ") && open.contains(&format_timestamp(at)), "{open}");
+        assert!(failed.contains("come back"), "{failed}");
+        assert_eq!(InstantTransferStatus::NotConfirmed.recorded_row(None).note, None);
     }
 }

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 02:26+0100\n"
+"POT-Creation-Date: 2026-12-28 02:45+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -75,7 +75,7 @@ msgstr "Kontoinhaber"
 
 #: apps/gnome/resources/account-dialog.ui:87
 #: apps/gnome/resources/transaction-dialog.ui:104
-#: crates/kontofux-app/src/transaction_details.rs:340
+#: crates/kontofux-app/src/transaction_details.rs:342
 msgid "Comment"
 msgstr "Kommentar"
 
@@ -123,14 +123,14 @@ msgid "BIC"
 msgstr "BIC"
 
 #: apps/gnome/resources/account-dialog.ui:150
-#: crates/kontofux-app/src/transaction_details.rs:295
+#: crates/kontofux-app/src/transaction_details.rs:297
 msgid "Account Number"
 msgstr "Kontonummer"
 
 #: apps/gnome/resources/account-dialog.ui:156
 #: apps/gnome/src/bank_connections.rs:292 apps/gnome/src/bank_setup.rs:1186
 #: apps/gnome/src/bank_setup.rs:1349 apps/gnome/src/bank_setup.rs:1363
-#: crates/kontofux-app/src/transaction_details.rs:296
+#: crates/kontofux-app/src/transaction_details.rs:298
 msgid "Bank Code"
 msgstr "Bankleitzahl"
 
@@ -281,7 +281,7 @@ msgstr ""
 #: apps/gnome/resources/reports-view.ui:735
 #: crates/kontofux-app/src/overview.rs:345
 #: crates/kontofux-app/src/overview.rs:753
-#: crates/kontofux-app/src/transaction_details.rs:388
+#: crates/kontofux-app/src/transaction_details.rs:390
 msgid "Securities"
 msgstr "Wertpapiere"
 
@@ -517,7 +517,7 @@ msgid "Transaction"
 msgstr "Transaktion"
 
 #: apps/gnome/resources/transaction-dialog.ui:60
-#: crates/kontofux-app/src/transaction_details.rs:289
+#: crates/kontofux-app/src/transaction_details.rs:291
 msgid "Counterparty"
 msgstr "Gegenseite"
 
@@ -526,7 +526,7 @@ msgstr "Gegenseite"
 #: apps/gnome/src/order_review.rs:194
 #: crates/kontofux-app/src/order_review.rs:29
 #: apps/gnome/src/payment_form.rs:175 apps/gnome/src/payment_orders_view.rs:389
-#: crates/kontofux-app/src/transaction_details.rs:340
+#: crates/kontofux-app/src/transaction_details.rs:342
 msgid "Purpose"
 msgstr "Verwendungszweck"
 
@@ -539,26 +539,26 @@ msgstr "Betrag"
 
 #: apps/gnome/resources/transaction-dialog.ui:86
 #: crates/kontofux-app/src/import_table.rs:1025
-#: crates/kontofux-app/src/transaction_details.rs:351
+#: crates/kontofux-app/src/transaction_details.rs:353
 msgid "Booking Date"
 msgstr "Buchungsdatum"
 
 #: apps/gnome/resources/transaction-dialog.ui:92
 #: crates/kontofux-app/src/import_table.rs:1026
-#: crates/kontofux-app/src/transaction_details.rs:352
+#: crates/kontofux-app/src/transaction_details.rs:354
 msgid "Value Date"
 msgstr "Wertstellung"
 
 #: apps/gnome/resources/transaction-dialog.ui:112
 #: apps/gnome/src/bank_connections.rs:309
 #: crates/kontofux-app/src/import_table.rs:1044
-#: crates/kontofux-app/src/transaction_details.rs:354
+#: crates/kontofux-app/src/transaction_details.rs:356
 msgid "Status"
 msgstr "Status"
 
 #: apps/gnome/resources/transaction-dialog.ui:116
 #: crates/kontofux-app/src/import_table.rs:540
-#: crates/kontofux-app/src/transaction_details.rs:348
+#: crates/kontofux-app/src/transaction_details.rs:350
 msgid "Booked"
 msgstr "Gebucht"
 
@@ -567,7 +567,7 @@ msgid "Off for a planned or pending transaction"
 msgstr "Aus bei einer geplanten oder vorgemerkten Transaktion"
 
 #: apps/gnome/resources/transaction-dialog.ui:124
-#: crates/kontofux-app/src/transaction_details.rs:355
+#: crates/kontofux-app/src/transaction_details.rs:357
 msgid "Reviewed"
 msgstr "Geprüft"
 
@@ -772,7 +772,7 @@ msgstr "Import-_Verlauf"
 msgid "_New Transfer…"
 msgstr "_Neue Überweisung …"
 
-#: apps/gnome/resources/window.ui:859 apps/gnome/src/payment_dialog.rs:671
+#: apps/gnome/resources/window.ui:859 apps/gnome/src/payment_dialog.rs:699
 #: apps/gnome/src/payment_orders_view.rs:127
 #: apps/gnome/src/payment_orders_view.rs:160 apps/gnome/src/unlock_page.rs:573
 msgid "_Payment Orders"
@@ -1022,7 +1022,7 @@ msgid "Add Transaction"
 msgstr "Transaktion hinzufügen"
 
 #: crates/kontofux-app/src/add_button.rs:58
-#: apps/gnome/src/payment_dialog.rs:207 apps/gnome/src/payment_dialog.rs:385
+#: apps/gnome/src/payment_dialog.rs:235 apps/gnome/src/payment_dialog.rs:413
 msgid "New Transfer"
 msgstr "Neue Überweisung"
 
@@ -1116,7 +1116,7 @@ msgstr ""
 #: apps/gnome/src/depot_dialogs.rs:871 apps/gnome/src/depot_dialogs.rs:974
 #: apps/gnome/src/depot_dialogs.rs:1271 apps/gnome/src/depot_dialogs.rs:1401
 #: apps/gnome/src/import_dialog.rs:340 apps/gnome/src/import_history.rs:103
-#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:522
+#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:550
 #: apps/gnome/src/payment_orders_view.rs:498
 #: crates/kontofux-app/src/plugins_page.rs:553
 #: crates/kontofux-app/src/plugins_page.rs:572
@@ -1527,9 +1527,9 @@ msgstr "Geben Sie das Passwort ein, mit dem diese Sicherung angelegt wurde."
 
 #: crates/kontofux-app/src/backups.rs:295 apps/gnome/src/bank_prompts.rs:229
 #: crates/kontofux-app/src/bank_prompts.rs:456
-#: apps/gnome/src/held_orders.rs:269 apps/gnome/src/import_columns.rs:108
+#: apps/gnome/src/held_orders.rs:350 apps/gnome/src/import_columns.rs:108
 #: apps/gnome/src/import_dialog.rs:527 apps/gnome/src/import_dialog.rs:551
-#: apps/gnome/src/payment_dialog.rs:315
+#: apps/gnome/src/payment_dialog.rs:343
 msgid "_Continue"
 msgstr "_Weiter"
 
@@ -1830,7 +1830,7 @@ msgstr ""
 "Transaktionen, die älter als 90 Tage sind, verlangen Banken meist eine TAN, "
 "und viele bewahren sie nur begrenzte Zeit auf."
 
-#: apps/gnome/src/bank_connections.rs:525 apps/gnome/src/held_orders.rs:183
+#: apps/gnome/src/bank_connections.rs:525 apps/gnome/src/held_orders.rs:225
 msgid "_Fetch"
 msgstr "_Abrufen"
 
@@ -2411,7 +2411,9 @@ msgid "debit balance"
 msgstr "Überziehung"
 
 #. Translators: the day (and time) the bank's figures are of.
+#. Translators: {date} is a date and a time.
 #: crates/kontofux-app/src/bank_facts.rs:173
+#: crates/kontofux-app/src/held_orders.rs:208
 msgid "As of {date}"
 msgstr "Stand: {date}"
 
@@ -2711,7 +2713,7 @@ msgstr "Auftrag"
 #: apps/gnome/src/order_review.rs:186
 #: crates/kontofux-app/src/order_review.rs:28
 #: apps/gnome/src/payment_form.rs:172 apps/gnome/src/payment_form.rs:183
-#: crates/kontofux-app/src/transaction_details.rs:285
+#: crates/kontofux-app/src/transaction_details.rs:287
 msgid "Recipient"
 msgstr "Empfänger"
 
@@ -2911,12 +2913,12 @@ msgid "The payee name does not match the account."
 msgstr "Der Empfängername stimmt nicht mit dem Konto überein."
 
 #: crates/kontofux-app/src/bank_prompts.rs:368
-#: crates/kontofux-app/src/payment_dialog.rs:414
+#: crates/kontofux-app/src/payment_dialog.rs:419
 msgid "The payee name could not be checked."
 msgstr "Der Empfängername konnte nicht geprüft werden."
 
 #: crates/kontofux-app/src/bank_prompts.rs:370
-#: crates/kontofux-app/src/payment_dialog.rs:416
+#: crates/kontofux-app/src/payment_dialog.rs:421
 msgid ""
 "Your bank reported no deviation of the payee name, but did not confirm it."
 msgstr ""
@@ -2924,7 +2926,7 @@ msgstr ""
 "nicht bestätigt."
 
 #: crates/kontofux-app/src/bank_prompts.rs:372
-#: crates/kontofux-app/src/payment_dialog.rs:419
+#: crates/kontofux-app/src/payment_dialog.rs:424
 msgid ""
 "Your bank checked the payee name, but Kontofux couldn't read the result."
 msgstr ""
@@ -3085,7 +3087,7 @@ msgstr ""
 
 #: apps/gnome/src/bank_service.rs:184 apps/gnome/src/bank_service.rs:199
 #: apps/gnome/src/bank_service.rs:212 apps/gnome/src/bank_sync.rs:169
-#: apps/gnome/src/payment_dialog.rs:200
+#: apps/gnome/src/payment_dialog.rs:228
 #: apps/gnome/src/payment_orders_view.rs:126
 #: apps/gnome/src/payment_orders_view.rs:159 apps/gnome/src/unlock_page.rs:572
 #: apps/gnome/src/widgets.rs:42
@@ -3121,7 +3123,7 @@ msgid "Another bank operation is still running."
 msgstr "Ein anderer Bankvorgang läuft noch."
 
 #: crates/kontofux-app/src/bank_service.rs:183
-#: apps/gnome/src/payment_dialog.rs:563
+#: apps/gnome/src/payment_dialog.rs:591
 msgid "Unlock your database first."
 msgstr "Entsperren Sie zuerst Ihre Datenbank."
 
@@ -3163,7 +3165,7 @@ msgid "The operation was cancelled."
 msgstr "Der Vorgang wurde abgebrochen."
 
 #: crates/kontofux-app/src/bank_service.rs:197
-#: apps/gnome/src/payment_dialog.rs:561
+#: apps/gnome/src/payment_dialog.rs:589
 msgid "The order could not be stored, so it was not sent."
 msgstr ""
 "Der Auftrag konnte nicht gespeichert werden und wurde daher nicht gesendet."
@@ -3573,7 +3575,7 @@ msgstr "die letzte Ausführung"
 
 #. Translators: shown above a message the bank sent, e.g. "9942 PIN falsch".
 #: apps/gnome/src/bank_setup.rs:225
-#: crates/kontofux-app/src/payment_dialog.rs:351
+#: crates/kontofux-app/src/payment_dialog.rs:356
 #: apps/gnome/src/payment_orders_view.rs:424
 msgid "Message from the bank:"
 msgstr "Meldung der Bank:"
@@ -3886,15 +3888,26 @@ msgid "_Show Statements"
 msgstr "Kontoauszüge _anzeigen"
 
 #. Translators: {} is a date and time.
-#: crates/kontofux-app/src/bank_sync.rs:47
+#: crates/kontofux-app/src/bank_sync.rs:61
 msgid "Last synchronized: {}"
 msgstr "Zuletzt synchronisiert: {}"
 
-#: crates/kontofux-app/src/bank_sync.rs:48
+#: crates/kontofux-app/src/bank_sync.rs:62
 msgid "Not synchronized yet"
 msgstr "Noch nicht synchronisiert"
 
-#: crates/kontofux-app/src/bank_sync.rs:300
+#. Translators: {amount} is e.g. "42.00 €", {payee} the recipient's name.
+#: crates/kontofux-app/src/bank_sync.rs:276
+msgid ""
+"The instant transfer of {amount} to {payee} failed after your bank had "
+"accepted it. The money should come back to your account: check that it did "
+"before you send the transfer again."
+msgstr ""
+"Die Echtzeitüberweisung über {amount} an {payee} ist fehlgeschlagen, nachdem "
+"Ihre Bank sie angenommen hatte. Das Geld sollte auf Ihr Konto zurückkommen: "
+"Prüfen Sie das, bevor Sie die Überweisung noch einmal senden."
+
+#: crates/kontofux-app/src/bank_sync.rs:384
 msgid ""
 "The bank reports this account as a securities account, so it is one now. "
 "While it has no entries, Edit Account can change its type back."
@@ -3903,7 +3916,7 @@ msgstr ""
 "keine Buchungen hat, können Sie den Typ unter „Konto bearbeiten“ "
 "zurückändern."
 
-#: crates/kontofux-app/src/bank_sync.rs:335
+#: crates/kontofux-app/src/bank_sync.rs:419
 msgid ""
 "{} transaction (booked or pending) in another currency than the account's "
 "was not imported."
@@ -3917,48 +3930,48 @@ msgstr[1] ""
 "{} Transaktionen (gebucht oder vorgemerkt) in einer anderen Währung als der "
 "des Kontos wurden nicht importiert."
 
-#: crates/kontofux-app/src/bank_sync.rs:416
+#: crates/kontofux-app/src/bank_sync.rs:500
 msgid "{} new transaction"
 msgid_plural "{} new transactions"
 msgstr[0] "{} neue Transaktion"
 msgstr[1] "{} neue Transaktionen"
 
-#: crates/kontofux-app/src/bank_sync.rs:420
+#: crates/kontofux-app/src/bank_sync.rs:504
 msgid "{} new securities transaction"
 msgid_plural "{} new securities transactions"
 msgstr[0] "{} neue Wertpapierbuchung"
 msgstr[1] "{} neue Wertpapierbuchungen"
 
 #. Translators: e.g. "12 new transactions, 3 new securities transactions".
-#: crates/kontofux-app/src/bank_sync.rs:426
+#: crates/kontofux-app/src/bank_sync.rs:510
 msgid "{transactions}, {securities}"
 msgstr "{transactions}, {securities}"
 
 #. Translators: e.g. "12 new transactions, 40 completed with more details".
-#: crates/kontofux-app/src/bank_sync.rs:432
+#: crates/kontofux-app/src/bank_sync.rs:516
 msgid "{transactions}, {completed}"
 msgstr "{transactions}, {completed}"
 
-#: crates/kontofux-app/src/bank_sync.rs:436
+#: crates/kontofux-app/src/bank_sync.rs:520
 msgid "{} account updated"
 msgid_plural "{} accounts updated"
 msgstr[0] "{} Konto aktualisiert"
 msgstr[1] "{} Konten aktualisiert"
 
 #. Translators: e.g. "12 new transactions, 2 accounts updated".
-#: crates/kontofux-app/src/bank_sync.rs:439
+#: crates/kontofux-app/src/bank_sync.rs:523
 msgid "{transactions}, {accounts}"
 msgstr "{transactions}, {accounts}"
 
 #. Translators: a synchronization's summary, then e.g. "2 new
 #. statements".
-#: crates/kontofux-app/src/bank_sync.rs:445
+#: crates/kontofux-app/src/bank_sync.rs:529
 msgid "{summary}, {statements}"
 msgstr "{summary}, {statements}"
 
 #. Translators: {accounts} are the names of one or more
 #. accounts. Said once per account.
-#: crates/kontofux-app/src/bank_sync.rs:455
+#: crates/kontofux-app/src/bank_sync.rs:539
 msgid ""
 "Pending transactions of {accounts} may be missing: the bank asks for a TAN "
 "for them."
@@ -3967,13 +3980,22 @@ msgstr ""
 "verlangt dafür eine TAN."
 
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:462
+#: crates/kontofux-app/src/bank_sync.rs:544
+msgid ""
+"Standing orders or scheduled transfers of {accounts} could not all be "
+"fetched."
+msgstr ""
+"Daueraufträge oder Terminüberweisungen von {accounts} konnten nicht "
+"vollständig abgerufen werden."
+
+#. Translators: {accounts} are the names of one or more accounts.
+#: crates/kontofux-app/src/bank_sync.rs:551
 msgid "Statements of {accounts} could not be fetched; tried again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} konnten nicht abgerufen werden; morgen wird es "
 "erneut versucht."
 
-#: crates/kontofux-app/src/bank_sync.rs:468
+#: crates/kontofux-app/src/bank_sync.rs:557
 msgid ""
 "Statements of {accounts} could not be fetched on several days, so they are "
 "no longer fetched automatically. Use “Fetch New” on the Statements page to "
@@ -3984,13 +4006,13 @@ msgstr ""
 "„Neue abrufen“ auf der Seite „Auszüge“."
 
 #. Translators: {accounts} are the names of one or more accounts.
-#: crates/kontofux-app/src/bank_sync.rs:474
+#: crates/kontofux-app/src/bank_sync.rs:563
 msgid "Statements of {accounts} were skipped; asked again tomorrow."
 msgstr ""
 "Kontoauszüge von {accounts} wurden übersprungen; morgen wird erneut gefragt."
 
 #. Translators: {connections} are the names of one or more bank connections.
-#: crates/kontofux-app/src/bank_sync.rs:478
+#: crates/kontofux-app/src/bank_sync.rs:567
 msgid ""
 "No PIN was entered for the statements of {connections}; asked again tomorrow."
 msgstr ""
@@ -3999,23 +4021,23 @@ msgstr ""
 
 #. Translators: a synchronization's summary, then what it left out
 #. (a sentence of its own).
-#: crates/kontofux-app/src/bank_sync.rs:488
+#: crates/kontofux-app/src/bank_sync.rs:577
 msgid "{summary}. {left_out}"
 msgstr "{summary}. {left_out}"
 
-#: crates/kontofux-app/src/bank_sync.rs:494
+#: crates/kontofux-app/src/bank_sync.rs:583
 msgid "Synchronization Cancelled"
 msgstr "Synchronisierung abgebrochen"
 
-#: crates/kontofux-app/src/bank_sync.rs:496
+#: crates/kontofux-app/src/bank_sync.rs:585
 msgid "Synchronization Complete"
 msgstr "Synchronisierung abgeschlossen"
 
-#: crates/kontofux-app/src/bank_sync.rs:498
+#: crates/kontofux-app/src/bank_sync.rs:587
 msgid "Synchronization Incomplete"
 msgstr "Synchronisierung unvollständig"
 
-#: crates/kontofux-app/src/bank_sync.rs:511
+#: crates/kontofux-app/src/bank_sync.rs:600
 msgid "{} entry from the bank could not be read and was left out."
 msgid_plural "{} entries from the bank could not be read and were left out."
 msgstr[0] ""
@@ -4023,7 +4045,7 @@ msgstr[0] ""
 msgstr[1] ""
 "{} Einträge der Bank konnten nicht gelesen werden und wurden ausgelassen."
 
-#: crates/kontofux-app/src/bank_sync.rs:520
+#: crates/kontofux-app/src/bank_sync.rs:609
 msgid ""
 "The bank did not send all transactions. The booked ones it sent were added; "
 "pending ones were left as they were, and the next synchronization tries "
@@ -4033,13 +4055,13 @@ msgstr ""
 "gesendet hat, wurden hinzugefügt; vorgemerkte blieben unverändert, und die "
 "nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:526
+#: crates/kontofux-app/src/bank_sync.rs:615
 msgid "The bank keeps transactions only since {}; older ones can't be fetched."
 msgstr ""
 "Die Bank hält Transaktionen erst ab {} bereit; ältere können nicht abgerufen "
 "werden."
 
-#: crates/kontofux-app/src/bank_sync.rs:532
+#: crates/kontofux-app/src/bank_sync.rs:621
 msgid ""
 "The bank did not send all of the securities account's data. What it sent was "
 "added, and the next synchronization tries again."
@@ -4047,7 +4069,7 @@ msgstr ""
 "Die Bank hat nicht alle Daten des Depots gesendet. Was sie gesendet hat, "
 "wurde übernommen, und die nächste Synchronisierung versucht es erneut."
 
-#: crates/kontofux-app/src/bank_sync.rs:543
+#: crates/kontofux-app/src/bank_sync.rs:632
 msgid ""
 "{n} securities account was left out: its bank asks for a TAN every time. "
 "Synchronize it on its own."
@@ -4061,7 +4083,7 @@ msgstr[1] ""
 "{n} Depots wurden ausgelassen: Ihre Banken verlangen jedes Mal eine TAN. "
 "Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:557
+#: crates/kontofux-app/src/bank_sync.rs:646
 msgid ""
 "The movements of {n} securities account were left out: its bank asks for a "
 "TAN every time. Synchronize it on its own."
@@ -4075,13 +4097,13 @@ msgstr[1] ""
 "Die Bewegungen von {n} Depots wurden ausgelassen: Ihre Banken verlangen "
 "dafür jedes Mal eine TAN. Synchronisieren Sie sie einzeln."
 
-#: crates/kontofux-app/src/bank_sync.rs:578
+#: crates/kontofux-app/src/bank_sync.rs:667
 msgid "The account was removed or unlinked while it was being synchronized."
 msgstr ""
 "Das Konto wurde während der Synchronisierung entfernt oder seine Verknüpfung "
 "aufgehoben."
 
-#: crates/kontofux-app/src/bank_sync.rs:580
+#: crates/kontofux-app/src/bank_sync.rs:669
 msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 
@@ -5910,7 +5932,7 @@ msgid "Other"
 msgstr "Sonstiges"
 
 #: crates/kontofux-app/src/depot_edit.rs:1021
-#: crates/kontofux-app/src/forecast_text.rs:333
+#: crates/kontofux-app/src/forecast_text.rs:337
 #: crates/kontofux-app/src/i18n.rs:179
 msgid "Unknown"
 msgstr "Unbekannt"
@@ -6745,40 +6767,46 @@ msgstr "Stand der Daueraufträge und Terminüberweisungen: {time}."
 msgid "Some may be missing or have changed since."
 msgstr "Einige können fehlen oder sich seitdem geändert haben."
 
-#: crates/kontofux-app/src/forecast_text.rs:282
+#. Translators: the lists of standing orders and scheduled transfers.
+#: crates/kontofux-app/src/forecast_text.rs:242
+msgid "A list of orders couldn’t be fetched from your bank yet."
+msgstr ""
+"Eine Liste der Aufträge konnte noch nicht von Ihrer Bank abgerufen werden."
+
+#: crates/kontofux-app/src/forecast_text.rs:286
 msgid "Still Due Until Your Salary"
 msgstr "Noch fällig bis zu Ihrem Gehalt"
 
-#: crates/kontofux-app/src/forecast_text.rs:282
+#: crates/kontofux-app/src/forecast_text.rs:286
 msgid "Still Due in This Period"
 msgstr "Noch fällig in diesem Zeitraum"
 
-#: crates/kontofux-app/src/forecast_text.rs:283
+#: crates/kontofux-app/src/forecast_text.rs:287
 msgid "Due in the Next Period"
 msgstr "Fällig im nächsten Zeitraum"
 
-#: crates/kontofux-app/src/forecast_text.rs:294
+#: crates/kontofux-app/src/forecast_text.rs:298
 msgid "Nothing is due in the next period yet."
 msgstr "Im nächsten Zeitraum ist noch nichts fällig."
 
-#: crates/kontofux-app/src/forecast_text.rs:309
+#: crates/kontofux-app/src/forecast_text.rs:313
 #: crates/kontofux-app/src/overview.rs:723
 msgid "Nothing more is due in this period."
 msgstr "In diesem Zeitraum ist nichts mehr fällig."
 
-#: crates/kontofux-app/src/forecast_text.rs:314
+#: crates/kontofux-app/src/forecast_text.rs:318
 msgid "{amount} in {n} payment"
 msgid_plural "{amount} in {n} payments"
 msgstr[0] "{amount} in {n} Zahlung"
 msgstr[1] "{amount} in {n} Zahlungen"
 
 #. Translators: {amount} e.g. "250,00 €" of regular income.
-#: crates/kontofux-app/src/forecast_text.rs:321
+#: crates/kontofux-app/src/forecast_text.rs:325
 msgid "{amount} coming in"
 msgstr "{amount} gehen ein"
 
 #. Translators: payments the bank already shows with a later date.
-#: crates/kontofux-app/src/forecast_text.rs:325
+#: crates/kontofux-app/src/forecast_text.rs:329
 msgid "{n} not counted"
 msgid_plural "{n} not counted"
 msgstr[0] "{n} nicht gezählt"
@@ -6786,104 +6814,171 @@ msgstr[1] "{n} nicht gezählt"
 
 #. Translators: where an expected payment is known from: the bank
 #. shows it, but hasn't booked it yet.
-#: crates/kontofux-app/src/forecast_text.rs:343
+#: crates/kontofux-app/src/forecast_text.rs:347
 #: crates/kontofux-app/src/import_table.rs:540
 #: crates/kontofux-app/src/import_table.rs:828 apps/gnome/src/overview.rs:463
 #: crates/kontofux-app/src/transaction_rows.rs:431
 msgid "Pending"
 msgstr "Vorgemerkt"
 
-#: crates/kontofux-app/src/forecast_text.rs:344
+#: crates/kontofux-app/src/forecast_text.rs:348
 msgid "Scheduled transfer"
 msgstr "Terminüberweisung"
 
-#: crates/kontofux-app/src/forecast_text.rs:345
+#: crates/kontofux-app/src/forecast_text.rs:349
 msgid "Standing order"
 msgstr "Dauerauftrag"
 
 #. Translators: a transfer sent with Kontofux.
-#: crates/kontofux-app/src/forecast_text.rs:347
+#: crates/kontofux-app/src/forecast_text.rs:351
 msgid "Sent, not booked yet"
 msgstr "Gesendet, noch nicht gebucht"
 
 #. Translators: a payment the forecast expects.
-#: crates/kontofux-app/src/forecast_text.rs:350
+#: crates/kontofux-app/src/forecast_text.rs:354
 msgid "Your salary, if it comes as usual"
 msgstr "Ihr Gehalt, wenn es wie üblich kommt"
 
 #. Translators: an order whose outcome the bank didn't tell.
-#: crates/kontofux-app/src/forecast_text.rs:356
-#: crates/kontofux-app/src/payment_orders_view.rs:126
+#: crates/kontofux-app/src/forecast_text.rs:360
+#: crates/kontofux-app/src/payment_orders_view.rs:135
 msgid "outcome unknown"
 msgstr "Ergebnis unbekannt"
 
 #. Translators: a standing order the bank may leave out.
-#: crates/kontofux-app/src/forecast_text.rs:358
+#: crates/kontofux-app/src/forecast_text.rs:362
 msgid "may be suspended"
 msgstr "evtl. ausgesetzt"
 
 #. Translators: {date} e.g. "3 Nov".
-#: crates/kontofux-app/src/forecast_text.rs:388
+#: crates/kontofux-app/src/forecast_text.rs:392
 msgid "expected {date}, late"
 msgstr "erwartet am {date}, verspätet"
 
 #. Translators: an entry the bank booked with a later date.
-#: crates/kontofux-app/src/forecast_text.rs:399
+#: crates/kontofux-app/src/forecast_text.rs:403
 msgid "already in the balance"
 msgstr "schon im Kontostand"
 
 #. Translators: an entry the bank dates after both periods.
-#: crates/kontofux-app/src/forecast_text.rs:402
+#: crates/kontofux-app/src/forecast_text.rs:406
 msgid "after this period, not counted yet"
 msgstr "nach diesem Zeitraum, noch nicht gezählt"
 
 #. Translators: a balance expected later, below a payment's amount or an
 #. earlier balance; {amount} e.g. "640,00 €".
-#: crates/kontofux-app/src/forecast_text.rs:418
+#: crates/kontofux-app/src/forecast_text.rs:422
 msgid "then {amount}"
 msgstr "danach {amount}"
 
 #. Translators: when an account's balance is lowest; dates like
 #. "29 Dec".
-#: crates/kontofux-app/src/forecast_text.rs:438
+#: crates/kontofux-app/src/forecast_text.rs:442
 msgid "Lowest on {date}, in the next period on {next}"
 msgstr "Tiefststand am {date}, im nächsten Zeitraum am {next}"
 
 #. Translators: the forecast chart for screen readers.
-#: crates/kontofux-app/src/forecast_text.rs:454
+#: crates/kontofux-app/src/forecast_text.rs:458
 msgid "Lowest until your salary: {amount} on {date}."
 msgstr "Tiefststand bis zu Ihrem Gehalt: {amount} am {date}."
 
-#: crates/kontofux-app/src/forecast_text.rs:456
+#: crates/kontofux-app/src/forecast_text.rs:460
 msgid "Lowest in this period: {amount} on {date}."
 msgstr "Tiefststand in diesem Zeitraum: {amount} am {date}."
 
 #. Translators: {amount} the balance today.
-#: crates/kontofux-app/src/forecast_text.rs:460
+#: crates/kontofux-app/src/forecast_text.rs:464
 msgid "Balance today {amount}."
 msgstr "Kontostand heute {amount}."
 
-#: crates/kontofux-app/src/forecast_text.rs:462
+#: crates/kontofux-app/src/forecast_text.rs:466
 msgid "Lowest in the next period: {amount} on {date}."
 msgstr "Tiefststand im nächsten Zeitraum: {amount} am {date}."
 
 #. Translators: the forecast chart for screen readers; {date} the
 #. next period's last day.
-#: crates/kontofux-app/src/forecast_text.rs:465
+#: crates/kontofux-app/src/forecast_text.rs:469
 msgid "Expected {expected} on {date}."
 msgstr "Erwartet {expected} am {date}."
 
-#: crates/kontofux-app/src/forecast_text.rs:472
+#: crates/kontofux-app/src/forecast_text.rs:476
 msgid "{n} payment still due."
 msgid_plural "{n} payments still due."
 msgstr[0] "{n} Zahlung noch fällig."
 msgstr[1] "{n} Zahlungen noch fällig."
 
-#: apps/gnome/src/held_orders.rs:86
+#: crates/kontofux-app/src/held_orders.rs:217
+msgid "Your bank may hold more orders than shown here."
+msgstr ""
+"Bei Ihrer Bank liegen möglicherweise mehr Aufträge vor, als hier angezeigt "
+"werden."
+
+#: crates/kontofux-app/src/held_orders.rs:220
+msgid "Your bank's list may have changed. Fetch it again to see it."
+msgstr ""
+"Die Liste Ihrer Bank hat sich möglicherweise geändert. Rufen Sie sie erneut "
+"ab, um sie zu sehen."
+
+#: crates/kontofux-app/src/held_orders.rs:230
+msgid ""
+"Your bank asks for a TAN for this list, so a synchronization leaves it out."
+msgstr ""
+"Ihre Bank verlangt für diese Liste eine TAN, deshalb lässt eine "
+"Synchronisierung sie aus."
+
+#. Translators: {date} is a day.
+#: crates/kontofux-app/src/held_orders.rs:236
+msgid "The list could not be read on {date}."
+msgstr "Die Liste konnte am {date} nicht gelesen werden."
+
+#: crates/kontofux-app/src/held_orders.rs:239
+msgid "Your bank no longer lists these orders."
+msgstr "Ihre Bank stellt diese Aufträge nicht mehr bereit."
+
+#: crates/kontofux-app/src/held_orders.rs:260
+msgid "Fetch the list again first."
+msgstr "Rufen Sie zuerst die Liste erneut ab."
+
+#: crates/kontofux-app/src/held_orders.rs:262
+msgid "Your bank doesn't allow this for the order any more."
+msgstr "Ihre Bank lässt dies für den Auftrag nicht mehr zu."
+
+#: crates/kontofux-app/src/held_orders.rs:264
+msgid ""
+"Your bank holds several orders like this one. Choose the one you mean in the "
+"list."
+msgstr ""
+"Bei Ihrer Bank liegen mehrere solche Aufträge vor. Wählen Sie den gemeinten "
+"in der Liste aus."
+
+#: crates/kontofux-app/src/held_orders.rs:267
+msgid ""
+"The order isn't in the list your bank sent, but your bank may hold more "
+"orders than shown there."
+msgstr ""
+"Der Auftrag steht nicht in der Liste, die Ihre Bank gesendet hat. Bei Ihrer "
+"Bank liegen aber möglicherweise mehr Aufträge vor, als dort angezeigt werden."
+
+#: crates/kontofux-app/src/held_orders.rs:270
+msgid ""
+"Your bank no longer holds the order as it was shown: it was changed, "
+"executed or deleted. This is your bank's list now."
+msgstr ""
+"Der Auftrag liegt bei Ihrer Bank nicht mehr so vor, wie er angezeigt wurde: "
+"Er wurde geändert, ausgeführt oder gelöscht. Dies ist die aktuelle Liste "
+"Ihrer Bank."
+
+#. Translators: {date} is a day that has passed, on which the bank was
+#. to execute a scheduled transfer.
+#: crates/kontofux-app/src/held_orders.rs:283
+msgid "Due since {date}"
+msgstr "Fällig seit {date}"
+
+#: apps/gnome/src/held_orders.rs:92
 msgid "No Bank Connection"
 msgstr "Keine Bankverbindung"
 
-#: apps/gnome/src/held_orders.rs:87
+#: apps/gnome/src/held_orders.rs:93
 msgid ""
 "Link this account to a bank connection to see the orders your bank holds for "
 "it."
@@ -6891,23 +6986,21 @@ msgstr ""
 "Verknüpfen Sie dieses Konto mit einer Bankverbindung, um die Aufträge zu "
 "sehen, die Ihre Bank dafür führt."
 
-#: apps/gnome/src/held_orders.rs:92
+#: apps/gnome/src/held_orders.rs:98 apps/gnome/src/held_orders.rs:217
 msgid "Not Offered"
 msgstr "Nicht angeboten"
 
-#: apps/gnome/src/held_orders.rs:124 apps/gnome/src/held_orders.rs:125
+#: apps/gnome/src/held_orders.rs:141 apps/gnome/src/held_orders.rs:142
 msgid "Fetch from Bank"
 msgstr "Von der Bank abrufen"
 
-#: apps/gnome/src/held_orders.rs:138
-msgid "Your bank's list may have changed. Fetch it again to see it."
-msgstr ""
-"Die Liste Ihrer Bank hat sich möglicherweise geändert. Rufen Sie sie erneut "
-"ab, um sie zu sehen."
+#: apps/gnome/src/held_orders.rs:219
+msgid "No Orders Shown"
+msgstr "Keine Aufträge angezeigt"
 
 #. Another operation of this view is still running; nothing
 #. was sent.
-#: apps/gnome/src/held_orders.rs:307 apps/gnome/src/payment_orders_view.rs:417
+#: apps/gnome/src/held_orders.rs:388 apps/gnome/src/payment_orders_view.rs:417
 msgid "Not Sent"
 msgstr "Nicht gesendet"
 
@@ -7760,8 +7853,8 @@ msgid "Export…"
 msgstr "Exportieren …"
 
 #: apps/gnome/src/import_profiles.rs:108
-#: apps/gnome/src/scheduled_transfers_view.rs:132
-#: apps/gnome/src/standing_orders_view.rs:187
+#: apps/gnome/src/scheduled_transfers_view.rs:172
+#: apps/gnome/src/standing_orders_view.rs:223
 msgid "Delete"
 msgstr "Löschen"
 
@@ -8026,7 +8119,7 @@ msgstr "Auftraggeber oder Empfänger"
 #. Translators: who money came from, as banks call them on a
 #. statement (the other way round it is the "Recipient").
 #: crates/kontofux-app/src/import_table.rs:1033
-#: crates/kontofux-app/src/transaction_details.rs:288
+#: crates/kontofux-app/src/transaction_details.rs:290
 msgid "Payer"
 msgstr "Auftraggeber"
 
@@ -8043,25 +8136,25 @@ msgid "Payer’s or Payee’s BIC"
 msgstr "BIC des Auftraggebers oder Empfängers"
 
 #: crates/kontofux-app/src/import_table.rs:1038
-#: crates/kontofux-app/src/transaction_details.rs:353
+#: crates/kontofux-app/src/transaction_details.rs:355
 msgid "Booking Text"
 msgstr "Buchungstext"
 
 #: crates/kontofux-app/src/import_table.rs:1039
 #: apps/gnome/src/order_review.rs:196 apps/gnome/src/payment_orders_view.rs:390
-#: crates/kontofux-app/src/transaction_details.rs:403
+#: crates/kontofux-app/src/transaction_details.rs:405
 msgid "End-to-End Reference"
 msgstr "Ende-zu-Ende-Referenz"
 
 #: crates/kontofux-app/src/import_table.rs:1040
 #: crates/kontofux-app/src/rule_dialog.rs:74
-#: crates/kontofux-app/src/transaction_details.rs:401
+#: crates/kontofux-app/src/transaction_details.rs:403
 msgid "Mandate Reference"
 msgstr "Mandatsreferenz"
 
 #: crates/kontofux-app/src/import_table.rs:1041
 #: crates/kontofux-app/src/rule_dialog.rs:73
-#: crates/kontofux-app/src/transaction_details.rs:402
+#: crates/kontofux-app/src/transaction_details.rs:404
 msgid "Creditor ID"
 msgstr "Gläubiger-ID"
 
@@ -8260,15 +8353,21 @@ msgstr "Von der Bank nicht gemeldet"
 msgid "Not Confirmed When Last Asked"
 msgstr "Bei der letzten Abfrage nicht bestätigt"
 
-#: crates/kontofux-app/src/instant_status.rs:105
+#. Translators: {date} is a date and a time.
+#: crates/kontofux-app/src/instant_status.rs:103
+msgid "Last answer of your bank: {date}"
+msgstr "Letzte Antwort Ihrer Bank: {date}"
+
+#: crates/kontofux-app/src/instant_status.rs:107
 msgid ""
 "It failed after your bank had accepted it: the money should come back to "
-"your account."
+"your account. Check that it did before you send it again."
 msgstr ""
 "Sie ist fehlgeschlagen, nachdem Ihre Bank sie angenommen hatte: Das Geld "
-"sollte auf Ihr Konto zurückkommen."
+"sollte auf Ihr Konto zurückkommen. Prüfen Sie das, bevor Sie sie erneut "
+"senden."
 
-#: crates/kontofux-app/src/instant_status.rs:113
+#: crates/kontofux-app/src/instant_status.rs:127
 msgid "Instant Transfer Status"
 msgstr "Status der Echtzeitüberweisung"
 
@@ -8312,7 +8411,7 @@ msgstr "„{original}“ wird als „{sent}“ gesendet"
 msgid "Review"
 msgstr "Überprüfen"
 
-#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:240
+#: apps/gnome/src/order_review.rs:182 apps/gnome/src/payment_dialog.rs:268
 #: crates/kontofux-app/src/payment_orders_view.rs:75
 msgid "From Account"
 msgstr "Von Konto"
@@ -8334,7 +8433,7 @@ msgid "Skipped"
 msgstr "Ausgesetzt"
 
 #: apps/gnome/src/order_review.rs:211
-#: apps/gnome/src/standing_orders_view.rs:235
+#: apps/gnome/src/standing_orders_view.rs:285
 msgid "Next Execution"
 msgstr "Nächste Ausführung"
 
@@ -8343,7 +8442,7 @@ msgid "Changed From"
 msgstr "Geändert ab"
 
 #: apps/gnome/src/order_review.rs:215
-#: apps/gnome/src/standing_orders_view.rs:373
+#: apps/gnome/src/standing_orders_view.rs:423
 msgid "At Once"
 msgstr "Sofort"
 
@@ -8761,15 +8860,16 @@ msgstr ""
 msgid "Checking Online Banking…"
 msgstr "Onlinebanking wird geprüft …"
 
-#: apps/gnome/src/payment_dialog.rs:169 apps/gnome/src/payment_dialog.rs:170
+#: apps/gnome/src/payment_dialog.rs:170 apps/gnome/src/payment_dialog.rs:177
+#: apps/gnome/src/payment_dialog.rs:196
 msgid "Payments Not Available"
 msgstr "Zahlungen nicht verfügbar"
 
-#: apps/gnome/src/payment_dialog.rs:195
+#: apps/gnome/src/payment_dialog.rs:223
 msgid "No Account for Transfers"
 msgstr "Kein Konto für Überweisungen"
 
-#: apps/gnome/src/payment_dialog.rs:197
+#: apps/gnome/src/payment_dialog.rs:225
 msgid ""
 "Transfers are sent from accounts in euro that are linked to a bank "
 "connection, if the bank offers transfers for them. You have no such account "
@@ -8780,41 +8880,41 @@ msgstr ""
 "anbietet. Ein solches Konto haben Sie noch nicht."
 
 #. Translators: in place of the account a transfer is sent from.
-#: apps/gnome/src/payment_dialog.rs:238
+#: apps/gnome/src/payment_dialog.rs:266
 msgid "Choose an Account"
 msgstr "Konto auswählen"
 
-#: apps/gnome/src/payment_dialog.rs:295
+#: apps/gnome/src/payment_dialog.rs:323
 msgid "Instant Transfer"
 msgstr "Echtzeitüberweisung"
 
-#: apps/gnome/src/payment_dialog.rs:296
+#: apps/gnome/src/payment_dialog.rs:324
 msgid "Arrives within seconds; your bank may charge a fee"
 msgstr ""
 "Kommt innerhalb von Sekunden an; Ihre Bank kann dafür eine Gebühr verlangen"
 
-#: apps/gnome/src/payment_dialog.rs:298
+#: apps/gnome/src/payment_dialog.rs:326
 msgid "Execute On (Optional)"
 msgstr "Ausführen am (optional)"
 
-#: apps/gnome/src/payment_dialog.rs:299
-#: apps/gnome/src/scheduled_transfers_view.rs:156
+#: apps/gnome/src/payment_dialog.rs:327
+#: apps/gnome/src/scheduled_transfers_view.rs:196
 msgid "Execution date"
 msgstr "Ausführungsdatum"
 
-#: apps/gnome/src/payment_dialog.rs:300
+#: apps/gnome/src/payment_dialog.rs:328
 msgid "As Soon as Possible"
 msgstr "So bald wie möglich"
 
-#: apps/gnome/src/payment_dialog.rs:440
+#: apps/gnome/src/payment_dialog.rs:468
 msgid "Transfer Not Possible"
 msgstr "Überweisung nicht möglich"
 
-#: apps/gnome/src/payment_dialog.rs:510
+#: apps/gnome/src/payment_dialog.rs:538
 msgid "Send a Similar Payment Again?"
 msgstr "Ähnliche Zahlung erneut senden?"
 
-#: apps/gnome/src/payment_dialog.rs:512
+#: apps/gnome/src/payment_dialog.rs:540
 msgid ""
 "You already sent a payment of the same amount to this IBAN from this "
 "account. If its outcome is unknown, check your account first: sending it "
@@ -8824,35 +8924,35 @@ msgstr ""
 "diese IBAN gesendet. Ist ihr Ergebnis unbekannt, prüfen Sie zuerst Ihr "
 "Konto: Erneutes Senden kann doppelt zahlen."
 
-#: apps/gnome/src/payment_dialog.rs:523
+#: apps/gnome/src/payment_dialog.rs:551
 msgid "_Review Anyway"
 msgstr "Trotzdem _prüfen"
 
-#: apps/gnome/src/payment_dialog.rs:557
+#: apps/gnome/src/payment_dialog.rs:585
 msgid "The order doesn't match what you reviewed, so it was not sent."
 msgstr ""
 "Der Auftrag entspricht nicht dem, was Sie geprüft haben, und wurde daher "
 "nicht gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:571
+#: apps/gnome/src/payment_dialog.rs:599
 msgid "Your database could not be saved, so nothing was sent to the bank."
 msgstr ""
 "Ihre Datenbank konnte nicht gespeichert werden, daher wurde nichts an die "
 "Bank gesendet."
 
-#: apps/gnome/src/payment_dialog.rs:695
+#: apps/gnome/src/payment_dialog.rs:723
 msgid "_Done"
 msgstr "_Fertig"
 
-#: apps/gnome/src/payment_dialog.rs:722
+#: apps/gnome/src/payment_dialog.rs:750
 msgid "Correct and _Try Again"
 msgstr "Korrigieren und _erneut versuchen"
 
-#: apps/gnome/src/payment_dialog.rs:743
+#: apps/gnome/src/payment_dialog.rs:771
 msgid "Save to _Address Book…"
 msgstr "Im _Adressbuch speichern …"
 
-#: crates/kontofux-app/src/payment_dialog.rs:54
+#: crates/kontofux-app/src/payment_dialog.rs:59
 msgid ""
 "Sending money requires Verification of Payee, which checks the recipient's "
 "name with the bank. The banking backend of this installation ({backend}) "
@@ -8864,53 +8964,53 @@ msgstr ""
 "Installation ({backend}) unterstützt sie nicht, daher kann Kontofux hier nur "
 "Kontostände, Umsätze und Kontoauszüge abrufen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:58
+#: crates/kontofux-app/src/payment_dialog.rs:63
 msgid "The banking backend of this installation doesn't offer this yet."
 msgstr "Das Banking-Backend dieser Installation bietet das noch nicht an."
 
 #
-#: crates/kontofux-app/src/payment_dialog.rs:83
+#: crates/kontofux-app/src/payment_dialog.rs:88
 msgid "Transfers can't be sent from “{account}”."
 msgstr "Von „{account}“ können keine Überweisungen gesendet werden."
 
-#: crates/kontofux-app/src/payment_dialog.rs:88
+#: crates/kontofux-app/src/payment_dialog.rs:93
 msgid "Choose the account to send the money from."
 msgstr "Wählen Sie das Konto, von dem das Geld gesendet werden soll."
 
 #. Translators: {amount} e.g. "12,34 €", {payee} a name, {date} when it
 #. was created, {state} e.g. "Outcome unknown".
-#: crates/kontofux-app/src/payment_dialog.rs:96
+#: crates/kontofux-app/src/payment_dialog.rs:101
 msgid "{amount} to {payee} on {date}: {state}"
 msgstr "{amount} an {payee} am {date}: {state}"
 
-#: crates/kontofux-app/src/payment_dialog.rs:195
+#: crates/kontofux-app/src/payment_dialog.rs:200
 msgid "Nothing was changed at your bank."
 msgstr "Bei Ihrer Bank wurde nichts geändert."
 
-#: crates/kontofux-app/src/payment_dialog.rs:202
+#: crates/kontofux-app/src/payment_dialog.rs:207
 msgid "Transfer Sent"
 msgstr "Überweisung gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:203
+#: crates/kontofux-app/src/payment_dialog.rs:208
 msgid ""
 "Your bank accepted the transfer of {amount} to {payee}. It can't be undone."
 msgstr ""
 "Ihre Bank hat die Überweisung von {amount} an {payee} angenommen. Sie lässt "
 "sich nicht rückgängig machen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:204
+#: crates/kontofux-app/src/payment_dialog.rs:209
 msgid "Transfer Not Sent"
 msgstr "Überweisung nicht gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:205
+#: crates/kontofux-app/src/payment_dialog.rs:210
 msgid "Transfer Not Executed"
 msgstr "Überweisung nicht ausgeführt"
 
-#: crates/kontofux-app/src/payment_dialog.rs:206
+#: crates/kontofux-app/src/payment_dialog.rs:211
 msgid "No money was sent."
 msgstr "Es wurde kein Geld gesendet."
 
-#: crates/kontofux-app/src/payment_dialog.rs:208
+#: crates/kontofux-app/src/payment_dialog.rs:213
 msgid ""
 "Kontofux can't tell whether your bank executed the transfer. Don't send it "
 "again: check with your bank first, in its online banking or on your "
@@ -8923,23 +9023,23 @@ msgstr ""
 "sobald ihre Buchung eintrifft; halten Sie unter Zahlungsaufträge fest, was "
 "Sie festgestellt haben."
 
-#: crates/kontofux-app/src/payment_dialog.rs:212
+#: crates/kontofux-app/src/payment_dialog.rs:217
 msgid "Standing Order Sent"
 msgstr "Dauerauftrag gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:213
+#: crates/kontofux-app/src/payment_dialog.rs:218
 msgid "Your bank accepted the standing order of {amount} to {payee}."
 msgstr "Ihre Bank hat den Dauerauftrag über {amount} an {payee} angenommen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:214
+#: crates/kontofux-app/src/payment_dialog.rs:219
 msgid "Standing Order Not Sent"
 msgstr "Dauerauftrag nicht gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:215
+#: crates/kontofux-app/src/payment_dialog.rs:220
 msgid "Standing Order Not Set Up"
 msgstr "Dauerauftrag nicht eingerichtet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:217
+#: crates/kontofux-app/src/payment_dialog.rs:222
 msgid ""
 "Kontofux can't tell whether your bank received the standing order. Check "
 "with your bank, or fetch the standing orders again, before you send it again."
@@ -8948,28 +9048,28 @@ msgstr ""
 "Fragen Sie bei Ihrer Bank nach oder rufen Sie die Daueraufträge erneut ab, "
 "bevor Sie ihn noch einmal senden."
 
-#: crates/kontofux-app/src/payment_dialog.rs:221
+#: crates/kontofux-app/src/payment_dialog.rs:226
 msgid "Standing Order Changed"
 msgstr "Dauerauftrag geändert"
 
-#: crates/kontofux-app/src/payment_dialog.rs:222
+#: crates/kontofux-app/src/payment_dialog.rs:227
 msgid ""
 "Your bank accepted the change of the standing order to {payee} ({amount})."
 msgstr ""
 "Ihre Bank hat die Änderung des Dauerauftrags an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:223
-#: crates/kontofux-app/src/payment_dialog.rs:250
+#: crates/kontofux-app/src/payment_dialog.rs:228
+#: crates/kontofux-app/src/payment_dialog.rs:255
 msgid "Change Not Sent"
 msgstr "Änderung nicht gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:224
-#: apps/gnome/src/standing_orders_view.rs:277
+#: crates/kontofux-app/src/payment_dialog.rs:229
+#: apps/gnome/src/standing_orders_view.rs:327
 msgid "Standing Order Not Changed"
 msgstr "Dauerauftrag nicht geändert"
 
-#: crates/kontofux-app/src/payment_dialog.rs:226
+#: crates/kontofux-app/src/payment_dialog.rs:231
 msgid ""
 "Kontofux can't tell whether your bank changed the standing order. Fetch the "
 "standing orders again to check before you change it again."
@@ -8978,11 +9078,11 @@ msgstr ""
 "Rufen Sie die Daueraufträge erneut ab, um das zu prüfen, bevor Sie ihn noch "
 "einmal ändern."
 
-#: crates/kontofux-app/src/payment_dialog.rs:230
+#: crates/kontofux-app/src/payment_dialog.rs:235
 msgid "Standing Order Suspended"
 msgstr "Dauerauftrag ausgesetzt"
 
-#: crates/kontofux-app/src/payment_dialog.rs:231
+#: crates/kontofux-app/src/payment_dialog.rs:236
 msgid ""
 "Your bank accepted the suspension of the standing order to {payee} "
 "({amount})."
@@ -8990,16 +9090,16 @@ msgstr ""
 "Ihre Bank hat die Aussetzung des Dauerauftrags an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:232
+#: crates/kontofux-app/src/payment_dialog.rs:237
 msgid "Suspension Not Sent"
 msgstr "Aussetzung nicht gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:233
-#: apps/gnome/src/standing_orders_view.rs:356
+#: crates/kontofux-app/src/payment_dialog.rs:238
+#: apps/gnome/src/standing_orders_view.rs:406
 msgid "Standing Order Not Suspended"
 msgstr "Dauerauftrag nicht ausgesetzt"
 
-#: crates/kontofux-app/src/payment_dialog.rs:235
+#: crates/kontofux-app/src/payment_dialog.rs:240
 msgid ""
 "Kontofux can't tell whether your bank suspended the standing order. Fetch "
 "the standing orders again to check before you suspend it again."
@@ -9008,28 +9108,28 @@ msgstr ""
 "hat. Rufen Sie die Daueraufträge erneut ab, um das zu prüfen, bevor Sie ihn "
 "noch einmal aussetzen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:239
+#: crates/kontofux-app/src/payment_dialog.rs:244
 msgid "Standing Order Deleted"
 msgstr "Dauerauftrag gelöscht"
 
-#: crates/kontofux-app/src/payment_dialog.rs:240
+#: crates/kontofux-app/src/payment_dialog.rs:245
 msgid ""
 "Your bank accepted the deletion of the standing order to {payee} ({amount})."
 msgstr ""
 "Ihre Bank hat die Löschung des Dauerauftrags an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:241
-#: crates/kontofux-app/src/payment_dialog.rs:259
+#: crates/kontofux-app/src/payment_dialog.rs:246
+#: crates/kontofux-app/src/payment_dialog.rs:264
 msgid "Deletion Not Sent"
 msgstr "Löschung nicht gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:242
-#: apps/gnome/src/standing_orders_view.rs:398
+#: crates/kontofux-app/src/payment_dialog.rs:247
+#: apps/gnome/src/standing_orders_view.rs:448
 msgid "Standing Order Not Deleted"
 msgstr "Dauerauftrag nicht gelöscht"
 
-#: crates/kontofux-app/src/payment_dialog.rs:244
+#: crates/kontofux-app/src/payment_dialog.rs:249
 msgid ""
 "Kontofux can't tell whether your bank deleted the standing order. Fetch the "
 "standing orders again to check."
@@ -9037,11 +9137,11 @@ msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank den Dauerauftrag gelöscht hat. "
 "Rufen Sie die Daueraufträge erneut ab, um das zu prüfen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:248
+#: crates/kontofux-app/src/payment_dialog.rs:253
 msgid "Transfer Changed"
 msgstr "Überweisung geändert"
 
-#: crates/kontofux-app/src/payment_dialog.rs:249
+#: crates/kontofux-app/src/payment_dialog.rs:254
 msgid ""
 "Your bank accepted the change of the scheduled transfer to {payee} "
 "({amount})."
@@ -9049,12 +9149,12 @@ msgstr ""
 "Ihre Bank hat die Änderung der Terminüberweisung an {payee} ({amount}) "
 "angenommen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:251
-#: apps/gnome/src/scheduled_transfers_view.rs:210
+#: crates/kontofux-app/src/payment_dialog.rs:256
+#: apps/gnome/src/scheduled_transfers_view.rs:250
 msgid "Transfer Not Changed"
 msgstr "Überweisung nicht geändert"
 
-#: crates/kontofux-app/src/payment_dialog.rs:253
+#: crates/kontofux-app/src/payment_dialog.rs:258
 msgid ""
 "Kontofux can't tell whether your bank changed the scheduled transfer. Fetch "
 "the scheduled transfers again to check before you change it again."
@@ -9063,11 +9163,11 @@ msgstr ""
 "hat. Rufen Sie die Terminüberweisungen erneut ab, um das zu prüfen, bevor "
 "Sie sie noch einmal ändern."
 
-#: crates/kontofux-app/src/payment_dialog.rs:257
+#: crates/kontofux-app/src/payment_dialog.rs:262
 msgid "Transfer Deleted"
 msgstr "Überweisung gelöscht"
 
-#: crates/kontofux-app/src/payment_dialog.rs:258
+#: crates/kontofux-app/src/payment_dialog.rs:263
 msgid ""
 "Your bank accepted the deletion of the scheduled transfer to {payee} "
 "({amount}). It won't be executed."
@@ -9075,12 +9175,12 @@ msgstr ""
 "Ihre Bank hat die Löschung der Terminüberweisung an {payee} ({amount}) "
 "angenommen. Sie wird nicht ausgeführt."
 
-#: crates/kontofux-app/src/payment_dialog.rs:260
-#: apps/gnome/src/scheduled_transfers_view.rs:219
+#: crates/kontofux-app/src/payment_dialog.rs:265
+#: apps/gnome/src/scheduled_transfers_view.rs:259
 msgid "Transfer Not Deleted"
 msgstr "Überweisung nicht gelöscht"
 
-#: crates/kontofux-app/src/payment_dialog.rs:262
+#: crates/kontofux-app/src/payment_dialog.rs:267
 msgid ""
 "Kontofux can't tell whether your bank deleted the scheduled transfer. Fetch "
 "the scheduled transfers again to check."
@@ -9088,23 +9188,23 @@ msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank die Terminüberweisung gelöscht "
 "hat. Rufen Sie die Terminüberweisungen erneut ab, um das zu prüfen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:266
+#: crates/kontofux-app/src/payment_dialog.rs:271
 msgid "Order Sent"
 msgstr "Auftrag gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:267
+#: crates/kontofux-app/src/payment_dialog.rs:272
 msgid "Your bank accepted the order."
 msgstr "Ihre Bank hat den Auftrag angenommen."
 
-#: crates/kontofux-app/src/payment_dialog.rs:268
+#: crates/kontofux-app/src/payment_dialog.rs:273
 msgid "Order Not Sent"
 msgstr "Auftrag nicht gesendet"
 
-#: crates/kontofux-app/src/payment_dialog.rs:269
+#: crates/kontofux-app/src/payment_dialog.rs:274
 msgid "Order Not Executed"
 msgstr "Auftrag nicht ausgeführt"
 
-#: crates/kontofux-app/src/payment_dialog.rs:271
+#: crates/kontofux-app/src/payment_dialog.rs:276
 msgid ""
 "Kontofux can't tell whether your bank executed the order. Check with your "
 "bank before you send it again."
@@ -9112,11 +9212,11 @@ msgstr ""
 "Kontofux kann nicht feststellen, ob Ihre Bank den Auftrag ausgeführt hat. "
 "Fragen Sie bei Ihrer Bank nach, bevor Sie ihn erneut senden."
 
-#: crates/kontofux-app/src/payment_dialog.rs:305
+#: crates/kontofux-app/src/payment_dialog.rs:310
 msgid "Instant Transfer Failed"
 msgstr "Echtzeitüberweisung fehlgeschlagen"
 
-#: crates/kontofux-app/src/payment_dialog.rs:308
+#: crates/kontofux-app/src/payment_dialog.rs:313
 msgid ""
 "Your bank accepted the instant transfer of {amount} to {payee}, but reports "
 "that it failed afterwards: the money should come back to your account. Check "
@@ -9126,42 +9226,42 @@ msgstr ""
 "meldet aber, dass sie danach fehlgeschlagen ist: Das Geld sollte auf Ihr "
 "Konto zurückkommen. Prüfen Sie Ihr Konto, bevor Sie sie erneut senden."
 
-#: crates/kontofux-app/src/payment_dialog.rs:320
+#: crates/kontofux-app/src/payment_dialog.rs:325
 #: crates/kontofux-app/src/payment_orders_view.rs:91
 msgid "Cancelled"
 msgstr "Abgebrochen"
 
-#: crates/kontofux-app/src/payment_dialog.rs:321
+#: crates/kontofux-app/src/payment_dialog.rs:326
 msgid "It was cancelled before it was authorized."
 msgstr "Der Auftrag wurde abgebrochen, bevor er freigegeben war."
 
-#: crates/kontofux-app/src/payment_dialog.rs:326
+#: crates/kontofux-app/src/payment_dialog.rs:331
 msgid "Your bank refused it."
 msgstr "Ihre Bank hat den Auftrag abgelehnt."
 
 #. `Unknown`, and anything unexpected: never "failed", never
 #. "done".
-#: crates/kontofux-app/src/payment_dialog.rs:343
+#: crates/kontofux-app/src/payment_dialog.rs:348
 msgid "Outcome Unknown"
 msgstr "Ergebnis unbekannt"
 
-#: crates/kontofux-app/src/payment_dialog.rs:408
+#: crates/kontofux-app/src/payment_dialog.rs:413
 msgid "The payee name matched the account."
 msgstr "Der Empfängername stimmte mit dem Konto überein."
 
-#: crates/kontofux-app/src/payment_dialog.rs:410
+#: crates/kontofux-app/src/payment_dialog.rs:415
 msgid "The payee name almost matched; the account holder is “{name}”."
 msgstr "Der Empfängername stimmte fast überein; der Kontoinhaber ist „{name}“."
 
-#: crates/kontofux-app/src/payment_dialog.rs:412
+#: crates/kontofux-app/src/payment_dialog.rs:417
 msgid "The payee name almost matched."
 msgstr "Der Empfängername stimmte fast überein."
 
-#: crates/kontofux-app/src/payment_dialog.rs:413
+#: crates/kontofux-app/src/payment_dialog.rs:418
 msgid "The payee name did not match the account."
 msgstr "Der Empfängername stimmte nicht mit dem Konto überein."
 
-#: crates/kontofux-app/src/payment_dialog.rs:423
+#: crates/kontofux-app/src/payment_dialog.rs:428
 msgid "You chose to send it anyway."
 msgstr "Sie haben sich entschieden, trotzdem zu senden."
 
@@ -9713,49 +9813,53 @@ msgstr "Nicht gesendet"
 msgid "Outcome unknown"
 msgstr "Ergebnis unbekannt"
 
-#: crates/kontofux-app/src/payment_orders_view.rs:98
+#: crates/kontofux-app/src/payment_orders_view.rs:99
+msgid "Instant transfer failed"
+msgstr "Echtzeitüberweisung fehlgeschlagen"
+
+#: crates/kontofux-app/src/payment_orders_view.rs:107
 msgid "Kontofux could not hand it to the bank."
 msgstr "Kontofux konnte den Auftrag nicht an die Bank übergeben."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:99
+#: crates/kontofux-app/src/payment_orders_view.rs:108
 msgid "Your bank could not be reached."
 msgstr "Ihre Bank war nicht erreichbar."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:100
+#: crates/kontofux-app/src/payment_orders_view.rs:109
 msgid "The connection to your bank was not secure."
 msgstr "Die Verbindung zu Ihrer Bank war nicht sicher."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:101
+#: crates/kontofux-app/src/payment_orders_view.rs:110
 msgid "Your bank did not accept the PIN or login name."
 msgstr "Ihre Bank hat die PIN oder den Anmeldenamen nicht akzeptiert."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:102
+#: crates/kontofux-app/src/payment_orders_view.rs:111
 msgid "Your bank has blocked the online banking access."
 msgstr "Ihre Bank hat den Onlinebanking-Zugang gesperrt."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:103
+#: crates/kontofux-app/src/payment_orders_view.rs:112
 msgid "Your bank's rules for this account did not allow it."
 msgstr ""
 "Die Regeln Ihrer Bank für dieses Konto haben den Auftrag nicht zugelassen."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:104
+#: crates/kontofux-app/src/payment_orders_view.rs:113
 msgid "It was cancelled before it was sent."
 msgstr "Der Auftrag wurde abgebrochen, bevor er gesendet wurde."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:105
+#: crates/kontofux-app/src/payment_orders_view.rs:114
 msgid "Your bank's parameters changed after you reviewed it."
 msgstr ""
 "Die Parameter Ihrer Bank haben sich geändert, nachdem Sie ihn geprüft haben."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:106
+#: crates/kontofux-app/src/payment_orders_view.rs:115
 msgid "Orders whose outcome is unknown had to be checked first."
 msgstr "Aufträge mit unbekanntem Ergebnis mussten zuerst geprüft werden."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:107
+#: crates/kontofux-app/src/payment_orders_view.rs:116
 msgid "An error occurred before it was sent."
 msgstr "Vor dem Senden ist ein Fehler aufgetreten."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:116
+#: crates/kontofux-app/src/payment_orders_view.rs:125
 msgid ""
 "Kontofux had recorded this order as “{state}”, but its booking arrived: your "
 "bank executed it. If you sent it again, check your account for a double "
@@ -9765,25 +9869,25 @@ msgstr ""
 "eingegangen: Ihre Bank hat ihn ausgeführt. Falls Sie ihn erneut gesendet "
 "haben, prüfen Sie Ihr Konto auf eine Doppelzahlung."
 
-#: crates/kontofux-app/src/payment_orders_view.rs:125
+#: crates/kontofux-app/src/payment_orders_view.rs:134
 msgid "accepted by the bank"
 msgstr "von der Bank angenommen"
 
 #. Translators: {date} when the order was sent, {status} e.g. "outcome
 #. unknown".
-#: crates/kontofux-app/src/payment_orders_view.rs:130
+#: crates/kontofux-app/src/payment_orders_view.rs:139
 msgid "Bank order of {date}: {status}"
 msgstr "Bankauftrag vom {date}: {status}"
 
 #. Translators: the bank's number of a transfer or a standing order
 #. ("Auftragsidentifikation").
-#: crates/kontofux-app/src/payment_orders_view.rs:196
+#: crates/kontofux-app/src/payment_orders_view.rs:205
 msgid "Bank’s Order ID"
 msgstr "Auftrags-ID der Bank"
 
 #. Translators: the bank's reference of a transfer it took on
 #. ("Verarbeitungsreferenz").
-#: crates/kontofux-app/src/payment_orders_view.rs:199
+#: crates/kontofux-app/src/payment_orders_view.rs:208
 msgid "Processing Reference"
 msgstr "Bearbeitungsreferenz"
 
@@ -10074,7 +10178,7 @@ msgstr "Lizenz"
 
 #. Translators: how a transaction got into Kontofux.
 #: crates/kontofux-app/src/plugins_page.rs:284
-#: crates/kontofux-app/src/transaction_details.rs:435
+#: crates/kontofux-app/src/transaction_details.rs:437
 msgid "Source"
 msgstr "Herkunft"
 
@@ -11822,12 +11926,12 @@ msgid "Counterparty, Purpose or Booking Text Contains"
 msgstr "Gegenseite, Verwendungszweck oder Buchungstext enthält"
 
 #: crates/kontofux-app/src/rule_dialog.rs:72
-#: crates/kontofux-app/src/transaction_details.rs:289
+#: crates/kontofux-app/src/transaction_details.rs:291
 msgid "Counterparty IBAN"
 msgstr "IBAN der Gegenseite"
 
 #: crates/kontofux-app/src/rule_dialog.rs:75
-#: crates/kontofux-app/src/transaction_details.rs:425
+#: crates/kontofux-app/src/transaction_details.rs:427
 msgid "Transaction Code"
 msgstr "Geschäftsvorfallcode"
 
@@ -12077,11 +12181,11 @@ msgid "Your bank doesn't offer scheduled transfers for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Terminüberweisungen an."
 
 #. Translators: dialog title, e.g. "Scheduled Transfers – Girokonto".
-#: apps/gnome/src/scheduled_transfers_view.rs:68
+#: apps/gnome/src/scheduled_transfers_view.rs:73
 msgid "Scheduled Transfers – {account}"
 msgstr "Terminüberweisungen – {account}"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:70
+#: apps/gnome/src/scheduled_transfers_view.rs:75
 msgid ""
 "Kontofux shows the transfers on a later date your bank holds for this "
 "account and hasn't executed yet. Fetching them may ask for your PIN and a "
@@ -12091,37 +12195,50 @@ msgstr ""
 "dieses Konto führt und noch nicht ausgeführt hat. Beim Abrufen werden Sie "
 "eventuell nach PIN und TAN gefragt."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:72
+#: apps/gnome/src/scheduled_transfers_view.rs:77
 msgid "_Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen _abrufen"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:73
+#: apps/gnome/src/scheduled_transfers_view.rs:78
 msgid "No Scheduled Transfers"
 msgstr "Keine Terminüberweisungen"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:74
+#: apps/gnome/src/scheduled_transfers_view.rs:79
 msgid "Your bank holds no transfers on a later date for this account."
 msgstr ""
 "Ihre Bank führt für dieses Konto keine Überweisungen auf ein späteres Datum."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:75
+#: apps/gnome/src/scheduled_transfers_view.rs:80
+msgid ""
+"The last list Kontofux read has no scheduled transfers, but your bank may "
+"hold some."
+msgstr ""
+"Die zuletzt gelesene Liste enthält keine Terminüberweisungen, bei Ihrer Bank "
+"liegen aber möglicherweise welche vor."
+
+#: apps/gnome/src/scheduled_transfers_view.rs:81
 msgid "Your bank doesn't list scheduled transfers for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Terminüberweisungen bereit."
 
-#: apps/gnome/src/scheduled_transfers_view.rs:76
+#: apps/gnome/src/scheduled_transfers_view.rs:82
 msgid "Could Not Fetch Scheduled Transfers"
 msgstr "Terminüberweisungen konnten nicht abgerufen werden"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:123
-#: apps/gnome/src/standing_orders_view.rs:169
+#: apps/gnome/src/scheduled_transfers_view.rs:137
+#: apps/gnome/src/standing_orders_view.rs:174
+msgid "Choose the Order Again"
+msgstr "Auftrag erneut auswählen"
+
+#: apps/gnome/src/scheduled_transfers_view.rs:163
+#: apps/gnome/src/standing_orders_view.rs:205
 msgid "Change"
 msgstr "Ändern"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:156
+#: apps/gnome/src/scheduled_transfers_view.rs:196
 msgid "Execute On"
 msgstr "Ausführen am"
 
-#: apps/gnome/src/scheduled_transfers_view.rs:168
+#: apps/gnome/src/scheduled_transfers_view.rs:208
 msgid "Change Scheduled Transfer"
 msgstr "Terminüberweisung ändern"
 
@@ -12465,21 +12582,21 @@ msgid_plural "{n} accounts switched"
 msgstr[0] "Konto gewechselt"
 msgstr[1] "{n} Konten gewechselt"
 
-#: apps/gnome/src/standing_orders_view.rs:52
+#: apps/gnome/src/standing_orders_view.rs:53
 msgid "Your bank doesn't offer standing orders for this account."
 msgstr "Ihre Bank bietet für dieses Konto keine Daueraufträge an."
 
-#: apps/gnome/src/standing_orders_view.rs:62
-#: apps/gnome/src/standing_orders_view.rs:240
+#: apps/gnome/src/standing_orders_view.rs:61
+#: apps/gnome/src/standing_orders_view.rs:290
 msgid "New Standing Order"
 msgstr "Neuer Dauerauftrag"
 
 #. Translators: dialog title, e.g. "Standing Orders – Girokonto".
-#: apps/gnome/src/standing_orders_view.rs:79
+#: apps/gnome/src/standing_orders_view.rs:85
 msgid "Standing Orders – {account}"
 msgstr "Daueraufträge – {account}"
 
-#: apps/gnome/src/standing_orders_view.rs:81
+#: apps/gnome/src/standing_orders_view.rs:87
 msgid ""
 "Kontofux shows the standing orders your bank has for this account. Fetching "
 "them may ask for your PIN and a TAN."
@@ -12487,39 +12604,47 @@ msgstr ""
 "Kontofux zeigt die Daueraufträge, die Ihre Bank für dieses Konto führt. Beim "
 "Abrufen werden Sie eventuell nach PIN und TAN gefragt."
 
-#: apps/gnome/src/standing_orders_view.rs:83
+#: apps/gnome/src/standing_orders_view.rs:89
 msgid "_Fetch Standing Orders"
 msgstr "Daueraufträge _abrufen"
 
-#: apps/gnome/src/standing_orders_view.rs:84
+#: apps/gnome/src/standing_orders_view.rs:90
 msgid "No Standing Orders"
 msgstr "Keine Daueraufträge"
 
-#: apps/gnome/src/standing_orders_view.rs:85
+#: apps/gnome/src/standing_orders_view.rs:91
 msgid "Your bank has no standing orders for this account."
 msgstr "Ihre Bank hat für dieses Konto keine Daueraufträge."
 
-#: apps/gnome/src/standing_orders_view.rs:86
+#: apps/gnome/src/standing_orders_view.rs:92
+msgid ""
+"The last list Kontofux read has no standing orders, but your bank may have "
+"some."
+msgstr ""
+"Die zuletzt gelesene Liste enthält keine Daueraufträge, bei Ihrer Bank "
+"liegen aber möglicherweise welche vor."
+
+#: apps/gnome/src/standing_orders_view.rs:93
 msgid "Your bank doesn't list standing orders for this account."
 msgstr "Ihre Bank stellt für dieses Konto keine Daueraufträge bereit."
 
-#: apps/gnome/src/standing_orders_view.rs:87
+#: apps/gnome/src/standing_orders_view.rs:94
 msgid "Could Not Fetch Standing Orders"
 msgstr "Daueraufträge konnten nicht abgerufen werden"
 
-#: apps/gnome/src/standing_orders_view.rs:158
+#: apps/gnome/src/standing_orders_view.rs:192
 msgid "Suspended"
 msgstr "Ausgesetzt"
 
-#: apps/gnome/src/standing_orders_view.rs:178
+#: apps/gnome/src/standing_orders_view.rs:214
 msgid "Suspend"
 msgstr "Aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:231
+#: apps/gnome/src/standing_orders_view.rs:281
 msgid "Applies From"
 msgstr "Gilt ab"
 
-#: apps/gnome/src/standing_orders_view.rs:232
+#: apps/gnome/src/standing_orders_view.rs:282
 msgid ""
 "Your bank can apply the change from a later execution. Leave the date empty "
 "to change the standing order from its next execution."
@@ -12528,51 +12653,51 @@ msgstr ""
 "Sie das Datum leer, um den Dauerauftrag ab seiner nächsten Ausführung zu "
 "ändern."
 
-#: apps/gnome/src/standing_orders_view.rs:233
+#: apps/gnome/src/standing_orders_view.rs:283
 msgid "From Execution On"
 msgstr "Ab Ausführung am"
 
-#: apps/gnome/src/standing_orders_view.rs:234
+#: apps/gnome/src/standing_orders_view.rs:284
 msgid "From execution on"
 msgstr "Ab Ausführung am"
 
-#: apps/gnome/src/standing_orders_view.rs:240
+#: apps/gnome/src/standing_orders_view.rs:290
 msgid "Change Standing Order"
 msgstr "Dauerauftrag ändern"
 
-#: apps/gnome/src/standing_orders_view.rs:279
+#: apps/gnome/src/standing_orders_view.rs:329
 msgid "Standing Order Not Possible"
 msgstr "Dauerauftrag nicht möglich"
 
-#: apps/gnome/src/standing_orders_view.rs:310
+#: apps/gnome/src/standing_orders_view.rs:360
 msgid "Skip"
 msgstr "Aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:311
+#: apps/gnome/src/standing_orders_view.rs:361
 msgid "Next Executions"
 msgstr "Nächste Ausführungen"
 
-#: apps/gnome/src/standing_orders_view.rs:311
+#: apps/gnome/src/standing_orders_view.rs:361
 msgid "Until a Date"
 msgstr "Bis zu einem Datum"
 
-#: apps/gnome/src/standing_orders_view.rs:312
+#: apps/gnome/src/standing_orders_view.rs:362
 msgid "Executions"
 msgstr "Ausführungen"
 
-#: apps/gnome/src/standing_orders_view.rs:315
+#: apps/gnome/src/standing_orders_view.rs:365
 msgid "Last Skipped Execution"
 msgstr "Letzte ausgesetzte Ausführung"
 
-#: apps/gnome/src/standing_orders_view.rs:315
+#: apps/gnome/src/standing_orders_view.rs:365
 msgid "Last skipped execution"
 msgstr "Letzte ausgesetzte Ausführung"
 
-#: apps/gnome/src/standing_orders_view.rs:326
+#: apps/gnome/src/standing_orders_view.rs:376
 msgid "Suspension"
 msgstr "Aussetzung"
 
-#: apps/gnome/src/standing_orders_view.rs:327
+#: apps/gnome/src/standing_orders_view.rs:377
 msgid ""
 "Your bank skips these executions of the standing order and executes it again "
 "afterwards."
@@ -12580,19 +12705,19 @@ msgstr ""
 "Ihre Bank lässt diese Ausführungen des Dauerauftrags aus und führt ihn "
 "danach wieder aus."
 
-#: apps/gnome/src/standing_orders_view.rs:337
+#: apps/gnome/src/standing_orders_view.rs:387
 msgid "Suspend Standing Order"
 msgstr "Dauerauftrag aussetzen"
 
-#: apps/gnome/src/standing_orders_view.rs:348
+#: apps/gnome/src/standing_orders_view.rs:398
 msgid "Choose the last execution to skip."
 msgstr "Wählen Sie die letzte Ausführung, die ausgesetzt werden soll."
 
-#: apps/gnome/src/standing_orders_view.rs:369
+#: apps/gnome/src/standing_orders_view.rs:419
 msgid "Deletion"
 msgstr "Löschung"
 
-#: apps/gnome/src/standing_orders_view.rs:370
+#: apps/gnome/src/standing_orders_view.rs:420
 msgid ""
 "Your bank can delete the standing order from a later execution on: it is "
 "executed for the last time before that date. Leave the date empty to delete "
@@ -12602,15 +12727,15 @@ msgstr ""
 "wird vor diesem Datum zum letzten Mal ausgeführt. Lassen Sie das Datum leer, "
 "um ihn sofort zu löschen."
 
-#: apps/gnome/src/standing_orders_view.rs:371
+#: apps/gnome/src/standing_orders_view.rs:421
 msgid "No Executions From"
 msgstr "Keine Ausführungen ab"
 
-#: apps/gnome/src/standing_orders_view.rs:372
+#: apps/gnome/src/standing_orders_view.rs:422
 msgid "No executions from"
 msgstr "Keine Ausführungen ab"
 
-#: apps/gnome/src/standing_orders_view.rs:380
+#: apps/gnome/src/standing_orders_view.rs:430
 msgid "Delete Standing Order"
 msgstr "Dauerauftrag löschen"
 
@@ -13246,105 +13371,105 @@ msgstr "Am {date}"
 msgid "Also Reported by Your Bank"
 msgstr "Auch von Ihrer Bank gemeldet"
 
-#: crates/kontofux-app/src/transaction_details.rs:285
+#: crates/kontofux-app/src/transaction_details.rs:287
 msgid "Recipient IBAN"
 msgstr "IBAN des Empfängers"
 
-#: crates/kontofux-app/src/transaction_details.rs:285
+#: crates/kontofux-app/src/transaction_details.rs:287
 msgid "Recipient BIC"
 msgstr "BIC des Empfängers"
 
-#: crates/kontofux-app/src/transaction_details.rs:288
+#: crates/kontofux-app/src/transaction_details.rs:290
 msgid "Payer IBAN"
 msgstr "IBAN des Auftraggebers"
 
-#: crates/kontofux-app/src/transaction_details.rs:288
+#: crates/kontofux-app/src/transaction_details.rs:290
 msgid "Payer BIC"
 msgstr "BIC des Auftraggebers"
 
-#: crates/kontofux-app/src/transaction_details.rs:289
+#: crates/kontofux-app/src/transaction_details.rs:291
 msgid "Counterparty BIC"
 msgstr "BIC der Gegenseite"
 
 #. Translators: on whose behalf the recipient of a payment is paid,
 #. e.g. the shop behind a payment service ("Abweichender Empfänger").
-#: crates/kontofux-app/src/transaction_details.rs:301
+#: crates/kontofux-app/src/transaction_details.rs:303
 msgid "Ultimate Recipient"
 msgstr "Abweichender Empfänger"
 
 #. Translators: on whose behalf the payer pays ("Abweichender
 #. Auftraggeber").
-#: crates/kontofux-app/src/transaction_details.rs:304
+#: crates/kontofux-app/src/transaction_details.rs:306
 msgid "Ultimate Payer"
 msgstr "Abweichender Auftraggeber"
 
-#: crates/kontofux-app/src/transaction_details.rs:305
+#: crates/kontofux-app/src/transaction_details.rs:307
 msgid "Ultimate Counterparty"
 msgstr "Abweichende Gegenseite"
 
 #. Translators: below a recipient's name, IBAN or BIC the bank didn't
 #. send, taken from the transfer the user sent with Kontofux.
-#: crates/kontofux-app/src/transaction_details.rs:324
+#: crates/kontofux-app/src/transaction_details.rs:326
 msgid "From your transfer"
 msgstr "Aus Ihrer Überweisung"
 
-#: crates/kontofux-app/src/transaction_details.rs:328
+#: crates/kontofux-app/src/transaction_details.rs:330
 msgid "From the details of your account “{account}”"
 msgstr "Aus den Angaben zu Ihrem Konto „{account}“"
 
-#: crates/kontofux-app/src/transaction_details.rs:349
+#: crates/kontofux-app/src/transaction_details.rs:351
 msgid "Yes"
 msgstr "Ja"
 
-#: crates/kontofux-app/src/transaction_details.rs:349
+#: crates/kontofux-app/src/transaction_details.rs:351
 #: apps/gnome/src/transactions.rs:2181 apps/gnome/src/transactions.rs:2204
 msgid "No"
 msgstr "Nein"
 
 #. Translators: the user's account a transaction is on.
-#: crates/kontofux-app/src/transaction_details.rs:369
+#: crates/kontofux-app/src/transaction_details.rs:371
 msgid "Your Account"
 msgstr "Ihr Konto"
 
 #. Translators: when a transaction's transfer was sent, e.g. "Instant
 #. transfer · 11.12.2026 14:05".
-#: crates/kontofux-app/src/transaction_details.rs:375
+#: crates/kontofux-app/src/transaction_details.rs:377
 msgid "Sent With Kontofux"
 msgstr "Mit Kontofux gesendet"
 
-#: crates/kontofux-app/src/transaction_details.rs:404
+#: crates/kontofux-app/src/transaction_details.rs:406
 msgid "Customer Reference"
 msgstr "Kundenreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:405
+#: crates/kontofux-app/src/transaction_details.rs:407
 msgid "Batch Reference"
 msgstr "Sammlerreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:406
+#: crates/kontofux-app/src/transaction_details.rs:408
 msgid "Bank Reference"
 msgstr "Bankreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:420
+#: crates/kontofux-app/src/transaction_details.rs:422
 msgid "Imported from a file"
 msgstr "Aus Datei importiert"
 
-#: crates/kontofux-app/src/transaction_details.rs:421
+#: crates/kontofux-app/src/transaction_details.rs:423
 msgid "Online banking"
 msgstr "Onlinebanking"
 
-#: crates/kontofux-app/src/transaction_details.rs:424
+#: crates/kontofux-app/src/transaction_details.rs:426
 msgid "Purpose Code"
 msgstr "Purpose Code"
 
-#: crates/kontofux-app/src/transaction_details.rs:426
+#: crates/kontofux-app/src/transaction_details.rs:428
 msgid "Booking Key"
 msgstr "Buchungsschlüssel"
 
-#: crates/kontofux-app/src/transaction_details.rs:427
+#: crates/kontofux-app/src/transaction_details.rs:429
 msgid "Text Key Extension"
 msgstr "Textschlüsselergänzung"
 
-#: crates/kontofux-app/src/transaction_details.rs:428
+#: crates/kontofux-app/src/transaction_details.rs:430
 msgid "Primanota Number"
 msgstr "Primanota-Nummer"
 

@@ -35,8 +35,10 @@
 //! to skip it. A skipped challenge is cancelled like a declined one, but the
 //! operation goes on: the call fails with [`Failure::Skipped`], and the
 //! library keeps the dialog open for the next call. Where nobody is to be
-//! asked at all ([`Asking::Never`]: the lists of held orders read along with
-//! a sync), every challenge is given up that way without a prompt.
+//! asked at all ([`Asking::Never`]: where instant transfers stand, asked along
+//! with a sync), every challenge is given up that way without a prompt. A call
+//! that can't bring a challenge ([`Session::run_without_tan`]: the lists of held
+//! orders read along with a sync) needs none of this.
 
 mod decoupled;
 mod payee;
@@ -168,6 +170,25 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
                 Step::Challenge(challenge) => step = self.answer(challenge)?,
             }
         }
+    }
+
+    /// As [`Self::run`], for a `call` the library never lets the bank answer
+    /// with a challenge.
+    ///
+    /// # Errors
+    ///
+    /// See [`Failure`]; a bank that wants a TAN for it is
+    /// [`NotOffered::AuthenticationRequired`](kontofux_fints_banking::NotOffered::AuthenticationRequired).
+    pub fn run_without_tan<V>(
+        &mut self,
+        call: impl FnOnce(&mut Bank<T, S>, &Credentials) -> Result<Reply<V>, Error>,
+    ) -> Result<Reply<V>, Failure> {
+        let credentials = self.pins.credentials()?;
+        let result = call(self.bank, credentials);
+        self.pins.note(&result);
+        let reply = result.map_err(Failure::Bank)?;
+        self.report_messages(&reply);
+        Ok(reply)
     }
 
     /// Answers `challenge` and resumes the call with the answer.

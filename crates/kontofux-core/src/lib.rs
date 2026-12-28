@@ -122,8 +122,8 @@ pub use model::{
 };
 pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
-    generate_end_to_end_reference, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem, PaymentRules,
-    Reconciliation,
+    generate_end_to_end_reference, InstantReport, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem,
+    PaymentRules, Reconciliation,
 };
 pub use plugins::{
     ApprovalError, LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey,

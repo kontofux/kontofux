@@ -146,6 +146,8 @@ pub(super) struct Plans {
     /// Past payments of the standing orders, by transaction.
     pub regular: HashSet<u64>,
     pub lists: Vec<ListUsed>,
+    /// The accounts with a list that never came although it was asked for.
+    pub list_missing: Vec<u32>,
 }
 
 impl Plans {
@@ -785,6 +787,9 @@ impl Plans {
             plans.stop_receiving(source, &plan);
             plans.replace_by_singles(source, plan.account, &plan.singles, &series);
             plans.lists.append(&mut plan.lists);
+            if plan.list_missing {
+                plans.list_missing.push(plan.account);
+            }
         }
         plans
     }
@@ -1035,6 +1040,8 @@ struct AccountPlan {
     /// order.
     immediate: Vec<(u64, Dated)>,
     lists: Vec<ListUsed>,
+    /// Reading a list failed, and there is no older one.
+    list_missing: bool,
     /// Its entries with money out, by day.
     entries: Vec<Entry>,
     /// Payments that may be one of a recurring series.
@@ -1054,6 +1061,7 @@ impl AccountPlan {
             transfers: Vec::new(),
             immediate: Vec::new(),
             lists: Vec::new(),
+            list_missing: false,
             entries: Vec::new(),
             singles: Vec::new(),
         };
@@ -1063,14 +1071,14 @@ impl AccountPlan {
         copies.retain(|&copy| copy != account_id);
         copies.insert(0, account_id);
 
-        let lists = copies.iter().map(|&copy| source.database.held_standing_orders(copy));
-        let (reading, listed) = plan.read(lists, HeldKind::StandingOrders);
+        let lists = copies.iter().map(|&copy| (copy, source.database.held_standing_orders(copy)));
+        let (reading, listed) = plan.read(source.database, HeldKind::StandingOrders, lists.collect());
         plan.agreements =
             reading.map_or_else(Vec::new, |r| listed.iter().map(|o| Agreement::listed(o, date_of(r.at))).collect());
         plan.lay_over_standing_orders(source, reading, orders);
 
-        let lists = copies.iter().map(|&copy| source.database.held_scheduled_transfers(copy));
-        let (reading, listed) = plan.read(lists, HeldKind::ScheduledTransfers);
+        let lists = copies.iter().map(|&copy| (copy, source.database.held_scheduled_transfers(copy)));
+        let (reading, listed) = plan.read(source.database, HeldKind::ScheduledTransfers, lists.collect());
         plan.transfers = listed.iter().map(|transfer| listed_transfer(transfer, reading)).collect();
         plan.lay_over_transfers(source, reading, orders);
         plan.add_immediate(source, orders);
@@ -1092,23 +1100,29 @@ impl AccountPlan {
         (booked.account_id == self.account_id).then_some(booked.id)
     }
 
-    /// The orders of the first of `lists` if it was read, else of the one
-    /// read last, and what is known of it.
+    /// The orders of the first of `lists` (each with its account) if it was
+    /// read, else of the one read last, and what is known of it.
     fn read<'a, T>(
         &mut self,
-        mut lists: impl Iterator<Item = HeldList<'a, T>>,
+        database: &Database,
         kind: HeldKind,
+        lists: Vec<(u64, HeldList<'a, T>)>,
     ) -> (Option<Reading>, &'a [T]) {
-        let own = lists.next().filter(|own| !matches!(own, HeldList::NeverRead));
-        let list = own.or_else(|| {
-            lists.max_by_key(|list| match list {
-                HeldList::NeverRead => None,
-                HeldList::Read { at, .. } => Some(*at),
-            })
-        });
-        match list {
-            None | Some(HeldList::NeverRead) => (None, &[]),
-            Some(HeldList::Read { orders, at, complete, outdated }) => {
+        let failed_since = |account: u64| database.held_orders_attempt(account, kind).1 > 0;
+        let failed = lists.iter().any(|(account, _)| failed_since(*account));
+        let read_at = |list: &HeldList<'a, T>| match list {
+            HeldList::NeverRead => None,
+            HeldList::Read { at, .. } => Some(*at),
+        };
+        let mut lists = lists.into_iter();
+        let own = lists.next().filter(|(_, own)| read_at(own).is_some());
+        match own.or_else(|| lists.max_by_key(|(_, list)| read_at(list))) {
+            None | Some((_, HeldList::NeverRead)) => {
+                self.list_missing |= failed;
+                (None, &[])
+            }
+            Some((account, HeldList::Read { orders, at, complete, outdated })) => {
+                let outdated = outdated || failed_since(account);
                 self.lists.push(ListUsed { account: self.account, kind, at, complete, outdated });
                 (Some(Reading { at, complete }), orders)
             }

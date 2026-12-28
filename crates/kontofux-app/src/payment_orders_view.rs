@@ -92,6 +92,15 @@ pub fn state_label(state: &PaymentOrderState) -> String {
     }
 }
 
+/// Where an order stands, for its row: its state, unless it is an instant
+/// transfer that failed after the bank had accepted it.
+pub fn order_state_label(order: &PaymentOrder) -> String {
+    match (order.state(), order.instant_status()) {
+        (PaymentOrderState::Accepted, Some(InstantStatus::Failed)) => gettext("Instant transfer failed"),
+        (state, _) => state_label(state),
+    }
+}
+
 /// Why an order never reached the bank, as a sentence.
 pub fn not_sent_text(reason: NotSentReason) -> String {
     match reason {
@@ -224,6 +233,35 @@ mod tests {
         let labels: Vec<String> = states.iter().map(state_label).collect();
         for (index, label) in labels.iter().enumerate() {
             assert!(!labels[..index].contains(label), "{label}");
+        }
+    }
+
+    /// An instant transfer the bank accepted and that failed afterwards isn't
+    /// "accepted": the payee has no money.
+    #[test]
+    fn a_failed_instant_transfer_says_so_in_its_row() {
+        use kontofux_core::{AccountType, Currency, Money, PaymentOutcome};
+        let statuses = [
+            (Some(InstantStatus::Executed), "Accepted by the bank"),
+            (Some(InstantStatus::Failed), "Instant transfer failed"),
+            (None, "Accepted by the bank"),
+        ];
+        for (instant_status, label) in statuses {
+            let mut database = Database::empty();
+            let zero = Money::zero(Currency::EUR);
+            let account = database.add_account("Bank", "Checking".into(), AccountType::Checking, zero);
+            let now = Timestamp(1_794_830_400);
+            let id = database.add_payment_order(order_of(PaymentOrderKind::InstantTransfer, account), now).unwrap();
+            assert_eq!(order_state_label(database.payment_order(id).unwrap()), "Sending");
+            let outcome = PaymentOutcome {
+                state: PaymentOrderState::Accepted,
+                payee_verification: None,
+                payee_warning_accepted: false,
+                instant_status,
+                extras: BankExtras::default(),
+            };
+            database.record_payment_outcome(id, outcome, now).unwrap();
+            assert_eq!(order_state_label(database.payment_order(id).unwrap()), label, "{instant_status:?}");
         }
     }
 

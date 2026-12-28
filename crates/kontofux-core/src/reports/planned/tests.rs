@@ -28,8 +28,8 @@ use crate::reports::{
 };
 use crate::{
     AccountType, Availability, BackendId, BankAccount, BankExtras, BookingStatus, CollectivePayment, ConnectionKind,
-    FinTsPinTan, HeldItems, HeldStandingOrder, HeldTransfer, LinkDecision, ListedSuspension, PaymentDraft,
-    PaymentOutcome, PaymentRules, ReadHeldOrders,
+    FinTsPinTan, HeldAttempt, HeldItems, HeldOutcome, HeldStandingOrder, HeldTransfer, LinkDecision, ListedSuspension,
+    PaymentDraft, PaymentOutcome, PaymentRules, ReadHeldOrders,
 };
 
 pub(in crate::reports) const GIRO: u64 = 1;
@@ -172,13 +172,19 @@ pub(in crate::reports) fn scheduled(payment: HeldPayment, day: Date) -> ListedTr
 }
 
 pub(in crate::reports) fn store(database: &mut Database, account: u64, items: HeldItems, read: Timestamp) {
-    let read = ReadHeldOrders { items, at: read, day: date_of(read), cut_short: false, left_out: 0 };
-    assert_eq!(database.store_held_orders(account, read), crate::HeldStored::Stored);
+    let stored = database.store_held_orders(account, a_list(database, account, items, read));
+    assert_eq!(stored, crate::HeldStored::Stored);
+}
+
+/// `items` as the account's bank gave them, all of them.
+pub(super) fn a_list(database: &Database, account: u64, items: HeldItems, read: Timestamp) -> ReadHeldOrders {
+    let connection_id = database.account_link(account).unwrap().connection_id;
+    ReadHeldOrders { connection_id, items, at: read, day: date_of(read), cut_short: false, left_out: 0 }
 }
 
 /// One the bank says isn't all.
 fn store_incomplete(database: &mut Database, items: HeldItems, read: Timestamp) {
-    let read = ReadHeldOrders { items, at: read, day: date_of(read), cut_short: true, left_out: 0 };
+    let read = ReadHeldOrders { cut_short: true, ..a_list(database, GIRO, items, read) };
     assert_eq!(database.store_held_orders(GIRO, read), crate::HeldStored::Stored);
 }
 
@@ -934,7 +940,7 @@ fn a_list_of_the_day_a_standing_order_was_sent_need_not_show_it_yet() {
 
 /// Replaces the last list by one with an unreadable order.
 fn store_incomplete_over(database: &mut Database, items: HeldItems, read: Timestamp) {
-    let read = ReadHeldOrders { items, at: read, day: date_of(read), cut_short: false, left_out: 1 };
+    let read = ReadHeldOrders { left_out: 1, ..a_list(database, GIRO, items, read) };
     assert_eq!(database.store_held_orders(GIRO, read), crate::HeldStored::Stored);
 }
 
@@ -1437,6 +1443,46 @@ fn a_failed_instant_transfer_does_not_count() {
     assert_eq!(with(InstantStatus::InProcess), 1);
     assert_eq!(with(InstantStatus::Executed), 1, "the balance was read before");
     assert_eq!(with(InstantStatus::Failed), 0);
+    // A sync finds it out only later: the balance is still of before.
+    let mut database = world();
+    let sent = (ACCEPTED, Some(InstantStatus::InProcess));
+    let id = send_from(&mut database, GIRO, PaymentOrderKind::InstantTransfer, &club, None, at(TODAY, 7), sent);
+    assert_eq!(sure(&database).len(), 1);
+    assert!(database.record_instant_status(id, InstantStatus::Failed, None, at(TODAY, 8)));
+    assert_eq!(sure(&database), []);
+}
+
+#[test]
+fn a_list_that_failed_or_was_cut_short_is_no_complete_one() {
+    let rent = || standing(vec![listed(payment("Hausverwaltung", LANDLORD, 95_000), monthly(1))]);
+    let mut database = world();
+    let state = |database: &Database| {
+        let outlook = outlook(database, TODAY, ReportScope::Account(GIRO));
+        let lists: Vec<_> = outlook.lists.iter().map(|list| (list.complete, list.outdated)).collect();
+        (lists, outlook.list_missing)
+    };
+    let connection = database.account_link(GIRO).unwrap().connection_id;
+    let fail = |database: &mut Database| {
+        let failed = HeldAttempt { day: TODAY, outcome: HeldOutcome::Failed };
+        database.record_held_attempt(GIRO, connection, HeldKind::StandingOrders, failed);
+    };
+    assert_eq!(state(&database), (vec![], false), "nobody asked");
+    fail(&mut database);
+    assert_eq!(state(&database), (vec![], true));
+    store_incomplete(&mut database, rent(), at(nov(9), 6));
+    assert_eq!(state(&database), (vec![(false, false)], false));
+    store(&mut database, GIRO, rent(), at(nov(10), 6));
+    assert_eq!(state(&database), (vec![(true, false)], false));
+    let mut failed = database.clone();
+    fail(&mut failed);
+    assert_eq!(state(&failed), (vec![(true, true)], false));
+    // One cut short leaves the last one, and with it its payments.
+    let cut = ReadHeldOrders { cut_short: true, ..a_list(&database, GIRO, standing(vec![]), at(TODAY, 6)) };
+    assert_eq!(database.store_held_orders(GIRO, cut), crate::HeldStored::LastKept);
+    assert_eq!(state(&database), (vec![(true, true)], false));
+    assert_eq!(from(&database, TODAY), [(dec(1), -95_000)]);
+    store(&mut database, GIRO, rent(), at(TODAY, 7));
+    assert_eq!(state(&database), (vec![(true, false)], false), "read again");
 }
 
 #[test]

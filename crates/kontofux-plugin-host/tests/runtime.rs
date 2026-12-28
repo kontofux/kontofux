@@ -473,6 +473,7 @@ fn account_data_answers_each_account_in_order() {
     };
     let fetch = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: vec![account("card-1", true), account("gone", true), account("card-2", false)],
         statements: vec![],
         movements_without_tan: false,
@@ -502,6 +503,7 @@ fn an_extra_kontofux_can_t_use_is_left_out_and_logged() {
     let mut backend = Setup::default().backend();
     let fetch = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: vec![AccountFetch {
             account: AccountRef { backend_ref: Some("card-1".into()), ..AccountRef::default() },
             balances: false,

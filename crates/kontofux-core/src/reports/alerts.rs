@@ -197,6 +197,7 @@ mod tests {
             per_day: None,
             late_salary: None,
             lists: Vec::new(),
+            list_missing: false,
         }
     }
 

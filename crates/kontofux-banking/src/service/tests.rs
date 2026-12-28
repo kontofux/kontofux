@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::thread::JoinHandle;
 
-use kontofux_model::{BackendId, Timestamp};
+use kontofux_model::{BackendId, InstantStatus, Timestamp};
 
 use super::*;
 use crate::prompt::{LeftOut, SecretPrompt, Severity};
@@ -1013,6 +1013,7 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         connection: connection(),
         fetch: FetchRequest {
             held_orders: vec![],
+            instant_orders: vec![],
             accounts: vec![fetch],
             movements_without_tan: false,
             statements: vec![],
@@ -1114,6 +1115,7 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
         connection: connection(),
         fetch: FetchRequest {
             held_orders: vec![],
+            instant_orders: vec![],
             accounts: vec![fetch],
             movements_without_tan: false,
             statements: vec![],
@@ -1542,11 +1544,13 @@ fn a_full_list_of_held_orders_with_references_arrives_complete() {
     assert!(frames > 1);
 }
 
-/// A sync with everything it may carry at its maximum still brings all of
-/// it: the lists of held orders never cost the account data their frame.
+/// A sync with as many lists of held orders and as large a depot as it may
+/// carry still brings all of it: the lists never cost the account data their
+/// frame. (The statements have no texts of the bank here.)
 #[test]
 fn a_sync_with_everything_at_its_maximum_arrives_complete() {
     use crate::held::{AccountHeldOrders, HeldOrdersFetch};
+    use crate::instant::{InstantAnswer, InstantOrder, InstantOutcome};
     use crate::types::{
         AccountData, AccountFetch, AccountFetchResult, AccountRef, FetchRequest, FetchedData, SyncStatements,
         SyncStatementsResult,
@@ -1587,6 +1591,12 @@ fn a_sync_with_everything_at_its_maximum_arrives_complete() {
                 scheduled_transfers: Some(SyncHeldOrders::failed(refused())),
             })
             .collect(),
+        instant_orders: (0..validate::MAX_INSTANT_ORDERS as u64)
+            .map(|n| InstantAnswer {
+                order_ref: u64::MAX - n,
+                outcome: InstantOutcome::Reported { status: InstantStatus::InProcess, code: Some(u8::MAX) },
+            })
+            .collect(),
         statements: accounts
             .clone()
             .map(|n| SyncStatementsResult { account: account(n), outcome: SyncStatements::Skipped })
@@ -1607,6 +1617,13 @@ fn a_sync_with_everything_at_its_maximum_arrives_complete() {
         held_orders: accounts
             .clone()
             .map(|n| HeldOrdersFetch { account: account(n), standing_orders: true, scheduled_transfers: true })
+            .collect(),
+        instant_orders: (0..validate::MAX_INSTANT_ORDERS)
+            .map(|n| InstantOrder {
+                order_ref: u64::MAX - n as u64,
+                account: account(n),
+                order_id: "i".repeat(validate::MAX_SHORT_TEXT),
+            })
             .collect(),
         statements: accounts.map(account).collect(),
         movements_without_tan: false,

@@ -89,6 +89,7 @@ fn request() -> FetchRequest {
     FetchRequest {
         accounts: ibans.map(fetch).into(),
         held_orders: ibans.map(both_lists).into(),
+        instant_orders: vec![],
         statements: ibans.map(account).into(),
         movements_without_tan: true,
     }
@@ -129,7 +130,6 @@ enum Became {
     Read(usize, bool, u32),
     NotOffered,
     NeedsTan,
-    Skipped,
     Failed(BankErrorKind),
     NotTried,
 }
@@ -139,7 +139,6 @@ fn became<T>(list: &Option<SyncHeldOrders<T>>) -> Became {
         SyncHeldOrders::Read(listing) => Became::Read(listing.orders.len(), listing.cut_short, listing.left_out),
         SyncHeldOrders::NotOffered => Became::NotOffered,
         SyncHeldOrders::NeedsTan => Became::NeedsTan,
-        SyncHeldOrders::Skipped => Became::Skipped,
         SyncHeldOrders::Failed(error) => Became::Failed(error.kind),
         SyncHeldOrders::NotTried => Became::NotTried,
     }
@@ -239,6 +238,71 @@ fn unreadable_orders_and_a_cut_list_are_told_apart() {
     let data = sync(&mut App::new(bank().reshape(At::Transaction(SCHEDULED), [cut])), &request());
     assert_eq!(lists(&data), [(all(3), Became::Read(0, true, 0)), (all(1), all(0))]);
     assert!(statements_fetched(&data));
+
+    // Orders, and the word that there are more.
+    let more = Reshape::add(Target::Segment(SegmentId::from_static("HKCDB")), ReturnCode::new(3080).unwrap());
+    let one = FetchRequest { held_orders: vec![both_lists(fixtures::SECOND_IBAN)], ..request() };
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(STANDING), [more])), &one);
+    assert_eq!(lists(&data), [(Became::Read(1, true, 0), all(0))]);
+}
+
+/// That there are no orders is for the bank to say: with the code for it, or
+/// by calling the request done. An answer without any order that only warns,
+/// here that there is more, is a failure and no list of none.
+#[test]
+fn an_answer_that_doesnt_say_there_are_none_is_no_empty_list() {
+    let warns = |id| {
+        let request = Target::Segment(SegmentId::from_static(id));
+        [Reshape::Clear(request), Reshape::add(request, ReturnCode::new(3080).unwrap())]
+    };
+    let failed = Became::Failed(BankErrorKind::Rejected);
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(SCHEDULED), warns("HKCSB"))), &request());
+    assert_eq!(lists(&data), [(all(3), failed), (all(1), all(0))], "the second account's answer has the code");
+    assert!(statements_fetched(&data), "the dialog goes on");
+
+    // The same for the standing orders, here with their segment missing.
+    let one = FetchRequest { held_orders: vec![both_lists(fixtures::SECOND_IBAN)], ..request() };
+    let omitted = [Reshape::Omit(SegmentId::from_static("HICDB"))];
+    let standing = omitted.into_iter().chain(warns("HKCDB"));
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(STANDING), standing)), &one);
+    assert_eq!(lists(&data), [(failed, all(0))]);
+}
+
+/// Some banks never send the code for an empty list, only that the request
+/// was done.
+#[test]
+fn a_success_code_alone_is_a_list_of_none() {
+    let done = |id| {
+        let request = Target::Segment(SegmentId::from_static(id));
+        [Reshape::Remove(ReturnCode::NO_ENTRIES), Reshape::Clear(request), Reshape::add(request, ReturnCode::EXECUTED)]
+    };
+    let scenario = Scenario::new()
+        .accounts(vec![MockAccount::new(fixtures::iban(fixtures::IBAN), fixtures::HOLDER)])
+        .balance(MockBalance::new(fixtures::iban(fixtures::IBAN), fixtures::euros(100_000), fixtures::date(11, 2)))
+        .reshape(At::Transaction(STANDING), done("HKCDB"))
+        .reshape(At::Transaction(SCHEDULED), done("HKCSB"));
+    let all_data = request();
+    let one = FetchRequest {
+        accounts: all_data.accounts[..1].to_vec(),
+        held_orders: vec![both_lists(fixtures::IBAN)],
+        statements: vec![],
+        ..all_data
+    };
+    let data = sync(&mut App::new(scenario), &one);
+    assert_eq!(lists(&data), [(all(0), all(0))]);
+}
+
+/// Orders the bank lists in a way Kontofux doesn't know yet are there.
+#[test]
+fn orders_in_an_unknown_version_are_left_out_and_counted() {
+    let newer = Reshape::Bytes {
+        segment: SegmentId::from_static("HICDB"),
+        find: b":4:2:".to_vec(),
+        replace: b":4:9:".to_vec(),
+    };
+    let one = FetchRequest { held_orders: vec![both_lists(fixtures::SECOND_IBAN)], ..request() };
+    let data = sync(&mut App::new(bank().reshape(At::Transaction(STANDING), [newer])), &one);
+    assert_eq!(lists(&data), [(Became::Read(0, false, 1), all(0))]);
 }
 
 /// A TAN the bank's parameters announce: the bank isn't even asked.
@@ -255,10 +319,11 @@ fn a_list_that_needs_a_tan_is_not_asked_for() {
     assert!(more.needs_tan(BankService::StandingOrderList) && !more.needs_tan(BankService::ScheduledTransferList));
 }
 
-/// A TAN or approval that comes unannounced is given up without a word to
-/// the user, never answered and never waited for; the dialog goes on.
+/// A bank that wants a TAN or an approval it didn't announce is asked without
+/// one, so nothing reaches the user's phone; it refuses, the dialog goes on, and
+/// it isn't asked for the other account's list.
 #[test]
-fn a_tan_nobody_announced_is_given_up_unseen_and_the_dialog_goes_on() {
+fn a_tan_nobody_announced_is_never_caused_and_the_dialog_goes_on() {
     let methods = [
         MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
         MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
@@ -271,11 +336,31 @@ fn a_tan_nobody_announced_is_given_up_unseen_and_the_dialog_goes_on() {
 
         let data = sync(&mut app, &request());
 
-        assert_eq!(lists(&data), [(Became::Skipped, all(0)), (Became::Skipped, all(0))], "{method:?}");
+        assert_eq!(lists(&data), [(Became::NeedsTan, all(0)), (Became::NeedsTan, all(0))], "{method:?}");
         assert!(statements_fetched(&data), "after them, in the same dialog");
         let ledger = app.mock.ledger();
         assert_eq!((ledger.dialogs_opened() - dialogs, ledger.status_requests()), (1, 0));
+        let asked: Vec<_> = ledger.messages().iter().filter(|message| message.contains("HKCDB")).collect();
+        assert!(matches!(&asked[..], [once] if !once.contains("HKTAN")), "{asked:?}");
     }
+}
+
+/// A bank that wants a TAN for a list and closes the dialog over it: that is a
+/// failure like any other that ends it.
+#[test]
+fn a_refusal_that_closes_the_dialog_leaves_the_rest_untried() {
+    let closed = ReturnCode::new(9800).unwrap();
+    let scenario = bank()
+        .sca(SCHEDULED, Sca::Required)
+        .hipins_without_tan(SCHEDULED)
+        .reshape(At::Transaction(SCHEDULED), [Reshape::add(Target::Message, closed)]);
+
+    let data = sync(&mut App::new(scenario), &request());
+
+    let lists = lists(&data);
+    assert!(lists[0].0 == all(3) && matches!(lists[0].1, Became::Failed(_)), "{lists:?}");
+    assert_eq!(lists[1], (Became::NotTried, Became::NotTried));
+    assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
 }
 
 #[test]

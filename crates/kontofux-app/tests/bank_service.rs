@@ -33,7 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
-use kontofux_app::bank_progress::CancelWarning;
+use kontofux_app::bank_progress::{CancelWarning, StepNames};
 use kontofux_app::bank_service::{
     Answering, BankFailure, BankNotice, BankService, BankShell, HelperChannels, HelperLauncher, HelperProcess,
     OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply, WindowLauncher,
@@ -48,19 +48,22 @@ use kontofux_banking::protocol::{PromptId, ServiceMessage};
 use kontofux_banking::sandbox::{LandlockReport, SandboxReport, SeccompReport};
 use kontofux_banking::service::{serve, ServiceConfig};
 use kontofux_banking::sign_in::{Cookie, Cookies, WindowEnd, WindowNetwork, WindowReply, WindowRequest};
-use kontofux_banking::types::{AccountFetchResult, ConnectionRef, FetchRequest};
+use kontofux_banking::types::{AccountFetchResult, AccountRef, ConnectionRef, FetchRequest};
 use kontofux_banking::{
-    AccountData, AccountStatements, AccountStatementsResult, Answer, BankBackend, BankError, BankErrorKind,
-    Capabilities, DecoupledPrompt, Event, FetchedData, Interrupted, Operation, OrderRequest, OrderResult,
-    PaymentOutcome, PreparedOrder, Progress, Prompt, Request, Response, Secret, SecretPrompt, Severity, SignInAnswer,
-    SignInPrompt, Statement, StatementsRequest, SyncStatements, SyncStatementsResult, TanChallenge, TanPrompt,
+    AccountData, AccountHeldOrders, AccountStatements, AccountStatementsResult, Answer, BankBackend, BankError,
+    BankErrorKind, Capabilities, DecoupledPrompt, Event, FetchedData, HeldListing, HeldOrdersFetch, InstantAnswer,
+    InstantOrder, InstantOutcome, Interrupted, Operation, OrderRequest, OrderResult, PaymentOutcome, PreparedOrder,
+    Progress, Prompt, Request, Response, Secret, SecretPrompt, Severity, SignInAnswer, SignInPrompt, Statement,
+    StatementsRequest, SyncHeldOrders, SyncStatements, SyncStatementsResult, TanChallenge, TanPrompt,
 };
 use kontofux_banking_app::payments::{self, Delivery};
 use kontofux_banking_app::statements::StatementScope;
 use kontofux_banking_app::sync::{self, ConnectionPlan, SyncOptions, SyncScope};
 use kontofux_banking_demo::DemoBackend;
+use kontofux_core::extras::keys;
 use kontofux_core::{
-    generate_end_to_end_reference, offline_demo, BackendId, BankExtras, Currency, Database, Date, LoginSecret, Money,
+    generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, Currency, Database, Date,
+    HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus, ListedTransfer, LoginSecret, Money,
     PaymentDraft, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome, StatementSchedule,
     Timestamp,
 };
@@ -91,7 +94,8 @@ const BEFORE_TAN: &str = "before the TAN";
 /// a sync's approval while it is open, and once it was closed;
 const APPROVAL_OPEN: &str = "approval open";
 const APPROVAL_CLOSED: &str = "approval closed";
-/// a sync after its account data, before its electronic statements;
+/// a sync after its account data and lists of held orders, before its
+/// electronic statements;
 const BEFORE_STATEMENTS: &str = "before the statements";
 /// a query of the capabilities;
 const CAPABILITIES: &str = "capabilities";
@@ -120,6 +124,15 @@ struct Bank {
     approval: bool,
     /// What it does with a request for electronic statements.
     statements: Statements,
+    /// It refuses the lists of the orders it holds.
+    refuses_lists: bool,
+    /// What it says about an instant transfer it is asked about; nothing if
+    /// `None`.
+    instant_outcome: Option<InstantOutcome>,
+    /// It turns every login away with an error of this kind.
+    login_fails: Option<BankErrorKind>,
+    /// It gives these lists only with a TAN.
+    lists_want_tan: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
     acknowledged: Vec<u32>,
     /// Where the bank waits for the test, by name; see [`Bank::pause`].
@@ -198,6 +211,9 @@ impl TestBackend {
         let pin = op.ask_secret(prompt)?;
         lock(&self.bank).received.push(pin.expose().to_owned());
         let accepted = pin.expose() == PIN;
+        if let Some(kind) = lock(&self.bank).login_fails {
+            return Err(BankError::new(kind, "not now"));
+        }
         op.emit(Event::PinChecked { login: offline_demo::LOGIN.into(), accepted });
         if accepted {
             Ok(())
@@ -238,6 +254,50 @@ impl TestBackend {
         op.store_statements(index, vec![statement])?;
         lock(&self.bank).acknowledged.push(index + 1);
         Ok(Some(AccountStatements::default()))
+    }
+
+    /// The lists of the request's place `index`: no standing orders, and one
+    /// scheduled transfer.
+    fn held_orders(&self, op: &Operation, index: u32, asked: &HeldOrdersFetch) -> AccountHeldOrders {
+        fn list<T>((refused, wants_tan): (bool, bool), orders: Vec<T>) -> SyncHeldOrders<T> {
+            if refused {
+                SyncHeldOrders::failed(BankError::new(BankErrorKind::Rejected, "9010"))
+            } else if wants_tan {
+                SyncHeldOrders::NeedsTan
+            } else {
+                SyncHeldOrders::Read(HeldListing::all(orders))
+            }
+        }
+        let refused = {
+            let bank = lock(&self.bank);
+            (bank.refuses_lists, bank.lists_want_tan)
+        };
+        let transfer = || ListedTransfer {
+            payment: HeldPayment {
+                payee_name: "Erika Mustermann".into(),
+                payee_iban: "DE53123456780000004300".into(),
+                payee_bic: None,
+                amount: Money::from_minor(12_345, Currency::EUR),
+                purpose: format!("Rechnung {index}"),
+                end_to_end_reference: None,
+            },
+            execution_date: Date::new(2030, 1, 2).unwrap(),
+            change: Availability::Offered,
+            delete: Availability::Offered,
+            backend_ref: None,
+            extras: BankExtras::default(),
+        };
+        AccountHeldOrders {
+            account: asked.account.clone(),
+            standing_orders: asked.standing_orders.then(|| {
+                op.emit(Event::Progress(Progress::StandingOrders { account: index }));
+                list(refused, vec![])
+            }),
+            scheduled_transfers: asked.scheduled_transfers.then(|| {
+                op.emit(Event::Progress(Progress::ScheduledTransfers { account: index }));
+                list(refused, vec![transfer()])
+            }),
+        }
     }
 
     fn ask_tan(&self, op: &Operation, skippable: bool) -> Result<(), Interrupted> {
@@ -310,6 +370,8 @@ impl BankBackend for TestBackend {
                 }
             })
             .collect();
+        let held_orders =
+            (0..).zip(&fetch.held_orders).map(|(index, asked)| self.held_orders(op, index, asked)).collect();
         Bank::pause(&self.bank, BEFORE_STATEMENTS);
         let statements = (0..).zip(&fetch.statements).map(|(index, account)| SyncStatementsResult {
             account: account.clone(),
@@ -319,7 +381,23 @@ impl BankBackend for TestBackend {
                 Err(error) => SyncStatements::Failed(error),
             },
         });
-        Ok(FetchedData { accounts, statements: statements.collect(), ..FetchedData::default() })
+        let outcome = lock(&self.bank).instant_outcome.unwrap_or(InstantOutcome::NotAnswered);
+        let answer = |order: &InstantOrder| InstantAnswer { order_ref: order.order_ref, outcome };
+        let instant_orders = fetch.instant_orders.iter().map(answer).collect();
+        Ok(FetchedData { accounts, held_orders, instant_orders, statements: statements.collect() })
+    }
+
+    fn list_scheduled_transfers(
+        &mut self,
+        op: &Operation,
+        _connection: &ConnectionRef,
+        _account: &AccountRef,
+    ) -> Result<HeldListing<ListedTransfer>, BankError> {
+        self.log_in(op)?;
+        if lock(&self.bank).lists_want_tan {
+            self.ask_tan(op, false)?;
+        }
+        Ok(HeldListing::all(vec![]))
     }
 
     fn fetch_statements(
@@ -1004,11 +1082,20 @@ impl Banking {
     }
 
     fn sync_plan(&self) -> ConnectionPlan {
+        self.sync_plan_on(self.today)
+    }
+
+    /// How many instant transfers tomorrow's sync asks about.
+    fn instant_orders_tomorrow(&self) -> usize {
+        self.sync_plan_on(self.today.add_days(1)).instant_orders.len()
+    }
+
+    fn sync_plan_on(&self, today: Date) -> ConnectionPlan {
         let operations = self.fixture.host.wait({
             let service = Rc::clone(&self.service);
             async move { service.capabilities().await }
         });
-        let options = SyncOptions { today: self.today, history_from: None };
+        let options = SyncOptions { today, history_from: None };
         let mut plans =
             self.read(|database| sync::plan(database, SyncScope::All, options, operations.unwrap().operations));
         assert_eq!(plans.len(), 1, "the demo connection");
@@ -1057,6 +1144,20 @@ impl Banking {
             let last = db.account_link(account).unwrap().statement_fetch.last;
             assert!(last.is_none_or(|last| last.day == self.today));
             (last.map(|last| last.outcome), db.statements_of(account).len())
+        })
+    }
+
+    /// The purposes of the scheduled transfers kept for `account`, and how
+    /// the last attempt to read them ended.
+    fn scheduled_transfers_of(&self, account: u64) -> (Option<Vec<String>>, Option<HeldAttempt>) {
+        self.read(|db| {
+            let kept = match db.held_scheduled_transfers(account) {
+                HeldList::NeverRead => None,
+                HeldList::Read { orders, .. } => {
+                    Some(orders.iter().map(|order| order.payment.purpose.clone()).collect())
+                }
+            };
+            (kept, db.held_orders_attempt(account, HeldKind::ScheduledTransfers).0)
         })
     }
 
@@ -1328,8 +1429,13 @@ fn a_request_the_protocol_refuses_fails_at_once_and_starts_nothing() {
 
     let (banking, host) = banking_with_plugin_host("bank-plugin-invalid-request", PluginBehaviour::Answers);
     let connection = install_test_plugin(&banking);
-    let fetch =
-        FetchRequest { held_orders: vec![], accounts: vec![], statements: vec![], movements_without_tan: false };
+    let fetch = FetchRequest {
+        held_orders: vec![],
+        instant_orders: vec![],
+        accounts: vec![],
+        statements: vec![],
+        movements_without_tan: false,
+    };
     let failure = banking.run(Request::FetchAccountData { connection, fetch }).unwrap_err();
     assert!(matches!(failure, BankFailure::InvalidRequest(_)), "{failure:?}");
     assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty(), "no plugin host started");
@@ -1741,11 +1847,198 @@ fn a_helper_lost_at_the_statements_does_not_keep_the_next_sync_from_the_account_
     assert!(banking.synchronize().updated_accounts > 0);
 }
 
+/// They come along without a question, each named while it is fetched, and
+/// are kept for their views.
+#[test]
+fn a_sync_brings_along_the_lists_of_the_orders_the_bank_holds() {
+    let banking = Banking::new("held-orders", full_sandbox());
+    let plan = banking.sync_plan();
+    let lists: Vec<_> = plan.held_orders.iter().map(|planned| (planned.account_id, planned.fetch.clone())).collect();
+    let index = lists.iter().position(|(_, fetch)| fetch.scheduled_transfers).expect("the demo bank lists them");
+    let account = lists[index].0;
+
+    let report = banking.synchronize();
+
+    assert!(report.failures.is_empty() && report.held_orders_failed.is_empty(), "{report:?}");
+    assert_eq!(banking.shell.asked(), [("pin", true), ("tan", false)], "for the account data");
+    let done = HeldAttempt { day: banking.today, outcome: HeldOutcome::Done };
+    assert_eq!(banking.scheduled_transfers_of(account), (Some(vec![format!("Rechnung {index}")]), Some(done)));
+    let name = banking.read(|db| db.account(account).unwrap().name.clone());
+    let step = format!("status Some({:?})", format!("Fetching scheduled transfers for {name}"));
+    let calls = banking.shell.views.borrow().last().unwrap().1.calls.borrow().clone();
+    assert!(calls.contains(&step), "{calls:?}");
+}
+
+/// The account data count, the lists kept stay, and nothing but the summary
+/// says it. No other try on the same day.
+#[test]
+fn a_refused_list_of_held_orders_costs_the_sync_nothing() {
+    let banking = Banking::new("held-orders-refused", full_sandbox());
+    banking.synchronize();
+    let account =
+        banking.sync_plan().held_orders.iter().find(|planned| planned.fetch.scheduled_transfers).unwrap().account_id;
+    let kept = banking.scheduled_transfers_of(account).0;
+    assert!(kept.is_some());
+    banking.bank().refuses_lists = true;
+
+    let report = banking.synchronize();
+
+    assert!(report.updated_accounts > 0 && report.failures.is_empty() && report.notices.is_empty(), "{report:?}");
+    assert!(report.summary().contains("could not all be fetched"), "{}", report.summary());
+    let failed = HeldAttempt { day: banking.today, outcome: HeldOutcome::Failed };
+    assert_eq!(banking.scheduled_transfers_of(account), (kept, Some(failed)));
+    assert!(banking.sync_plan().held_orders.is_empty(), "tomorrow again");
+}
+
+/// A sync leaves out a list the bank wants a TAN for, without a question; by
+/// hand it comes with one. The next sync asks again, which costs no TAN.
+#[test]
+fn a_list_that_wants_a_tan_comes_only_by_hand() {
+    let banking = Banking::new("held-orders-by-hand", full_sandbox());
+    banking.bank().lists_want_tan = true;
+    banking.synchronize();
+    let planned = || {
+        let plan = banking.sync_plan();
+        let planned = plan.held_orders.iter().find(|planned| planned.fetch.scheduled_transfers).unwrap().clone();
+        (plan.connection.clone(), planned)
+    };
+    let (connection, list) = planned();
+    let attempt = |outcome| Some(HeldAttempt { day: banking.today, outcome });
+    let known = banking.scheduled_transfers_of(list.account_id);
+    assert_eq!(known, (Some(vec![]), attempt(HeldOutcome::NeedsTan)), "the list from before stays");
+
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::Types(TAN, false)]);
+    let request = Request::ListScheduledTransfers { connection, account: list.fetch.account.clone() };
+    let fetched = {
+        let service = Rc::clone(&banking.service);
+        banking.fixture.host.wait(async move { service.fetch(request, &StepNames::default(), None).await })
+    };
+    let Ok(Response::ScheduledTransfers(listing)) = fetched.response else { panic!("{:?}", fetched.response) };
+    let state = banking.fixture.app.keep_held_orders(list.account_id, banking.connection_id(), listing);
+
+    assert!(state.is_current() && state.doubts().is_empty());
+    assert_eq!(banking.scheduled_transfers_of(list.account_id), (Some(vec![]), attempt(HeldOutcome::Done)));
+    assert_eq!(planned().1, list);
+}
+
+/// Sends an instant transfer the bank hadn't settled when Kontofux stopped
+/// asking.
+fn open_instant_transfer(banking: &Banking) -> u64 {
+    let (id, _) = banking.order_of_kind_to_send(PaymentOrderKind::InstantTransfer);
+    let mut extras = BankExtras::builder();
+    extras.text(keys::ORDER_ID, "IP-1");
+    let outcome = kontofux_core::PaymentOutcome {
+        state: PaymentOrderState::Accepted,
+        payee_verification: None,
+        payee_warning_accepted: false,
+        instant_status: Some(InstantStatus::InProcess),
+        extras: extras.build(),
+    };
+    let recorded = banking
+        .fixture
+        .app
+        .mutate(Change::Hidden, |database| database.record_payment_outcome(id, outcome, Timestamp::now()));
+    recorded.unwrap().unwrap();
+    id
+}
+
+/// A synchronization asks what became of an instant transfer. Only a failure
+/// is told, once, as the user may have to pay again.
+#[test]
+fn a_sync_learns_what_became_of_an_instant_transfer() {
+    for status in [InstantStatus::Executed, InstantStatus::Failed, InstantStatus::InProcess] {
+        let banking = Banking::new("instant-again", full_sandbox());
+        let id = open_instant_transfer(&banking);
+        banking.bank().instant_outcome = Some(InstantOutcome::Reported { status, code: None });
+
+        let report = banking.synchronize();
+
+        assert_eq!(banking.read(|db| db.payment_order(id).unwrap().instant_status()), Some(status));
+        assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
+        let told: Vec<_> = report.notices.iter().map(|notice| notice.message.as_str()).collect();
+        if status == InstantStatus::Failed {
+            let [text] = told[..] else { panic!("{told:?}") };
+            assert!(text.contains("Erika Mustermann") && text.contains("should come back"), "{text}");
+            assert!(!report.notices[0].subject.is_empty(), "the account's name");
+        } else {
+            assert!(told.is_empty(), "{told:?}");
+        }
+        assert_eq!(banking.sync_plan().instant_orders.len(), usize::from(status == InstantStatus::InProcess));
+        assert!(banking.synchronize().notices.is_empty(), "told once");
+    }
+}
+
+/// A TAN isn't asked for, and a question that ended the dialog or the helper
+/// gives the next sync of the day a chance: it goes without them.
+#[test]
+fn a_question_about_an_instant_transfer_that_costs_something_isnt_asked_again_that_day() {
+    let banking = Banking::new("instant-given-up", full_sandbox());
+    open_instant_transfer(&banking);
+    banking.bank().instant_outcome = Some(InstantOutcome::WantsTan);
+    assert!(banking.synchronize().notices.is_empty());
+    assert_eq!(banking.sync_plan().instant_orders, []);
+
+    let banking = Banking::new("instant-ended", full_sandbox());
+    open_instant_transfer(&banking);
+    banking.bank().instant_outcome = Some(InstantOutcome::EndedDialog);
+    banking.synchronize();
+    assert_eq!(banking.sync_plan().instant_orders, []);
+    assert_eq!(banking.instant_orders_tomorrow(), 1);
+
+    let banking = Banking::new("instant-lost", full_sandbox());
+    let id = open_instant_transfer(&banking);
+    let plan = banking.sync_plan();
+    assert_eq!(plan.instant_orders.len(), 1);
+    let after_question = banking.stop_at(BEFORE_STATEMENTS);
+    let report = banking.start_sync(plan);
+    banking.until_reached(&after_question);
+    banking.process().kill().unwrap();
+    after_question.go_on();
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+    assert_eq!(banking.sync_plan().instant_orders, []);
+    assert_eq!(banking.instant_orders_tomorrow(), 1);
+    let status = banking.read(|db| db.payment_order(id).unwrap().instant_status());
+    assert_eq!(status, Some(InstantStatus::InProcess));
+}
+
+/// A bank that turns a login away ("not now") was asked nothing.
+#[test]
+fn a_login_that_fails_leaves_an_instant_transfer_open() {
+    let banking = Banking::new("instant-login-failed", full_sandbox());
+    open_instant_transfer(&banking);
+    banking.bank().login_fails = Some(BankErrorKind::Backend);
+    for _ in 0..2 {
+        assert_eq!(banking.synchronize().failures.len(), 1);
+        assert_eq!(banking.instant_orders_tomorrow(), 1);
+    }
+}
+
+/// If the helper dies, perhaps over a list, the next sync of the day gets
+/// the account data without them.
+#[test]
+fn a_helper_lost_after_the_lists_of_held_orders_keeps_no_sync_from_the_account_data() {
+    let banking = Banking::new("held-orders-lost", full_sandbox());
+    let plan = banking.sync_plan();
+    assert!(!plan.held_orders.is_empty());
+    let after_lists = banking.stop_at(BEFORE_STATEMENTS);
+    let report = banking.start_sync(plan);
+    banking.until_reached(&after_lists);
+
+    banking.process().die();
+    after_lists.go_on();
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+
+    assert_eq!(report.take().unwrap().updated_accounts, 0);
+    assert!(banking.sync_plan().held_orders.is_empty());
+    assert!(banking.synchronize().updated_accounts > 0);
+}
+
 /// A connection contacted only for statements, whose PIN the user
 /// declines (`series_cancelled` false), or whose series the user cancels.
 fn sync_statements_alone(banking: &Banking, series_cancelled: bool) -> SyncReport {
     let mut plan = banking.sync_plan();
     plan.accounts.clear();
+    plan.held_orders.clear();
     let (app, service, today) = (banking.fixture.app.clone(), Rc::clone(&banking.service), banking.today);
     let report = async move {
         let mut report = SyncReport::default();
@@ -1904,6 +2197,7 @@ fn no_plugin_request_starts_anything() {
                 connection: connection.clone(),
                 fetch: FetchRequest {
                     held_orders: vec![],
+                    instant_orders: vec![],
                     accounts: vec![],
                     statements: vec![],
                     movements_without_tan: false,
@@ -2588,6 +2882,7 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
             connection: connection.clone(),
             fetch: FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![asked],
                 statements: vec![],
                 movements_without_tan: false,

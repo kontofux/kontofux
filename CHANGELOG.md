@@ -24,6 +24,12 @@ A release's section is also its release notes on GitHub.
   aren't booked yet. Each payment counts once, also if it is a recurring
   payment as well. A scheduled transfer your bank drops from its list on its
   day stays until it is booked.
+- **Did the instant transfer arrive?** If your bank had no final answer right
+  after sending, Kontofux asks again with each synchronization, for two weeks
+  and never with a TAN. A transfer that failed after all is told after the
+  synchronization, with what to do. **Payment Orders** and the transaction's
+  details say when your bank last answered, and the details keep the status
+  when the order is removed.
 
 ### Changed
 
@@ -35,6 +41,11 @@ A release's section is also its release notes on GitHub.
   both. Where you have such an account, existing figures change: the
   recurring payments and their sums, everyday spending and with it the
   forecast and the usual values of budgets.
+- **Standing Orders** and **Scheduled Transfers** show the last list of your
+  bank at once, with its date, also without a connection. A synchronization
+  brings new lists along where your bank offers them without a TAN; a list
+  that fails or comes only in part never replaces a complete one. An order
+  is changed or deleted only after the list was fetched again.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without

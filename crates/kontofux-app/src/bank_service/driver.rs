@@ -589,10 +589,10 @@ impl BankService {
         steps: &StepNames,
         documents: Option<&dyn DocumentStore>,
     ) -> Fetched {
-        let user = Cell::new(UserEnded::default());
+        let user = Cell::new(UserPart::default());
         let hooks = Hooks { documents, steps: Some(steps), user: Some(&user), ..Hooks::default() };
         let response = run_with_pin(self, request, None, hooks).await.0;
-        let UserEnded { pin_declined, cancelled } = user.get();
+        let UserPart { pin_declined, cancelled } = user.get();
         Fetched { response, pin_declined, cancelled }
     }
 }
@@ -611,9 +611,10 @@ pub struct Fetched {
     pub cancelled: bool,
 }
 
-/// How the user ended an operation, as the app saw it.
+/// What the user was asked in an operation and how they ended it, as the app
+/// saw it.
 #[derive(Debug, Clone, Copy, Default)]
-struct UserEnded {
+struct UserPart {
     pin_declined: bool,
     cancelled: bool,
 }
@@ -750,7 +751,7 @@ async fn run_with_pin(
     active.close_dialogs();
     if let Some(user) = hooks.user {
         let cancelled = active.user_cancelled.get() || (active.cancel_requested.get() && !active.timed_out.get());
-        user.set(UserEnded { pin_declined: active.pin_declined.get(), cancelled });
+        user.set(UserPart { pin_declined: active.pin_declined.get(), cancelled });
     }
     // The series' progress, which stays open, must not cover these notices.
     let series = active.display.as_ref().filter(|_| active.shares_progress());
@@ -1494,7 +1495,7 @@ struct Hooks<'a> {
     /// What the steps the request reports are called.
     steps: Option<&'a StepNames>,
     /// Set when the operation is over: how the user ended it, if they did.
-    user: Option<&'a Cell<UserEnded>>,
+    user: Option<&'a Cell<UserPart>>,
 }
 
 /// Records what a request's outcome means in the database: in the same

@@ -86,6 +86,7 @@ impl App {
     fn sync(&mut self, statements: Vec<AccountRef>) -> Result<FetchedData, BankError> {
         let request = FetchRequest {
             held_orders: vec![],
+            instant_orders: vec![],
             accounts: IBANS.map(transactions_of).into(),
             movements_without_tan: true,
             statements,
@@ -181,6 +182,7 @@ fn a_list_counts_where_the_range_reaches_the_banks_today() {
         let wanted = AccountFetch { transactions: Some(range), ..transactions_of(fixtures::IBAN) };
         let request = FetchRequest {
             held_orders: vec![],
+            instant_orders: vec![],
             accounts: vec![wanted],
             movements_without_tan: false,
             statements: Vec::new(),
@@ -200,6 +202,7 @@ fn a_list_without_items_says_that_there_are_none() {
     let mut app = App::new(Scenario::new().not_offered(Request::StatementCamt).statement(statement(fixtures::IBAN)));
     let request = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: vec![transactions_of(fixtures::IBAN)],
         movements_without_tan: false,
         statements: Vec::new(),
@@ -400,6 +403,7 @@ fn a_sync_cancelled_at_the_list_does_not_count_against_it() {
     let op = Operation::new(backend.id(), Box::new(script), app.state.clone());
     let request = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: IBANS.map(transactions_of).into(),
         movements_without_tan: true,
         statements: Vec::new(),
@@ -421,6 +425,7 @@ fn a_list_the_app_does_not_want_is_not_asked_for() {
     let accounts = IBANS.map(|iban| AccountFetch { pending_list: false, ..transactions_of(iban) });
     let request = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: accounts.into(),
         movements_without_tan: true,
         statements: Vec::new(),
@@ -477,11 +482,14 @@ fn sync_into(db: &mut Database, account_id: u64, scenario: Scenario, today: Date
         connection_id: db.account_link(account_id).unwrap().connection_id,
         connection: connection(),
         accounts: vec![PlannedAccount { account_id, fetch: transactions_of(fixtures::IBAN) }],
+        held_orders: Vec::new(),
+        instant_orders: Vec::new(),
         statements: Vec::new(),
         movements_without_tan: true,
     };
     let fetch = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: vec![transactions_of(fixtures::IBAN)],
         movements_without_tan: true,
         statements: Vec::new(),

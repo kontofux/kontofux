@@ -44,11 +44,13 @@ use kontofux_banking::types::{
 };
 use kontofux_banking::{
     AccountData, AccountHeldOrders, BankBackend, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch,
-    LoginInfo, LoginStatus, Operation, OrderRequest, OrderResult, PreparedOrder, Progress, RemoteAccount, SecretPrompt,
-    SetupRequest, SetupResponse, SyncHeldOrders, TanMethodInfo,
+    InstantAnswer, InstantOutcome, LoginInfo, LoginStatus, Operation, OrderRequest, OrderResult, PreparedOrder,
+    Progress, RemoteAccount, SecretPrompt, SetupRequest, SetupResponse, SyncHeldOrders, TanMethodInfo,
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
-use kontofux_model::{Availability, BackendId, BankExtras, Currency, Date, ListedStandingOrder, ListedTransfer};
+use kontofux_model::{
+    Availability, BackendId, BankExtras, Currency, Date, InstantStatus, ListedStandingOrder, ListedTransfer,
+};
 
 /// What the capabilities call the backend.
 pub const BACKEND_NAME: &str = "Demo bank (offline, sends nothing)";
@@ -290,7 +292,16 @@ impl BankBackend for DemoBackend {
                 }
             })
             .collect();
-        Ok(FetchedData { accounts, held_orders, statements })
+        // Every transfer of the demo bank arrives.
+        let instant_orders = fetch
+            .instant_orders
+            .iter()
+            .map(|asked| InstantAnswer {
+                order_ref: asked.order_ref,
+                outcome: InstantOutcome::Reported { status: InstantStatus::Executed, code: Some(7) },
+            })
+            .collect();
+        Ok(FetchedData { accounts, held_orders, instant_orders, statements })
     }
 
     fn fetch_statements(
@@ -360,7 +371,7 @@ impl BankBackend for DemoBackend {
 #[cfg(test)]
 pub(crate) mod tests {
     use kontofux_banking::testing::ScriptedInteraction;
-    use kontofux_banking::{AccountFetch, Answer, DateRange, Prompt, Secret, Validate};
+    use kontofux_banking::{AccountFetch, Answer, DateRange, InstantOrder, Prompt, Secret, Validate};
 
     use super::*;
 
@@ -412,6 +423,7 @@ pub(crate) mod tests {
             let script = ScriptedInteraction::new();
             let fetch = FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![],
                 movements_without_tan: false,
                 statements: vec![],
@@ -438,6 +450,7 @@ pub(crate) mod tests {
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
         let fetch = FetchRequest {
             held_orders: vec![],
+            instant_orders: vec![],
             accounts: vec![asked(account(0)), asked(stranger)],
             movements_without_tan: false,
             statements: vec![],
@@ -511,6 +524,7 @@ pub(crate) mod tests {
         let fetch = FetchRequest {
             accounts: vec![data],
             held_orders: vec![both(account(0)), both(stranger)],
+            instant_orders: vec![InstantOrder { order_ref: 7, account: account(0), order_id: "DEMO-7".into() }],
             movements_without_tan: false,
             statements: vec![account(0)],
         };
@@ -524,6 +538,8 @@ pub(crate) mod tests {
         assert_eq!((rent.orders.len(), rent.cut_short), (1, false));
         assert_eq!(own.scheduled_transfers, Some(SyncHeldOrders::Read(HeldListing::all(vec![]))));
         assert!(matches!(other.standing_orders, Some(SyncHeldOrders::Failed(_))));
+        let arrived = InstantOutcome::Reported { status: InstantStatus::Executed, code: Some(7) };
+        assert_eq!(fetched.instant_orders, [InstantAnswer { order_ref: 7, outcome: arrived }]);
         let steps: Vec<_> = script.events().into_iter().filter(|event| matches!(event, Event::Progress(_))).collect();
         let step = |step| Event::Progress(step);
         assert_eq!(

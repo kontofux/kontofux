@@ -724,4 +724,27 @@ keys! {
     /// (`sync/pending.rs` of `kontofux-core`, which writes and reads it).
     /// Added by the app only.
     PENDING_LIST_PAUSED_UNTIL = 248: Date in [];
+    // 249 and 250 were used before a release: never use them again.
+    /// Of an instant transfer's order, or of its transaction beside
+    /// [`INSTANT_STATUS`]: when the bank last said where it stands, in seconds
+    /// since 1970 (UTC); not there if it did only right after sending
+    /// (`payments/instant.rs` of `kontofux-core`, which writes and reads this
+    /// key and those up to 255). Added by the app only.
+    INSTANT_STATUS_AT = 251: Number in [];
+    /// Of an instant transfer's order: its bank isn't asked any more where it
+    /// stands. Added by the app only.
+    INSTANT_STATUS_GIVEN_UP = 252: Flag in [];
+    /// Of a transaction: where the instant transfer stood that it booked, kept
+    /// when its order was removed: 1 executed, 2 in process, 3 failed. Added
+    /// by the app only.
+    INSTANT_STATUS = 253: Number in [];
+    /// Of an instant transfer's order: when a synchronization last asked the
+    /// bank where it stands, answered or not, in seconds since 1970 (UTC). Added
+    /// by the app only.
+    INSTANT_STATUS_ASKED = 254: Number in [];
+    /// Of an instant transfer's order: its bank isn't asked where it stands
+    /// before this day, as asking cost a synchronization something. Stays
+    /// until the bank answers: the next time, asking ends for good. Added by
+    /// the app only.
+    INSTANT_STATUS_PAUSED_UNTIL = 255: Date in [];
 }

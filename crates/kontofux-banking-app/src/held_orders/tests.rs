@@ -1,0 +1,316 @@
+/* tests.rs
+ *
+ * Copyright 2026 Niklas Hoffmann
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+use kontofux_banking::{BankError, BankErrorKind, HeldListing};
+use kontofux_core::{
+    AccountType, BackendId, BankAccount, BankExtras, ConnectionKind, Currency, FinTsPinTan, HeldList, HeldPayment,
+    LinkDecision, ListedStandingOrder, ListedTransfer, Money, StandingOrderPeriod, StandingOrderSchedule,
+};
+
+use super::*;
+
+const TODAY: Date = Date::new(2026, 5, 20).unwrap();
+const AT: Timestamp = Timestamp(1_780_000_000);
+
+/// The id of the only connection.
+const FIRST: u64 = 1;
+
+/// A linked account, and the plan for both of its lists.
+fn planned_account() -> (Database, PlannedHeldOrders) {
+    let mut db = Database::default();
+    let kind = ConnectionKind::FinTsPinTan(FinTsPinTan {
+        bank_code: "12030000".into(),
+        bic: None,
+        server_url: "https://fints.example.com/".into(),
+        user_id: "login".into(),
+        customer_id: None,
+        tan_method: None,
+        tan_medium: None,
+    });
+    let connection = db.add_bank_connection("Bank".into(), kind, BackendId::new("fake").unwrap(), Some("1".into()));
+    let account = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+    let remote = BankAccount { backend_ref: Some("11".into()), ..BankAccount::default() };
+    db.link_bank_accounts(connection, &[(remote, LinkDecision::Link(account))]).unwrap();
+    assert_eq!(connection, FIRST);
+    let operations = SupportedOperations { standing_orders: true, dated_transfers: true, ..Default::default() };
+    let (connection, link) = (db.bank_connection(connection).unwrap(), db.account_link(account).unwrap());
+    let plan = planned(&db, connection, link, TODAY, operations).unwrap();
+    assert!(plan.fetch.standing_orders && plan.fetch.scheduled_transfers);
+    (db, plan)
+}
+
+fn payment(payee: &str) -> HeldPayment {
+    HeldPayment {
+        payee_name: payee.into(),
+        payee_iban: "DE02120300000000202051".into(),
+        payee_bic: None,
+        amount: Money::from_minor(75_000, Currency::EUR),
+        purpose: "Miete".into(),
+        end_to_end_reference: None,
+    }
+}
+
+fn standing_order(payee: &str) -> ListedStandingOrder {
+    ListedStandingOrder {
+        payment: payment(payee),
+        schedule: StandingOrderSchedule {
+            period: StandingOrderPeriod::Monthly,
+            cycle: 1,
+            execution_day: 3,
+            first_execution: None,
+            last_execution: None,
+        },
+        suspension: None,
+        change: Availability::Offered,
+        suspend: Availability::NotOffered,
+        delete: Availability::Offered,
+        backend_ref: None,
+        extras: BankExtras::default(),
+    }
+}
+
+fn transfer(payee: &str) -> ListedTransfer {
+    ListedTransfer {
+        payment: payment(payee),
+        execution_date: TODAY.add_days(7),
+        change: Availability::Offered,
+        delete: Availability::Offered,
+        backend_ref: None,
+        extras: BankExtras::default(),
+    }
+}
+
+fn result(
+    plan: &PlannedHeldOrders,
+    standing_orders: SyncHeldOrders<ListedStandingOrder>,
+    scheduled_transfers: SyncHeldOrders<ListedTransfer>,
+) -> AccountHeldOrders {
+    AccountHeldOrders {
+        account: plan.fetch.account.clone(),
+        standing_orders: Some(standing_orders),
+        scheduled_transfers: Some(scheduled_transfers),
+    }
+}
+
+fn read<T>(orders: Vec<T>) -> SyncHeldOrders<T> {
+    SyncHeldOrders::Read(HeldListing::all(orders))
+}
+
+fn payees(db: &Database, account: u64) -> (Option<Vec<&str>>, Option<Vec<&str>>) {
+    let standing_orders = match db.held_standing_orders(account) {
+        HeldList::NeverRead => None,
+        HeldList::Read { orders, .. } => Some(orders.iter().map(|order| order.payment.payee_name.as_str()).collect()),
+    };
+    let transfers = match db.held_scheduled_transfers(account) {
+        HeldList::NeverRead => None,
+        HeldList::Read { orders, .. } => Some(orders.iter().map(|order| order.payment.payee_name.as_str()).collect()),
+    };
+    (standing_orders, transfers)
+}
+
+fn attempt(db: &Database, account: u64, kind: HeldKind) -> Option<HeldAttempt> {
+    db.held_orders_attempt(account, kind).0
+}
+
+#[test]
+fn each_list_read_is_kept_as_its_kind() {
+    let (mut db, plan) = planned_account();
+    let account = plan.account_id;
+    let results = vec![result(&plan, read(vec![standing_order("Landlord")]), read(vec![transfer("Garage")]))];
+
+    assert_eq!(apply(&mut db, FIRST, &[plan], results, TODAY, AT), []);
+
+    assert_eq!(payees(&db, account), (Some(vec!["Landlord"]), Some(vec!["Garage"])));
+    for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
+        assert_eq!(attempt(&db, account, kind), Some(HeldAttempt { day: TODAY, outcome: HeldOutcome::Done }));
+    }
+    let HeldList::Read { at, complete, outdated, .. } = db.held_standing_orders(account) else { panic!("kept") };
+    assert_eq!((at, complete, outdated), (AT, true, false));
+}
+
+/// Whatever keeps a list from being read, the one kept stays, and the
+/// attempt decides when a sync asks again.
+#[test]
+fn a_list_not_read_leaves_the_kept_one_and_notes_why() {
+    let error = || SyncHeldOrders::Failed(BankError::new(BankErrorKind::Rejected, "x"));
+    let cases = [
+        (SyncHeldOrders::NotOffered, HeldOutcome::NotOffered, false),
+        (SyncHeldOrders::NeedsTan, HeldOutcome::NeedsTan, false),
+        (error(), HeldOutcome::Failed, true),
+        // As if it hadn't been asked for.
+        (SyncHeldOrders::NotTried, HeldOutcome::Done, false),
+    ];
+    for (list, outcome, fails) in cases {
+        let (mut db, plan) = planned_account();
+        let account = plan.account_id;
+        let plans = [plan.clone()];
+        let first = vec![result(&plan, read(vec![standing_order("Landlord")]), read(vec![transfer("Garage")]))];
+        apply(&mut db, FIRST, &plans, first, TODAY, AT);
+
+        let next = TODAY.add_days(1);
+        let results = vec![result(&plan, list.clone(), read(vec![]))];
+        let failed = apply(&mut db, FIRST, &plans, results, next, AT);
+
+        assert_eq!(failed, if fails { vec![account] } else { vec![] }, "{list:?}");
+        assert_eq!(payees(&db, account), (Some(vec!["Landlord"]), Some(vec![])), "{list:?}");
+        let day = if outcome == HeldOutcome::Done { TODAY } else { next };
+        assert_eq!(attempt(&db, account, HeldKind::StandingOrders), Some(HeldAttempt { day, outcome }), "{list:?}");
+    }
+}
+
+#[test]
+fn either_list_failing_makes_the_account_one_that_failed() {
+    fn refused<T>() -> SyncHeldOrders<T> {
+        SyncHeldOrders::Failed(BankError::new(BankErrorKind::Rejected, "x"))
+    }
+    let (mut db, plan) = planned_account();
+    let plans = [plan.clone()];
+    for (standing, scheduled, fails) in
+        [(refused(), read(vec![]), true), (read(vec![]), refused(), true), (read(vec![]), read(vec![]), false)]
+    {
+        let results = vec![result(&plan, standing, scheduled)];
+        assert_eq!(apply(&mut db, FIRST, &plans, results, TODAY, AT).len(), usize::from(fails));
+    }
+}
+
+/// A list cut short counts as failed only where the complete one stays.
+#[test]
+fn a_list_cut_short_never_replaces_a_complete_one() {
+    let (mut db, plan) = planned_account();
+    let account = plan.account_id;
+    let plans = [plan.clone()];
+    let cut = |payee: &str| {
+        let listing = HeldListing { orders: vec![standing_order(payee)], cut_short: true, left_out: 0 };
+        vec![result(&plan, SyncHeldOrders::Read(listing), read(vec![]))]
+    };
+    assert_eq!(apply(&mut db, FIRST, &plans, cut("Landlord"), TODAY, AT), []);
+    assert_eq!(payees(&db, account).0, Some(vec!["Landlord"]), "better than nothing");
+    apply(&mut db, FIRST, &plans, vec![result(&plan, read(vec![standing_order("Gym")]), read(vec![]))], TODAY, AT);
+
+    assert_eq!(apply(&mut db, FIRST, &plans, cut("Landlord"), TODAY, AT), [account]);
+
+    let HeldList::Read { orders, complete, outdated, .. } = db.held_standing_orders(account) else { panic!("kept") };
+    assert_eq!((orders[0].payment.payee_name.as_str(), complete, outdated), ("Gym", true, true));
+}
+
+#[test]
+fn orders_left_out_are_counted() {
+    let (mut db, plan) = planned_account();
+    let listing = HeldListing { orders: vec![standing_order("Landlord")], cut_short: false, left_out: 3 };
+    let results = vec![result(&plan, SyncHeldOrders::Read(listing), read(vec![]))];
+    assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), results, TODAY, AT), []);
+    assert_eq!(db.held_orders_left_out(plan.account_id, HeldKind::StandingOrders), 3);
+    assert!(matches!(db.held_standing_orders(plan.account_id), HeldList::Read { complete: false, .. }));
+}
+
+/// A result for another account, or one with a list too few, changes
+/// nothing.
+#[test]
+fn results_that_dont_answer_the_plan_are_not_kept() {
+    let (mut db, plan) = planned_account();
+    let answer = result(&plan, read(vec![]), read(vec![]));
+    let mut other = answer.clone();
+    other.account.backend_ref = Some("12".into());
+    let less = AccountHeldOrders { scheduled_transfers: None, ..answer };
+    for wrong in [other, less] {
+        assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), vec![wrong], TODAY, AT), []);
+        assert_eq!(payees(&db, plan.account_id), (None, None));
+    }
+}
+
+/// The helper may have died over a list: the next sync of the day goes
+/// without those planned, and only those.
+#[test]
+fn a_breakdown_counts_against_the_lists_planned() {
+    let (mut db, plan) = planned_account();
+    record_breakdown(&mut db, FIRST, std::slice::from_ref(&plan), TODAY);
+    for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
+        assert!(!db.asks_for_held_orders(plan.account_id, kind, TODAY), "{kind:?}");
+    }
+
+    let (mut db, mut plan) = planned_account();
+    let account = plan.account_id;
+    plan.fetch.scheduled_transfers = false;
+    record_breakdown(&mut db, FIRST, &[plan], TODAY);
+    assert!(!db.asks_for_held_orders(account, HeldKind::StandingOrders, TODAY));
+    assert!(db.asks_for_held_orders(account, HeldKind::StandingOrders, TODAY.add_days(1)));
+    assert!(db.asks_for_held_orders(account, HeldKind::ScheduledTransfers, TODAY));
+}
+
+/// The account went to another connection while the lists were read.
+#[test]
+fn lists_of_a_connection_the_account_left_are_not_kept() {
+    let (mut db, plan) = planned_account();
+    let account = plan.account_id;
+    let plans = [plan.clone()];
+    let results = |list| vec![result(&plan, list, read(vec![transfer("Garage")]))];
+    let other = FIRST + 1;
+    assert_eq!(apply(&mut db, other, &plans, results(SyncHeldOrders::NeedsTan), TODAY, AT), []);
+    record_breakdown(&mut db, other, &plans, TODAY);
+    assert_eq!(payees(&db, account), (None, None));
+    for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
+        assert_eq!(attempt(&db, account, kind), None);
+        assert!(db.asks_for_held_orders(account, kind, TODAY));
+    }
+}
+
+/// A bank that ends the dialog over a list leaves everything after it
+/// untried, also the statements. That costs them three days, then one sync a
+/// week, however many lists and accounts there are.
+#[test]
+fn lists_that_end_the_dialog_pause_together_and_soon_let_the_statements_through() {
+    let (mut db, first) = planned_account();
+    let second = db.add_account("Bank", "Joint".into(), AccountType::Checking, Money::zero(Currency::EUR));
+    let remote = |backend_ref: &str| BankAccount { backend_ref: Some(backend_ref.into()), ..BankAccount::default() };
+    let accounts = [first.account_id, second];
+    let links = [(remote("11"), accounts[0]), (remote("12"), accounts[1])];
+    let links = links.map(|(remote, account)| (remote, LinkDecision::Link(account)));
+    db.link_bank_accounts(FIRST, &links).unwrap();
+    let statements_come_on = |day: Date, db: &mut Database| {
+        let connection = db.bank_connection(FIRST).unwrap();
+        let operations = SupportedOperations { standing_orders: true, dated_transfers: true, ..Default::default() };
+        let plans: Vec<_> = accounts
+            .iter()
+            .filter_map(|account| planned(db, connection, db.account_link(*account).unwrap(), day, operations))
+            .collect();
+        if plans.is_empty() {
+            return true;
+        }
+        // The first list asked for ends the dialog.
+        let mut ended = false;
+        let mut results = Vec::new();
+        for plan in &plans {
+            let mut end = || std::mem::replace(&mut ended, true);
+            let error = || BankError::new(BankErrorKind::Network, "x");
+            results.push(AccountHeldOrders {
+                account: plan.fetch.account.clone(),
+                standing_orders: plan.fetch.standing_orders.then(|| match end() {
+                    false => SyncHeldOrders::Failed(error()),
+                    true => SyncHeldOrders::NotTried,
+                }),
+                scheduled_transfers: plan.fetch.scheduled_transfers.then(|| match end() {
+                    false => SyncHeldOrders::Failed(error()),
+                    true => SyncHeldOrders::NotTried,
+                }),
+            });
+        }
+        assert_eq!(apply(db, FIRST, &plans, results, day, AT), accounts);
+        false
+    };
+    let days = (0..20).filter(|offset| !statements_come_on(TODAY.add_days(*offset), &mut db));
+    assert_eq!(days.collect::<Vec<_>>(), [0, 1, 2, 9, 16], "the days without statements");
+}
+
+/// Before any list failed, what wasn't tried is no failure: something else
+/// ended the dialog.
+#[test]
+fn lists_that_never_had_their_turn_are_asked_for_again() {
+    let (mut db, plan) = planned_account();
+    let results = vec![result(&plan, SyncHeldOrders::NotTried, SyncHeldOrders::NotTried)];
+    assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), results, TODAY, AT), []);
+    assert_eq!(attempt(&db, plan.account_id, HeldKind::StandingOrders), None);
+}

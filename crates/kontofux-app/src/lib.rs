@@ -58,6 +58,7 @@ pub mod development;
 pub mod flicker;
 pub mod forecast_chart;
 pub mod forecast_text;
+pub mod held_orders;
 pub mod host;
 pub mod i18n;
 pub mod iban_rows;

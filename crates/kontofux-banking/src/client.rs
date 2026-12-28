@@ -1284,6 +1284,7 @@ mod tests {
             connection: connection(),
             fetch: crate::types::FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![],
                 statements: vec![crate::types::AccountRef::default(); statements],
                 movements_without_tan: false,
@@ -1690,6 +1691,7 @@ mod tests {
             connection: connection(),
             fetch: crate::types::FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![fetch],
                 movements_without_tan: false,
                 statements: vec![],
@@ -1926,6 +1928,7 @@ mod tests {
                 holdings: false,
                 depot_movements: None,
             }],
+            instant_orders: vec![],
             held_orders: vec![
                 HeldOrdersFetch {
                     account: account.clone(),
@@ -2321,6 +2324,7 @@ mod tests {
             connection,
             fetch: crate::types::FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![],
                 statements: vec![],
                 movements_without_tan: false,

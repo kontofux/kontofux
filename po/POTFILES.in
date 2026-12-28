@@ -64,6 +64,7 @@ apps/gnome/src/edit_group_dialog.rs
 apps/gnome/src/flicker.rs
 crates/kontofux-app/src/forecast_chart.rs
 crates/kontofux-app/src/forecast_text.rs
+crates/kontofux-app/src/held_orders.rs
 apps/gnome/src/held_orders.rs
 apps/gnome/src/holdings_view.rs
 apps/gnome/src/i18n.rs

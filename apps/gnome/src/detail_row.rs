@@ -276,7 +276,11 @@ mod tests {
         use kontofux_app::instant_status::InstantTransferStatus as Status;
         let statuses = [Status::Received, Status::NotConfirmed, Status::Failed, Status::NotReported];
         crate::display_test::assert_rows_fit(
-            [statuses.map(Status::result_row), statuses.map(Status::recorded_row)].concat(),
+            [
+                statuses.map(Status::result_row),
+                statuses.map(|status| status.recorded_row(Some(kontofux_core::Timestamp(1_798_000_000)))),
+            ]
+            .concat(),
         );
     }
 

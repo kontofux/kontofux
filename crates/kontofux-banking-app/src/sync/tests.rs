@@ -32,6 +32,8 @@ fn everything() -> SupportedOperations {
         holdings: true,
         depot_movements: true,
         statements: true,
+        standing_orders: true,
+        dated_transfers: true,
         ..SupportedOperations::default()
     }
 }
@@ -89,10 +91,8 @@ fn fixture() -> Fixture {
     Fixture { db, first, second, giro, savings, card, cash }
 }
 
-/// "Sync All" leaves plugin connections out until plugins run; asked for on
-/// their own they are planned (and fail before any helper starts).
-#[test]
-fn sync_all_leaves_out_plugin_connections() {
+/// The fixture with "Cash" linked to a plugin's connection.
+fn with_plugin() -> (Fixture, u64) {
     use kontofux_core::plugin::{PluginId, PluginLogin, PluginSettings, SignerId};
     let mut f = fixture();
     let kind = ConnectionKind::Plugin(PluginLogin {
@@ -105,6 +105,14 @@ fn sync_all_leaves_out_plugin_connections() {
     let remote =
         BankAccount { backend_ref: Some("c1".into()), currency: Some(Currency::EUR), ..BankAccount::default() };
     f.db.link_bank_accounts(plugin, &[(remote, LinkDecision::Link(f.cash))]).unwrap();
+    (f, plugin)
+}
+
+/// "Sync All" leaves plugin connections out until plugins run; asked for on
+/// their own they are planned (and fail before any helper starts).
+#[test]
+fn sync_all_leaves_out_plugin_connections() {
+    let (f, plugin) = with_plugin();
 
     let all = planned_ids(&plan(&f.db, SyncScope::All, options(), everything()));
     assert_eq!(all, [(f.first, vec![f.giro, f.savings]), (f.second, vec![f.card])]);
@@ -247,6 +255,120 @@ fn the_request_identifies_login_and_accounts() {
     assert_eq!(giro.transactions, Some(open), "until the bank's today, which may be the user's tomorrow");
     use kontofux_banking::Validate;
     assert!(plans[0].request().validate().is_ok());
+}
+
+/// Which lists of held orders `plans` fetch along: (account, standing
+/// orders, scheduled transfers).
+fn planned_lists(plans: &[ConnectionPlan]) -> Vec<(u64, bool, bool)> {
+    let planned = plans.iter().flat_map(|plan| &plan.held_orders);
+    planned.map(|list| (list.account_id, list.fetch.standing_orders, list.fetch.scheduled_transfers)).collect()
+}
+
+/// They come with an account's balances or transactions: not on their own,
+/// not for older transactions, not for accounts out of scope.
+#[test]
+fn the_lists_of_held_orders_come_along_with_account_data() {
+    use kontofux_banking::Validate;
+    let f = fixture();
+    let plans = plan(&f.db, SyncScope::All, options(), everything());
+    assert_eq!(planned_lists(&plans), [(f.giro, true, true), (f.savings, true, true), (f.card, true, true)]);
+    let Request::FetchAccountData { fetch, .. } = plans[0].request() else { panic!("not a fetch request") };
+    assert_eq!(fetch.held_orders.len(), 2);
+    assert_eq!(fetch.held_orders[0].account, fetch.accounts[0].account);
+    assert!(plans[0].request().validate().is_ok());
+
+    let one = plan(&f.db, SyncScope::Account(f.savings), options(), everything());
+    assert_eq!(planned_lists(&one), [(f.savings, true, true)]);
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    assert_eq!(planned_lists(&plan(&f.db, SyncScope::All, older, everything())), []);
+    let lists_only = SupportedOperations { balances: false, transactions: false, ..everything() };
+    let statements = plan(&f.db, SyncScope::All, options(), lists_only);
+    assert_eq!(planned_lists(&statements), []);
+}
+
+#[test]
+fn only_lists_the_bank_offers_and_the_backend_can_read_are_planned() {
+    let mut f = fixture();
+    let offered = services(Availability::Offered, Availability::Offered);
+    let mut set = |backend_ref: &str, standing_orders, scheduled_transfers| {
+        set_services(
+            &mut f.db,
+            f.first,
+            backend_ref,
+            AccountServices { standing_orders, scheduled_transfers, ..offered },
+        );
+    };
+    set("11", Availability::Offered, Availability::NotOffered);
+    set("12", Availability::NotOffered, Availability::NotOffered);
+    let plans = plan(&f.db, SyncScope::All, options(), everything());
+    assert_eq!(planned_lists(&plans), [(f.giro, true, false), (f.card, true, true)], "the card's bank never said");
+
+    let without = SupportedOperations { standing_orders: false, ..everything() };
+    assert_eq!(planned_lists(&plan(&f.db, SyncScope::All, options(), without)), [(f.card, false, true)]);
+    let without = SupportedOperations { dated_transfers: false, ..everything() };
+    let plans = plan(&f.db, SyncScope::All, options(), without);
+    assert_eq!(planned_lists(&plans), [(f.giro, true, false), (f.card, true, false)]);
+}
+
+#[test]
+fn a_list_left_alone_for_now_is_not_planned() {
+    use kontofux_core::{HeldAttempt, HeldKind, HeldOutcome};
+    let mut f = fixture();
+    let attempt = |outcome| HeldAttempt { day: TODAY, outcome };
+    f.db.record_held_attempt(f.giro, f.first, HeldKind::StandingOrders, attempt(HeldOutcome::NeedsTan));
+    f.db.record_held_attempt(f.card, f.second, HeldKind::ScheduledTransfers, attempt(HeldOutcome::Failed));
+    let lists_on = |day| {
+        let options = SyncOptions { today: day, history_from: None };
+        planned_lists(&plan(&f.db, SyncScope::All, options, everything()))
+    };
+    let today = [(f.giro, true, true), (f.savings, true, true), (f.card, true, false)];
+    assert_eq!(lists_on(TODAY), today, "asking costs nobody a TAN");
+    let tomorrow = [(f.giro, true, true), (f.savings, true, true), (f.card, true, true)];
+    assert_eq!(lists_on(TODAY.add_days(1)), tomorrow);
+}
+
+/// Instant transfers sent before are asked about with the data of the account
+/// they were sent from, not with older transactions, by a backend that has none,
+/// or a plugin's.
+#[test]
+fn open_instant_transfers_are_asked_about_along_with_their_account() {
+    let at = Timestamp(TODAY.day_number() * 86_400);
+    let asked = |db: &Database, scope, options, operations| -> Vec<u64> {
+        let plans = plan(db, scope, options, operations);
+        plans.iter().flat_map(|plan| &plan.instant_orders).map(|order| order.order_ref).collect()
+    };
+    let mut f = fixture();
+    let id = crate::instant_orders::tests::sent_at(&mut f.db, f.giro, "IP-1", at);
+    let everything = || SupportedOperations { instant_transfers: true, ..everything() };
+    assert_eq!(asked(&f.db, SyncScope::All, options(), everything()), [id]);
+    assert_eq!(asked(&f.db, SyncScope::Account(f.savings), options(), everything()), []);
+    let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
+    assert_eq!(asked(&f.db, SyncScope::All, older, everything()), []);
+    let without = SupportedOperations { instant_transfers: false, ..everything() };
+    assert_eq!(asked(&f.db, SyncScope::All, options(), without), []);
+    let Request::FetchAccountData { fetch, .. } =
+        plan(&f.db, SyncScope::Connection(f.first), options(), everything())[0].request()
+    else {
+        panic!("not a fetch request")
+    };
+    assert_eq!(fetch.instant_orders[0].account, fetch.accounts[0].account);
+
+    let (mut f, plugin) = with_plugin();
+    crate::instant_orders::tests::sent_at(&mut f.db, f.cash, "IP-2", at);
+    assert_eq!(asked(&f.db, SyncScope::Connection(plugin), options(), everything()), []);
+}
+
+#[test]
+fn neither_a_plugin_nor_a_depot_has_lists_of_held_orders() {
+    let (f, depot) = with_depot();
+    let plans = plan(&f.db, SyncScope::Account(depot), options(), everything());
+    assert_eq!(planned_ids(&plans).len(), 1, "it is synced");
+    assert_eq!(planned_lists(&plans), []);
+
+    let (f, plugin) = with_plugin();
+    let plans = plan(&f.db, SyncScope::Connection(plugin), options(), everything());
+    assert_eq!(planned_ids(&plans), [(plugin, vec![f.cash])]);
+    assert_eq!(planned_lists(&plans), []);
 }
 
 fn services(balance: Availability, transactions: Availability) -> AccountServices {

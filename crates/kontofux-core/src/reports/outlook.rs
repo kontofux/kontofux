@@ -85,6 +85,8 @@ pub struct Outlook {
     pub late_salary: Option<LateSalary>,
     /// The banks' lists the payments come from.
     pub lists: Vec<BankList>,
+    /// A bank was asked for a list and never gave one.
+    pub list_missing: bool,
 }
 
 /// A period of an [`Outlook`].
@@ -204,7 +206,8 @@ pub struct BankList {
     pub at: Timestamp,
     /// Whether it shows all the bank holds.
     pub complete: bool,
-    /// Whether an order sent since, or a restore, may have changed it.
+    /// Whether an order sent since, or a restore, may have changed it, or
+    /// reading a newer one failed.
     pub outdated: bool,
 }
 
@@ -348,6 +351,7 @@ impl Analysis {
                     outdated: list.outdated,
                 })
                 .collect(),
+            list_missing: self.planned.list_missing.iter().any(|&account| accounts.spendable[account as usize]),
             balance_now: money(balance_now, currency)?,
             actual: self.actual_balances(accounts, start, balance_now)?,
             ahead: self.ahead_payments(accounts, next.end),

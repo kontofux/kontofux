@@ -29,7 +29,8 @@
 //! fails the account ([`LoginOperation::list_failed`]).
 //!
 //! The lists of the orders the bank holds come after all of that
-//! ([`listed::fetch_with_sync`]), and electronic statements last
+//! ([`listed::fetch_with_sync`]), then where instant transfers sent before
+//! stand ([`instant::fetch_with_sync`]), and electronic statements last
 //! ([`documents::fetch_with_sync`]), as the request wants them. Each account's turn is
 //! reported ([`Progress`]), so the app can name what it is waiting for.
 //!
@@ -59,12 +60,13 @@ use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
 use crate::mapping::transactions::Mapped;
 use crate::mapping::{self, app_balance, bank_date, Budget};
+use crate::orders::instant;
 use crate::store::Checkpoints;
 use crate::{documents, listed, services};
 
 /// Fetches what `fetch` asks for: first one result per requested account in
-/// its order, then the lists of held orders and the statements, which can't
-/// take any of them away.
+/// its order, then the lists of held orders, the instant transfers and the
+/// statements, which can't take any of them away.
 ///
 /// # Errors
 ///
@@ -92,11 +94,12 @@ fn fetch_in<C: Connector>(login: &mut LoginOperation<'_, C>, fetch: &FetchReques
     }
     login.op().emit(Event::Progress(Progress::LoggingIn));
     let mut accounts = fetch_all(login, fetch)?;
-    let (mut held_orders, mut statements) = (Vec::new(), Vec::new());
-    if !fetch.held_orders.is_empty() || !fetch.statements.is_empty() {
+    let (mut held_orders, mut instant_orders, mut statements) = (Vec::new(), Vec::new(), Vec::new());
+    if !fetch.held_orders.is_empty() || !fetch.instant_orders.is_empty() || !fetch.statements.is_empty() {
         // Listed already for the account data.
         let known = login.accounts()?;
         held_orders = listed::fetch_with_sync(login, &known, &fetch.held_orders);
+        instant_orders = instant::fetch_with_sync(login, &known, &fetch.instant_orders);
         if !fetch.statements.is_empty() {
             statements = documents::fetch_with_sync(login, &known, &fetch.statements);
         }
@@ -104,7 +107,7 @@ fn fetch_in<C: Connector>(login: &mut LoginOperation<'_, C>, fetch: &FetchReques
     if login.login_refused_after_list() {
         note_refused_login(&mut accounts);
     }
-    Ok(FetchedData { accounts, held_orders, statements })
+    Ok(FetchedData { accounts, held_orders, instant_orders, statements })
 }
 
 /// Notes at the account whose list of pending transactions cost the dialog that
