@@ -21,7 +21,9 @@
 // The transfers on a later date a bank's new list no longer has although
 // they may still be to come.
 
-use super::{bookings, doubt, listed_transfer, settle, Candidate, Certainty, Dated, Entry, PlannedSource, EARLY_DAYS};
+use super::{
+    bookings, doubt, listed_transfer, payment_of, settle, Candidate, Certainty, Dated, Entry, PlannedSource, EARLY_DAYS,
+};
 use crate::reports::analysis::Counterpart;
 use crate::reports::recurring::MAX_LATE_DAYS;
 use crate::{Database, Date, ListedTransfer, PaymentOrderKind};
@@ -38,16 +40,27 @@ pub(crate) fn awaited_transfers(
     day: Date,
 ) -> Vec<ListedTransfer> {
     let mut shown: Vec<Dated> = new.iter().map(|transfer| listed_transfer(transfer, None)).collect();
+    // A change whose outcome isn't known was made if the new list shows it.
+    let appeared = |changed: &Dated| {
+        let count = |list: &[ListedTransfer]| list.iter().filter(|one| listed_transfer(one, None).is(changed)).count();
+        count(new) > count(old)
+    };
     let mut gone: Vec<Dated> = database
         .payment_orders
         .iter()
-        .filter(|order| order.account_id() == account_id && doubt(order) == Some(false))
-        .filter_map(|order| match order.kind() {
-            PaymentOrderKind::ScheduledTransferChange { held }
-            | PaymentOrderKind::ScheduledTransferDeletion { held } => {
-                Some(Dated::new(&held.payment, held.execution_date, Certainty::Expected))
-            }
-            _ => None,
+        .filter(|order| order.account_id() == account_id)
+        .filter_map(|order| {
+            let accepted = !doubt(order)?;
+            let held = match order.kind() {
+                PaymentOrderKind::ScheduledTransferChange { held } => {
+                    let changed =
+                        Dated::new(&payment_of(order), order.requested_execution_date()?, Certainty::Expected);
+                    (accepted || appeared(&changed)).then_some(held)?
+                }
+                PaymentOrderKind::ScheduledTransferDeletion { held } if accepted => held,
+                _ => return None,
+            };
+            Some(Dated::new(&held.payment, held.execution_date, Certainty::Expected))
         })
         .collect();
     let mut take = |transfer: &Dated| {

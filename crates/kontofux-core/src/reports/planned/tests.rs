@@ -782,6 +782,12 @@ fn an_order_beside_a_series_of_quite_another_amount_hides_no_payment() {
         };
         assert_eq!(count(at_the_bank(vec![order(5_000, 1)], paid), 95_000), 1, "{day:?}");
     }
+    // The list isn't complete: there may be another order.
+    let mut cut_short = world();
+    rent(&mut cut_short);
+    store_incomplete(&mut cut_short, standing(vec![order(5_000, 1)]), at(TODAY, 6));
+    let coming = sure(&cut_short);
+    assert_eq!([5_000, 95_000].map(|minor| count(coming.clone(), minor)), [1, 1]);
     // Set up with Kontofux: it is new.
     let set_up = |database: &mut Database| {
         let kind = PaymentOrderKind::StandingOrder(monthly(1));
@@ -1048,7 +1054,9 @@ fn a_deleted_standing_order_stays_gone_when_the_list_lacks_it() {
     };
     for effective in [None, Some(dec(15))] {
         let deleted = then_listed(&delete(effective, ACCEPTED), vec![], nov(17));
-        assert_eq!(from(&deleted, nov(17)), [], "{effective:?}: nor does its series come back");
+        let until_then = if effective.is_some() { vec![(dec(1), -95_000)] } else { vec![] };
+        assert_eq!(from(&deleted, nov(17)), until_then, "{effective:?}");
+        assert_eq!(from(&deleted, dec(3)), [], "{effective:?}: nor does its series come back");
         // Paid by hand since: the recurring payment goes on.
         let mut by_hand = deleted.clone();
         entry(&mut by_hand, "Hausverwaltung", Some(LANDLORD), -95_000, dec(1));
@@ -1064,6 +1072,76 @@ fn a_deleted_standing_order_stays_gone_when_the_list_lacks_it() {
     assert_eq!(sure_on(&on_the_day, dec(2)), [(dec(1), -95_000)]);
     // In doubt the careful side counts: its series does.
     assert_eq!(from(&then_listed(&delete(None, UNKNOWN), vec![], nov(17)), nov(17)), [(dec(1), -95_000)]);
+}
+
+#[test]
+fn a_deleted_standing_order_hides_no_payment_it_did_not_make() {
+    let rent = payment("Hausverwaltung", LANDLORD, 95_000);
+    let delete = || PaymentOrderKind::StandingOrderDeletion { held: held(&rent, &monthly(1)), effective: None };
+    let shown = || vec![listed(rent.clone(), monthly(1))];
+    let coming = |database: &Database, today| sure_read_on(database, today);
+    // Set up for December and taken back before it ever ran: the rent is
+    // paid by hand.
+    let schedule = StandingOrderSchedule { first_execution: Some(dec(1)), ..monthly(1) };
+    let mut set_up = world();
+    self::rent(&mut set_up);
+    send(&mut set_up, PaymentOrderKind::StandingOrder(schedule), &rent, None, at(nov(10), 6), ACCEPTED);
+    let on_a_list = then_listed(&set_up, shown(), nov(12));
+    for mut never_ran in [set_up.clone(), on_a_list] {
+        assert_eq!(coming(&never_ran, nov(13)), [(dec(1), -95_000)], "nor is November's late");
+        let mut elsewhere = never_ran.clone();
+        send(&mut never_ran, delete(), &rent, None, at(nov(14), 6), ACCEPTED);
+        assert_eq!(coming(&never_ran, TODAY), [(dec(1), -95_000)]);
+        assert_eq!(coming(&then_listed(&never_ran, vec![], TODAY), TODAY), [(dec(1), -95_000)]);
+        // Nor does one changed to another payee before.
+        let change = PaymentOrderKind::StandingOrderChange {
+            held: held(&rent, &monthly(1)),
+            schedule: monthly(1),
+            effective: None,
+        };
+        let club = payment("Verein", CLUB, 5_000);
+        send(&mut elsewhere, change, &club, None, at(nov(14), 6), ACCEPTED);
+        let mut both = coming(&elsewhere, TODAY);
+        both.sort_unstable();
+        assert_eq!(both, [(dec(1), -95_000), (dec(1), -5_000)]);
+    }
+    // It ran until November, and the rent is paid by hand right after.
+    let mut by_hand = world();
+    self::rent(&mut by_hand);
+    by_hand = then_listed(&by_hand, shown(), nov(27));
+    send(&mut by_hand, delete(), &rent, None, at(nov(28), 6), ACCEPTED);
+    by_hand = then_listed(&by_hand, vec![], nov(29));
+    assert_eq!(coming(&by_hand, nov(30)), []);
+    entry(&mut by_hand, "Hausverwaltung", Some(LANDLORD), -95_000, dec(1));
+    assert_eq!(coming(&by_hand, dec(2)), [(NEW_YEAR, -95_000)]);
+}
+
+#[test]
+fn an_order_set_up_again_owes_nothing_from_before() {
+    let rent = payment("Hausverwaltung", LANDLORD, 95_000);
+    let mut database = world();
+    entry(&mut database, "Hausverwaltung", Some(LANDLORD), -95_000, nov(1));
+    let delete = PaymentOrderKind::StandingOrderDeletion { held: held(&rent, &monthly(1)), effective: None };
+    send(&mut database, delete, &rent, None, at(nov(5), 6), ACCEPTED);
+    let schedule = StandingOrderSchedule { first_execution: Some(dec(1)), ..monthly(1) };
+    send(&mut database, PaymentOrderKind::StandingOrder(schedule), &rent, None, at(nov(5), 7), ACCEPTED);
+    let listed_again = then_listed(&database, vec![listed(rent.clone(), monthly(1))], nov(6));
+    for database in [database, listed_again] {
+        assert_eq!(sure_read_on(&database, nov(7)), [(dec(1), -95_000)]);
+    }
+}
+
+#[test]
+fn an_order_that_begins_later_leaves_its_series_until_then() {
+    // The bank doesn't say when it begins; the order did.
+    let rent = payment("Hausverwaltung", LANDLORD, 95_000);
+    let schedule = StandingOrderSchedule { first_execution: Some(NEW_YEAR), ..monthly(1) };
+    let mut database = world();
+    self::rent(&mut database);
+    send(&mut database, PaymentOrderKind::StandingOrder(schedule), &rent, None, at(nov(10), 6), ACCEPTED);
+    let database = then_listed(&database, vec![listed(rent.clone(), monthly(1))], TODAY);
+    assert_eq!(sure(&database), [(dec(1), -95_000)]);
+    assert_eq!(from(&database, dec(3)), [(NEW_YEAR, -95_000)]);
 }
 
 #[test]
@@ -1477,6 +1555,57 @@ fn copies_that_name_the_payees_differently_count_once() {
             }
         }
     }
+}
+
+#[test]
+fn a_copy_with_a_short_history_names_the_payee_of_all() {
+    let without_iban = |database: &mut Database, copy: u64| {
+        // The bank gave the copy the latest rent only.
+        database.transactions.retain(|tx| tx.account_id == GIRO || tx.booking_date >= nov(1));
+        let of_giro: Vec<u64> =
+            database.transactions.iter().filter(|tx| tx.account_id == GIRO).map(|tx| tx.id).collect();
+        for id in of_giro {
+            database.transaction_mut(id).unwrap().counterparty_iban = None;
+        }
+        add(database, Transaction { account_id: copy, ..tx("Bakery", None, -500, nov(12)) });
+    };
+    let (mut database, copy) = twice();
+    without_iban(&mut database, copy);
+    for today in [TODAY, nov(20)] {
+        assert_eq!(all(&database, today), [(dec(1), -95_000)], "{today:?}: nor is November's late");
+    }
+    // One name for two payees says nothing about the others.
+    let one = |id: u64, account: u32, iban: Option<&str>, day| {
+        let tx = Transaction { id, ..tx("Verein", iban, -700, day) };
+        crate::reports::recurring::Occurrence::new(&tx, account, Counterpart::None, None).unwrap()
+    };
+    let payee_of_the_oldest = |second: &str| {
+        let occurrences = vec![
+            one(1, 0, None, date(2026, 9, 1)),
+            one(2, 0, None, date(2026, 10, 1)),
+            one(3, 0, None, nov(1)),
+            one(4, 1, Some(second), date(2026, 10, 1)),
+            one(5, 1, Some(CLUB), nov(1)),
+            one(6, 1, Some(CLUB), nov(3)),
+        ];
+        let (single, _) = crate::reports::recurring::without_copies(occurrences, &[0, 0]);
+        single.into_iter().find(|one| one.transaction == 1).unwrap().payee
+    };
+    assert_eq!(payee_of_the_oldest(CLUB), PayeeKey::Iban(CLUB.to_string()));
+    assert_eq!(payee_of_the_oldest(LANDLORD), PayeeKey::Name("verein".to_string()));
+}
+
+#[test]
+fn what_a_copy_of_three_is_found_to_be_is_kept() {
+    let one = |id: u64, account: u32, iban: Option<&str>| {
+        let tx = Transaction { id, ..tx("Verein", iban, -700, nov(3)) };
+        crate::reports::recurring::Occurrence::new(&tx, account, Counterpart::None, None).unwrap()
+    };
+    // The third is the second by its name, and that one the first.
+    let occurrences = vec![one(1, 0, Some(CLUB)), one(2, 1, None), one(3, 2, None)];
+    let (single, copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0, 0]);
+    assert_eq!(single.len(), 1);
+    assert_eq!(copies, std::collections::HashMap::from([(2, 1), (3, 1)]));
 }
 
 #[test]

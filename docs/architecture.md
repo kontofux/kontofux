@@ -1044,7 +1044,8 @@ count on today), then:
   excluded categories (card statements) left out, and a payment both copies of
   an account kept twice have (same day, amount and payee; what is left then
   without the payee, which one copy may know by IBAN and the other only by
-  name) taken once (`without_copies`). Grouped by payee (creditor
+  name) taken once; what else that copy has of the payee gets the name the
+  other one gives it, if they agree on one (`without_copies`). Grouped by payee (creditor
   id + mandate, IBAN, else name key), currency and direction; a group is one
   series or, failing that, split into amount clusters (within 15 % or two
   units of the cluster median: a subscription among one-off purchases), and
@@ -1133,9 +1134,11 @@ count on today), then:
     and one whose day had come when the list was read isn't decided by it.
     Neither is a change or deletion of a standing order that applies on a day
     after that: it is laid over what the list shows. A deleted order the list
-    lacks stays as one that has ended, and one changed to another payee keeps
-    what it paid before (`keep_what_is_gone`), else their recurring payments
-    would come back. An incomplete list decides only about what it shows.
+    lacks stays as one that ends on the day it was deleted for, and one changed
+    to another payee keeps what it paid before (`keep_what_is_gone`), else
+    their recurring payments would come back. What Kontofux set up or changed
+    to another payee pays that one from its first execution or the change on
+    (`as_named`), so what was paid before is no payment of it. An incomplete list decides only about what it shows.
   - *Carried out at once.* A transfer counts until an entry is it or the
     account was read after it was sent (one the bank books on the next banking
     day: when both the last sync and the balance's date are later than that
@@ -1144,9 +1147,9 @@ count on today), then:
   - *Series.* One that is a standing order gives way to it: same account, payee
     and rhythm, about the same amount (15 % or two units), one each, the
     nearest amount first, from the order's first execution on, also where the
-    order is suspended, but not one paid after the order had ended. Where the
-    amount was changed at the bank, nobody says what the order paid before: if
-    it is the payee's only order, its only reliable series with that rhythm and
+    order is suspended; to one that ended only if that made its last payment.
+    Where the amount was changed at the bank, nobody says what the order paid
+    before: on a complete list, if it is the payee's only order, its only reliable series with that rhythm and
     about that day is it whatever the amount, unless Kontofux set the order up
     like that or it paid its own amount beside the series
     (`find_changes_at_the_bank`). A single transfer takes the place of one

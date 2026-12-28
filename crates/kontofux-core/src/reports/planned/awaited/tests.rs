@@ -60,6 +60,25 @@ fn a_transfer_deleted_with_kontofux_is_not_waited_for() {
 }
 
 #[test]
+fn a_transfer_changed_in_doubt_is_gone_once_the_list_shows_the_change() {
+    let club = payment("Verein", CLUB, 5_000);
+    let on = |days: &[u32]| transfers(days.iter().map(|day| scheduled(club.clone(), nov(*day))).collect());
+    let coming = |old: &[u32], new: &[u32]| {
+        let mut database = world();
+        store(&mut database, GIRO, on(old), at(nov(9), 6));
+        let on_the_list = HeldTransfer { backend_ref: String::new(), payment: club.clone(), execution_date: nov(13) };
+        let change = PaymentOrderKind::ScheduledTransferChange { held: on_the_list };
+        send(&mut database, change, &club, Some(nov(20)), at(nov(10), 6), crate::PaymentOrderState::Unknown);
+        store(&mut database, GIRO, on(new), at(nov(12), 6));
+        let crate::HeldList::Read { orders, .. } = database.held_scheduled_transfers(GIRO) else { panic!() };
+        orders.iter().map(|order| order.execution_date).collect::<Vec<_>>()
+    };
+    assert_eq!(coming(&[13], &[20]), [nov(20)]);
+    assert_eq!(coming(&[13], &[]), [nov(13)], "nobody knows");
+    assert_eq!(coming(&[13, 20], &[20]), [nov(20), nov(13)], "that one was there before");
+}
+
+#[test]
 fn only_what_the_new_list_lacks_is_kept_and_only_if_nothing_booked_it() {
     let club = |minor| scheduled(payment("Verein", CLUB, minor), nov(13));
     let kept = |old: Vec<i64>, new: Vec<i64>, prepare: &dyn Fn(&mut Database), day: Date| -> Vec<i64> {

@@ -66,9 +66,9 @@ use crate::extras::keys;
 use crate::payments::{date_of, is_generated_reference};
 use crate::sepa::{executions_between, normalize_iban, rhythm_between, NOT_PROVIDED};
 use crate::{
-    Currency, Database, Date, HeldKind, HeldList, HeldPayment, InstantStatus, ListedStandingOrder, ListedTransfer,
-    Money, PaymentOrder, PaymentOrderKind, PaymentOrderState, StandingOrderPeriod, StandingOrderSchedule,
-    StandingOrderSuspension, Timestamp, Transaction,
+    Currency, Database, Date, HeldKind, HeldList, HeldPayment, HeldStandingOrder, InstantStatus, ListedStandingOrder,
+    ListedTransfer, Money, PaymentOrder, PaymentOrderKind, PaymentOrderState, StandingOrderPeriod,
+    StandingOrderSchedule, StandingOrderSuspension, Timestamp, Transaction,
 };
 
 /// An entry may be booked this many days before the day of its payment…
@@ -330,9 +330,19 @@ impl Form {
         rhythm(self) == rhythm(other)
     }
 
-    /// Whether a payment on `day` may be one of it: it hadn't ended before.
-    fn applied_on(&self, day: Date) -> bool {
-        self.before.is_none_or(|before| day < before.add_days(BOOKED_WITHIN_DAYS))
+    /// Whether a recurring payment last made on `day` may be it. One that ended
+    /// has to have made that payment: what was paid otherwise, or since, goes
+    /// on without it.
+    fn may_be_paid_on(&self, day: Date) -> bool {
+        self.before.is_none() || self.has_execution_booked_on(day)
+    }
+
+    /// Whether an entry of `day` may be one of its executions. The first one
+    /// the bank names doesn't matter: it may be the next.
+    fn has_execution_booked_on(&self, day: Date) -> bool {
+        let (from, to) = (day.add_days(-BOOKED_WITHIN_DAYS), day.add_days(BOOKED_WITHIN_DAYS));
+        rhythm_between(&self.schedule, from.max(self.from), self.last_day(to))
+            .any(|execution| (self.earliest_entry(execution)..=execution.add_days(BOOKED_WITHIN_DAYS)).contains(&day))
     }
 
     /// Its last day before `to`, both inclusive.
@@ -453,9 +463,15 @@ impl Agreement {
         self.forms.iter().map(|form| form.amount).chain(self.other_amounts.iter().copied())
     }
 
-    /// The day of its first execution, as far as that is known.
+    /// The day of its first execution as the bank or its order names it.
     fn first_execution(&self) -> Option<Date> {
         self.forms.first().and_then(|form| form.schedule.first_execution)
+    }
+
+    /// The day it pays from, as far as that is known.
+    fn first_day(&self) -> Option<Date> {
+        let from = self.forms.first().map(|form| form.from).filter(|from| *from != Date::MIN);
+        self.first_execution().max(from)
     }
 }
 
@@ -702,9 +718,7 @@ impl Plans {
         for account in database.accounts() {
             let Some(&index) = index_of.get(&account.id) else { continue };
             let orders = orders.get(&source.banks[index as usize]).map_or(&[][..], Vec::as_slice);
-            let mut plan = AccountPlan::new(source, account.id, index, orders);
-            plans.lists.append(&mut plan.lists);
-            accounts.push(plan);
+            accounts.push(AccountPlan::new(source, account.id, index, orders));
         }
         let position_of: HashMap<u64, usize> =
             accounts.iter().enumerate().map(|(position, plan)| (plan.account_id, position)).collect();
@@ -770,6 +784,7 @@ impl Plans {
             plans.replace_by_standing_orders(plan.account, &plan.agreements, &series);
             plans.stop_receiving(source, &plan);
             plans.replace_by_singles(source, plan.account, &plan.singles, &series);
+            plans.lists.append(&mut plan.lists);
         }
         plans
     }
@@ -784,7 +799,7 @@ impl Plans {
                 let fits = |form: &Form| {
                     form.payee.is_of(&detected.series.key.payee)
                         && cadence(&form.schedule) == detected.series.cadence
-                        && form.applied_on(detected.series.last_date)
+                        && form.may_be_paid_on(detected.series.last_date)
                 };
                 if detected.series.key.direction != Direction::Out || !agreement.forms.iter().any(fits) {
                     continue;
@@ -797,7 +812,7 @@ impl Plans {
             let (index, detected) = series[order];
             // What was due well before the order's first execution, the
             // order doesn't pay.
-            let from = agreements[position].first_execution();
+            let from = agreements[position].first_day();
             let from = from.map_or(Date::MIN, |first| first.add_days(-same_payment_days(detected)));
             self.replaced_series.insert((account, index), from);
         }
@@ -818,7 +833,7 @@ impl Plans {
                 }
                 let goes_there = |form: &Form| {
                     cadence(&form.schedule) == detected.series.cadence
-                        && form.applied_on(detected.series.last_date)
+                        && form.may_be_paid_on(detected.series.last_date)
                         && matches!(source.counterpart(&form.iban, plan.account_id),
                             Counterpart::Account(to) if bank(to) == bank(detected.account))
                 };
@@ -966,6 +981,35 @@ fn doubt(order: &PaymentOrder) -> Option<bool> {
     }
 }
 
+/// The standing order an order names as `held`, from the day on it is known to
+/// pay its payee: that of its first execution if one of the `earlier` orders
+/// set it up, or that of its change from another payee.
+fn as_named(held: &HeldStandingOrder, earlier: &[&PaymentOrder]) -> Form {
+    let named = Form::new(&held.payment, &held.schedule);
+    let mut form = named.clone();
+    let mut from = Date::MIN;
+    for order in earlier.iter().rev().filter(|order| doubt(order) == Some(false)) {
+        let next_day = date_of(order.sent_at()).add_days(1);
+        match order.kind() {
+            PaymentOrderKind::StandingOrder(schedule) if form.is(&Form::new(&payment_of(order), schedule)) => {
+                from = schedule.first_execution.unwrap_or(next_day);
+                break;
+            }
+            PaymentOrderKind::StandingOrderChange { held, schedule, effective }
+                if form.is(&Form::new(&payment_of(order), schedule)) =>
+            {
+                form = Form::new(&held.payment, &held.schedule);
+                if !form.payee.is(&named.payee) {
+                    from = effective.unwrap_or(next_day);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    Form { from, ..named }
+}
+
 /// When a bank's list was read, and whether it shows everything.
 #[derive(Debug, Clone, Copy)]
 struct Reading {
@@ -1086,23 +1130,25 @@ impl AccountPlan {
         let mut unclaimed = vec![true; listed];
         let decided = list.map_or(0, |list| orders.partition_point(|order| order.sent_at() <= list.at));
         let (before, since) = orders.split_at(decided);
-        for order in before {
-            self.lay_over(source, order, list, listed, &mut unclaimed);
+        for (sent, order) in before.iter().enumerate() {
+            self.lay_over(source, order, &orders[..sent], list, listed, &mut unclaimed);
         }
-        if let Some(list) = list.filter(|list| list.complete) {
-            self.keep_what_is_gone(listed, date_of(list.at));
+        if list.is_some_and(|list| list.complete) {
+            self.keep_what_is_gone(listed);
         }
-        for order in since {
-            self.lay_over(source, order, None, listed, &mut unclaimed);
+        for (sent, order) in since.iter().enumerate() {
+            self.lay_over(source, order, &orders[..decided + sent], None, listed, &mut unclaimed);
         }
     }
 
     /// Lays one order over the first `listed` agreements, those of the bank's
-    /// list, and what other orders made; `list`: it was read since.
+    /// list, and what other orders made; `earlier`: those sent before it;
+    /// `list`: it was read since.
     fn lay_over(
         &mut self,
         source: &Source,
         order: &PaymentOrder,
+        earlier: &[&PaymentOrder],
         list: Option<Reading>,
         listed: usize,
         unclaimed: &mut [bool],
@@ -1122,12 +1168,17 @@ impl AccountPlan {
         };
         match order.kind() {
             PaymentOrderKind::StandingOrder(schedule) => {
-                let form = Form::new(&payment, schedule);
+                let mut form = Form::new(&payment, schedule);
+                form.from = schedule.first_execution.unwrap_or(next_day);
                 if let Some(list) = list {
                     let shown = (0..listed).find(|&at| unclaimed[at] && self.agreements[at].forms[0].is(&form));
                     if let Some(at) = shown {
                         unclaimed[at] = false;
                         self.agreements[at].set_up_here = true;
+                        // In doubt it may be an older one like it.
+                        if !in_doubt {
+                            self.agreements[at].forms[0].from = form.from;
+                        }
                     }
                     if shown.is_some() || list.complete {
                         return;
@@ -1136,7 +1187,7 @@ impl AccountPlan {
                 self.agreements.push(Agreement { set_up_here: true, ..Agreement::new(form, certainty(in_doubt)) });
             }
             PaymentOrderKind::StandingOrderChange { held, schedule, effective } => {
-                let (old, new) = (Form::new(&held.payment, &held.schedule), Form::new(&payment, schedule));
+                let (old, new) = (as_named(held, earlier), Form::new(&payment, schedule));
                 let day = effective.unwrap_or(next_day);
                 let known = position_of(&self.agreements, &old, date_of(order.sent_at()));
                 if list.is_some() {
@@ -1176,7 +1227,7 @@ impl AccountPlan {
                 }
             }
             PaymentOrderKind::StandingOrderSuspension { held, suspension } => {
-                let old = Form::new(&held.payment, &held.schedule);
+                let old = as_named(held, earlier);
                 let known = position_of(&self.agreements, &old, date_of(order.sent_at()));
                 if decided(known, None) || (known.is_none() && list.is_some_and(|list| list.complete)) {
                     return;
@@ -1190,7 +1241,7 @@ impl AccountPlan {
                 }
             }
             PaymentOrderKind::StandingOrderDeletion { held, effective } => {
-                let old = Form::new(&held.payment, &held.schedule);
+                let old = as_named(held, earlier);
                 let known = position_of(&self.agreements, &old, date_of(order.sent_at()));
                 if decided(known, *effective) {
                     return;
@@ -1214,15 +1265,14 @@ impl AccountPlan {
     }
 
     /// Of the orders that aren't among the first `listed`, those of a complete
-    /// list read on `day`, only what they paid before is left: one deleted
-    /// ends that day at the latest, and of one that was changed what it paid
-    /// to others before. If the payee stayed, its recurring payment counts on:
-    /// the bank may only write the order another way.
-    fn keep_what_is_gone(&mut self, listed: usize, day: Date) {
+    /// list, only what they paid before is left: one deleted pays until the
+    /// day it was deleted for, even if the bank no longer shows it, and of one
+    /// that was changed what it paid to others before. If the payee stayed,
+    /// its recurring payment counts on: the bank may only write the order
+    /// another way.
+    fn keep_what_is_gone(&mut self, listed: usize) {
         for mut gone in self.agreements.split_off(listed) {
-            if gone.forms.last().is_some_and(|last| last.before.is_some()) {
-                gone.end(day.add_days(1));
-            } else {
+            if gone.forms.last().is_some_and(|last| last.before.is_none()) {
                 let last = gone.forms.pop();
                 let paid = |payee: &Payee| {
                     let mut listed = self.agreements.iter().flat_map(|listed| &listed.forms).chain(&last);
@@ -1427,9 +1477,13 @@ impl AccountPlan {
     /// paid before, and a recurring payment of quite another amount would
     /// count beside them. One is the only reliable `series` to its payee,
     /// with its rhythm and about its day, whatever the amount, if it is the
-    /// only order to that payee. Not one known to be new, or that paid its own
-    /// amount beside the series: that would hide a payment.
+    /// only order to that payee, which only a complete list tells. Not one
+    /// known to be new, or that paid its own amount beside the series: that
+    /// would hide a payment.
     fn find_changes_at_the_bank(&mut self, series: &[(usize, &Detected)]) {
+        if !self.lists.iter().any(|list| list.kind == HeldKind::StandingOrders && list.complete) {
+            return;
+        }
         for index in 0..self.agreements.len() {
             let agreement = &self.agreements[index];
             let Some(form) = agreement.forms.first().filter(|_| !agreement.set_up_here) else { continue };
