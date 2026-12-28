@@ -4140,8 +4140,9 @@ library needs the listed order. An order of a kept list has none: the views
 (`kontofux-app/src/held_orders.rs`: `ListState`, the page, the time and what
 is in doubt) open with the kept list, and an action on it fetches the list
 again and goes on only with the one order there that has the same payment and
-schedule or day (`ListState::find`); otherwise the user chooses in the new
-list. Once an order was sent, a fetched list counts as a kept one.
+schedule or day (`ListState::find`; the first execution of a standing order
+doesn't count, as some banks name the next one there); otherwise the user
+chooses in the new list. Once an order was sent, a fetched list counts as a kept one.
 Suspensions and deletions are made from the listing
 (`PaymentOrder::for_held_order`: the listed values shown, only the bank's id
 sent), never entered. The GUI: transfer dialog with an optional

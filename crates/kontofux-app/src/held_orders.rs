@@ -20,7 +20,7 @@
 use kontofux_banking::HeldListing;
 use kontofux_core::{
     Database, Date, HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, ListedStandingOrder, ListedTransfer,
-    ReadHeldOrders, Timestamp,
+    ReadHeldOrders, StandingOrderSchedule, Timestamp,
 };
 
 use crate::application::App;
@@ -36,8 +36,8 @@ pub trait HeldOrder: Clone {
     /// `orders` as the database keeps them.
     fn items(orders: Vec<Self>) -> HeldItems;
 
-    /// Whether both are the same order as far as a bank's list tells: they
-    /// pay the same and are executed on the same days.
+    /// Whether both are the same order as far as a bank's lists tell, read at
+    /// different times: they pay the same, as often and on the same days.
     fn is_same_order(&self, other: &Self) -> bool;
 }
 
@@ -49,7 +49,10 @@ impl HeldOrder for ListedStandingOrder {
     }
 
     fn is_same_order(&self, other: &Self) -> bool {
-        self.payment == other.payment && self.schedule == other.schedule
+        // Not the first execution: a bank may list an order as its next one
+        // would be, which moves on with every execution.
+        let again = |order: &Self| StandingOrderSchedule { first_execution: None, ..order.schedule };
+        self.payment == other.payment && again(self) == again(other)
     }
 }
 
@@ -488,8 +491,17 @@ mod tests {
             let part = ListState::fetched(HeldListing { orders: vec![], cut_short, left_out }, AT);
             is_told(&part, &kept, "may hold more");
         }
-        // Whatever differs in the payment or the schedule makes it another.
-        let changes: [fn(&mut ListedStandingOrder); 9] = [
+        // Some banks list an order as its next execution would be.
+        let executed = |days| {
+            let mut order = rent(75_000, Some("STO-1"));
+            order.schedule.first_execution = Some(day_of_test().add_days(days));
+            order
+        };
+        assert!(fetched(vec![executed(31)]).find(&executed(0), any).is_ok());
+        is_told(&fetched(vec![executed(31), executed(62)]), &executed(0), "several orders");
+        // Whatever else differs in the payment or the schedule makes it
+        // another.
+        let changes: [fn(&mut ListedStandingOrder); 10] = [
             |order| order.payment.payee_name.push('x'),
             |order| order.payment.payee_iban = "DE02120300000000202052".into(),
             |order| order.payment.payee_bic = Some("BYLADEM1001".into()),
@@ -498,6 +510,7 @@ mod tests {
             |order| order.payment.end_to_end_reference = None,
             |order| order.schedule.execution_day = 4,
             |order| order.schedule.cycle = 2,
+            |order| order.schedule.period = StandingOrderPeriod::Weekly,
             |order| order.schedule.last_execution = Some(day_of_test()),
         ];
         for (number, change) in changes.iter().enumerate() {
