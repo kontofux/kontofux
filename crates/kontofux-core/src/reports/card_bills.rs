@@ -53,6 +53,7 @@ use super::analysis::{Analysis, Counterpart, Row, ScopePlan, NONE};
 use super::forecast::{Accounts, EverydayRates};
 use super::periods::Period;
 use super::planned::PlannedSource;
+use super::recurring::about_the_amount;
 use super::salary::{add_months, banking_day_on_or_after, banking_day_on_or_before, month_day};
 use super::scope::ReportScope;
 use super::transfers::PAIR_WINDOW_DAYS;
@@ -285,9 +286,10 @@ impl Analysis {
             }
     }
 
-    /// Which card each bill pays whose text could mean several, all of them
-    /// foreseen: the one with a bill of about that day, and of these the one
-    /// whose purchases come nearest to it. Each of a card's bills is paid once.
+    /// Which card each bill pays whose text could mean several: one with a bill
+    /// of about that day, first one of about the amount of its purchases, then
+    /// the nearest in time and in amount. If a card it could mean isn't foreseen,
+    /// only one of about the amount. Each of a card's bills is paid once.
     pub(super) fn share_bills(&self) -> HashMap<u64, u32> {
         let bank_of = |account: u32| self.bank_accounts[account as usize];
         let mut fitting = Vec::new();
@@ -303,27 +305,32 @@ impl Analysis {
                 self.linked_cards.iter().find(of_card)
             };
             let possible: Vec<&LinkedCard> = cards.iter().filter_map(|&card| linked(card)).collect();
-            if possible.len() < cards.len() || (*named && cards.len() < 2) {
+            if *named && cards.len() < 2 {
                 continue;
             }
+            let all_foreseen = possible.len() == cards.len();
             for linked in possible {
                 for days in linked.cycle.debited(row.booked.add_days(-WAIT_DAYS), row.booked.add_days(WAIT_DAYS)) {
                     if row.booked < days.earliest || row.booked > days.debit.add_days(WAIT_DAYS) {
                         continue;
                     }
                     let since = self.rows_between(days.previous.add_days(1), days.statement).iter();
-                    let bought = since.filter(|row| row.account == linked.card && !self.is_card_payment(row));
+                    let of_card = since.filter(|one| one.account == linked.card && one.currency == row.currency);
+                    let bought = of_card.filter(|row| !self.is_card_payment(row));
                     let bought: i128 = bought.map(|row| -i128::from(row.amount)).sum();
                     let apart = (bought + i128::from(row.amount)).abs();
                     let late = days.debit.days_until(row.booked).abs();
-                    fitting.push((late, apart, row.transaction, bank_of(linked.card), days.statement));
+                    let other = bought <= 0 || !about_the_amount(apart, bought, row.currency);
+                    if all_foreseen || !other {
+                        fitting.push((other, late, apart, row.transaction, bank_of(linked.card), days.statement));
+                    }
                 }
             }
         }
         fitting.sort_unstable();
         let mut paid = HashMap::new();
         let mut used = HashSet::new();
-        for (_, _, transaction, card, statement) in fitting {
+        for (_, _, _, transaction, card, statement) in fitting {
             if !paid.contains_key(&transaction) && used.insert((card, statement)) {
                 paid.insert(transaction, card);
             }
@@ -387,6 +394,7 @@ impl Analysis {
         let info = self.account_info[card].filter(|info| info.balance.currency() == accounts.currency)?;
         let plan = accounts.filter.plan;
         let shown = self.shown_payments(linked.card, payer, accounts);
+        let shows = self.shows_payments(linked.card, payer, accounts);
         let payments = self.payments_to_card(linked.card, payer, accounts, &shown);
         let known_to = self.known_to[card];
         let rates = self.card_rates(linked.card, plan, &shown);
@@ -417,9 +425,7 @@ impl Analysis {
         let mut used = Date::MIN;
         let from = self.today.add_days(-WAIT_DAYS - EARLIER_DAYS);
         for days in linked.cycle.debited(from, end) {
-            let silent = !self.books_payments[card]
-                && shown.is_empty()
-                && self.account_earliest[card].is_some_and(|earliest| earliest <= days.previous);
+            let silent = !shows && self.account_earliest[card].is_some_and(|earliest| earliest <= days.previous);
             let (owed, estimate) = if silent {
                 let bought = self.bought(linked.card, days.previous, days.statement, accounts, &shown);
                 (bought, usual(known_to.max(days.previous).days_until(days.statement)))
@@ -525,13 +531,29 @@ impl Analysis {
     fn shown_payments(&self, card: u32, payer: u32, accounts: &Accounts) -> HashSet<u64> {
         let from_payer: Vec<&Row> = self.paid_by(payer, card, accounts).collect();
         let is_payment = |row: &&Row| {
-            let same = |paid: &&Row| {
-                i128::from(paid.amount) == -i128::from(row.amount)
-                    && paid.booked.days_until(row.booked).abs() <= PAIR_WINDOW_DAYS
-            };
-            row.amount > 0 && (self.is_card_payment(row) || from_payer.iter().any(same))
+            row.amount > 0 && (self.is_card_payment(row) || from_payer.iter().any(|paid| is_same_payment(paid, row)))
         };
         self.card_rows(card, accounts).filter(is_payment).map(|row| row.transaction).collect()
+    }
+
+    /// Whether `card` shows what is paid to it: at least half of the payments
+    /// from `payer` it could show. A single one may be a refund that happens to
+    /// have the amount of a bill, also where the two were taken for a transfer.
+    /// Without any from `payer`, whether it has one known as such.
+    fn shows_payments(&self, card: u32, payer: u32, accounts: &Accounts) -> bool {
+        let first = self.account_earliest[card as usize].unwrap_or(self.today);
+        let last = self.known_to[card as usize].add_days(-PAIR_WINDOW_DAYS);
+        let expected = self.paid_by(payer, card, accounts).filter(|paid| (first..=last).contains(&paid.booked));
+        let (mut shown, mut all) = (0, 0);
+        for paid in expected {
+            all += 1;
+            shown += usize::from(self.card_rows(card, accounts).any(|row| is_same_payment(paid, row)));
+        }
+        if all == 0 {
+            self.books_payments[card as usize]
+        } else {
+            shown * 2 >= all
+        }
     }
 
     /// What was paid to `card`, from `payer` or as the card shows it (`shown`),
@@ -588,6 +610,13 @@ impl Analysis {
         all.sort_by_key(|paid| paid.day);
         Payments { all, to_come }
     }
+}
+
+/// Whether `row` on a card can be the payment `paid` of its account.
+fn is_same_payment(paid: &Row, row: &Row) -> bool {
+    row.amount > 0
+        && i128::from(paid.amount) == -i128::from(row.amount)
+        && paid.booked.days_until(row.booked).abs() <= PAIR_WINDOW_DAYS
 }
 
 #[cfg(test)]

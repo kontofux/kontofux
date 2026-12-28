@@ -824,18 +824,23 @@ impl Analysis {
 }
 
 /// The day up to which the entries and the balance of the account `id` are
-/// known: the last its bank was asked on (`read`), else, if it is kept from
-/// files, that of its balance or of the newest entry they brought; today for
-/// one kept by hand.
+/// known: the last its bank was asked on (`read`), else, if files brought any of
+/// its entries, that of the newest entry or of the balance; that of the balance
+/// alone without entries; today for one kept by hand.
 fn known_to(database: &Database, id: u64, read: Option<Timestamp>, today: Date) -> Date {
     if let Some(read) = read {
         return date_of(read).min(today);
     }
-    let of_account = database.transactions.iter().filter(|tx| tx.account_id == id);
-    let sourced = of_account.filter(|tx| tx.provenance.source != TransactionSource::Manual);
-    let newest = sourced.map(|tx| tx.booking_date).max();
     let balance = database.account(id).and_then(|account| account.balance_date);
-    newest.map_or(today, |newest| balance.map_or(newest, |balance| balance.max(newest)).min(today))
+    let entries = || database.transactions.iter().filter(|tx| tx.account_id == id);
+    let known = match entries().map(|tx| tx.booking_date).max() {
+        None => balance,
+        Some(newest) if entries().any(|tx| tx.provenance.source != TransactionSource::Manual) => {
+            Some(balance.map_or(newest, |balance| balance.max(newest)))
+        }
+        Some(_) => None,
+    };
+    known.map_or(today, |known| known.min(today))
 }
 
 /// Whether `row` is money in from the user's other accounts or of an excluded

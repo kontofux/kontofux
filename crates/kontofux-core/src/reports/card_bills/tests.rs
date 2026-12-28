@@ -299,6 +299,18 @@ fn a_card_kept_from_files_is_known_up_to_its_newest_data() {
     };
     assert_eq!(only_bills(&imported(history(TODAY), None), TODAY), [(dec(2), 52_000, 9_000)], "the 12th");
     assert_eq!(only_bills(&imported(history(TODAY), Some(nov(14))), TODAY), [(dec(2), 52_000, 7_000)]);
+    // An entry made by hand since is known, too; without any entry the balance.
+    let known_to = |database: &Database| Analysis::build(database, dec(15)).known_to[2];
+    let mut added = imported(history(TODAY), Some(nov(14)));
+    buy(&mut added, CARD, 100, nov(18));
+    assert_eq!(known_to(&added), nov(18));
+    assert_eq!(known_to(&history(TODAY)), dec(15), "kept by hand");
+    let mut only_balance = world();
+    add_card(&mut only_balance, "Visa", 21, Some(2));
+    assert_eq!(known_to(&only_balance), dec(15));
+    only_balance.account_mut(CARD).unwrap().balance_date = Some(nov(14));
+    assert_eq!(known_to(&only_balance), nov(14));
+
     let mut database = history(nov(22));
     buy(&mut database, CARD, 4_000, nov(22));
     let mut database = imported(database, Some(nov(25)));
@@ -325,11 +337,45 @@ fn a_payment_the_card_shows_with_any_text_is_one() {
     assert_eq!(only_bills(&database, nov(22)), [(dec(2), 52_000, 0)]);
 }
 
+/// A payment only the account shows.
+fn on_giro(database: &mut Database, _: u64, minor: i64, day: Date) {
+    add(database, tx(BILL, None, -minor, day));
+}
+
+#[test]
+fn a_refund_of_a_bill_s_amount_is_no_payment_of_a_card_that_shows_none() {
+    let mut database = history_with(nov(22), on_giro);
+    on_card(&mut database, CARD, "Laden", 31_000, nov(3));
+    assert!(Analysis::build(&database, nov(22)).books_payments[2], "taken for the other side of the bill");
+    assert_eq!(only_bills(&database, nov(22)), [(dec(2), 52_000, 0)], "in doubt it lowers nothing");
+}
+
+#[test]
+fn a_bill_that_may_be_for_a_card_without_days_is_told_by_its_amount() {
+    let mut database = history_with(nov(21), on_giro);
+    database.add_account("Cards", "Visa in Raten".to_string(), AccountType::CreditCard, eur(-90_000));
+    assert_eq!(only_bills(&database, nov(21)), [(dec(2), 52_000, 0)]);
+    // One of another amount isn't this card's, whatever its day.
+    on_giro(&mut database, CARD, 9_000, dec(2));
+    let bills = bills_in(&outlook(&database, dec(3), ReportScope::Account(GIRO)));
+    assert_eq!(bills[0], (dec(2), 52_000, 0));
+}
+
+#[test]
+fn bills_of_neighbouring_days_are_told_apart_by_their_amounts() {
+    let mut database = world();
+    add_card(&mut database, "Visa", 21, Some(2));
+    let second = add_card(&mut database, "Visa Gold", 21, Some(3));
+    buy(&mut database, CARD, 52_000, nov(12));
+    buy(&mut database, second, 7_000, nov(12));
+    // Both a day late.
+    on_giro(&mut database, CARD, 52_000, dec(3));
+    on_giro(&mut database, second, 7_000, dec(4));
+    assert_eq!(only_bills(&database, dec(5)), []);
+}
+
 #[test]
 fn bills_that_may_be_for_several_cards_count_once() {
-    let on_giro = |database: &mut Database, _: u64, minor: i64, day| {
-        add(database, tx(BILL, None, -minor, day));
-    };
     let mut database = history_with(nov(21), on_giro);
     let second = add_card(&mut database, "Visa Gold", 21, Some(2));
     for month in 7..=11 {
