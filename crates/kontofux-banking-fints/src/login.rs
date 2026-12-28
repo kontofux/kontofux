@@ -167,6 +167,11 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
         result
     }
 
+    /// Whether the operation ended, so that no account has its turn any more.
+    pub fn has_ended(&self) -> bool {
+        self.ended.is_some()
+    }
+
     /// Whether the next call would log in again first
     /// ([`Self::resume_dialog`]).
     pub fn needs_new_dialog(&self) -> bool {

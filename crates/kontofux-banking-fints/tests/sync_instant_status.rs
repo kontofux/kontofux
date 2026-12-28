@@ -20,8 +20,8 @@ use kontofux_banking::{
 use kontofux_fints_banking::transport::Delivery;
 use kontofux_fints_banking::ReturnCode;
 use kontofux_fints_testkit::bank::{
-    At, Fault, InstantOutcome as MockOutcome, MockAccount, MockBalance, MockElectronicStatement, MockTanMethod, Sca,
-    Scenario, Transaction,
+    At, Fault, InstantOutcome as MockOutcome, MockAccount, MockBalance, MockElectronicStatement, MockTanMethod,
+    Reshape, Sca, Scenario, Target, Transaction,
 };
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::extras::keys;
@@ -182,12 +182,17 @@ fn a_status_that_wants_a_tan_is_given_up() {
 #[test]
 fn a_question_that_ends_the_dialog_costs_no_account_data() {
     let order = |order_ref| InstantOrder { order_ref, account: account(), order_id: format!("IP-{order_ref}") };
-    for fault in [Fault::ConnectionLost(Delivery::Unknown), Fault::Garbage] {
-        let mut app = App::new(bank(0).fault(At::Transaction(STATUS), fault));
+    let closed = Reshape::add(Target::Message, ReturnCode::new(9800).unwrap());
+    let at = || At::Transaction(STATUS);
+    let banks = [
+        (bank(0).fault(at(), Fault::ConnectionLost(Delivery::Unknown)), false),
+        (bank(0).fault(at(), Fault::Garbage), true),
+        (bank(0).reject(STATUS, ReturnCode::new(9010).unwrap(), "Nein").reshape(at(), [closed]), true),
+    ];
+    for (scenario, by_bank) in banks {
+        let (data, outcomes) = sync(&mut App::new(scenario), vec![order(1), order(2)]);
 
-        let (data, outcomes) = sync(&mut app, vec![order(1), order(2)]);
-
-        assert_eq!(outcomes, [InstantOutcome::NotAnswered; 2]);
+        assert_eq!(outcomes, [InstantOutcome::EndedDialog { by_bank }, InstantOutcome::NotAnswered]);
         assert_eq!(data.statements[0].outcome, SyncStatements::NotTried);
     }
 }

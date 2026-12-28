@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use kontofux_banking::{InstantAnswer, InstantOrder, InstantOutcome, InstantStatus, PaymentRequest};
+use kontofux_banking::{BankErrorKind, InstantAnswer, InstantOrder, InstantOutcome, InstantStatus, PaymentRequest};
 use kontofux_fints_banking::{Account, OrderId, OrderReceipt, PaymentStatus};
 
 use crate::access::Connector;
@@ -107,6 +107,11 @@ fn ask_again<C: Connector>(
     );
     match turns.pop() {
         Some(Turn::Taken(Ok(outcome))) => outcome,
+        // It hadn't before, or the turn would never have come.
+        Some(Turn::Taken(Err(error))) if login.has_ended() => match error.kind {
+            BankErrorKind::Cancelled => InstantOutcome::NotAnswered,
+            kind => InstantOutcome::EndedDialog { by_bank: !matches!(kind, BankErrorKind::Network) },
+        },
         _ => InstantOutcome::NotAnswered,
     }
 }
