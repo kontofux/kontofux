@@ -15,38 +15,38 @@ use kontofux_core::reports::{
     AccountOutlook, AheadPayment, AlertLevel, Attention, Certainty, ExpectedPayment, ExpectedSource, LateSalary,
     LowPoint, Outlook, OutlookPeriod, SeriesKey, Shortfall, MIN_USUAL_PERIODS,
 };
-use kontofux_core::{Date, Money, Settings};
+use kontofux_core::{Date, HeldKind, Money, Settings};
 
 use crate::dates::format_timestamp;
 use crate::i18n::{gettext, ngettext};
 use crate::report_text::{cadence_text, count, day_text, magnitude_text, money_text, Badge};
 
-/// A period of the forecast.
+/// A balance the forecast expects. It has a row of its own, so that it can
+/// have the colour of a negative amount.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeriodRow {
+pub struct BalanceRow {
     pub title: String,
-    /// When the balance is lowest, and what the period ends with.
     pub subtitle: String,
-    /// The lowest balance.
-    pub amount: String,
-    pub negative: bool,
+    /// The subtitle names a negative amount.
+    pub subtitle_negative: bool,
+    pub balance: Money,
 }
 
-/// The rows of the current and the next period; `salary_periods`: the next
-/// one starts with the salary.
-pub fn period_rows(outlook: &Outlook, salary_periods: bool, today: Date, settings: Settings) -> [PeriodRow; 2] {
+/// The rows of the current and then of the next period: the lowest balance,
+/// and the one the period ends with; `salary_periods`: the next one starts
+/// with the salary.
+pub fn period_rows(outlook: &Outlook, salary_periods: bool, today: Date, settings: Settings) -> Vec<BalanceRow> {
     let titles = [current_period_title(salary_periods), gettext("Next Period")];
-    let mut titles = titles.into_iter();
-    outlook.periods.map(|period| PeriodRow {
-        title: titles.next().unwrap_or_default(),
-        subtitle: format!(
-            "{}\n{}",
-            lowest_text(&period.lowest, today),
-            end_text(&period, outlook.everyday_from.is_some(), today, settings)
-        ),
-        amount: money_text(settings, period.lowest.balance),
-        negative: period.lowest.balance.is_negative(),
-    })
+    let rows = titles.into_iter().zip(&outlook.periods).map(|(title, period)| {
+        let lowest = BalanceRow {
+            title,
+            subtitle: lowest_text(&period.lowest, today),
+            subtitle_negative: false,
+            balance: period.lowest.balance,
+        };
+        [lowest, end_row(period, outlook.everyday_from.is_some(), today, settings)]
+    });
+    rows.flatten().collect()
 }
 
 fn current_period_title(salary_periods: bool) -> String {
@@ -75,18 +75,21 @@ fn lowest_text(lowest: &LowPoint, today: Date) -> String {
     }
 }
 
-fn end_text(period: &OutlookPeriod, with_range: bool, today: Date, settings: Settings) -> String {
-    let text = if with_range {
-        // Translators: how a period ends; {date} e.g. "29 Nov", the others
-        // are amounts.
-        gettext("{amount} on {date}, likely between {low} and {high}")
+fn end_row(period: &OutlookPeriod, with_range: bool, today: Date, settings: Settings) -> BalanceRow {
+    let range = with_range.then(|| {
+        // Translators: the balance expected at a period's end; two amounts.
+        gettext("Likely between {low} and {high}")
             .replace("{low}", &money_text(settings, period.low_end))
             .replace("{high}", &money_text(settings, period.high_end))
-    } else {
-        // Translators: how a period ends; {date} e.g. "29 Nov".
-        gettext("{amount} on {date}")
-    };
-    text.replace("{amount}", &money_text(settings, period.expected_end)).replace("{date}", &day_text(period.end, today))
+    });
+    BalanceRow {
+        // Translators: a row with the balance expected on a period's last
+        // day, e.g. "29 Nov".
+        title: gettext("Expected on {date}").replace("{date}", &day_text(period.end, today)),
+        subtitle: range.unwrap_or_default(),
+        subtitle_negative: with_range && period.low_end.is_negative(),
+        balance: period.expected_end,
+    }
 }
 
 /// The forecast's most urgent warning.
@@ -149,11 +152,22 @@ fn per_day_amount(amount: Money) -> Money {
     }
 }
 
+/// A line of text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    /// It names a negative amount.
+    pub negative: bool,
+}
+
 /// The lines below the periods: a late salary, whether the money lasts over
 /// the start of the next period, and what is left per day until then.
-pub fn details(outlook: &Outlook, salary_periods: bool, today: Date, settings: Settings) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    lines.extend(outlook.late_salary.as_ref().map(|late| late_salary_text(late, today, settings)));
+pub fn details(outlook: &Outlook, salary_periods: bool, today: Date, settings: Settings) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(late) = &outlook.late_salary {
+        lines.extend(late_salary_lines(late, today, settings));
+    }
+    let mut add = |text: String| lines.push(Line { text, negative: false });
     let start = outlook.start_of_next.balance;
     let text = match (salary_periods, start.is_negative()) {
         // Translators: {amount} e.g. "520,00 €".
@@ -163,9 +177,9 @@ pub fn details(outlook: &Outlook, salary_periods: bool, today: Date, settings: S
         (false, false) => gettext("The first week of the next period leaves at least {amount}."),
         (false, true) => gettext("The first week of the next period is short by {amount}."),
     };
-    lines.push(text.replace("{amount}", &magnitude_text(start, settings)));
+    add(text.replace("{amount}", &magnitude_text(start, settings)));
     if let Some(per_day) = outlook.per_day {
-        lines.push(if per_day.is_zero() {
+        add(if per_day.is_zero() {
             gettext("Nothing is left to spend per day after the payments still due.")
         } else {
             let text = if salary_periods {
@@ -180,14 +194,19 @@ pub fn details(outlook: &Outlook, salary_periods: bool, today: Date, settings: S
     lines
 }
 
-fn late_salary_text(late: &LateSalary, today: Date, settings: Settings) -> String {
-    let text = match late.without {
-        // Translators: {date} e.g. "1 Dec", {amount} a balance.
-        Some(_) => gettext("Your salary is late and assumed for {date}. Without it, the lowest balance is {amount}."),
-        None => gettext("Your salary is late and assumed for {date}."),
-    };
-    let lowest = late.without.map(|lowest| money_text(settings, lowest.balance)).unwrap_or_default();
-    text.replace("{date}", &day_text(late.assumed, today)).replace("{amount}", &lowest)
+fn late_salary_lines(late: &LateSalary, today: Date, settings: Settings) -> Vec<Line> {
+    // Translators: {date} e.g. "1 Dec".
+    let assumed = gettext("Your salary is late and assumed for {date}.");
+    let mut lines = vec![Line { text: assumed.replace("{date}", &day_text(late.assumed, today)), negative: false }];
+    lines.extend(late.without.map(|lowest| {
+        Line {
+            // Translators: the lowest balance if a late salary doesn't come.
+            text: gettext("Without your salary, the lowest balance is {amount}.")
+                .replace("{amount}", &money_text(settings, lowest.balance)),
+            negative: lowest.balance.is_negative(),
+        }
+    }));
+    lines
 }
 
 /// What the forecast is based on.
@@ -205,11 +224,15 @@ pub fn note(outlook: &Outlook) -> String {
     }];
     // The oldest: what came since isn't known.
     if let Some(oldest) = outlook.lists.iter().map(|list| list.at).min() {
-        parts.push(
-            // Translators: {time} e.g. "14.11.2026 06:00".
-            gettext("Standing orders and scheduled transfers as of {time}.")
-                .replace("{time}", &format_timestamp(oldest)),
-        );
+        let read = |kind| outlook.lists.iter().any(|list| list.kind == kind);
+        let as_of = match (read(HeldKind::StandingOrders), read(HeldKind::ScheduledTransfers)) {
+            // Translators: {time} e.g. "14.11.2026 06:00", when the bank's
+            // list was read.
+            (true, false) => gettext("Standing orders as of {time}."),
+            (false, true) => gettext("Scheduled transfers as of {time}."),
+            _ => gettext("Standing orders and scheduled transfers as of {time}."),
+        };
+        parts.push(as_of.replace("{time}", &format_timestamp(oldest)));
         if outlook.lists.iter().any(|list| !list.complete || list.outdated) {
             parts.push(gettext("Some may be missing or have changed since."));
         }
@@ -267,7 +290,11 @@ pub fn due_groups(outlook: &Outlook, salary_periods: bool, today: Date, settings
         let rows = payments.iter().map(|payment| due_row(payment, today));
         DueGroup {
             title: titles.next().unwrap_or_default(),
-            summary: due_summary(payments, &outlook.periods[period], ahead.len(), settings),
+            summary: if payments.is_empty() && ahead.is_empty() && period == 1 {
+                gettext("Nothing is due in the next period yet.")
+            } else {
+                due_summary(payments, &outlook.periods[period], ahead.len(), settings)
+            },
             rows: rows.chain(ahead.iter().map(|entry| ahead_row(entry, today))).collect(),
         }
     })
@@ -300,7 +327,8 @@ fn due_summary(payments: &[ExpectedPayment], period: &OutlookPeriod, ahead: usiz
     parts.join(" · ")
 }
 
-fn name_or_unknown(name: &str) -> String {
+/// The payee as shown.
+pub(crate) fn name_or_unknown(name: &str) -> String {
     if name.is_empty() {
         gettext("Unknown")
     } else {
@@ -347,10 +375,15 @@ fn due_row(payment: &ExpectedPayment, today: Date) -> DueRow {
     }
 }
 
+/// Whether a payment should have been booked by now. A transfer sent before
+/// today isn't late: the bank takes its time.
+pub(crate) fn is_late(payment: &ExpectedPayment, today: Date) -> bool {
+    payment.date < today && !matches!(payment.source, ExpectedSource::Order(_))
+}
+
 fn when(payment: &ExpectedPayment, today: Date) -> String {
     let day = day_text(payment.date, today);
-    // A transfer sent before today isn't late: the bank takes its time.
-    if payment.date < today && !matches!(payment.source, ExpectedSource::Order(_)) {
+    if is_late(payment, today) {
         // Translators: {date} e.g. "3 Nov".
         gettext("expected {date}, late").replace("{date}", &day)
     } else {
@@ -377,10 +410,11 @@ fn ahead_row(entry: &AheadPayment, today: Date) -> DueRow {
     }
 }
 
-/// The balance a payment leaves, below its amount, e.g. "then 640,00 €".
+/// A balance below an amount that comes before it: what a payment leaves, or
+/// an account's lowest one in the next period; e.g. "then 640,00 €".
 pub fn balance_after_text(balance: Money, settings: Settings) -> String {
-    // Translators: the balance expected after a payment, {amount} e.g.
-    // "640,00 €".
+    // Translators: a balance expected later, below a payment's amount or an
+    // earlier balance; {amount} e.g. "640,00 €".
     gettext("then {amount}").replace("{amount}", &money_text(settings, balance))
 }
 
@@ -388,34 +422,23 @@ pub fn balance_after_text(balance: Money, settings: Settings) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRow {
     pub account: u64,
-    /// The lowest balance of each period, with its day.
+    /// The days of the lowest balances.
     pub subtitle: String,
-    /// The lower of both.
-    pub amount: String,
-    pub negative: bool,
+    /// The lowest balance of the current and of the next period.
+    pub lowest: [Money; 2],
 }
 
 /// The row of an account a sum could hide.
-pub fn account_row(outlook: &AccountOutlook, salary_periods: bool, today: Date, settings: Settings) -> AccountRow {
+pub fn account_row(outlook: &AccountOutlook, today: Date) -> AccountRow {
     let [current, next] = outlook.periods.map(|period| period.lowest);
-    let fill = |text: String, lowest: &LowPoint| {
-        text.replace("{amount}", &money_text(settings, lowest.balance)).replace("{date}", &day_text(lowest.date, today))
-    };
-    let first = if salary_periods {
-        // Translators: an account's lowest balance until the next salary and
-        // its day, e.g. "Until your salary 350,00 € (29 Nov)".
-        gettext("Until your salary {amount} ({date})")
-    } else {
-        gettext("This period {amount} ({date})")
-    };
-    // Translators: the same for the next period.
-    let second = gettext("Next period {amount} ({date})");
-    let lowest = if next.balance.minor() < current.balance.minor() { next } else { current };
     AccountRow {
         account: outlook.account,
-        subtitle: format!("{} · {}", fill(first, &current), fill(second, &next)),
-        amount: money_text(settings, lowest.balance),
-        negative: lowest.balance.is_negative(),
+        // Translators: when an account's balance is lowest; dates like
+        // "29 Dec".
+        subtitle: gettext("Lowest on {date}, in the next period on {next}")
+            .replace("{date}", &day_text(current.date, today))
+            .replace("{next}", &day_text(next.date, today)),
+        lowest: [current.balance, next.balance],
     }
 }
 

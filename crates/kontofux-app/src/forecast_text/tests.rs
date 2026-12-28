@@ -6,7 +6,7 @@
  */
 
 use kontofux_core::reports::{BankList, Cadence, Direction, ForecastDay, PayeeKey, ProjectedDay};
-use kontofux_core::{Currency, HeldKind, StandingOrderPeriod, Timestamp};
+use kontofux_core::{Currency, StandingOrderPeriod, Timestamp};
 
 use super::*;
 
@@ -83,19 +83,29 @@ fn settings() -> Settings {
 #[test]
 fn each_period_names_its_lowest_balance_first() {
     let mut outlook = outlook();
-    let [current, next] = period_rows(&outlook, true, TODAY, settings());
-    assert_eq!(current.title, "Until Your Salary");
-    assert_eq!((current.amount.as_str(), current.negative), ("350,00 €", false));
-    assert_eq!(current.subtitle, "Lowest on 15 Nov\n350,00 € on 15 Nov, likely between 290,00 € and 420,00 €");
-    assert_eq!((next.title.as_str(), next.amount.as_str(), next.negative), ("Next Period", "-270,00 €", true));
+    let shown = |outlook: &Outlook, salary_periods| -> Vec<(String, String, bool, Money)> {
+        let rows = period_rows(outlook, salary_periods, TODAY, settings()).into_iter();
+        rows.map(|row| (row.title, row.subtitle, row.subtitle_negative, row.balance)).collect()
+    };
+    let row =
+        |title: &str, subtitle: &str, negative, balance| (title.to_string(), subtitle.to_string(), negative, balance);
+    assert_eq!(
+        shown(&outlook, true),
+        [
+            row("Until Your Salary", "Lowest on 15 Nov", false, eur(350)),
+            row("Expected on 15 Nov", "Likely between 290,00 € and 420,00 €", false, eur(350)),
+            row("Next Period", "Lowest on 17 Nov", false, eur(-270)),
+            row("Expected on 17 Nov", "Likely between -330,00 € and -200,00 €", true, eur(-270)),
+        ]
+    );
 
     outlook.periods[1].lowest.below_zero_from = Some(nov(16));
     outlook.periods[0].lowest.date = TODAY;
     outlook.everyday_from = None;
-    let [current, next] = period_rows(&outlook, false, TODAY, settings());
-    assert_eq!(current.title, "This Period");
-    assert_eq!(current.subtitle, "Lowest today\n350,00 € on 15 Nov", "without an estimate no range");
-    assert!(next.subtitle.starts_with("Lowest on 17 Nov, below zero from 16 Nov\n"), "{}", next.subtitle);
+    let rows = shown(&outlook, false);
+    assert_eq!(rows[0], row("This Period", "Lowest today", false, eur(350)));
+    assert_eq!(rows[2].1, "Lowest on 17 Nov, below zero from 16 Nov");
+    assert_eq!(rows[3], row("Expected on 17 Nov", "", false, eur(-270)), "without an estimate no range");
 }
 
 #[test]
@@ -120,21 +130,25 @@ fn a_shortage_before_the_salary_is_the_worse_warning() {
 #[test]
 fn the_details_answer_whether_the_money_lasts_over_the_start_of_the_month() {
     let mut outlook = outlook();
+    let details = |outlook: &Outlook, salary_periods| -> Vec<String> {
+        let lines = details(outlook, salary_periods, TODAY, settings()).into_iter();
+        lines.inspect(|line| assert!(!line.negative)).map(|line| line.text).collect()
+    };
     assert_eq!(
-        details(&outlook, true, TODAY, settings()),
+        details(&outlook, true),
         ["After your salary, the first week is short by 270,00 €.", "About 23,00 € per day until your salary"]
     );
     outlook.start_of_next.balance = eur(520);
     outlook.per_day = Some(eur(0));
     assert_eq!(
-        details(&outlook, false, TODAY, settings()),
+        details(&outlook, false),
         [
             "The first week of the next period leaves at least 520,00 €.",
             "Nothing is left to spend per day after the payments still due."
         ]
     );
     outlook.per_day = None;
-    assert_eq!(details(&outlook, true, TODAY, settings()).len(), 1);
+    assert_eq!(details(&outlook, true).len(), 1);
 }
 
 #[test]
@@ -142,12 +156,17 @@ fn a_late_salary_is_named_with_the_balance_without_it() {
     let mut outlook = outlook();
     let without = LowPoint { date: nov(17), balance: eur(-3_070), below_zero_from: Some(nov(17)) };
     outlook.late_salary = Some(LateSalary { expected: nov(13), assumed: nov(16), without: Some(without) });
-    assert_eq!(
-        details(&outlook, true, TODAY, settings())[0],
-        "Your salary is late and assumed for 16 Nov. Without it, the lowest balance is -3.070,00 €."
-    );
+    let line = |text: &str, negative| Line { text: text.to_string(), negative };
+    let late = line("Your salary is late and assumed for 16 Nov.", false);
+    let lines = details(&outlook, true, TODAY, settings());
+    assert_eq!(lines[..2], [late.clone(), line("Without your salary, the lowest balance is -3.070,00 €.", true)]);
+    let enough = LowPoint { balance: eur(20), below_zero_from: None, ..without };
+    outlook.late_salary = Some(LateSalary { expected: nov(13), assumed: nov(16), without: Some(enough) });
+    assert!(!details(&outlook, true, TODAY, settings())[1].negative);
     outlook.late_salary = Some(LateSalary { expected: nov(13), assumed: nov(16), without: None });
-    assert_eq!(details(&outlook, true, TODAY, settings())[0], "Your salary is late and assumed for 16 Nov.");
+    let lines = details(&outlook, true, TODAY, settings());
+    assert_eq!(lines[0], late);
+    assert!(lines[1].text.starts_with("After your salary"), "{lines:?}");
 }
 
 #[test]
@@ -167,15 +186,17 @@ fn the_note_says_what_the_forecast_is_based_on_and_how_old_the_lists_are() {
     outlook.everyday_from = None;
     assert_eq!(note(&outlook), "From your payments only: everyday spending can be estimated after 3 complete periods.");
     outlook.everyday_from = Some(6);
-    let list = |at, complete, outdated| BankList {
-        account: 1,
-        kind: HeldKind::StandingOrders,
-        at: Timestamp(at),
-        complete,
-        outdated,
-    };
+    let of_kind = |kind, at, complete, outdated| BankList { account: 1, kind, at: Timestamp(at), complete, outdated };
+    let list = |at, complete, outdated| of_kind(HeldKind::StandingOrders, at, complete, outdated);
     let (old, new) = (1_794_636_000, 1_794_700_000);
-    outlook.lists = vec![list(new, true, false), list(old, true, false)];
+    for (kind, lists) in
+        [(HeldKind::StandingOrders, "Standing orders"), (HeldKind::ScheduledTransfers, "Scheduled transfers")]
+    {
+        outlook.lists = vec![of_kind(kind, new, true, false)];
+        let as_of = format!("{spending} {lists} as of {}.", format_timestamp(Timestamp(new)));
+        assert_eq!(note(&outlook), as_of, "only the kind that was read");
+    }
+    outlook.lists = vec![list(new, true, false), of_kind(HeldKind::ScheduledTransfers, old, true, false)];
     let as_of =
         format!("{spending} Standing orders and scheduled transfers as of {}.", format_timestamp(Timestamp(old)));
     assert_eq!(note(&outlook), as_of, "the older one");
@@ -223,7 +244,8 @@ fn payments_are_listed_by_period_with_what_they_leave() {
     outlook.periods[1].coming_in = eur(0);
     let [current, next] = due_groups(&outlook, false, TODAY, settings());
     assert_eq!(current.title, "Still Due in This Period");
-    assert_eq!([current.summary, next.summary], ["Nothing more is due in this period."; 2]);
+    assert_eq!(current.summary, "Nothing more is due in this period.");
+    assert_eq!(next.summary, "Nothing is due in the next period yet.");
     assert!(current.rows.is_empty() && next.rows.is_empty());
 }
 
@@ -246,16 +268,10 @@ fn a_payment_says_where_it_is_known_from_and_how_sure_it_is() {
 }
 
 #[test]
-fn an_account_shows_the_lower_of_its_lowest_balances() {
-    let mut account = AccountOutlook { account: 5, periods: outlook().periods };
-    let row = account_row(&account, true, TODAY, settings());
-    assert_eq!(row.account, 5);
-    assert_eq!(row.subtitle, "Until your salary 350,00 € (15 Nov) · Next period -270,00 € (17 Nov)");
-    assert_eq!((row.amount.as_str(), row.negative), ("-270,00 €", true));
-    account.periods[1].lowest.balance = eur(400);
-    let row = account_row(&account, false, TODAY, settings());
-    assert!(row.subtitle.starts_with("This period 350,00 € (15 Nov) · "), "{}", row.subtitle);
-    assert_eq!((row.amount.as_str(), row.negative), ("350,00 €", false));
+fn an_account_shows_its_lowest_balance_of_each_period() {
+    let row = account_row(&AccountOutlook { account: 5, periods: outlook().periods }, TODAY);
+    let subtitle = "Lowest on 15 Nov, in the next period on 17 Nov".to_string();
+    assert_eq!(row, AccountRow { account: 5, subtitle, lowest: [eur(350), eur(-270)] });
 }
 
 #[test]

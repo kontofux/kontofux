@@ -416,8 +416,8 @@ payment to come, each once:
   amount gives the expected balance, cheaper and more expensive periods the
   likely range.
 
-The two rows at the top name the **lowest balance** of each period, with its
-day, and what the period ends with. Below them stands what the first week
+The rows at the top name the **lowest balance** of each period, with its day,
+and the balance expected at its end. Below them stands what the first week
 after your salary leaves (rent and other bills are due then) and about how
 much you can spend per day until then. The per-day amount is never below
 zero, and money still to come in only counts from the day it arrives. The
@@ -428,8 +428,9 @@ each period and a line where the next period starts.
 If a balance drops below zero, a badge says so: red if it happens before the
 current period ends, amber if only in the next one, as an estimate that far
 ahead is less sure. With **All Accounts** or a group, each checking account
-has a row of its own, because a sum can hide that one of them runs dry;
-choosing it shows that account's forecast.
+has a row of its own with its lowest balance until the current period ends
+and, below it, in the next one, because a sum can hide that one of them runs
+dry; choosing it shows that account's forecast.
 
 **Still Due** and **Due in the Next Period** list the payments, where each is
 known from, and the balance expected after it. A payment that is booked
@@ -440,11 +441,12 @@ bank gave no clear answer to: the forecast counts the more careful case.
 Entries your bank has booked with a date after the current period are listed
 as "already in the balance".
 
-If your salary is late, the forecast assumes it for the next banking day,
-says so, and names the lowest balance without it. With less than three
+If your salary is late, the forecast assumes it for the next banking day, says
+so, and names the lowest balance without it. As nobody knows how long the money
+has to last, there is no amount per day until it is there. With less than three
 complete periods of history there is no estimate of everyday spending: the
-forecast then counts the payments alone. The line at the bottom says what it
-is based on and of when your bank's lists are.
+forecast then counts the payments alone. The line at the bottom says what it is
+based on and of when your bank's lists are.
 
 **Budgets** set a limit per period for a category (and its subcategories):
 **Add Budget…** suggests what you usually spent, and **Carry Over** adds

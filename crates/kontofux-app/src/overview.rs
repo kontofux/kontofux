@@ -46,6 +46,7 @@ use kontofux_core::{AccountType, Database, Date, Money, Settings, Transaction, U
 use crate::dates;
 use crate::depot_rows::{self, UNKNOWN};
 use crate::development::Development;
+use crate::forecast_text;
 use crate::i18n::{gettext, ngettext};
 use crate::report_text::money_text;
 
@@ -706,13 +707,13 @@ pub fn coming_up(outlook: &Outlook, salary_periods: bool, today: Date, settings:
         .iter()
         .take(COMING_UP)
         .map(|payment| DueRow {
-            day: if payment.date < today {
+            day: if forecast_text::is_late(payment, today) {
                 // Translators: a payment expected earlier, e.g. "late, 3 Dec".
                 gettext("late, {day}").replace("{day}", &relative_day(payment.date, today))
             } else {
                 relative_day(payment.date, today)
             },
-            name: payment.name.clone(),
+            name: forecast_text::name_or_unknown(&payment.name),
             amount: money_text(settings, payment.amount),
             negative: payment.amount.is_negative(),
         })

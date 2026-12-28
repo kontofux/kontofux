@@ -379,7 +379,7 @@ mod imp {
         #[template_child]
         pub forecast_periods: TemplateChild<gtk::ListBox>,
         #[template_child]
-        pub forecast_details: TemplateChild<gtk::Label>,
+        pub forecast_details: TemplateChild<gtk::Box>,
         #[template_child]
         pub forecast_chart_box: TemplateChild<gtk::Box>,
         #[template_child]
@@ -635,7 +635,6 @@ impl KontofuxReportsView {
             &*imp.transfers_label,
             &*imp.chart_footer,
             &*imp.trend_footer,
-            &*imp.forecast_details,
             &*imp.forecast_note,
             &*imp.recurring_summary,
         ] {
@@ -649,6 +648,7 @@ impl KontofuxReportsView {
         imp.spending_list.remove_all();
         imp.income_list.remove_all();
         imp.moved_list.remove_all();
+        crate::widgets::remove_children(&imp.forecast_details);
         for list in [&*imp.forecast_periods, &*imp.forecast_accounts, &*imp.forecast_due_list] {
             list.remove_all();
         }
@@ -1166,14 +1166,19 @@ impl KontofuxReportsView {
         show_badge(&imp.forecast_badge_slot, badge.as_ref());
 
         imp.forecast_periods.remove_all();
-        for period in forecast_text::period_rows(outlook, salary_periods, today, settings) {
-            let row = plain_text::action_row(&period.title, &period.subtitle);
-            row.add_suffix(&amount_label(&period.amount, period.negative));
+        for balance in forecast_text::period_rows(outlook, salary_periods, today, settings) {
+            let row = plain_text::action_row(&balance.title, &balance.subtitle);
+            style::mark_negative(&row, balance.subtitle_negative);
+            row.add_suffix(&figures(balance.balance, None, settings));
             imp.forecast_periods.append(&row);
         }
 
-        let details = forecast_text::details(outlook, salary_periods, today, settings);
-        imp.forecast_details.set_label(&details.join("\n"));
+        crate::widgets::remove_children(&imp.forecast_details);
+        for line in forecast_text::details(outlook, salary_periods, today, settings) {
+            let label = gtk::Label::builder().label(&line.text).wrap(true).xalign(0.0).build();
+            style::mark_negative(&label, line.negative);
+            imp.forecast_details.append(&label);
+        }
         imp.forecast_note.set_label(&forecast_text::note(outlook));
         let series = kontofux_app::forecast_chart::forecast_series(outlook, today, settings);
         imp.forecast_chart_box.set_visible(series.is_some());
@@ -1186,10 +1191,11 @@ impl KontofuxReportsView {
         imp.forecast_accounts.remove_all();
         imp.forecast_accounts.set_visible(!accounts.is_empty());
         for account in accounts {
-            let text = forecast_text::account_row(account, salary_periods, today, settings);
+            let text = forecast_text::account_row(account, today);
             let name = input.accounts.get(&TransferCounterpart::Account(text.account)).cloned().unwrap_or_default();
             let row = plain_text::action_row(&name, &text.subtitle);
-            row.add_suffix(&amount_label(&text.amount, text.negative));
+            let [current, next] = text.lowest;
+            row.add_suffix(&figures(current, Some(next), settings));
             let arrow = gtk::Image::from_icon_name("go-next-symbolic");
             arrow.set_accessible_role(gtk::AccessibleRole::Presentation);
             row.add_suffix(&arrow);
@@ -1536,27 +1542,31 @@ fn show_comparison(label: &gtk::Label, comparison: Option<Comparison>, developme
     style::mark_development(label, development);
 }
 
-/// An amount at the end of a row, red if `negative`.
-fn amount_label(text: &str, negative: bool) -> gtk::Label {
-    let label = gtk::Label::builder().label(text).xalign(1.0).css_classes(["numeric"]).build();
-    style::mark_negative(&label, negative);
-    label
+/// `amount` at the end of a row, below it the balance expected `then`;
+/// negative ones in red.
+fn figures(amount: Money, then: Option<Money>, settings: Settings) -> gtk::Box {
+    let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    let label = |text: &str, negative: bool| {
+        let label = gtk::Label::builder().label(text).xalign(1.0).css_classes(["numeric"]).build();
+        style::mark_negative(&label, negative);
+        label
+    };
+    figures.append(&label(&money_text(settings, amount), amount.is_negative()));
+    if let Some(balance) = then {
+        let then = label(&forecast_text::balance_after_text(balance, settings), balance.is_negative());
+        then.add_css_class("caption");
+        if !balance.is_negative() {
+            then.add_css_class("dim-label");
+        }
+        figures.append(&then);
+    }
+    figures
 }
 
 /// A payment to come: its amount, below it the balance it leaves.
 fn due_row(due: &forecast_text::DueRow, settings: Settings) -> adw::ActionRow {
     let row = plain_text::action_row(&due.name, &due.subtitle);
-    let figures = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
-    figures.append(&amount_label(&money_text(settings, due.amount), due.amount.is_negative()));
-    if let Some(balance) = due.balance_after {
-        let after = amount_label(&forecast_text::balance_after_text(balance, settings), balance.is_negative());
-        after.add_css_class("caption");
-        if !balance.is_negative() {
-            after.add_css_class("dim-label");
-        }
-        figures.append(&after);
-    }
-    row.add_suffix(&figures);
+    row.add_suffix(&figures(due.amount, due.balance_after, settings));
     row
 }
 

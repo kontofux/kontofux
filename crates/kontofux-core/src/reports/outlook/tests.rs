@@ -202,6 +202,7 @@ fn a_late_salary_is_assumed_for_the_next_banking_day() {
     let last = outlook.periods[1];
     assert_eq!((without.date, without.balance), (last.end, eur(last.expected_end.minor() - 280_000)));
     assert_eq!(without.below_zero_from, Some(friday));
+    assert_eq!(outlook.per_day, None, "nobody knows for how many days");
 
     // On the day itself it may still come: it is assumed for the next.
     let monday = date(2026, 11, 30);

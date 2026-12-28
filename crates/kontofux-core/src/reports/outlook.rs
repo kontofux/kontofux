@@ -78,7 +78,8 @@ pub struct Outlook {
     /// About how much can be spent per day until the current period ends,
     /// today included, after the payments due by then, without dropping below
     /// zero before money due in arrives; never negative. Only with a checking
-    /// account and an estimate.
+    /// account and an estimate, and not while the salary is late: the period
+    /// may end later than assumed.
     pub per_day: Option<Money>,
     /// The salary is late.
     pub late_salary: Option<LateSalary>,
@@ -326,7 +327,7 @@ impl Analysis {
             }
         };
         let per_day = match &everyday {
-            Some(_) if accounts.has_checking => {
+            Some(_) if accounts.has_checking && late_salary.is_none() => {
                 Some(money(spendable_per_day(balance_now, &on_day, today, days_until(current_end)), currency)?)
             }
             _ => None,
