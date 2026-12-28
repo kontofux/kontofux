@@ -321,9 +321,9 @@ impl Database {
     /// complete either: orders would seem to be gone that the bank still
     /// executes.
     ///
-    /// A transfer whose day has come is kept although the bank no longer
-    /// lists it, until it is booked or can't be waited for any more: its
-    /// execution date isn't after the day the list was read on.
+    /// A transfer whose day has come, or comes the day after the list was
+    /// read, is kept although the bank no longer lists it, until it is booked
+    /// or can't be waited for any more.
     pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> HeldStored {
         let ReadHeldOrders { mut items, at, day, cut_short, left_out } = read;
         let awaited = match (&items, self.held_scheduled_transfers(account_id)) {

@@ -27,7 +27,7 @@ use crate::{Database, Date, HeldTransfer, PaymentOrderKind};
 fn a_transfer_the_bank_dropped_on_its_day_is_still_due() {
     let mut database = world();
     let transfer = scheduled(payment("Verein", CLUB, 5_000), nov(13));
-    let later = scheduled(payment("Verein", CLUB, 6_000), nov(17));
+    let later = scheduled(payment("Verein", CLUB, 6_000), nov(18));
     store(&mut database, GIRO, transfers(vec![transfer, later]), at(nov(10), 6));
     // Neither is on the list any more: one had its day, the other was deleted
     // at the bank.
@@ -72,7 +72,8 @@ fn only_what_the_new_list_lacks_is_kept_and_only_if_nothing_booked_it() {
     };
     let nothing = |_: &mut Database| {};
     assert_eq!(kept(vec![1, 2], vec![2], &nothing, nov(13)), [2, 1], "on its day");
-    assert_eq!(kept(vec![1], vec![], &nothing, nov(12)), [], "before it: deleted at the bank");
+    assert_eq!(kept(vec![1], vec![], &nothing, nov(12)), [1], "banks may drop it the evening before");
+    assert_eq!(kept(vec![1], vec![], &nothing, nov(11)), [], "earlier: deleted at the bank");
     assert_eq!(kept(vec![1, 1], vec![1], &nothing, nov(14)), [1, 1], "one of two equal ones");
     assert_eq!(kept(vec![1], vec![], &nothing, nov(28)), [1]);
     assert_eq!(kept(vec![1], vec![], &nothing, nov(29)), [], "too late");

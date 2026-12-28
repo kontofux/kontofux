@@ -468,12 +468,12 @@ marks it outdated in the same change that stores the order as being sent, and
 again where it turns out to be accepted or in doubt; the list itself is never
 changed by guess, and a refusal doesn't take the mark back.
 
-Banks drop a transfer on a later date from the list on its day, before its
-booking arrives. One whose day has come by the day the new list was read is
-therefore kept although that list lacks it (`reports::awaited_transfers`),
-until an entry is it, it was changed or deleted with Kontofux, or 15 days have
-passed. Nothing marks it: its execution date isn't after the list's day. One
-whose day is still to come is gone.
+Banks drop a transfer on a later date from the list on its day or the evening
+before, before its booking arrives. One whose day is at most the day after the
+new list was read is therefore kept although that list lacks it
+(`reports::awaited_transfers`), until an entry is it, it was changed or deleted
+with Kontofux, or 15 days have passed. Nothing marks it: its execution date
+tells it. One of a later day is gone.
 
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
@@ -1042,8 +1042,9 @@ count on today), then:
   their own dates),
   both directions, own transfers included (for the forecast; never listed),
   excluded categories (card statements) left out, and a payment both copies of
-  an account kept twice have (same day, payee and amount) taken once
-  (`without_copies`). Grouped by payee (creditor
+  an account kept twice have (same day, amount and payee; what is left then
+  without the payee, which one copy may know by IBAN and the other only by
+  name) taken once (`without_copies`). Grouped by payee (creditor
   id + mandate, IBAN, else name key), currency and direction; a group is one
   series or, failing that, split into amount clusters (within 15 % or two
   units of the cluster median: a subscription among one-off purchases), and
@@ -1115,10 +1116,12 @@ count on today), then:
     Kontofux is enough), else the same payee (IBAN, by name only where one
     has none) and exactly the amount, from 1 day before to 5 days after its day,
     from the banking day before for a standing order at a month's end; for a
-    standing order also about the amount or what it paid before a change made
-    with Kontofux, so that the last payment before a change isn't late. The
-    surest pairs come first, then the nearest in time. A payment without an
-    entry is waited for 15 days (`MAX_LATE_DAYS`).
+    standing order also about the amount or what it paid before a change, so
+    that the last payment before a change isn't late. The surest pairs come
+    first, then the nearest in time. A payment without an entry is waited for
+    until the bank was asked for the account more than 15 days
+    (`MAX_LATE_DAYS`) after its day: a balance read before says nothing about
+    it (standing orders at most 62 days).
   - *Orders since the list.* Those last sent after the list was read are laid
     over it, in the order they were sent; the list is never changed. An
     accepted change pays the old form before its day and the new one from then
@@ -1127,18 +1130,30 @@ count on today), then:
     side counts: a new order does, a deleted or suspended one still does, and
     of a change the dearer form until the end of the next period. A complete
     list read later decides, but an accepted transfer stays until it is booked,
-    and one whose day had come when the list was read isn't decided by it. An
-    incomplete list decides only about what it shows.
+    and one whose day had come when the list was read isn't decided by it.
+    Neither is a change or deletion of a standing order that applies on a day
+    after that: it is laid over what the list shows. A deleted order the list
+    lacks stays as one that has ended, and one changed to another payee keeps
+    what it paid before (`keep_what_is_gone`), else their recurring payments
+    would come back. An incomplete list decides only about what it shows.
   - *Carried out at once.* A transfer counts until an entry is it or the
     account was read after it was sent (one the bank books on the next banking
-    day: on that day or later); without a bank to ask for 15 days. A failed
+    day: when both the last sync and the balance's date are later than that
+    day), for 15 days at most as above. A failed
     instant transfer doesn't count, nor do orders that pay nobody.
-  - *Series.* One that is a standing order gives way to it: same account,
-    payee and rhythm, about the same amount (15 % or two units), one each, the
+  - *Series.* One that is a standing order gives way to it: same account, payee
+    and rhythm, about the same amount (15 % or two units), one each, the
     nearest amount first, from the order's first execution on, also where the
-    order is suspended. A single transfer takes the place of one payment of a
-    series with that payee and amount, the nearest within 15 days or less than
-    half the rhythm. A series no list shows stays.
+    order is suspended, but not one paid after the order had ended. Where the
+    amount was changed at the bank, nobody says what the order paid before: if
+    it is the payee's only order, its only reliable series with that rhythm and
+    about that day is it whatever the amount, unless Kontofux set the order up
+    like that or it paid its own amount beside the series
+    (`find_changes_at_the_bank`). A single transfer takes the place of one
+    payment of a series with that payee and amount, the nearest within 15 days
+    or less than half the rhythm. A series no list shows stays. The user's
+    other account expects only what a standing order to it surely still pays
+    (`stop_receiving`).
   - *Suspensions* the bank gives without a readable length leave out nothing
     and are marked (`Certainty::SuspensionUnclear`).
 - **What changed in a period** (`reports/change.rs`,

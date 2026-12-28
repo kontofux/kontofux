@@ -9,6 +9,11 @@ A release's section is also its release notes on GitHub.
 
 ### Changed
 
+- Recurring payments of an account you keep twice are found once, also where
+  the two copies name the payee differently, and recognized as recurring in
+  both. Where you have such an account, existing figures change: the
+  recurring payments and their sums, everyday spending and with it the
+  forecast and the usual values of budgets.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without

@@ -471,35 +471,55 @@ struct AmountChange {
 
 /// `occurrences` without those another copy of the same account has too
 /// (`banks`: per account index the account it is at the bank): same day,
-/// payee and amount, as often as one copy has it. Also which one each of these
-/// is, by transaction.
-pub(super) fn without_copies(occurrences: Vec<Occurrence>, banks: &[u32]) -> (Vec<Occurrence>, HashMap<u64, u64>) {
-    let kept_twice = |account: u32| banks.iter().filter(|bank| **bank == banks[account as usize]).count() > 1;
-    let kept_twice: Vec<bool> = (0..).zip(banks).map(|(account, _)| kept_twice(account)).collect();
+/// amount and payee, as often as one copy has it. Copies may name the payee
+/// differently (one has the IBAN, the other only the name), so what is left
+/// then is compared without it. Also which one each of these is, by
+/// transaction.
+pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) -> (Vec<Occurrence>, HashMap<u64, u64>) {
+    let kept_twice = |bank: &u32| banks.iter().filter(|other| *other == bank).count() > 1;
+    let kept_twice: Vec<bool> = banks.iter().map(kept_twice).collect();
     let mut copies = HashMap::new();
     if !kept_twice.contains(&true) {
         return (occurrences, copies);
     }
-    type Payment = (u32, Date, i64, Currency, PayeeKey);
-    let mut kept: HashMap<Payment, Vec<u64>> = HashMap::new();
-    let mut seen: HashMap<(Payment, u32), usize> = HashMap::new();
-    let mut single = Vec::with_capacity(occurrences.len());
-    for one in occurrences {
-        if kept_twice[one.account as usize] {
-            let bank = banks[one.account as usize];
-            let payment: Payment = (bank, one.date, one.amount, one.currency, one.payee.clone());
-            let kept = kept.entry(payment.clone()).or_default();
-            let seen = seen.entry((payment, one.account)).or_default();
-            *seen += 1;
-            if let Some(&same) = kept.get(*seen - 1) {
-                copies.insert(one.transaction, same);
-                continue;
-            }
-            kept.push(one.transaction);
-        }
-        single.push(one);
+    // The copy with the latest payment names the payees of all: a series
+    // that goes on doesn't change its payee in between.
+    let mut latest = vec![Date::MIN; banks.len()];
+    for one in &occurrences {
+        let latest = &mut latest[one.account as usize];
+        *latest = one.date.max(*latest);
     }
-    (single, copies)
+    occurrences.sort_by_key(|one| (Reverse(latest[one.account as usize]), one.account));
+    type Payment = (u32, Date, i64, Currency, Option<PayeeKey>);
+    // By what is kept, the accounts that have it.
+    let mut held_by: HashMap<u64, Vec<u32>> = HashMap::new();
+    for by_payee in [true, false] {
+        let mut kept: HashMap<Payment, Vec<u64>> = HashMap::new();
+        occurrences.retain(|one| {
+            if !kept_twice[one.account as usize] {
+                return true;
+            }
+            let bank = banks[one.account as usize];
+            let kept = kept
+                .entry((bank, one.date, one.amount, one.currency, by_payee.then(|| one.payee.clone())))
+                .or_default();
+            let own = held_by.remove(&one.transaction).unwrap_or_else(|| vec![one.account]);
+            let same = kept.iter().copied().find(|same| held_by[same].iter().all(|account| !own.contains(account)));
+            let id = same.unwrap_or(one.transaction);
+            held_by.entry(id).or_default().extend(own);
+            if same.is_some() {
+                copies.insert(one.transaction, id);
+            } else {
+                kept.push(id);
+            }
+            same.is_none()
+        });
+    }
+    // What the first pass found to be one the second one found to be another.
+    let of_first: Vec<(u64, u64)> =
+        copies.iter().filter_map(|(&copy, same)| Some((copy, *copies.get(same)?))).collect();
+    copies.extend(of_first);
+    (occurrences, copies)
 }
 
 /// The payments of one payee in one currency and direction, by date.

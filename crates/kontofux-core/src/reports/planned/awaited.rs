@@ -28,8 +28,8 @@ use crate::{Database, Date, ListedTransfer, PaymentOrderKind};
 
 /// The transfers of `old`, the last list of the account `account_id`, that
 /// `new`, the one read on `day`, lacks but that are still to be waited for:
-/// banks drop a transfer from the list on its day, before its booking
-/// arrives. Not those booked, too late, or changed or deleted with Kontofux.
+/// banks drop a transfer from the list on its day or the evening before,
+/// before its booking arrives. Not those booked, too late, or changed or deleted with Kontofux.
 pub(crate) fn awaited_transfers(
     database: &Database,
     account_id: u64,
@@ -59,18 +59,18 @@ pub(crate) fn awaited_transfers(
         }
         false
     };
-    let first = day.add_days(-MAX_LATE_DAYS);
+    let (first, last) = (day.add_days(-MAX_LATE_DAYS), day.add_days(EARLY_DAYS));
     let missing: Vec<(&ListedTransfer, Dated)> = old
         .iter()
         .map(|transfer| (transfer, listed_transfer(transfer, None)))
-        .filter(|(_, dated)| !take(dated) && (first..=day).contains(&dated.date))
+        .filter(|(_, dated)| !take(dated) && (first..=last).contains(&dated.date))
         .collect();
     if missing.is_empty() {
         return Vec::new();
     }
     let mut candidates: Vec<Candidate> = missing
         .iter()
-        .map(|(_, dated)| dated.candidate(0, Counterpart::None, PlannedSource::ScheduledTransfer, None))
+        .map(|(_, dated)| dated.candidate(0, Counterpart::None, PlannedSource::ScheduledTransfer))
         .collect();
     let bookings = bookings(database);
     let entries: Vec<Entry> = database

@@ -280,6 +280,13 @@ pub(super) fn sure(database: &Database) -> Vec<(Date, i64)> {
     sure_on(database, TODAY)
 }
 
+/// As [`sure_on`], when the bank was asked that morning.
+fn sure_read_on(database: &Database, today: Date) -> Vec<(Date, i64)> {
+    let mut database = database.clone();
+    synced(&mut database, GIRO, at(today, 6));
+    sure_on(&database, today)
+}
+
 /// As [`coming_on`] today, if all follows from orders of unknown outcome.
 fn in_doubt(database: &Database) -> Vec<(Date, i64)> {
     let in_doubt = |(day, amount, certainty)| {
@@ -393,8 +400,6 @@ fn a_standing_order_counts_on_its_days_and_takes_the_place_of_its_series() {
         (95_000, vec![(dec(1), -95_000)]),
         // It paid 950 € in November: no late payment of 1,000 €.
         (100_000, vec![(dec(1), -100_000)]),
-        // Too far apart to be the same: also the November one is missing.
-        (50_000, vec![(nov(1), -50_000), (dec(1), -95_000), (dec(1), -50_000)]),
     ] {
         let mut database = database.clone();
         store(&mut database, GIRO, standing(vec![order(minor)]), at(TODAY, 6));
@@ -473,7 +478,8 @@ fn an_execution_at_the_months_end_may_be_booked_on_the_banking_day_before() {
     // 31 January 2027 is a Sunday.
     let friday = date(2027, 1, 29);
     let mut database = world();
-    let days = |database: &Database| -> Vec<Date> { sure_on(database, friday).iter().map(|(day, _)| *day).collect() };
+    let days =
+        |database: &Database| -> Vec<Date> { sure_read_on(database, friday).iter().map(|(day, _)| *day).collect() };
     for (execution_day, settled) in [(99, true), (30, false)] {
         let order = listed(payment("Verein", CLUB, 5_000), monthly(execution_day));
         store(&mut database, GIRO, standing(vec![order]), at(friday, 6));
@@ -691,6 +697,100 @@ fn an_order_in_another_currency_is_left_out() {
     assert_eq!(sure(&database), []);
 }
 
+#[test]
+fn what_is_missing_is_waited_for_until_the_bank_was_asked() {
+    let mut database = world();
+    store(&mut database, GIRO, standing(vec![listed(payment("Haus", LANDLORD, 95_000), monthly(1))]), at(nov(1), 6));
+    store(&mut database, GIRO, transfers(vec![scheduled(payment("Verein", CLUB, 5_000), nov(2))]), at(nov(1), 6));
+    let missing = |read: Date, today: Date| -> Vec<(Date, i64)> {
+        let mut database = database.clone();
+        synced(&mut database, GIRO, at(read, 6));
+        sure_on(&database, today).into_iter().filter(|(day, _)| *day <= today).collect()
+    };
+    let both = [(nov(1), -95_000), (nov(2), -5_000)];
+    assert_eq!(missing(nov(1), nov(20)), both, "the balance is from before them");
+    assert_eq!(missing(nov(16), nov(20)), both);
+    assert_eq!(missing(nov(17), nov(20)), both[1..], "15 days on it isn't on the account");
+    assert_eq!(missing(nov(18), nov(20)), []);
+    // Of a balance that old nobody can say what is missing.
+    assert_eq!(
+        missing(nov(1), date(2027, 1, 2)),
+        [(nov(1), -95_000), (nov(2), -5_000), (dec(1), -95_000), (date(2027, 1, 1), -95_000)]
+    );
+    assert!(!missing(nov(1), date(2027, 1, 3)).contains(&both[0]));
+}
+
+// Standing orders changed at the bank: it doesn't say what they paid before.
+
+/// What is to come with the rent of 950 € on the 1st and `orders` on the
+/// bank's list.
+fn at_the_bank(orders: Vec<ListedStandingOrder>, prepare: impl Fn(&mut Database)) -> Vec<(Date, i64)> {
+    let mut database = world();
+    rent(&mut database);
+    prepare(&mut database);
+    store(&mut database, GIRO, standing(orders), at(TODAY, 6));
+    let mut coming = sure(&database);
+    coming.sort_unstable();
+    coming
+}
+
+#[test]
+fn a_standing_order_changed_at_the_bank_is_still_the_series_it_was() {
+    let rent = |minor| payment("Hausverwaltung", LANDLORD, minor);
+    let nothing = |_: &mut Database| {};
+    for minor in [120_000, 50_000] {
+        let coming = at_the_bank(vec![listed(rent(minor), monthly(1))], nothing);
+        assert_eq!(coming, [(dec(1), -minor)], "nor is that of November late");
+    }
+    let from_december = StandingOrderSchedule { first_execution: Some(dec(1)), ..monthly(1) };
+    assert_eq!(at_the_bank(vec![listed(rent(120_000), from_december)], nothing), [(dec(1), -120_000)]);
+    // The first new payment isn't one of the series yet.
+    let mut database = world();
+    self::rent(&mut database);
+    store(&mut database, GIRO, standing(vec![listed(rent(120_000), monthly(1))]), at(TODAY, 6));
+    entry(&mut database, "Hausverwaltung", Some(LANDLORD), -120_000, dec(1));
+    assert_eq!(sure_read_on(&database, dec(2)), [(date(2027, 1, 1), -120_000)]);
+}
+
+#[test]
+fn an_order_beside_a_series_of_quite_another_amount_hides_no_payment() {
+    let order = |minor, day| listed(payment("Hausverwaltung", LANDLORD, minor), monthly(day));
+    let nothing = |_: &mut Database| {};
+    let count = |coming: Vec<(Date, i64)>, minor: i64| {
+        coming.iter().filter(|(day, amount)| *day > TODAY && *amount == -minor).count()
+    };
+    // Two orders to the payee: either may be the rent.
+    let coming = at_the_bank(vec![order(120_000, 1), order(5_000, 1)], nothing);
+    assert_eq!([120_000, 5_000, 95_000].map(|minor| count(coming.clone(), minor)), [1, 1, 1]);
+    // Two recurring payments to it.
+    let garage = |database: &mut Database| {
+        for month in 3..=11 {
+            entry(database, "Hausverwaltung", Some(LANDLORD), -30_000, date(2026, month, 5));
+        }
+    };
+    let coming = at_the_bank(vec![order(120_000, 1)], garage);
+    assert_eq!([120_000, 30_000, 95_000].map(|minor| count(coming.clone(), minor)), [1, 1, 1]);
+    // On quite another day, or every other month.
+    assert_eq!(count(at_the_bank(vec![order(120_000, 15)], nothing), 95_000), 1);
+    let mut rarely = order(120_000, 1);
+    rarely.schedule.cycle = 2;
+    assert_eq!(count(at_the_bank(vec![rarely], nothing), 95_000), 1);
+    // It paid its own amount while the series went on: on its day, or before.
+    for day in [nov(1), nov(2), date(2026, 10, 1)] {
+        let paid = |database: &mut Database| {
+            entry(database, "Hausverwaltung", Some(LANDLORD), -5_000, day);
+        };
+        assert_eq!(count(at_the_bank(vec![order(5_000, 1)], paid), 95_000), 1, "{day:?}");
+    }
+    // Set up with Kontofux: it is new.
+    let set_up = |database: &mut Database| {
+        let kind = PaymentOrderKind::StandingOrder(monthly(1));
+        send(database, kind, &payment("Hausverwaltung", LANDLORD, 5_000), None, at(nov(5), 6), ACCEPTED);
+    };
+    let coming = at_the_bank(vec![order(5_000, 1)], set_up);
+    assert_eq!([5_000, 95_000].map(|minor| count(coming.clone(), minor)), [1, 1]);
+}
+
 // Orders sent since a list was read.
 
 #[test]
@@ -747,8 +847,8 @@ fn an_accepted_transfer_ends_with_its_booking_or_after_fifteen_days() {
     let mut database = world();
     let club = payment("Verein", CLUB, 5_000);
     let order = send(&mut database, PaymentOrderKind::Transfer, &club, Some(nov(20)), at(nov(10), 6), ACCEPTED);
-    assert_eq!(sure_on(&database, dec(5)), [(nov(20), -5_000)]);
-    assert_eq!(sure_on(&database, dec(6)), []);
+    assert_eq!(sure_read_on(&database, dec(5)), [(nov(20), -5_000)]);
+    assert_eq!(sure_read_on(&database, dec(6)), []);
     // Found to be booked by an entry that gives no payee.
     let booked = entry(&mut database, "", None, -5_000, nov(23));
     assert_eq!(sure_on(&database, nov(24)).len(), 1);
@@ -864,6 +964,186 @@ fn a_standing_order_changed_with_kontofux_is_still_the_series_it_was() {
     assert_eq!(sure(&database), [(dec(1), -150_000)], "nor is the rent of November late");
 }
 
+/// Reads a list with `orders` on `day`.
+fn then_listed(database: &Database, orders: Vec<ListedStandingOrder>, day: Date) -> Database {
+    let mut database = database.clone();
+    store(&mut database, GIRO, standing(orders), at(day, 8));
+    synced(&mut database, GIRO, at(day, 8));
+    database
+}
+
+/// What is paid from `today` on, without what is late.
+fn from(database: &Database, today: Date) -> Vec<(Date, i64)> {
+    sure_on(database, today).into_iter().filter(|(day, _)| *day > today).collect()
+}
+
+const NEW_YEAR: Date = Date::new(2027, 1, 1).unwrap();
+
+#[test]
+fn a_list_does_not_decide_about_a_change_still_to_come() {
+    let old = payment("Hausverwaltung", LANDLORD, 95_000);
+    let new = payment("Hausverwaltung", LANDLORD, 120_000);
+    let change = |payment: &HeldPayment, effective, state| {
+        let kind =
+            PaymentOrderKind::StandingOrderChange { held: held(&old, &monthly(1)), schedule: monthly(1), effective };
+        after_the_list(kind, payment, state)
+    };
+    let changed = change(&new, Some(dec(15)), ACCEPTED);
+    let old_form = || vec![listed(old.clone(), monthly(1))];
+    let still_old = then_listed(&changed, old_form(), nov(17));
+    assert_eq!(from(&still_old, nov(17)), [(dec(1), -95_000)]);
+    assert_eq!(from(&still_old, dec(3)), [(NEW_YEAR, -120_000)]);
+    // The bank may show the new form at once.
+    let new_form = then_listed(&changed, vec![listed(new.clone(), monthly(1))], nov(17));
+    assert_eq!(from(&new_form, nov(17)), [(dec(1), -95_000)], "but pays the old one until then");
+    assert_eq!(from(&new_form, dec(3)), [(NEW_YEAR, -120_000)]);
+    // Once the day has come, the list decides.
+    assert_eq!(from(&then_listed(&changed, old_form(), dec(14)), dec(16)), [(NEW_YEAR, -120_000)]);
+    assert_eq!(from(&then_listed(&changed, old_form(), dec(15)), dec(16)), [(NEW_YEAR, -95_000)]);
+    assert_eq!(from(&then_listed(&change(&new, None, ACCEPTED), old_form(), nov(17)), dec(3)), [(NEW_YEAR, -95_000)]);
+    // In doubt the dearer form still counts.
+    let in_doubt = then_listed(&change(&new, Some(dec(15)), UNKNOWN), old_form(), nov(17));
+    let january: Vec<_> = coming_on(&in_doubt, dec(3)).into_iter().filter(|(day, ..)| *day > dec(3)).collect();
+    assert_eq!(january, [(NEW_YEAR, -120_000, Certainty::OutcomeUnknown)]);
+}
+
+#[test]
+fn a_standing_order_that_changes_later_is_still_named_as_the_bank_lists_it() {
+    let rent = |minor| payment("Hausverwaltung", LANDLORD, minor);
+    let on_the_list = || held(&rent(95_000), &monthly(1));
+    let change =
+        PaymentOrderKind::StandingOrderChange { held: on_the_list(), schedule: monthly(1), effective: Some(dec(15)) };
+    let changed = after_the_list(change.clone(), &rent(120_000), ACCEPTED);
+    let mut again = changed.clone();
+    send(&mut again, change, &rent(130_000), None, at(TODAY, 8), ACCEPTED);
+    assert_eq!(from(&again, TODAY), [(dec(1), -95_000)]);
+    assert_eq!(from(&again, dec(3)), [(NEW_YEAR, -130_000)], "one of the two changes");
+    let mut deleted = changed;
+    let delete = PaymentOrderKind::StandingOrderDeletion { held: on_the_list(), effective: Some(dec(20)) };
+    send(&mut deleted, delete, &rent(95_000), None, at(TODAY, 8), ACCEPTED);
+    assert_eq!(from(&deleted, dec(3)), []);
+}
+
+#[test]
+fn a_list_does_not_decide_about_a_deletion_still_to_come() {
+    let rent = payment("Hausverwaltung", LANDLORD, 95_000);
+    let delete = |effective| {
+        let kind = PaymentOrderKind::StandingOrderDeletion { held: held(&rent, &monthly(1)), effective };
+        after_the_list(kind, &rent, ACCEPTED)
+    };
+    let still = || vec![listed(rent.clone(), monthly(1))];
+    let later = then_listed(&delete(Some(dec(15))), still(), nov(17));
+    assert_eq!(from(&later, nov(17)), [(dec(1), -95_000)]);
+    assert_eq!(from(&later, dec(3)), []);
+    let at_once = then_listed(&delete(None), still(), nov(17));
+    assert_eq!(from(&at_once, nov(17)), [(dec(1), -95_000)], "the bank still has it");
+}
+
+#[test]
+fn a_deleted_standing_order_stays_gone_when_the_list_lacks_it() {
+    let rent = payment("Hausverwaltung", LANDLORD, 95_000);
+    let delete = |effective, state| {
+        let kind = PaymentOrderKind::StandingOrderDeletion { held: held(&rent, &monthly(1)), effective };
+        after_the_list(kind, &rent, state)
+    };
+    for effective in [None, Some(dec(15))] {
+        let deleted = then_listed(&delete(effective, ACCEPTED), vec![], nov(17));
+        assert_eq!(from(&deleted, nov(17)), [], "{effective:?}: nor does its series come back");
+        // Paid by hand since: the recurring payment goes on.
+        let mut by_hand = deleted.clone();
+        entry(&mut by_hand, "Hausverwaltung", Some(LANDLORD), -95_000, dec(1));
+        entry(&mut by_hand, "Hausverwaltung", Some(LANDLORD), -95_000, NEW_YEAR);
+        assert_eq!(sure_read_on(&by_hand, date(2027, 1, 2)), [(date(2027, 2, 1), -95_000)]);
+    }
+    // Its last payment may not be booked yet.
+    let mut on_the_day = world();
+    self::rent(&mut on_the_day);
+    let kind = PaymentOrderKind::StandingOrderDeletion { held: held(&rent, &monthly(1)), effective: None };
+    send(&mut on_the_day, kind, &rent, None, at(dec(1), 7), ACCEPTED);
+    let on_the_day = then_listed(&on_the_day, vec![], dec(1));
+    assert_eq!(sure_on(&on_the_day, dec(2)), [(dec(1), -95_000)]);
+    // In doubt the careful side counts: its series does.
+    assert_eq!(from(&then_listed(&delete(None, UNKNOWN), vec![], nov(17)), nov(17)), [(dec(1), -95_000)]);
+}
+
+#[test]
+fn a_standing_order_changed_to_another_payee_pays_only_that_one() {
+    let schedule = StandingOrderSchedule { first_execution: Some(date(2026, 3, 1)), ..monthly(1) };
+    let (old, new) = (payment("Hausverwaltung", LANDLORD, 95_000), payment("Neue Verwaltung", CLUB, 95_000));
+    let third = payment("Dritte Verwaltung", SAVINGS_IBAN, 95_000);
+    let change = |held_payment: &HeldPayment| PaymentOrderKind::StandingOrderChange {
+        held: held(held_payment, &schedule),
+        schedule: schedule.clone(),
+        effective: None,
+    };
+    let mut changed = world();
+    rent(&mut changed);
+    send(&mut changed, change(&old), &new, None, at(nov(5), 6), ACCEPTED);
+    let order = |payment: &HeldPayment| vec![listed(payment.clone(), schedule.clone())];
+    let all = |database: &Database| sure_read_on(database, nov(17));
+    assert_eq!(all(&changed), [(dec(1), -95_000)]);
+    assert_eq!(all(&then_listed(&changed, order(&new), nov(17))), [(dec(1), -95_000)], "nor is November late");
+    send(&mut changed, change(&new), &third, None, at(nov(6), 6), ACCEPTED);
+    assert_eq!(all(&changed), [(dec(1), -95_000)]);
+    assert_eq!(all(&then_listed(&changed, order(&third), nov(17))), [(dec(1), -95_000)], "changed twice");
+    // The bank writes it another way than it was ordered.
+    let mut other_day = order(&third);
+    other_day[0].schedule.execution_day = 2;
+    other_day[0].schedule.first_execution = Some(dec(2));
+    assert_eq!(all(&then_listed(&changed, other_day, nov(17))), [(dec(2), -95_000)]);
+    // Only the amount was changed, and the bank has no such order: whether
+    // the rent goes on nobody knows, so it counts.
+    let mut dearer = world();
+    rent(&mut dearer);
+    send(&mut dearer, change(&old), &payment("Hausverwaltung", LANDLORD, 99_000), None, at(nov(5), 6), ACCEPTED);
+    assert_eq!(all(&then_listed(&dearer, vec![], nov(17))), [(dec(1), -95_000)]);
+}
+
+#[test]
+fn two_equal_orders_changed_alike_stay_two() {
+    let rent = |minor| payment("Hausverwaltung", LANDLORD, minor);
+    let mut database = world();
+    for month in 3..=11 {
+        for _ in 0..2 {
+            entry(&mut database, "Hausverwaltung", Some(LANDLORD), -95_000, date(2026, month, 1));
+        }
+    }
+    let change = PaymentOrderKind::StandingOrderChange {
+        held: held(&rent(95_000), &monthly(1)),
+        schedule: monthly(1),
+        effective: None,
+    };
+    let two = |minor| vec![listed(rent(minor), monthly(1)), listed(rent(minor), monthly(1))];
+    store(&mut database, GIRO, standing(two(95_000)), at(nov(4), 6));
+    for hour in [6, 7] {
+        send(&mut database, change.clone(), &rent(120_000), None, at(nov(5), hour), ACCEPTED);
+        let expected = if hour == 6 { [-120_000, -95_000] } else { [-120_000; 2] };
+        let mut coming = from(&database, TODAY);
+        coming.sort_unstable();
+        assert_eq!(coming, expected.map(|minor| (dec(1), minor)));
+    }
+    let read = then_listed(&database, two(120_000), TODAY);
+    assert_eq!(sure(&read), [(dec(1), -120_000); 2], "each paid 950 € in November");
+}
+
+#[test]
+fn past_payments_of_a_changed_order_are_no_everyday_spending() {
+    let mut database = world();
+    rent(&mut database);
+    let kind = PaymentOrderKind::StandingOrderChange {
+        held: held(&payment("Hausverwaltung", LANDLORD, 95_000), &monthly(1)),
+        schedule: monthly(1),
+        effective: None,
+    };
+    send(&mut database, kind, &payment("Hausverwaltung", LANDLORD, 150_000), None, at(nov(5), 6), ACCEPTED);
+    let new = || standing(vec![listed(payment("Hausverwaltung", LANDLORD, 150_000), monthly(1))]);
+    store(&mut database, GIRO, new(), at(TODAY, 6));
+    assert_eq!(Analysis::build(&database, TODAY).planned.regular.len(), 9);
+    // Changed at the bank.
+    database.payment_orders = Default::default();
+    assert_eq!(Analysis::build(&database, TODAY).planned.regular.len(), 9);
+}
+
 #[test]
 fn a_deleted_standing_order_pays_until_the_deletion() {
     let rent = payment("Hausverwaltung", LANDLORD, 95_000);
@@ -885,6 +1165,54 @@ fn a_standing_order_suspended_since_the_list_leaves_out_what_was_ordered() {
     let january: Vec<_> = sure_on(&database, dec(3)).into_iter().filter(|(day, _)| *day > dec(3)).collect();
     assert_eq!(january, [(date(2027, 1, 1), -95_000)], "only the one");
     assert_eq!(in_doubt(&after_the_list(suspend, &rent, UNKNOWN)), [(dec(1), -95_000)]);
+}
+
+#[test]
+fn an_account_does_not_expect_what_a_standing_order_no_longer_sends_it() {
+    const HOUSEHOLD_IBAN: &str = "DE75512108001245126199";
+    let mut database = world();
+    let household = database.add_account("Bank", "Household".to_string(), AccountType::Checking, eur(0));
+    database.account_mut(household).unwrap().iban = Some(HOUSEHOLD_IBAN.to_string());
+    database.account_mut(GIRO).unwrap().iban = Some(GIRO_IBAN.to_string());
+    for month in 3..=11 {
+        entry(&mut database, "Household", Some(HOUSEHOLD_IBAN), -50_000, date(2026, month, 1));
+        let received = tx("Giro", Some(GIRO_IBAN), 50_000, date(2026, month, 1));
+        add(&mut database, Transaction { account_id: household, ..received });
+    }
+    let order = |minor| listed(payment("Household", HOUSEHOLD_IBAN, minor), monthly(1));
+    let expected = |database: &Database| -> Vec<(Date, i64)> {
+        let outlook = outlook(database, TODAY, ReportScope::Account(household));
+        outlook.payments.iter().map(|payment| (payment.date, payment.amount.minor())).collect()
+    };
+    let with = |order: ListedStandingOrder| {
+        let mut database = database.clone();
+        store(&mut database, GIRO, standing(vec![order]), at(TODAY, 6));
+        database
+    };
+    let paid = vec![(dec(1), 50_000)];
+    assert_eq!(expected(&database), paid);
+    assert_eq!(expected(&with(order(50_000))), paid);
+    assert_eq!(expected(&with(order(20_000))), [], "changed at the bank: less comes, but not what came before");
+    let mut suspended = order(50_000);
+    suspended.suspension = Some(ListedSuspension {
+        from: None,
+        end: Some(StandingOrderSuspension::Until(dec(20))),
+        yearly: false,
+        amount: None,
+    });
+    assert_eq!(expected(&with(suspended)), []);
+    let sent = |kind: PaymentOrderKind, minor, state| {
+        let mut database = with(order(50_000));
+        send(&mut database, kind, &payment("Household", HOUSEHOLD_IBAN, minor), None, at(TODAY, 7), state);
+        expected(&database)
+    };
+    let on_the_list = || held(&payment("Household", HOUSEHOLD_IBAN, 50_000), &monthly(1));
+    let delete = |effective| PaymentOrderKind::StandingOrderDeletion { held: on_the_list(), effective };
+    assert_eq!(sent(delete(None), 50_000, ACCEPTED), []);
+    assert_eq!(sent(delete(Some(dec(15))), 50_000, ACCEPTED), paid);
+    assert_eq!(sent(delete(None), 50_000, UNKNOWN), [], "the careful side of money in is that it doesn't come");
+    let change = PaymentOrderKind::StandingOrderChange { held: on_the_list(), schedule: monthly(1), effective: None };
+    assert_eq!(sent(change, 20_000, ACCEPTED), []);
 }
 
 #[test]
@@ -956,9 +1284,31 @@ fn an_immediate_order_counts_until_the_balance_shows_it() {
     }
     assert_eq!(with(instant, at(TODAY, 7), at(TODAY, 8), ACCEPTED), []);
     assert_eq!(with(transfer.clone(), at(TODAY, 7), at(TODAY, 8), ACCEPTED).len(), 1, "booked the next banking day");
-    // Sent on Friday, read on Sunday and on Monday.
-    assert_eq!(with(transfer.clone(), at(nov(13), 7), at(nov(15), 8), ACCEPTED).len(), 1);
-    assert_eq!(with(transfer, at(nov(13), 7), at(nov(16), 8), ACCEPTED), []);
+}
+
+#[test]
+fn a_transfer_sent_on_friday_counts_until_the_balance_is_tuesdays() {
+    let sent = |balance_date: Option<Date>, read: Timestamp| {
+        let mut database = world();
+        send(
+            &mut database,
+            PaymentOrderKind::Transfer,
+            &payment("Verein", CLUB, 5_000),
+            None,
+            at(nov(13), 17),
+            ACCEPTED,
+        );
+        synced(&mut database, GIRO, read);
+        database.account_mut(GIRO).unwrap().balance_date = balance_date;
+        sure_on(&database, date_of(read)).len()
+    };
+    assert_eq!(sent(None, at(nov(15), 8)), 1);
+    assert_eq!(sent(None, at(nov(16), 7)), 1, "on Monday morning it may not be booked yet");
+    assert_eq!(sent(None, at(nov(17), 7)), 0);
+    assert_eq!(sent(Some(nov(17)), at(nov(17), 7)), 0);
+    assert_eq!(sent(Some(nov(16)), at(nov(17), 7)), 1, "the balance is still Monday's");
+    assert_eq!(sent(Some(nov(13)), at(nov(28), 7)), 1);
+    assert_eq!(sent(Some(nov(13)), at(nov(29), 7)), 0, "but not for ever");
 }
 
 #[test]
@@ -1096,6 +1446,60 @@ fn a_payment_both_copies_have_is_one_of_its_series() {
         rents.filter(|row| row.amount == -95_000 && row.series != crate::reports::analysis::NONE).count()
     };
     assert_eq!((of_series(GIRO), of_series(copy)), (9, 9));
+}
+
+#[test]
+fn copies_that_name_the_payees_differently_count_once() {
+    for named_by_original in [true, false] {
+        for mode in [PeriodMode::CalendarMonth, PeriodMode::Salary] {
+            let (mut database, copy) = twice();
+            database.set_period_mode(mode).unwrap();
+            for month in 3..=10 {
+                for account in [GIRO, copy] {
+                    let salary = tx("ACME GmbH", Some(CLUB), 280_000, date(2026, month, 28));
+                    let code = Some("153".to_string());
+                    add(&mut database, Transaction { account_id: account, transaction_code: code, ..salary });
+                }
+            }
+            let without = if named_by_original { copy } else { GIRO };
+            for id in 1..=database.transactions.len() as u64 {
+                let tx = database.transaction_mut(id).unwrap();
+                if tx.account_id == without {
+                    tx.counterparty_iban = None;
+                }
+            }
+            for scope in [ReportScope::All, ReportScope::Account(GIRO), ReportScope::Account(copy)] {
+                let outlook = Analysis::build(&database, TODAY).outlook(scope).unwrap().unwrap();
+                let within = outlook.payments.iter().filter(|payment| payment.date <= dec(10));
+                let mut coming: Vec<_> = within.map(|payment| payment.amount.minor()).collect();
+                coming.sort_unstable();
+                assert_eq!(coming, [-95_000, 280_000], "{named_by_original} {mode:?} {scope:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_copy_of_three_is_found_whatever_names_the_payee() {
+    let one = |id: u64, account: u32, iban: Option<&str>| {
+        let tx = Transaction { id, ..tx("Verein", iban, -700, nov(3)) };
+        crate::reports::recurring::Occurrence::new(&tx, account, Counterpart::None, None).unwrap()
+    };
+    // The first and the last name the payee alike; the fourth account is
+    // another one, and the last copy has a second payment.
+    let occurrences = vec![
+        one(1, 0, Some(CLUB)),
+        one(2, 1, None),
+        one(3, 2, Some(CLUB)),
+        one(4, 3, Some(CLUB)),
+        one(5, 2, None),
+        one(6, 2, None),
+    ];
+    let (single, mut copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0, 0, 3]);
+    let kept: Vec<u64> = single.iter().map(|one| one.transaction).collect();
+    assert_eq!(kept.len(), 4, "three of the last copy, one of the other account: {kept:?}");
+    assert_eq!(copies.len(), 2);
+    assert!(copies.drain().all(|(copy, same)| !kept.contains(&copy) && kept.contains(&same)));
 }
 
 #[test]
