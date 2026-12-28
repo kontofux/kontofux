@@ -48,7 +48,11 @@
 // Everything here is per account; which accounts a forecast covers, and so
 // which payments stay among them, is decided there.
 
+mod awaited;
+
 use std::collections::{HashMap, HashSet};
+
+pub(crate) use awaited::awaited_transfers;
 
 use super::analysis::Counterpart;
 use super::model::{Cadence, Direction, PayeeKey};

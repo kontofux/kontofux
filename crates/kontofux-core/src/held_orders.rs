@@ -34,6 +34,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::reports::awaited_transfers;
 use crate::{Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
 
 /// The most orders kept of one list; the bank's others are counted.
@@ -319,8 +320,18 @@ impl Database {
     /// now. One cut short only takes the place of none or of one that isn't
     /// complete either: orders would seem to be gone that the bank still
     /// executes.
+    ///
+    /// A transfer whose day has come is kept although the bank no longer
+    /// lists it, until it is booked or can't be waited for any more: its
+    /// execution date isn't after the day the list was read on.
     pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> HeldStored {
         let ReadHeldOrders { mut items, at, day, cut_short, left_out } = read;
+        let awaited = match (&items, self.held_scheduled_transfers(account_id)) {
+            (HeldItems::ScheduledTransfers(new), HeldList::Read { orders, .. }) => {
+                awaited_transfers(self, account_id, orders, new, day)
+            }
+            _ => Vec::new(),
+        };
         let Some(held) = self.held_orders_mut(account_id, items.kind()) else {
             return HeldStored::NotLinked;
         };
@@ -332,6 +343,9 @@ impl Database {
         let cut = u32::try_from(items.limit()).unwrap_or(u32::MAX);
         held.left_out = left_out.saturating_add(cut);
         held.complete = !cut_short && held.left_out == 0;
+        if let HeldItems::ScheduledTransfers(transfers) = &mut items {
+            transfers.extend(awaited.into_iter().take(MAX_HELD_ORDERS.saturating_sub(transfers.len())));
+        }
         held.items = items;
         held.fetched_at = Some(at);
         held.outdated = false;

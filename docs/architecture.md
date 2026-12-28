@@ -468,6 +468,13 @@ marks it outdated in the same change that stores the order as being sent, and
 again where it turns out to be accepted or in doubt; the list itself is never
 changed by guess, and a refusal doesn't take the mark back.
 
+Banks drop a transfer on a later date from the list on its day, before its
+booking arrives. One whose day has come by the day the new list was read is
+therefore kept although that list lacks it (`reports::awaited_transfers`),
+until an entry is it, it was changed or deleted with Kontofux, or 15 days have
+passed. Nothing marks it: its execution date isn't after the list's day. One
+whose day is still to come is gone.
+
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
 for a week not after it failed on three days, and not after the bank wanted a
