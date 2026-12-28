@@ -32,6 +32,10 @@
 //!   and is recorded in the order's history, whose last entry is the
 //!   order's state.
 
+mod instant;
+
+pub use instant::InstantReport;
+
 use serde::{Deserialize, Serialize};
 
 use crate::database::Database;
@@ -1051,13 +1055,15 @@ impl Database {
     }
 
     /// Removes a finished order from the history. The transaction it was
-    /// matched with keeps who it went to.
+    /// matched with keeps who it went to, and where an instant transfer
+    /// stood.
     pub fn remove_payment_order(&mut self, id: u64) -> Result<(), PaymentOrderError> {
         let order = self.payment_order_mut(id)?;
         if !order.state().is_final() {
             return Err(PaymentOrderError::StillOpen);
         }
         self.keep_payees(|order| order.id == id);
+        self.keep_instant_statuses(|order| order.id == id);
         self.payment_orders.retain(|order| order.id != id);
         Ok(())
     }
@@ -1067,6 +1073,7 @@ impl Database {
     /// given to a login stays, without the account.
     pub(crate) fn remove_payment_orders_of(&mut self, account_id: u64) {
         self.keep_payees(|order| order.goes_with_account(account_id));
+        self.keep_instant_statuses(|order| order.goes_with_account(account_id));
         self.payment_orders.retain(|order| !order.goes_with_account(account_id));
         for order in self.payment_orders.iter_mut().filter(|order| order.account_id == account_id) {
             order.account_id = NO_ACCOUNT;

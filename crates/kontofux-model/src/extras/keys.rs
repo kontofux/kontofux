@@ -732,4 +732,17 @@ keys! {
     /// As [`STANDING_ORDERS_NEED_TAN`], for the list of its transfers on a
     /// later date.
     SCHEDULED_TRANSFERS_NEED_TAN = 250: Flag in [];
+    /// Of an instant transfer's order, or of its transaction beside
+    /// [`INSTANT_STATUS`]: when the bank last said where it stands, in seconds
+    /// since 1970 (UTC); not there if it did only right after sending
+    /// (`payments/instant.rs` of `kontofux-core`, which writes and reads this
+    /// key and the next two). Added by the app only.
+    INSTANT_STATUS_AT = 251: Number in [];
+    /// Of an instant transfer's order: its bank isn't asked any more where it
+    /// stands. Added by the app only.
+    INSTANT_STATUS_GIVEN_UP = 252: Flag in [];
+    /// Of a transaction: where the instant transfer stood that it booked, kept
+    /// when its order was removed: 1 executed, 2 in process, 3 failed. Added
+    /// by the app only.
+    INSTANT_STATUS = 253: Number in [];
 }

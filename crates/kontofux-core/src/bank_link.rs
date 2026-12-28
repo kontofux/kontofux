@@ -317,12 +317,19 @@ impl Database {
     }
 
     /// Removes the links `ends` picks, with what was only known through
-    /// them: the lists of orders their banks hold. Every way a link ends for
+    /// them ([`Self::forget_link`]). Every way a link ends for
     /// good goes through here, or through [`Self::link_bank_accounts`].
     pub(crate) fn end_links(&mut self, ends: impl Fn(&AccountLink) -> bool) {
         for link in self.account_links.extract_if(.., |link| ends(link)).collect::<Vec<_>>() {
-            self.forget_held_orders(link.account_id, link.connection_id);
+            self.forget_link(&link);
         }
+    }
+
+    /// Forgets what is only known or asked through `link`, which ended: the
+    /// lists of orders its bank holds, and where instant transfers stand.
+    fn forget_link(&mut self, link: &AccountLink) {
+        self.forget_held_orders(link.account_id, link.connection_id);
+        self.give_up_instant_statuses_of(link.account_id);
     }
 
     /// Removes a bank connection, its account links, its stored PIN and the
@@ -526,7 +533,7 @@ impl Database {
             };
             // A link that isn't carried over ends.
             for ended in replaced.iter().filter(|link| Some(link.account_id) != target) {
-                self.forget_held_orders(ended.account_id, ended.connection_id);
+                self.forget_link(ended);
             }
             if let Some(account_id) = target {
                 let previous = replaced.iter().find(|link| link.account_id == account_id);

@@ -122,6 +122,9 @@ const KONTOFUX_ONLY: &[&str] = &[
     "pending-list-paused-until",
     "standing-orders-need-tan",
     "scheduled-transfers-need-tan",
+    "instant-status-at",
+    "instant-status-given-up",
+    "instant-status",
 ];
 
 /// Whether `c` is invisible formatting the plugin host refuses in a text

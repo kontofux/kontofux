@@ -889,6 +889,121 @@ fn a_payee_the_bank_names_isnt_kept_again() {
     assert_eq!(kept_payee(&db, tx), [None; 3]);
 }
 
+/// An instant transfer the bank accepted, which said it stands at `status`.
+fn instant(status: Option<InstantStatus>) -> (Database, u64, String) {
+    let mut db = database();
+    let draft = PaymentDraft { kind: PaymentOrderKind::InstantTransfer, ..draft() };
+    let order = validate(&draft, PaymentRules { instant_transfers: true, ..rules() }).unwrap();
+    let reference = order.end_to_end_reference().to_owned();
+    let id = db.add_payment_order(order, NOW).unwrap();
+    let mut extras = BankExtras::builder();
+    extras.text(keys::ORDER_ID, "IP-1").put(keys::PAYMENT_STATUS, 3);
+    let outcome =
+        PaymentOutcome { instant_status: status, extras: extras.build(), ..outcome(PaymentOrderState::Accepted) };
+    db.record_payment_outcome(id, outcome, NOW).unwrap();
+    (db, id, reference)
+}
+
+/// The bank's id by which it is asked about `id` at `seconds` after sending.
+fn asked_by(db: &Database, id: u64, seconds: i64) -> Option<&str> {
+    db.payment_order(id).unwrap().open_instant_status(Timestamp(NOW.0 + seconds))
+}
+
+const DAY: i64 = 24 * 60 * 60;
+
+#[test]
+fn only_an_instant_transfer_in_process_is_asked_about_again_and_for_two_weeks() {
+    let (db, id, _) = instant(Some(InstantStatus::InProcess));
+    assert_eq!(asked_by(&db, id, 0), Some("IP-1"));
+    assert_eq!(asked_by(&db, id, 14 * DAY), Some("IP-1"));
+    assert_eq!(asked_by(&db, id, 14 * DAY + 1), None);
+    assert_eq!(asked_by(&db, id, -DAY), Some("IP-1"), "the clock was wrong");
+
+    for status in [None, Some(InstantStatus::Executed), Some(InstantStatus::Failed)] {
+        let (db, id, _) = instant(status);
+        assert_eq!(asked_by(&db, id, 0), None, "{status:?}");
+    }
+    // Without the bank's id there is nothing to ask by.
+    let (mut db, id, _) = instant(Some(InstantStatus::InProcess));
+    db.payment_order_mut(id).unwrap().extras = BankExtras::default();
+    assert_eq!(asked_by(&db, id, 0), None);
+    let (mut db, id, _) = instant(Some(InstantStatus::InProcess));
+    db.payment_order_mut(id).unwrap().kind = PaymentOrderKind::Transfer;
+    assert_eq!(asked_by(&db, id, 0), None, "no instant transfer");
+}
+
+#[test]
+fn an_instant_status_only_goes_forward() {
+    let at = |seconds| Timestamp(NOW.0 + seconds);
+    let (mut db, id, _) = instant(Some(InstantStatus::InProcess));
+    let report = |db: &Database| db.payment_order(id).unwrap().instant_report().unwrap();
+    let code = |db: &Database| db.payment_order(id).unwrap().extras().get(keys::PAYMENT_STATUS);
+    assert_eq!(report(&db), InstantReport { status: InstantStatus::InProcess, at: Some(NOW) }, "right after sending");
+
+    assert!(!db.record_instant_status(id, InstantStatus::InProcess, Some(4), at(60)));
+    assert_eq!(report(&db), InstantReport { status: InstantStatus::InProcess, at: Some(at(60)) });
+    assert_eq!(code(&db), Some(4));
+    for (last, last_code) in [(InstantStatus::Executed, 7), (InstantStatus::Failed, 9)] {
+        let mut db = db.clone();
+        assert!(db.record_instant_status(id, last, Some(last_code), at(120)));
+        let settled = InstantReport { status: last, at: Some(at(120)) };
+        assert_eq!((report(&db), code(&db)), (settled, Some(last_code)));
+        for later in [InstantStatus::InProcess, InstantStatus::Executed, InstantStatus::Failed] {
+            assert!(!db.record_instant_status(id, later, Some(1), at(180)));
+            assert_eq!((report(&db), code(&db)), (settled, Some(last_code)), "{last:?} stays, not {later:?}");
+        }
+        assert_eq!(asked_by(&db, id, 0), None);
+    }
+    // The answer to the last question may come after the two weeks.
+    assert!(db.clone().record_instant_status(id, InstantStatus::Executed, None, at(15 * DAY)));
+    assert!(!db.record_instant_status(id + 1, InstantStatus::Executed, None, at(60)), "no such order");
+    let (mut unasked, id, _) = instant(None);
+    assert!(!unasked.record_instant_status(id, InstantStatus::Executed, None, at(60)));
+}
+
+/// Given up, because the bank wants a TAN for the answer or the account left
+/// the bank, a transfer keeps its last status, and a late answer is none.
+#[test]
+fn an_instant_status_given_up_stays_as_it_is() {
+    let (mut db, id, _) = instant(Some(InstantStatus::InProcess));
+    let before = db.payment_order(id).unwrap().instant_report();
+    db.give_up_instant_status(id);
+    assert_eq!(asked_by(&db, id, 0), None);
+    assert!(!db.record_instant_status(id, InstantStatus::Executed, Some(7), NOW));
+    assert_eq!(db.payment_order(id).unwrap().instant_report(), before);
+
+    let (mut settled, id, _) = instant(Some(InstantStatus::Executed));
+    let before = settled.payment_order(id).unwrap().clone();
+    settled.give_up_instant_status(id);
+    assert_eq!(settled.payment_order(id).unwrap(), &before, "nothing to give up");
+}
+
+#[test]
+fn a_transaction_keeps_the_status_of_the_instant_transfer_it_booked() {
+    for status in [InstantStatus::Executed, InstantStatus::InProcess, InstantStatus::Failed] {
+        let (mut db, id, reference) = instant(Some(status));
+        let tx = booking(Some(&reference), -12_345, d(2026, 11, 16), BookingStatus::Booked);
+        // The bank names the payee, so only the status is left to keep.
+        let order = db.payment_order(id).unwrap();
+        let tx = Transaction {
+            counterparty: order.payee_name().into(),
+            counterparty_iban: Some(order.payee_iban().into()),
+            ..tx
+        };
+        let tx = db.add_transaction(1, tx).unwrap();
+        db.reconcile_payment_orders(1, NOW);
+        let kept = |db: &Database| db.transaction(tx).unwrap().kept_instant_report();
+        assert_eq!(kept(&db), None, "the order says it");
+        db.remove_payment_order(id).unwrap();
+        assert_eq!(kept(&db), Some(InstantReport { status, at: Some(NOW) }));
+    }
+    let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
+    let tx = db.add_transaction(1, booking(Some(&reference), -12_345, d(2026, 11, 16), BookingStatus::Booked)).unwrap();
+    db.reconcile_payment_orders(1, NOW);
+    db.remove_payment_order(id).unwrap();
+    assert_eq!(db.transaction(tx).unwrap().kept_instant_report(), None, "a transfer that wasn't instant");
+}
+
 #[test]
 fn removing_the_booking_forgets_the_match() {
     let (mut db, id, reference) = sent(PaymentOrderState::Accepted);
