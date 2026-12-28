@@ -1401,8 +1401,8 @@ it (to a later one only if there is none before). Kontofux says so below the dat
 **Continue** asks you to look at it once before it goes on. If you change the
 schedule afterwards, the day you entered counts again.
 
-**Standing Orders** and **Scheduled Transfers** open with the list your bank
-last sent; below the title, "As of …" says when that was. A synchronization
+**Standing Orders** and **Scheduled Transfers** open at once with the list
+your bank last sent; below the title, "As of …" says when that was. A synchronization
 brings new lists along where your bank offers them, and never asks you for a
 TAN because of them. If your bank wants one for a list, the synchronization
 leaves that list out; fetch it with the button at the top left. With some banks

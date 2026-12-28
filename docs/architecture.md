@@ -4151,11 +4151,13 @@ execution date and instant transfers where offered; "Standing Orders"
 date, delete from a date) and "Scheduled Transfers" (change, delete) per
 account (`held_orders.rs`, `standing_orders_view.rs`,
 `scheduled_transfers_view.rs`); parts the bank won't change are greyed out.
-These dialogs open through `payment_dialog::open_payment_dialog`: the
-backend's capabilities are asked from the helper when first needed in a
+The backend's capabilities are asked from the helper when first needed in a
 run (not at unlock, which would start a helper in every run), callers
-arriving meanwhile sharing that answer (`asked_once.rs`), and while they
-are asked the dialog is already open with a "checking" page. "Payment
+arriving meanwhile sharing that answer (`asked_once.rs`). "New Transfer" opens
+through `payment_dialog::open_payment_dialog`, with a "checking" page while
+they are asked; the lists of held orders open at once with what is kept and
+ask before they fetch or change something (`payment_dialog::is_available`), so
+a helper that fails hides nothing. "Payment
 Orders" (`payment_orders_view.rs`) lists the newest 50 orders, every older one that needs the user's
 attention (outcome unknown, executed after all, a failed instant transfer)
 and the others a page at a time (`Listed`, GTK-free and tested), building an

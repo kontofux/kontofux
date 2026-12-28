@@ -38,39 +38,33 @@ use kontofux_app::payment_form::{format_amount, validate_input};
 
 /// Opens the scheduled transfers of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
-    let window = window.clone();
-    glib::spawn_future_local(async move {
-        let Some(opened) = held_orders::open(
-            &window,
-            account_id,
-            PaymentFeature::ScheduledTransfers,
-            |services| services.scheduled_transfers.is_usable(),
-            &gettext("Your bank doesn't offer scheduled transfers for this account."),
-            texts(),
-        )
-        .await
-        else {
-            return;
-        };
-        let base = HeldOrdersView::new(&window, opened, account_id);
-        let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_scheduled_transfers(db, account_id)));
-        let view = Rc::new(View { base: Rc::clone(&base), transfers: RefCell::new(kept.unwrap_or_default()) });
-        let weak = Rc::downgrade(&view);
-        let fetch = move || {
-            if let Some(view) = weak.upgrade() {
-                glib::spawn_future_local(async move { view.fetch().await });
-            }
-        };
-        let weak = Rc::downgrade(&view);
-        let on_sent = move || {
-            if let Some(view) = weak.upgrade() {
-                view.transfers.borrow_mut().order_sent();
-                view.refresh();
-            }
-        };
-        base.present(&window, None, fetch, on_sent, Rc::clone(&view) as Rc<dyn std::any::Any>);
-        view.refresh();
-    });
+    let opened = held_orders::open(
+        window,
+        account_id,
+        PaymentFeature::ScheduledTransfers,
+        |services| services.scheduled_transfers.is_usable(),
+        &gettext("Your bank doesn't offer scheduled transfers for this account."),
+        texts(),
+    );
+    let Some(opened) = opened else { return };
+    let base = HeldOrdersView::new(window, opened, account_id);
+    let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_scheduled_transfers(db, account_id)));
+    let view = Rc::new(View { base: Rc::clone(&base), transfers: RefCell::new(kept.unwrap_or_default()) });
+    let weak = Rc::downgrade(&view);
+    let fetch = move || {
+        if let Some(view) = weak.upgrade() {
+            glib::spawn_future_local(async move { view.fetch().await });
+        }
+    };
+    let weak = Rc::downgrade(&view);
+    let on_sent = move || {
+        if let Some(view) = weak.upgrade() {
+            view.transfers.borrow_mut().order_sent();
+            view.refresh();
+        }
+    };
+    base.present(window, None, fetch, on_sent, Rc::clone(&view) as Rc<dyn std::any::Any>);
+    view.refresh();
 }
 
 fn texts() -> ViewTexts {

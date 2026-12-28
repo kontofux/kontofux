@@ -65,7 +65,7 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::address_book::ContactDraft;
-use kontofux_app::bank_service::OutcomeRecorder;
+use kontofux_app::bank_service::{BankFailure, OutcomeRecorder};
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
@@ -88,7 +88,7 @@ pub(crate) struct PaymentDialog {
 }
 
 impl PaymentDialog {
-    fn new(title: &str, width: i32, height: i32) -> Self {
+    pub(crate) fn new(title: &str, width: i32, height: i32) -> Self {
         let navigation = adw::NavigationView::new();
         let dialog =
             adw::Dialog::builder().title(title).content_width(width).content_height(height).child(&navigation).build();
@@ -166,10 +166,38 @@ pub(crate) async fn open_payment_dialog(
         frame.dialog.close();
     }
     match unavailable {
-        Ok(failure) => crate::bank_setup::show_failure(window, &gettext("Payments Not Available"), &failure),
+        Ok(failure) => show_unavailable(window, &failure),
         Err(reason) => alert(window, &gettext("Payments Not Available"), &reason),
     }
     None
+}
+
+/// Tells that the bank helper couldn't say what it offers.
+fn show_unavailable(window: &KontofuxWindow, failure: &BankFailure) {
+    crate::bank_setup::show_failure(window, &gettext("Payments Not Available"), failure);
+}
+
+/// Asks the backend, the first time in a run, whether it offers `feature`, for
+/// a dialog that is open already. Tells on `dialog` why not, or that the helper
+/// failed. Also `false` if the user closed the dialog meanwhile.
+pub(crate) async fn is_available(
+    window: &KontofuxWindow,
+    app: &KontofuxApplication,
+    dialog: &adw::Dialog,
+    feature: PaymentFeature,
+) -> bool {
+    let capabilities = app.bank_service().capabilities().await;
+    if dialog.root().is_none() {
+        return false;
+    }
+    match capabilities {
+        Ok(capabilities) => match unavailable_reason(&capabilities, feature) {
+            None => return true,
+            Some(reason) => alert(dialog, &gettext("Payments Not Available"), &reason),
+        },
+        Err(failure) => show_unavailable(window, &failure),
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------

@@ -34,6 +34,8 @@ use crate::payment_orders_view::{not_sent_text, order_title, state_label};
 pub enum PaymentFeature {
     Transfers,
     StandingOrders,
+    /// Setting up, changing, suspending and deleting standing orders.
+    StandingOrderChanges,
     /// Listing, changing and deleting transfers on a later date.
     ScheduledTransfers,
 }
@@ -43,6 +45,9 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
     let offered = match feature {
         PaymentFeature::Transfers => capabilities.operations.transfers,
         PaymentFeature::StandingOrders => capabilities.operations.standing_orders,
+        PaymentFeature::StandingOrderChanges => {
+            capabilities.operations.standing_orders && capabilities.operations.standing_order_changes
+        }
         PaymentFeature::ScheduledTransfers => capabilities.operations.dated_transfers,
     };
     if offered {
@@ -476,6 +481,10 @@ mod tests {
         let reason = unavailable_reason(&capabilities(false, reading), PaymentFeature::Transfers).unwrap();
         assert!(reason.contains("Example Banking") && reason.contains("Verification of Payee"), "{reason}");
         assert_eq!(unavailable_reason(&capabilities(false, reading), PaymentFeature::StandingOrders), None);
+        let changing = PaymentFeature::StandingOrderChanges;
+        assert!(unavailable_reason(&capabilities(true, reading), changing).is_some(), "only their list");
+        let changes = SupportedOperations { standing_order_changes: true, ..reading };
+        assert_eq!(unavailable_reason(&capabilities(true, changes), changing), None);
         let paying = SupportedOperations { transfers: true, ..reading };
         assert_eq!(unavailable_reason(&capabilities(true, paying), PaymentFeature::Transfers), None);
     }

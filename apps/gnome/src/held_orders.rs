@@ -8,7 +8,9 @@
 // What the views of the orders a bank holds for an account share
 // ("Standing Orders", "Scheduled Transfers"): opening them where the bank
 // offers them with the list kept of the last time (what they show of it:
-// `kontofux_app::held_orders`), the list fetched from the bank on request
+// `kontofux_app::held_orders`), at once and without the bank helper, which is
+// asked what it offers only when the user wants something of the bank; the
+// list fetched from the bank on request
 // (it may ask for PIN and TAN) and kept, and every order on what it holds —
 // a new standing order, a change, a suspension, a deletion — through the
 // same steps as a transfer: prepare, review, send, result (`order_review`,
@@ -21,13 +23,13 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{BankErrorKind, Capabilities, HeldListing, PreparedOrder, Request, Response};
+use kontofux_banking::{BankErrorKind, HeldListing, PreparedOrder, Request, Response};
 use kontofux_banking_app::payments::{self, PaymentTarget};
 use kontofux_core::{AccountServices, HeldKind, PaymentOrder, Timestamp};
 
 use crate::application::KontofuxApplication;
 use crate::order_review::{self, review_page};
-use crate::payment_dialog::{open_payment_dialog, result_page, scrolled, send_order, PaymentDialog};
+use crate::payment_dialog::{is_available, result_page, scrolled, send_order, PaymentDialog};
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
@@ -50,23 +52,23 @@ pub(crate) struct ViewTexts {
 }
 
 /// What a view needs to open: its dialog's frame, the account, where its
-/// orders go, and what backend and bank offer.
+/// orders go, and what the bank offers.
 pub(crate) struct Opened {
     pub(crate) app: KontofuxApplication,
     frame: PaymentDialog,
     texts: ViewTexts,
-    pub(crate) capabilities: Capabilities,
+    feature: PaymentFeature,
     pub(crate) account_name: String,
     pub(crate) target: PaymentTarget,
     /// What the bank offers the account, if it said yet.
     pub(crate) services: Option<AccountServices>,
 }
 
-/// Checks that `feature` is offered for `account_id` (for a linked
-/// account, by the bank: `offered` of the account's services, if known;
-/// by the backend); explains why not otherwise. The view's dialog, titled
-/// by `texts`, may open meanwhile (see `open_payment_dialog`).
-pub(crate) async fn open(
+/// Checks that the bank offers `feature` for `account_id` (`offered` of the
+/// account's services, if known); explains why not otherwise. Whether the
+/// backend does is asked before anything goes to the bank
+/// ([`HeldOrdersView::fetch`]). The view's dialog is titled by `texts`.
+pub(crate) fn open(
     window: &KontofuxWindow,
     account_id: u64,
     feature: PaymentFeature,
@@ -97,15 +99,16 @@ pub(crate) async fn open(
         return None;
     }
     let title = texts.title.replace("{account}", &account_name);
-    let (frame, capabilities) = open_payment_dialog(window, &app, feature, &title, (580, 680)).await?;
-    Some(Opened { app, frame, texts, capabilities, account_name, target, services })
+    let frame = PaymentDialog::new(&title, 580, 680);
+    Some(Opened { app, frame, texts, feature, account_name, target, services })
 }
 
 /// A view of the orders a bank holds: its dialog, list and navigation.
 pub(crate) struct HeldOrdersView {
     pub(crate) app: glib::WeakRef<KontofuxApplication>,
     pub(crate) window: glib::WeakRef<KontofuxWindow>,
-    pub(crate) capabilities: Capabilities,
+    /// What the backend has to offer for the list.
+    feature: PaymentFeature,
     pub(crate) account_id: u64,
     pub(crate) account_name: String,
     pub(crate) target: PaymentTarget,
@@ -114,8 +117,11 @@ pub(crate) struct HeldOrdersView {
     pub(crate) navigation: adw::NavigationView,
     texts: ViewTexts,
     toasts: adw::ToastOverlay,
-    /// Why the list shown may not be what the bank holds now.
+    /// Why the list shown may not be what the bank holds now: the first
+    /// reason, as a banner takes three lines at most.
     banner: adw::Banner,
+    /// The other reasons.
+    more_doubts: gtk::Label,
     /// When the list shown was read.
     as_of: gtk::Label,
     /// The page shown before any list was fetched.
@@ -139,10 +145,20 @@ impl HeldOrdersView {
         as_of.add_css_class("dim-label");
         as_of.set_margin_top(6);
         as_of.set_visible(false);
+        let more_doubts = gtk::Label::new(None);
+        more_doubts.add_css_class("caption");
+        more_doubts.set_wrap(true);
+        more_doubts.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        more_doubts.set_justify(gtk::Justification::Center);
+        for set_margin in [gtk::Label::set_margin_start, gtk::Label::set_margin_end] {
+            set_margin(&more_doubts, 12);
+        }
+        more_doubts.set_margin_top(6);
+        more_doubts.set_visible(false);
         Rc::new(Self {
             app: opened.app.downgrade(),
             window: window.downgrade(),
-            capabilities: opened.capabilities,
+            feature: opened.feature,
             account_id,
             account_name: opened.account_name,
             target: opened.target,
@@ -152,6 +168,7 @@ impl HeldOrdersView {
             texts: opened.texts,
             toasts: adw::ToastOverlay::new(),
             banner: plain_text::banner(""),
+            more_doubts,
             as_of,
             intro: adw::StatusPage::new(),
             stack: gtk::Stack::new(),
@@ -209,6 +226,7 @@ impl HeldOrdersView {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&self.banner);
         content.append(&self.as_of);
+        content.append(&self.more_doubts);
         content.append(&self.stack);
         self.toasts.set_child(Some(&content));
 
@@ -247,8 +265,14 @@ impl HeldOrdersView {
         self.banner.set_sensitive(sensitive);
     }
 
-    /// Runs the listing `request`: the bank's answer, and whether the user was
-    /// asked for a TAN. If it fails, the user was told why, and a bank that
+    /// Whether the backend offers `feature`; if not, the user was told why.
+    pub(crate) async fn is_available(&self, feature: PaymentFeature) -> bool {
+        let (Some(app), Some(window)) = (self.app.upgrade(), self.window.upgrade()) else { return false };
+        is_available(&window, &app, &self.dialog, feature).await
+    }
+
+    /// Runs the listing `request`, if the backend offers it: the bank's answer,
+    /// and whether the user was asked for a TAN. If it fails, the user was told why, and a bank that
     /// doesn't list these orders (`kind`) is remembered.
     pub(crate) async fn fetch(
         self: &Rc<Self>,
@@ -257,6 +281,9 @@ impl HeldOrdersView {
     ) -> Result<(Response, bool), NotFetched> {
         let app = self.app.upgrade().ok_or(NotFetched::Failed)?;
         let busy = self.begin_busy().ok_or(NotFetched::Failed)?;
+        if !self.is_available(self.feature).await {
+            return Err(NotFetched::Failed);
+        }
         let fetched = app.bank_service().fetch(request, &StepNames::default(), None).await;
         drop(busy);
         let failure = match fetched.response {
@@ -296,16 +323,23 @@ impl HeldOrdersView {
         for order in state.orders() {
             self.list.append(&row(order));
         }
-        let (page, doubt) = (state.page(), state.doubt());
+        let (page, doubts) = (state.page(), state.doubts());
         self.stack.set_visible_child_name(page_name(page));
         // The page with the button to fetch the list says it itself.
         let never_fetched = page == ListPage::NeverFetched;
-        self.banner.set_revealed(doubt.is_some() && !never_fetched);
+        let (first, others) = match doubts.split_first() {
+            Some((first, others)) if !never_fetched => (Some(first), others),
+            _ => (None, &[][..]),
+        };
+        self.banner.set_revealed(first.is_some());
+        if let Some(first) = first {
+            self.banner.set_title(first);
+        }
+        self.more_doubts.set_visible(!others.is_empty());
+        self.more_doubts.set_label(&others.join(" "));
         if never_fetched {
-            let intro = [Some(self.texts.intro.clone()), doubt];
-            self.intro.set_plain_description(&intro.into_iter().flatten().collect::<Vec<_>>().join("\n\n"));
-        } else if let Some(doubt) = doubt {
-            self.banner.set_title(&doubt);
+            let intro = [vec![self.texts.intro.clone()], doubts].concat();
+            self.intro.set_plain_description(&intro.join("\n\n"));
         }
         let as_of = state.as_of();
         self.as_of.set_visible(as_of.is_some());

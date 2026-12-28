@@ -45,44 +45,38 @@ use kontofux_app::payment_form::{problem_text, schedule_text};
 
 /// Opens the standing orders of `account_id`.
 pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
-    let window = window.clone();
-    glib::spawn_future_local(async move {
-        let Some(opened) = held_orders::open(
-            &window,
-            account_id,
-            PaymentFeature::StandingOrders,
-            |services| services.standing_orders.is_usable(),
-            &gettext("Your bank doesn't offer standing orders for this account."),
-            texts(),
-        )
-        .await
-        else {
-            return;
-        };
-        let base = HeldOrdersView::new(&window, opened, account_id);
-        let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_standing_orders(db, account_id)));
-        let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::new(kept.unwrap_or_default()) });
-        let new = view.may_change().then(|| {
-            row_button("list-add-symbolic", &gettext("New Standing Order"), Rc::downgrade(&view), (), |view, ()| {
-                view.open_form(None)
-            })
-        });
-        let weak = Rc::downgrade(&view);
-        let fetch = move || {
-            if let Some(view) = weak.upgrade() {
-                glib::spawn_future_local(async move { view.fetch().await });
-            }
-        };
-        let weak = Rc::downgrade(&view);
-        let on_sent = move || {
-            if let Some(view) = weak.upgrade() {
-                view.orders.borrow_mut().order_sent();
-                view.refresh();
-            }
-        };
-        base.present(&window, new, fetch, on_sent, Rc::clone(&view) as Rc<dyn std::any::Any>);
-        view.refresh();
+    let opened = held_orders::open(
+        window,
+        account_id,
+        PaymentFeature::StandingOrders,
+        |services| services.standing_orders.is_usable(),
+        &gettext("Your bank doesn't offer standing orders for this account."),
+        texts(),
+    );
+    let Some(opened) = opened else { return };
+    let base = HeldOrdersView::new(window, opened, account_id);
+    let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_standing_orders(db, account_id)));
+    let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::new(kept.unwrap_or_default()) });
+    let new = view.may_change().then(|| {
+        row_button("list-add-symbolic", &gettext("New Standing Order"), Rc::downgrade(&view), (), |view, ()| {
+            view.change(None)
+        })
     });
+    let weak = Rc::downgrade(&view);
+    let fetch = move || {
+        if let Some(view) = weak.upgrade() {
+            glib::spawn_future_local(async move { view.fetch().await });
+        }
+    };
+    let weak = Rc::downgrade(&view);
+    let on_sent = move || {
+        if let Some(view) = weak.upgrade() {
+            view.orders.borrow_mut().order_sent();
+            view.refresh();
+        }
+    };
+    base.present(window, new, fetch, on_sent, Rc::clone(&view) as Rc<dyn std::any::Any>);
+    view.refresh();
 }
 
 fn texts() -> ViewTexts {
@@ -99,13 +93,6 @@ fn texts() -> ViewTexts {
         not_listed: gettext("Your bank doesn't list standing orders for this account."),
         fetch_failed: gettext("Could Not Fetch Standing Orders"),
     }
-}
-
-/// What the bank lets change in the account's standing orders: whether
-/// anything (and new orders), by backend and bank.
-fn changes_offered(base: &HeldOrdersView) -> bool {
-    base.capabilities.operations.standing_order_changes
-        && base.services.as_ref().is_none_or(|services: &AccountServices| services.standing_order_changes.is_usable())
 }
 
 /// The optional date a change or deletion applies from, for a form.
@@ -128,8 +115,10 @@ struct View {
 }
 
 impl View {
+    /// Whether the bank lets standing orders be set up and changed. The backend
+    /// has its say when it comes to one ([`Self::change`]).
     fn may_change(&self) -> bool {
-        changes_offered(&self.base)
+        self.services().is_none_or(|services| services.standing_order_changes.is_usable())
     }
 
     /// The bank's services for the account, where it reported them.
@@ -216,7 +205,7 @@ impl View {
                 &gettext("Change"),
                 weak.clone(),
                 order.clone(),
-                |view, order| view.act(order, |now| now.change.is_usable(), |view, now| view.open_form(Some(now))),
+                |view, order| view.act(order, |now| now.change.is_usable(), |view, now| view.change(Some(now))),
             ));
         }
         if order.suspend.is_usable() {
@@ -241,6 +230,20 @@ impl View {
     }
 
     // -- Create and change ----------------------------------------------------
+
+    /// Opens the form to change the order `existing` or to set up a new one, if
+    /// the backend offers it.
+    fn change(self: &Rc<Self>, existing: Option<ListedStandingOrder>) {
+        let view = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let Some(busy) = view.base.begin_busy() else { return };
+            let available = view.base.is_available(PaymentFeature::StandingOrderChanges).await;
+            drop(busy);
+            if available {
+                view.open_form(existing);
+            }
+        });
+    }
 
     fn open_form(self: &Rc<Self>, existing: Option<ListedStandingOrder>) {
         let Some(app) = self.base.app.upgrade() else { return };

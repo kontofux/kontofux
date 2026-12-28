@@ -99,8 +99,8 @@ struct ShownList<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListState<T> {
     list: Option<ShownList<T>>,
-    /// How the last attempt to read it ended, if it brought no list.
-    failed: Option<HeldOutcome>,
+    /// The last attempt to read it, if it brought no list.
+    failed: Option<HeldAttempt>,
 }
 
 impl<T> Default for ListState<T> {
@@ -167,9 +167,9 @@ impl<T: HeldOrder> ListState<T> {
         let (attempt, _) = database.held_orders_attempt(account_id, T::KIND);
         let failed = if database.held_list_needs_tan(account_id, T::KIND) {
             // Also after a fetch by hand: no sync renews the list.
-            Some(HeldOutcome::Declined)
+            attempt.map(|attempt| HeldAttempt { outcome: HeldOutcome::Declined, ..attempt })
         } else {
-            attempt.map(|attempt| attempt.outcome).filter(|outcome| *outcome != HeldOutcome::Done)
+            attempt.filter(|attempt| attempt.outcome != HeldOutcome::Done)
         };
         Self { list, failed }
     }
@@ -183,7 +183,7 @@ impl<T: HeldOrder> ListState<T> {
 
     /// The bank said that it doesn't list these orders.
     pub fn not_offered(&mut self) {
-        self.failed = Some(HeldOutcome::NotOffered);
+        self.failed = Some(HeldAttempt { day: today(), outcome: HeldOutcome::NotOffered });
     }
 
     /// An order was sent that may change the list.
@@ -196,7 +196,9 @@ impl<T: HeldOrder> ListState<T> {
 
     pub fn page(&self) -> ListPage {
         match &self.list {
-            None if self.failed == Some(HeldOutcome::NotOffered) => ListPage::NotOffered,
+            None if self.failed.is_some_and(|attempt| attempt.outcome == HeldOutcome::NotOffered) => {
+                ListPage::NotOffered
+            }
             None => ListPage::NeverFetched,
             Some(list) if !list.orders.is_empty() => ListPage::Orders,
             Some(list) if list.complete && !list.outdated => ListPage::Empty,
@@ -214,9 +216,9 @@ impl<T: HeldOrder> ListState<T> {
         self.list.as_ref().map(|list| gettext("As of {date}").replace("{date}", &format_timestamp(list.at)))
     }
 
-    /// Why the list may not be what the bank holds now, in one or more
-    /// sentences; `None` if nothing is known against it.
-    pub fn doubt(&self) -> Option<String> {
+    /// Why the list may not be what the bank holds now, a sentence each, what
+    /// matters most first; none if nothing is known against it.
+    pub fn doubts(&self) -> Vec<String> {
         let mut texts = Vec::new();
         if let Some(list) = &self.list {
             if !list.complete {
@@ -226,18 +228,22 @@ impl<T: HeldOrder> ListState<T> {
                 texts.push(gettext("Your bank's list may have changed. Fetch it again to see it."));
             }
         }
-        texts.extend(self.failed.and_then(|outcome| self.failure_text(outcome)));
-        (!texts.is_empty()).then(|| texts.join(" "))
+        texts.extend(self.failed.and_then(|attempt| self.failure_text(attempt)));
+        texts
     }
 
-    fn failure_text(&self, outcome: HeldOutcome) -> Option<String> {
-        match outcome {
+    fn failure_text(&self, attempt: HeldAttempt) -> Option<String> {
+        match attempt.outcome {
             HeldOutcome::NeedsTan | HeldOutcome::Declined => {
                 Some(gettext("Your bank asks for a TAN for this list, so a synchronization leaves it out."))
             }
             // With a list, "may have changed" says enough.
             HeldOutcome::Failed if self.list.as_ref().is_some_and(|list| list.outdated) => None,
-            HeldOutcome::Failed => Some(gettext("The last synchronization could not read this list.")),
+            HeldOutcome::Failed => {
+                // Translators: {date} is a day.
+                let text = gettext("The list could not be read on {date}.");
+                Some(text.replace("{date}", &format_date(attempt.day)))
+            }
             HeldOutcome::NotOffered if self.list.is_some() => Some(gettext("Your bank no longer lists these orders.")),
             HeldOutcome::NotOffered | HeldOutcome::Done => None,
         }
@@ -393,15 +399,15 @@ mod tests {
         let (db, account) = linked();
         let shown = |db: &Database| {
             let state = kept_standing_orders(db, account);
-            (state.page(), state.doubt())
+            (state.page(), state.doubts())
         };
         let doubts = |db: &Database, texts: &[&str]| {
             let (page, doubt) = shown(db);
-            let doubt = doubt.unwrap_or_default();
-            assert!(texts.iter().all(|text| doubt.contains(text)), "{doubt}");
-            assert_eq!(doubt.is_empty(), texts.is_empty(), "{doubt}");
+            assert_eq!(doubt.len(), texts.len(), "{doubt:?}");
+            assert!(texts.iter().zip(&doubt).all(|(text, doubt)| doubt.contains(text)), "{doubt:?}");
             page
         };
+        let could_not_be_read = format!("could not be read on {}.", format_date(day_of_test()));
         assert_eq!(doubts(&db, &[]), ListPage::NeverFetched);
         assert!(kept_standing_orders(&db, account).as_of().is_none());
 
@@ -409,7 +415,7 @@ mod tests {
             (HeldOutcome::NotOffered, ListPage::NotOffered, &[][..]),
             (HeldOutcome::NeedsTan, ListPage::NeverFetched, &["asks for a TAN"]),
             (HeldOutcome::Declined, ListPage::NeverFetched, &["asks for a TAN"]),
-            (HeldOutcome::Failed, ListPage::NeverFetched, &["could not read"]),
+            (HeldOutcome::Failed, ListPage::NeverFetched, &[&*could_not_be_read]),
         ] {
             let mut db = db.clone();
             attempt(&mut db, account, outcome);
@@ -431,7 +437,7 @@ mod tests {
             attempt(&mut outdated, account, HeldOutcome::NeedsTan);
             assert_eq!(doubts(&outdated, &["may have changed", "asks for a TAN"]), page);
             attempt(&mut db, account, HeldOutcome::Failed);
-            assert_eq!(doubts(&db, &["could not read"]), all, "as of its day it was right");
+            assert_eq!(doubts(&db, &[&could_not_be_read]), all, "as of its day it was right");
             attempt(&mut db, account, HeldOutcome::NotOffered);
             assert_eq!(doubts(&db, &["no longer lists"]), all);
         }
@@ -456,10 +462,10 @@ mod tests {
             let orders = vec![rent(75_000, Some("STO-1"))];
             ListState::fetched(HeldListing { orders, cut_short, left_out }, AT)
         };
-        assert_eq!((of(false, 0).page(), of(false, 0).doubt()), (ListPage::Orders, None));
+        assert_eq!((of(false, 0).page(), of(false, 0).doubts()), (ListPage::Orders, vec![]));
         for partial in [of(true, 0), of(false, 1)] {
             assert_eq!(partial.orders().len(), 1);
-            assert!(partial.doubt().is_some_and(|text| text.contains("may hold more")));
+            assert!(matches!(&partial.doubts()[..], [text] if text.contains("may hold more")));
         }
         let mut none: ListState<ListedStandingOrder> = ListState::fetched(HeldListing::all(vec![]), AT);
         assert_eq!(none.page(), ListPage::Empty);

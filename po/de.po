@@ -6632,9 +6632,10 @@ msgstr ""
 "Ihre Bank verlangt für diese Liste eine TAN, deshalb lässt eine "
 "Synchronisierung sie aus."
 
-#: crates/kontofux-app/src/held_orders.rs:176
-msgid "The last synchronization could not read this list."
-msgstr "Die letzte Synchronisierung konnte diese Liste nicht lesen."
+#. Translators: {date} is a day.
+#: crates/kontofux-app/src/held_orders.rs:244
+msgid "The list could not be read on {date}."
+msgstr "Die Liste konnte am {date} nicht gelesen werden."
 
 #: crates/kontofux-app/src/held_orders.rs:178
 msgid "Your bank no longer lists these orders."
