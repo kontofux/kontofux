@@ -140,7 +140,6 @@ fn a_list_not_read_leaves_the_kept_one_and_notes_why() {
     let cases = [
         (SyncHeldOrders::NotOffered, HeldOutcome::NotOffered, false),
         (SyncHeldOrders::NeedsTan, HeldOutcome::NeedsTan, false),
-        (SyncHeldOrders::Skipped, HeldOutcome::Declined, false),
         (error(), HeldOutcome::Failed, true),
         // As if it hadn't been asked for.
         (SyncHeldOrders::NotTried, HeldOutcome::Done, false),
@@ -229,7 +228,7 @@ fn lists_of_a_connection_the_account_left_are_not_kept() {
     let plans = [plan.clone()];
     let results = |list| vec![result(&plan, list, read(vec![transfer("Garage")]))];
     let other = FIRST + 1;
-    assert_eq!(apply(&mut db, other, &plans, results(SyncHeldOrders::Skipped), TODAY, AT), []);
+    assert_eq!(apply(&mut db, other, &plans, results(SyncHeldOrders::NeedsTan), TODAY, AT), []);
     record_breakdown(&mut db, other, &plans, TODAY);
     assert_eq!(payees(&db, account), (None, None));
     for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {

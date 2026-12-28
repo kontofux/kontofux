@@ -315,15 +315,16 @@ fn a_list_left_alone_for_now_is_not_planned() {
     use kontofux_core::{HeldAttempt, HeldKind, HeldOutcome};
     let mut f = fixture();
     let attempt = |outcome| HeldAttempt { day: TODAY, outcome };
-    f.db.record_held_attempt(f.giro, f.first, HeldKind::StandingOrders, attempt(HeldOutcome::Declined));
+    f.db.record_held_attempt(f.giro, f.first, HeldKind::StandingOrders, attempt(HeldOutcome::NeedsTan));
     f.db.record_held_attempt(f.card, f.second, HeldKind::ScheduledTransfers, attempt(HeldOutcome::Failed));
     let lists_on = |day| {
         let options = SyncOptions { today: day, history_from: None };
         planned_lists(&plan(&f.db, SyncScope::All, options, everything()))
     };
-    assert_eq!(lists_on(TODAY), [(f.giro, false, true), (f.savings, true, true), (f.card, true, false)]);
-    let tomorrow = [(f.giro, false, true), (f.savings, true, true), (f.card, true, true)];
-    assert_eq!(lists_on(TODAY.add_days(1)), tomorrow, "a skipped TAN waits for the user");
+    let today = [(f.giro, true, true), (f.savings, true, true), (f.card, true, false)];
+    assert_eq!(lists_on(TODAY), today, "asking costs nobody a TAN");
+    let tomorrow = [(f.giro, true, true), (f.savings, true, true), (f.card, true, true)];
+    assert_eq!(lists_on(TODAY.add_days(1)), tomorrow);
 }
 
 #[test]

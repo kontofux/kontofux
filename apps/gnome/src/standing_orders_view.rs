@@ -133,8 +133,8 @@ impl View {
             account: self.base.target.account.clone(),
         };
         match self.base.fetch(request, HeldKind::StandingOrders).await {
-            Ok((Response::StandingOrders(listing), needed_tan)) => {
-                self.orders.replace(self.base.keep(listing, needed_tan));
+            Ok(Response::StandingOrders(listing)) => {
+                self.orders.replace(self.base.keep(listing));
                 self.refresh();
                 return true;
             }

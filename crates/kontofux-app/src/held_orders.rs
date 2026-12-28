@@ -112,14 +112,13 @@ impl<T> Default for ListState<T> {
 impl App {
     /// Keeps the `listing` of the account's bank the user fetched through
     /// `connection_id`, as the database's rules have it (one cut short
-    /// doesn't take the place of a complete one); `needed_tan`: they were
-    /// asked for a TAN. Returns what its view shows: what was fetched.
+    /// doesn't take the place of a complete one). Returns what its view shows:
+    /// what was fetched.
     pub fn keep_held_orders<T: HeldOrder>(
         &self,
         account_id: u64,
         connection_id: u64,
         listing: HeldListing<T>,
-        needed_tan: bool,
     ) -> ListState<T> {
         let at = Timestamp::now();
         let read = ReadHeldOrders {
@@ -129,7 +128,6 @@ impl App {
             day: today(),
             cut_short: listing.cut_short,
             left_out: listing.left_out,
-            needed_tan,
         };
         self.mutate(Change::Hidden, |database| database.store_held_orders(account_id, read));
         ListState::fetched(listing, at)
@@ -165,13 +163,7 @@ impl<T: HeldOrder> ListState<T> {
             }
         };
         let (attempt, _) = database.held_orders_attempt(account_id, T::KIND);
-        let failed = if database.held_list_needs_tan(account_id, T::KIND) {
-            // Also after a fetch by hand: no sync renews the list.
-            attempt.map(|attempt| HeldAttempt { outcome: HeldOutcome::Declined, ..attempt })
-        } else {
-            attempt.filter(|attempt| attempt.outcome != HeldOutcome::Done)
-        };
-        Self { list, failed }
+        Self { list, failed: attempt.filter(|attempt| attempt.outcome != HeldOutcome::Done) }
     }
 
     /// The list the bank just gave, whatever is kept of it.
@@ -377,7 +369,6 @@ mod tests {
             day: day_of_test(),
             cut_short,
             left_out,
-            needed_tan: true,
         };
         db.store_held_orders(account, read);
     }
@@ -441,12 +432,6 @@ mod tests {
             attempt(&mut db, account, HeldOutcome::NotOffered);
             assert_eq!(doubts(&db, &["no longer lists"]), all);
         }
-        // Fetched by hand with the TAN: no sync will bring the next one.
-        let mut wants_tan = db.clone();
-        attempt(&mut wants_tan, account, HeldOutcome::Declined);
-        store(&mut wants_tan, account, vec![], false, 0);
-        assert_eq!(doubts(&wants_tan, &["asks for a TAN"]), ListPage::Empty);
-
         for (cut_short, left_out) in [(true, 0), (false, 2)] {
             let mut db = db.clone();
             store(&mut db, account, vec![], cut_short, left_out);

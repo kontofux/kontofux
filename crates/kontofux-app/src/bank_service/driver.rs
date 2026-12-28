@@ -592,8 +592,8 @@ impl BankService {
         let user = Cell::new(UserPart::default());
         let hooks = Hooks { documents, steps: Some(steps), user: Some(&user), ..Hooks::default() };
         let response = run_with_pin(self, request, None, hooks).await.0;
-        let UserPart { pin_declined, tan_asked, cancelled } = user.get();
-        Fetched { response, pin_declined, tan_asked, cancelled }
+        let UserPart { pin_declined, cancelled } = user.get();
+        Fetched { response, pin_declined, cancelled }
     }
 }
 
@@ -605,9 +605,6 @@ pub struct Fetched {
     /// let it go unanswered), which ended the operation. Not a Cancel of
     /// another question, nor of the whole series.
     pub pin_declined: bool,
-    /// The user was asked for a TAN or an approval, for the login or for what
-    /// was fetched.
-    pub tan_asked: bool,
     /// The user cancelled, by the app's own record: a question other than
     /// the PIN, or the operation from its progress dialog. Whatever the
     /// helper reports, nothing more of a series should run.
@@ -619,7 +616,6 @@ pub struct Fetched {
 #[derive(Debug, Clone, Copy, Default)]
 struct UserPart {
     pin_declined: bool,
-    tan_asked: bool,
     cancelled: bool,
 }
 
@@ -755,8 +751,7 @@ async fn run_with_pin(
     active.close_dialogs();
     if let Some(user) = hooks.user {
         let cancelled = active.user_cancelled.get() || (active.cancel_requested.get() && !active.timed_out.get());
-        let (pin_declined, tan_asked) = (active.pin_declined.get(), active.tan_asked.get());
-        user.set(UserPart { pin_declined, tan_asked, cancelled });
+        user.set(UserPart { pin_declined: active.pin_declined.get(), cancelled });
     }
     // The series' progress, which stays open, must not cover these notices.
     let series = active.display.as_ref().filter(|_| active.shares_progress());
@@ -995,8 +990,6 @@ struct Active {
     step: RefCell<Option<String>>,
     /// The user declined a PIN prompt (see [`Fetched::pin_declined`]).
     pin_declined: Cell<bool>,
-    /// A TAN or approval prompt was shown (see [`Fetched::tan_asked`]).
-    tan_asked: Cell<bool>,
     /// The user cancelled a question other than the PIN.
     user_cancelled: Cell<bool>,
     /// What a website plugin's sign-in needs of the connection; `None`
@@ -1100,7 +1093,6 @@ impl Active {
             steps: RefCell::default(),
             step: RefCell::default(),
             pin_declined: Cell::new(false),
-            tan_asked: Cell::new(false),
             user_cancelled: Cell::new(false),
             sign_in_context,
             sign_in_window: RefCell::default(),
@@ -1345,9 +1337,6 @@ impl Active {
                 return;
             }
             active.asking.borrow_mut().insert(id);
-            if matches!(prompt, Prompt::Tan(_) | Prompt::Decoupled(_)) {
-                active.tan_asked.set(true);
-            }
             drop(active);
             // "Remember PIN" goes with a PIN prompt only.
             let remember = offer.filter(|_| matches!(prompt, Prompt::Secret(_)));

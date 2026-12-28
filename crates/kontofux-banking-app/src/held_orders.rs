@@ -126,13 +126,11 @@ impl Keeper<'_> {
                     day: self.today,
                     cut_short: listing.cut_short,
                     left_out: listing.left_out,
-                    needed_tan: false,
                 };
                 return self.database.store_held_orders(account_id, read) == HeldStored::LastKept;
             }
             SyncHeldOrders::NotOffered => HeldOutcome::NotOffered,
             SyncHeldOrders::NeedsTan => HeldOutcome::NeedsTan,
-            SyncHeldOrders::Skipped => HeldOutcome::Declined,
             SyncHeldOrders::Failed(_) => HeldOutcome::Failed,
             // One before it ended the dialog, and with it what came after,
             // also the statements. If only that one counted, the next one

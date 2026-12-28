@@ -819,8 +819,7 @@ pub(crate) fn seed_held_orders(database: &mut Database, today: Date) {
     };
     for items in [HeldItems::StandingOrders(vec![rent]), HeldItems::ScheduledTransfers(Vec::new())] {
         let at = Timestamp(today.day_number() * 86_400);
-        let read =
-            ReadHeldOrders { connection_id, items, at, day: today, cut_short: false, left_out: 0, needed_tan: false };
+        let read = ReadHeldOrders { connection_id, items, at, day: today, cut_short: false, left_out: 0 };
         let stored = database.store_held_orders(MAIN_ACCOUNT, read);
         debug_assert_eq!(stored, HeldStored::Stored);
     }

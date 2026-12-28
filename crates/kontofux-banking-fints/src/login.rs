@@ -314,7 +314,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
     /// the login's `accounts` that `account_of` it names), in order, in the
     /// open dialog. The bank's refusal of one account doesn't stop the
     /// others; after a failure that ends the dialog (a refused PIN, a lost
-    /// connection, a cancelled challenge), here or in an earlier call, or
+    /// connection, a cancelled challenge, a refusal with which the bank closes
+    /// it), here or in an earlier call, or
     /// once the user cancelled, no further account has its turn.
     pub fn each_account<W, T>(
         &mut self,
@@ -336,7 +337,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             }
             let result = identity::resolve_account(accounts, account_of(wanted)).and_then(|account| {
                 each(self, index, wanted, account).map_err(|failure| {
-                    let ends = ends_dialog(&failure);
+                    let closed = !self.bank.is_logged_in() && !self.dialog_lost;
+                    let ends = closed || ends_dialog(&failure);
                     let error = BankError::from(failure);
                     if ends {
                         self.ended = Some(error.clone());

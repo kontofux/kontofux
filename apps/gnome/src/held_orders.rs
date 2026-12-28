@@ -271,14 +271,10 @@ impl HeldOrdersView {
         is_available(&window, &app, &self.dialog, feature).await
     }
 
-    /// Runs the listing `request`, if the backend offers it: the bank's answer,
-    /// and whether the user was asked for a TAN. If it fails, the user was told why, and a bank that
-    /// doesn't list these orders (`kind`) is remembered.
-    pub(crate) async fn fetch(
-        self: &Rc<Self>,
-        request: Request,
-        kind: HeldKind,
-    ) -> Result<(Response, bool), NotFetched> {
+    /// Runs the listing `request`, if the backend offers it: the bank's answer.
+    /// If it fails, the user was told why, and a bank that doesn't list these
+    /// orders (`kind`) is remembered.
+    pub(crate) async fn fetch(self: &Rc<Self>, request: Request, kind: HeldKind) -> Result<Response, NotFetched> {
         let app = self.app.upgrade().ok_or(NotFetched::Failed)?;
         let busy = self.begin_busy().ok_or(NotFetched::Failed)?;
         if !self.is_available(self.feature).await {
@@ -287,7 +283,7 @@ impl HeldOrdersView {
         let fetched = app.bank_service().fetch(request, &StepNames::default(), None).await;
         drop(busy);
         let failure = match fetched.response {
-            Ok(response) => return Ok((response, fetched.tan_asked)),
+            Ok(response) => return Ok(response),
             Err(failure) => failure,
         };
         self.show_fetch_failure(&failure);
@@ -298,11 +294,10 @@ impl HeldOrdersView {
         Err(NotFetched::NotListed)
     }
 
-    /// Keeps the list `listing`, just fetched; `needed_tan` as
-    /// [`Self::fetch`] said. Returns what the view shows.
-    pub(crate) fn keep<T: HeldOrder>(&self, listing: HeldListing<T>, needed_tan: bool) -> ListState<T> {
+    /// Keeps the list `listing`, just fetched. Returns what the view shows.
+    pub(crate) fn keep<T: HeldOrder>(&self, listing: HeldListing<T>) -> ListState<T> {
         match self.app.upgrade() {
-            Some(app) => app.core().keep_held_orders(self.account_id, self.target.connection_id, listing, needed_tan),
+            Some(app) => app.core().keep_held_orders(self.account_id, self.target.connection_id, listing),
             None => ListState::fetched(listing, Timestamp::now()),
         }
     }

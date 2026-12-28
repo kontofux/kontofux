@@ -151,7 +151,6 @@ fn read(items: HeldItems) -> ReadHeldOrders {
         day: day(29),
         cut_short: false,
         left_out: 0,
-        needed_tan: false,
     }
 }
 
@@ -389,37 +388,8 @@ fn a_sync_stops_asking_for_a_list_that_keeps_failing_or_wants_a_tan() {
     assert!(asks(&db, 29), "fetched by hand");
     for outcome in [HeldOutcome::NeedsTan, HeldOutcome::NotOffered] {
         attempt(&mut db, 29, outcome);
-        assert!(asks(&db, 29), "{outcome:?}: told without asking the bank");
+        assert!(asks(&db, 29), "{outcome:?}: asking costs nobody a TAN");
     }
-}
-
-/// A fetch by hand with a TAN brings the list, but the next sync would only
-/// send the user another TAN. The bank's demand belongs to the link.
-#[test]
-fn a_list_that_wants_a_tan_is_left_alone_until_it_comes_without_one() {
-    let Setup { mut db, giro, second, first, .. } = setup();
-    let kind = HeldKind::StandingOrders;
-    let asks = |db: &Database| db.asks_for_held_orders(giro, kind, day(29));
-    db.record_held_attempt(giro, FIRST, kind, HeldAttempt { day: day(1), outcome: HeldOutcome::Declined });
-    assert!(!asks(&db) && db.held_list_needs_tan(giro, kind), "however long ago");
-    assert!(db.asks_for_held_orders(giro, HeldKind::ScheduledTransfers, day(29)), "the other list");
-    assert!(db.asks_for_held_orders(second, kind, day(29)), "another account's");
-
-    let by_hand = |needed_tan| ReadHeldOrders { needed_tan, ..read(HeldItems::StandingOrders(vec![])) };
-    assert_eq!(db.store_held_orders(giro, by_hand(true)), HeldStored::Stored);
-    assert!(!asks(&db));
-    for outcome in [HeldOutcome::Failed, HeldOutcome::NeedsTan, HeldOutcome::NotOffered] {
-        db.record_held_attempt(giro, FIRST, kind, HeldAttempt { day: day(2), outcome });
-        assert!(!asks(&db), "{outcome:?}");
-    }
-    db.link_bank_accounts(first, &[(remote(GIRO), LinkDecision::Link(giro))]).unwrap();
-    assert!(!asks(&db), "linked again");
-
-    db.store_held_orders(giro, by_hand(false));
-    assert!(asks(&db));
-    assert!(!db.held_list_needs_tan(giro, kind));
-    let link = db.account_link(giro).unwrap();
-    assert_eq!(link.extras.text(keys::PRODUCT_NAME), Some("Giro"), "what else the link keeps stays");
 }
 
 /// The account went to another connection while the list was read: it is the
@@ -435,7 +405,6 @@ fn a_list_of_a_connection_the_account_left_is_not_kept() {
         db.record_held_attempt(giro, FIRST, HeldKind::StandingOrders, attempt);
         assert_eq!(db.held_standing_orders(giro), HeldList::NeverRead);
         assert_eq!(db.held_orders_attempt(giro, HeldKind::StandingOrders), (None, 0));
-        assert!(!db.held_list_needs_tan(giro, HeldKind::StandingOrders));
     };
     late(&mut db);
     db.link_bank_accounts(other, &[(remote(GIRO), LinkDecision::Link(giro))]).unwrap();

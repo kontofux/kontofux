@@ -627,7 +627,7 @@ fn service_messages() -> Vec<ServiceMessage> {
                 AccountHeldOrders {
                     account: account(),
                     standing_orders: Some(SyncHeldOrders::Read(HeldListing::all(vec![listed_standing_order(None)]))),
-                    scheduled_transfers: Some(SyncHeldOrders::NeedsTan),
+                    scheduled_transfers: None,
                 },
                 AccountHeldOrders {
                     account: account(),
@@ -637,7 +637,7 @@ fn service_messages() -> Vec<ServiceMessage> {
                 AccountHeldOrders {
                     account: account(),
                     standing_orders: Some(SyncHeldOrders::NotOffered),
-                    scheduled_transfers: Some(SyncHeldOrders::Skipped),
+                    scheduled_transfers: Some(SyncHeldOrders::NeedsTan),
                 },
                 AccountHeldOrders {
                     account: account(),

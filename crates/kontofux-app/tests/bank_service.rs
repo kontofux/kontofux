@@ -124,8 +124,8 @@ struct Bank {
     statements: Statements,
     /// It refuses the lists of the orders it holds.
     refuses_lists: bool,
-    /// It asks for a TAN for a list fetched by hand.
-    list_wants_tan: bool,
+    /// It gives these lists only with a TAN.
+    lists_want_tan: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
     acknowledged: Vec<u32>,
     /// Where the bank waits for the test, by name; see [`Bank::pause`].
@@ -249,14 +249,19 @@ impl TestBackend {
     /// The lists of the request's place `index`: no standing orders, and one
     /// scheduled transfer.
     fn held_orders(&self, op: &Operation, index: u32, asked: &HeldOrdersFetch) -> AccountHeldOrders {
-        fn list<T>(refused: bool, orders: Vec<T>) -> SyncHeldOrders<T> {
+        fn list<T>((refused, wants_tan): (bool, bool), orders: Vec<T>) -> SyncHeldOrders<T> {
             if refused {
                 SyncHeldOrders::failed(BankError::new(BankErrorKind::Rejected, "9010"))
+            } else if wants_tan {
+                SyncHeldOrders::NeedsTan
             } else {
                 SyncHeldOrders::Read(HeldListing::all(orders))
             }
         }
-        let refused = lock(&self.bank).refuses_lists;
+        let refused = {
+            let bank = lock(&self.bank);
+            (bank.refuses_lists, bank.lists_want_tan)
+        };
         let transfer = || ListedTransfer {
             payment: HeldPayment {
                 payee_name: "Erika Mustermann".into(),
@@ -379,7 +384,7 @@ impl BankBackend for TestBackend {
         _account: &AccountRef,
     ) -> Result<HeldListing<ListedTransfer>, BankError> {
         self.log_in(op)?;
-        if lock(&self.bank).list_wants_tan {
+        if lock(&self.bank).lists_want_tan {
             self.ask_tan(op, false)?;
         }
         Ok(HeldListing::all(vec![]))
@@ -1866,40 +1871,35 @@ fn a_refused_list_of_held_orders_costs_the_sync_nothing() {
     assert!(banking.sync_plan().held_orders.is_empty(), "tomorrow again");
 }
 
-/// A list the bank wanted a TAN for stays out of the syncs until it comes by
-/// hand without one: every sync would send the user another.
+/// A sync leaves out a list the bank wants a TAN for, without a question; by
+/// hand it comes with one. The next sync asks again, which costs no TAN.
 #[test]
-fn a_list_fetched_by_hand_comes_along_again_only_if_it_took_no_tan() {
+fn a_list_that_wants_a_tan_comes_only_by_hand() {
     let banking = Banking::new("held-orders-by-hand", full_sandbox());
-    let connection = banking.connection_id();
-    let plan = banking.sync_plan();
-    let planned = plan.held_orders.iter().find(|planned| planned.fetch.scheduled_transfers).unwrap();
-    let account = planned.account_id;
-    let app = banking.fixture.app.clone();
-    let declined = HeldAttempt { day: banking.today, outcome: HeldOutcome::Declined };
-    app.mutate(Change::Hidden, |db| {
-        db.record_held_attempt(account, connection, HeldKind::ScheduledTransfers, declined);
-    });
-    let asks = || banking.read(|db| db.asks_for_held_orders(account, HeldKind::ScheduledTransfers, banking.today));
+    banking.bank().lists_want_tan = true;
+    banking.synchronize();
+    let planned = || {
+        let plan = banking.sync_plan();
+        let planned = plan.held_orders.iter().find(|planned| planned.fetch.scheduled_transfers).unwrap().clone();
+        (plan.connection.clone(), planned)
+    };
+    let (connection, list) = planned();
+    let attempt = |outcome| Some(HeldAttempt { day: banking.today, outcome });
+    let known = banking.scheduled_transfers_of(list.account_id);
+    assert_eq!(known, (Some(vec![]), attempt(HeldOutcome::NeedsTan)), "the list from before stays");
 
-    for wants_tan in [true, false] {
-        banking.bank().list_wants_tan = wants_tan;
-        banking.shell.answers([Scripted::Types(PIN, false), Scripted::Types(TAN, false)]);
-        let request = Request::ListScheduledTransfers {
-            connection: plan.connection.clone(),
-            account: planned.fetch.account.clone(),
-        };
-        let fetched = {
-            let service = Rc::clone(&banking.service);
-            banking.fixture.host.wait(async move { service.fetch(request, &StepNames::default(), None).await })
-        };
-        assert_eq!(fetched.tan_asked, wants_tan);
-        let Ok(Response::ScheduledTransfers(listing)) = fetched.response else { panic!("{:?}", fetched.response) };
-        let state = app.keep_held_orders(account, connection, listing, fetched.tan_asked);
-        assert!(state.is_current());
-        assert_eq!(banking.scheduled_transfers_of(account).0, Some(vec![]), "kept");
-        assert_eq!(asks(), !wants_tan);
-    }
+    banking.shell.answers([Scripted::Types(PIN, false), Scripted::Types(TAN, false)]);
+    let request = Request::ListScheduledTransfers { connection, account: list.fetch.account.clone() };
+    let fetched = {
+        let service = Rc::clone(&banking.service);
+        banking.fixture.host.wait(async move { service.fetch(request, &StepNames::default(), None).await })
+    };
+    let Ok(Response::ScheduledTransfers(listing)) = fetched.response else { panic!("{:?}", fetched.response) };
+    let state = banking.fixture.app.keep_held_orders(list.account_id, banking.connection_id(), listing);
+
+    assert!(state.is_current() && state.doubts().is_empty());
+    assert_eq!(banking.scheduled_transfers_of(list.account_id), (Some(vec![]), attempt(HeldOutcome::Done)));
+    assert_eq!(planned().1, list);
 }
 
 /// If the helper dies, perhaps over a list, the next sync of the day gets

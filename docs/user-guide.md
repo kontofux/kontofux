@@ -1404,12 +1404,10 @@ schedule afterwards, the day you entered counts again.
 **Standing Orders** and **Scheduled Transfers** open at once with the list
 your bank last sent; below the title, "As of …" says when that was. A synchronization
 brings new lists along where your bank offers them, and never asks you for a
-TAN because of them. If your bank wants one for a list, the synchronization
-leaves that list out; fetch it with the button at the top left. With some banks
-the first attempt can still send a request to your banking app: you can ignore
-it, and Kontofux doesn't ask for that list again by itself. An older list
-stays when a new one can't be fetched, or when your bank sends only a part of
-it. A note above the list says when it may not be up to date: after you sent
+TAN or an approval because of them. If your bank wants one for a list, the
+synchronization leaves that list out; fetch it with the button at the top left.
+An older list stays when a new one can't be fetched, or when your bank sends
+only a part of it. A note above the list says when it may not be up to date: after you sent
 an order that changes it, after restoring a backup, when the last fetch
 failed, or when your bank may hold more orders than it shows. "No Standing
 Orders" appears only if your bank said that there are none. A scheduled

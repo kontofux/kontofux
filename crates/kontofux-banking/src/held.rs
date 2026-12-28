@@ -78,11 +78,9 @@ pub enum SyncHeldOrders<T> {
     Read(HeldListing<T>),
     /// The bank doesn't offer the list for the account.
     NotOffered,
-    /// The bank said beforehand that it asks for a TAN: it wasn't asked.
+    /// The bank gives the list only with a TAN: it said so beforehand, or when
+    /// it was asked without one. The user wasn't asked for it.
     NeedsTan,
-    /// The bank asked for a TAN it hadn't announced. The user wasn't asked
-    /// for it.
-    Skipped,
     /// See [`SyncHeldOrders::failed`].
     Failed(BankError),
     /// The operation ended before the list's turn, or the user cancelled it

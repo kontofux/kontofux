@@ -96,8 +96,8 @@ impl View {
             account: self.base.target.account.clone(),
         };
         match self.base.fetch(request, HeldKind::ScheduledTransfers).await {
-            Ok((Response::ScheduledTransfers(listing), needed_tan)) => {
-                self.transfers.replace(self.base.keep(listing, needed_tan));
+            Ok(Response::ScheduledTransfers(listing)) => {
+                self.transfers.replace(self.base.keep(listing));
                 self.refresh();
                 return true;
             }

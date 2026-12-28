@@ -185,7 +185,7 @@ pub fn instant_status_needs_tan(capabilities: &Capabilities<'_>) -> bool {
 /// The orders [`noted_orders`] names, by their request segments: the bank's own
 /// list of pending transactions (HKVMK), the accounts it takes internal
 /// transfers to (HKCUB) and such a transfer (HKCUM), and the messages in its
-/// mailbox (HKPOF). All but the first are none the library implements.
+/// mailbox (HKPOF). Kontofux uses only the first.
 const NOTED_ORDERS: [&str; 4] = ["HKVMK", "HKCUB", "HKCUM", "HKPOF"];
 
 /// Which of a few orders the bank's parameters offer (`NOTED_ORDERS`), whether

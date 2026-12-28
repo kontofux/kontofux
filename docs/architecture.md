@@ -472,10 +472,8 @@ itself is never changed by guess, and a refusal doesn't take the mark back.
 
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
-for a week not after it failed on three days, and not after the bank wanted a
-TAN it hadn't announced, until the user has fetched the list by hand without
-being asked for one (the link's extras keep that per list:
-`STANDING_ORDERS_NEED_TAN`, `SCHEDULED_TRANSFERS_NEED_TAN`).
+and for a week not after it failed on three days. One that needs a TAN is asked
+for each time: that never causes one.
 
 A list belongs to the link between an account and its bank and goes with it,
 whichever way it ends (`Database::end_links`: the account or the connection is
@@ -4103,16 +4101,17 @@ change, dated changes) when it prepares.
 which of their two lists to read (only along with account data; the answer is
 `FetchedData::held_orders`). The adapter reads them (`listed::fetch_with_sync`)
 in the sync's dialog, after the data of all accounts and before the statements,
-and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). Nobody is
-asked for a TAN for them: where `HIPINS` demands one for `HKCDB` or `HKCSB` the
-bank isn't asked at all (`NeedsTan`), and a challenge that comes all the same
-is cancelled without a prompt (`Asking::Never`, `Skipped`; the library keeps
-the dialog), and the lists of that kind of the login's other accounts are
-`Skipped` without asking. An answer without orders is `cut_short` unless the
-bank says that there are none (3010); so is a list for which the response has
-no more room. After a dialog lost over the pending transactions they don't log
-in again (`NotTried`). What goes wrong is that list's own result (`Read`,
-`NotOffered`, `NeedsTan`, `Skipped`, `Failed`, `NotTried`); a failure that ends
+and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). It asks
+with the library's calls that never cause a challenge
+(`standing_orders_without_tan`, `scheduled_transfers_without_tan`): where
+`HIPINS` demands a TAN for `HKCDB` or `HKCSB` the bank isn't asked at all, and
+one that wants one all the same refuses (9075), which the library remembers, so
+that it isn't asked again; both are `NeedsTan`. An answer without orders is a
+list of none only if the bank says so (3010) or that it did what was asked
+(0xxx): the library refuses any other, which is then `Failed`. A list for which
+the response has no more room is `cut_short`. After a dialog lost over the pending transactions they don't log in again
+(`NotTried`). What goes wrong is that list's own result (`Read`,
+`NotOffered`, `NeedsTan`, `Failed`, `NotTried`); a failure that ends
 the dialog leaves later lists and the statements `NotTried`, never the account
 data. Of a sync's orders the references are removed: they are for looking at.
 The log says how many orders a list has and how long it took, nothing else. The
