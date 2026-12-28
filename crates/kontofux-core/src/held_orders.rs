@@ -204,8 +204,8 @@ pub struct ReadHeldOrders {
 pub enum HeldStored {
     /// It is the account's list now.
     Stored,
-    /// It was cut short, and the last one, a complete one, stays: marked as
-    /// outdated.
+    /// It was cut short, or none of its orders could be read, and the last
+    /// one, a complete one, stays: marked as outdated.
     LastKept,
     /// The account isn't linked to the connection the list was read through
     /// (any more): nothing is kept.
@@ -326,15 +326,17 @@ impl Database {
     /// the list was read.
     ///
     /// Orders left out are counted: the list is still what the bank holds
-    /// now. One cut short never takes the place of a complete one with
-    /// orders: some would seem to be gone that the bank still executes.
+    /// now. One cut short, or of which no order could be read, never takes the
+    /// place of a complete one with orders: some would seem to be gone that the
+    /// bank still executes.
     pub fn store_held_orders(&mut self, account_id: u64, read: ReadHeldOrders) -> HeldStored {
         let ReadHeldOrders { connection_id, mut items, at, day, cut_short, left_out } = read;
         let kind = items.kind();
         let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else {
             return HeldStored::NotLinked;
         };
-        if cut_short && held.complete && !held.items.is_empty() {
+        let nothing_read = items.is_empty() && left_out > 0;
+        if (cut_short || nothing_read) && held.complete && !held.items.is_empty() {
             held.outdated = true;
             held.record(HeldAttempt { day, outcome: HeldOutcome::Failed });
             HeldStored::LastKept

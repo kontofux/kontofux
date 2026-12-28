@@ -461,8 +461,8 @@ A list that was read replaces the last one (`store_held_orders`), also where
 orders that came were left out (unreadable, or beyond the limit): they are
 counted, and the list isn't complete. A list the bank cut short is different:
 orders are missing that nobody can name, so it never takes the place of a
-complete one with orders: that stays, marked outdated, and the attempt counts
-as failed. Whoever stores a list or an attempt names the connection it was read
+complete one with orders (nor does one of which no order could be read): that
+stays, marked outdated, and the attempt counts as failed. Whoever stores a list or an attempt names the connection it was read
 through; if the account has gone to another one meanwhile, nothing is kept. An
 order that may change a list (a new, changed, suspended or deleted standing
 order; a transfer on a later date, its change or deletion) marks it outdated in

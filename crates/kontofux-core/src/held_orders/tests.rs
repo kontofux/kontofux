@@ -309,6 +309,25 @@ fn a_list_with_orders_left_out_replaces_a_complete_one() {
     assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 1);
 }
 
+/// But one of which no order could be read says nothing about them.
+#[test]
+fn a_list_with_every_order_left_out_never_replaces_a_complete_one() {
+    let Setup { mut db, giro, .. } = setup();
+    let unread = || ReadHeldOrders { left_out: 1, ..read(HeldItems::StandingOrders(vec![])) };
+    assert_eq!(db.store_held_orders(giro, unread()), HeldStored::LastKept);
+    let HeldList::Read { orders: [_], complete: true, outdated: true, .. } = db.held_standing_orders(giro) else {
+        panic!("the last list stays")
+    };
+    let failed = HeldAttempt { day: day(29), outcome: HeldOutcome::Failed };
+    assert_eq!(db.held_orders_attempt(giro, HeldKind::StandingOrders), (Some(failed), 1));
+
+    // Where there is no such list, it is kept as what it is: not complete.
+    db.held_orders.clear();
+    assert_eq!(db.store_held_orders(giro, unread()), HeldStored::Stored);
+    assert!(matches!(db.held_standing_orders(giro), HeldList::Read { orders: [], complete: false, .. }));
+    assert_eq!(db.held_orders_left_out(giro, HeldKind::StandingOrders), 1);
+}
+
 /// The last order of an account goes with the list that says there are none,
 /// and no sync takes that for a failure.
 #[test]
