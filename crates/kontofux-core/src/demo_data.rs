@@ -915,6 +915,22 @@ mod tests {
         }
     }
 
+    /// So that returning one can be tried from its transaction too.
+    #[test]
+    fn the_demo_banks_direct_debits_are_booked() {
+        for day in [DEMO_DAY, Date::new(2027, 1, 14).unwrap(), Date::new(2027, 3, 15).unwrap()] {
+            let database = Database::seeded(day);
+            let listed = kontofux_model::offline_demo::returnable_debits(day);
+            let returnable: Vec<_> = listed.iter().filter(|debit| debit.check_returnable().is_ok()).collect();
+            assert_eq!(returnable.len(), 2);
+            for debit in returnable {
+                let booking = database.booking_of_debit(MAIN_ACCOUNT, debit).expect("booked once");
+                assert!(database.is_returnable_debit(booking));
+                assert_eq!(database.listed_debit_of(booking, &listed), Some(debit));
+            }
+        }
+    }
+
     #[test]
     fn seed_transactions_have_unique_ids_and_end_today() {
         let transactions = seed_transactions(&default_categories(), DEMO_DAY);

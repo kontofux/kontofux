@@ -322,6 +322,7 @@ fn prepared() -> PreparedOrder {
             amount: eur(100),
             purpose: "Test".into(),
             end_to_end_reference: None,
+            price: None,
         },
         conversions: vec![FieldConversion {
             field: OrderField::OrderingName,
@@ -388,7 +389,24 @@ fn held_standing_order() -> kontofux_model::HeldStandingOrder {
 
 /// The orders on what the bank holds: changing a standing order, deleting
 /// a transfer on a later date.
-fn held_orders() -> [OrderRequest; 2] {
+fn returnable_debit() -> kontofux_model::ReturnableDebit {
+    kontofux_model::ReturnableDebit {
+        payment: held_payment(),
+        details: kontofux_model::DebitDetails {
+            booked_on: DAY,
+            booked_time: None,
+            bank_id: Some("D-1".into()),
+            transaction_code: Some("NDDT+105".into()),
+            mandate_reference: Some("MANDAT-7".into()),
+            creditor_id: None,
+            value_date: Some(DAY),
+        },
+        returned: true,
+        returned_on: Some(DAY),
+    }
+}
+
+fn held_orders() -> [OrderRequest; 3] {
     let standing = kontofux_banking::StandingOrderRequest {
         order_ref: 10,
         account: account(),
@@ -410,6 +428,13 @@ fn held_orders() -> [OrderRequest; 2] {
                 payment: held_payment(),
                 execution_date: DAY,
             },
+        },
+        OrderRequest::ReturnDebit {
+            order_ref: 12,
+            account: account(),
+            payment: held_payment(),
+            details: returnable_debit().details,
+            reason: kontofux_model::ReturnReason::NoMandate,
         },
     ]
 }
@@ -488,6 +513,8 @@ fn client_messages() -> Vec<ClientMessage> {
         request(6, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[0].clone() }),
         request(7, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[1].clone() }),
         request(8, Some(state()), Request::ListScheduledTransfers { connection: connection(), account: account() }),
+        request(11, Some(state()), Request::ListReturnableDebits { connection: connection(), account: account() }),
+        request(12, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[2].clone() }),
         request(
             4,
             Some(state()),
@@ -687,6 +714,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             cut_short: true,
             left_out: 3,
         }))),
+        response(Ok(Response::ReturnableDebits(HeldListing::all(vec![returnable_debit()])))),
         ServiceMessage::HeldOrders {
             request: RequestId(1),
             account: 0,

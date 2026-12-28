@@ -107,6 +107,8 @@ fn more(capabilities: &Capabilities<'_>, account: &Account) -> MoreServices {
         (BankService::CollectiveTransfer, Service::BatchTransfer),
         (BankService::CollectiveInstantTransfer, Service::InstantBatchTransfer),
         (BankService::InstantTransferStatus, Service::InstantStatus),
+        (BankService::DirectDebitReturn, Service::DebitReturn),
+        (BankService::ReturnableDebits, Service::ReturnableDebits),
     ];
     for (service, order) in orders {
         note(&mut services, service, capabilities.service(order, Some(account)));

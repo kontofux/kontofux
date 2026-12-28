@@ -68,7 +68,7 @@ use kontofux_banking::{
     BankBackend, BankError, FileContent, HeldListing, ImportFileKind, Operation, OrderRequest, OrderResult,
     PreparedOrder, SetupRequest, SetupResponse,
 };
-use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer};
+use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 
 pub use crate::access::{Connector, HttpsConnector};
 pub use crate::demo::DemoBank;
@@ -120,6 +120,7 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
                 dated_transfers: true,
                 standing_orders: true,
                 standing_order_changes: true,
+                debit_returns: true,
             },
             tan_kinds: SupportedTanKinds {
                 text: true,
@@ -195,6 +196,15 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
         account: &AccountRef,
     ) -> Result<HeldListing<ListedTransfer>, BankError> {
         listed::scheduled_transfers(&self.connector, op, connection, account)
+    }
+
+    fn list_returnable_debits(
+        &mut self,
+        op: &Operation,
+        connection: &ConnectionRef,
+        account: &AccountRef,
+    ) -> Result<HeldListing<ReturnableDebit>, BankError> {
+        listed::returnable_debits(&self.connector, op, connection, account)
     }
 }
 

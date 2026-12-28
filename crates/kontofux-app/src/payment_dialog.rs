@@ -40,6 +40,8 @@ pub enum PaymentFeature {
     StandingOrderChanges,
     /// Listing, changing and deleting transfers on a later date.
     ScheduledTransfers,
+    /// Listing direct debits that can be returned, and returning them.
+    DebitReturns,
 }
 
 /// Why payments aren't offered, if they aren't.
@@ -51,11 +53,13 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
             capabilities.operations.standing_orders && capabilities.operations.standing_order_changes
         }
         PaymentFeature::ScheduledTransfers => capabilities.operations.dated_transfers,
+        PaymentFeature::DebitReturns => capabilities.operations.debit_returns,
     };
     if offered {
         return None;
     }
-    Some(if !capabilities.verification_of_payee {
+    // A return pays nobody whose name could be checked.
+    Some(if !capabilities.verification_of_payee && feature != PaymentFeature::DebitReturns {
         // Translators: {backend} is the name of the banking backend.
         gettext(
             "Sending money requires Verification of Payee, which checks the recipient's name with the bank. The banking backend of this installation ({backend}) doesn't support it, so Kontofux can only fetch balances, transactions and statements here.",
@@ -149,7 +153,11 @@ impl OrderSummary {
     pub fn of(settings: Settings, order: &PaymentOrder) -> Self {
         Self {
             amount: format_amount(settings, order.amount()),
-            payee: order.payee_name().to_owned(),
+            payee: match (order.payee_name(), order.kind()) {
+                // Translators: as in "the direct debit of 12,50 € by the creditor".
+                ("", PaymentOrderKind::DirectDebitReturn(_)) => gettext("the creditor"),
+                (name, _) => name.to_owned(),
+            },
             subject: PaymentSubject::of(order.kind()),
         }
     }
@@ -165,6 +173,7 @@ pub enum PaymentSubject {
     StandingOrderDeletion,
     ScheduledTransferChange,
     ScheduledTransferDeletion,
+    DebitReturn,
     /// Any other order.
     Other,
 }
@@ -181,9 +190,8 @@ impl PaymentSubject {
             PaymentOrderKind::StandingOrderDeletion { .. } => Self::StandingOrderDeletion,
             PaymentOrderKind::ScheduledTransferChange { .. } => Self::ScheduledTransferChange,
             PaymentOrderKind::ScheduledTransferDeletion { .. } => Self::ScheduledTransferDeletion,
-            PaymentOrderKind::CollectiveTransfer { .. }
-            | PaymentOrderKind::DirectDebitReturn(_)
-            | PaymentOrderKind::Other(_) => Self::Other,
+            PaymentOrderKind::DirectDebitReturn(_) => Self::DebitReturn,
+            PaymentOrderKind::CollectiveTransfer { .. } | PaymentOrderKind::Other(_) => Self::Other,
         }
     }
 }
@@ -271,6 +279,15 @@ fn subject_texts(subject: PaymentSubject) -> SubjectTexts {
             gettext("Transfer Not Deleted"),
             gettext(
                 "Kontofux can't tell whether your bank deleted the scheduled transfer. Fetch the scheduled transfers again to check.",
+            ),
+        ),
+        PaymentSubject::DebitReturn => texts(
+            gettext("Return Accepted"),
+            gettext("Your bank accepted the return of the direct debit of {amount} by {payee}. The money comes back to your account; what you owe {payee}, you still owe."),
+            gettext("Return Not Sent"),
+            gettext("Direct Debit Not Returned"),
+            gettext(
+                "It isn't known whether your bank has carried this out. Check with your bank before sending it again, then record what you found in Payment Orders.",
             ),
         ),
         PaymentSubject::Other => texts(

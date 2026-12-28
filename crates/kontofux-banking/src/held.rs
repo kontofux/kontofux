@@ -18,11 +18,17 @@
 //! the bank may know older or other forms, and deleting such an order must
 //! still be possible.
 //!
+//! The direct debits an account's user can return
+//! ([`crate::Request::ListReturnableDebits`]) are a listing too, of bounded
+//! texts that fit into the response.
+//!
 //! The orders travel ahead of the response, in batches
 //! ([`crate::protocol::ServiceMessage::HeldOrders`]): with their references
 //! one full list is larger than a frame.
 
-use kontofux_model::{HeldPayment, ListedStandingOrder, ListedTransfer, StandingOrderSuspension};
+use kontofux_model::{
+    DebitDetails, HeldPayment, ListedStandingOrder, ListedTransfer, ReturnableDebit, StandingOrderSuspension,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::display;
@@ -189,6 +195,41 @@ impl Validate for ListedTransfer {
         opt_held_ref("scheduled_transfer.backend_ref", &self.backend_ref)?;
         ensure(self.extras.is_empty(), "scheduled_transfer.extras", "none are defined")?;
         held_payment("scheduled_transfer.payment", &self.payment)
+    }
+}
+
+/// A text of a direct debit: bounded only, and never there but empty.
+fn opt_debit_text(field: &'static str, text: &Option<String>) -> validate::Result {
+    let Some(text) = text else { return Ok(()) };
+    ensure(!text.is_empty(), field, "empty")?;
+    validate::text(field, text, validate::MAX_DEBIT_TEXT)
+}
+
+/// What a direct debit paid, as the bank lists it.
+pub(crate) fn debit_payment(payment: &HeldPayment) -> validate::Result {
+    let field = "debit.payment";
+    for text in [&payment.payee_name, &payment.payee_iban, &payment.purpose] {
+        validate::text(field, text, validate::MAX_DEBIT_TEXT)?;
+    }
+    opt_debit_text(field, &payment.payee_bic)?;
+    opt_debit_text(field, &payment.end_to_end_reference)?;
+    positive(field, &payment.amount)
+}
+
+impl Validate for DebitDetails {
+    fn validate(&self) -> validate::Result {
+        for text in [&self.bank_id, &self.transaction_code, &self.mandate_reference, &self.creditor_id] {
+            opt_debit_text("debit.details", text)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ReturnableDebit {
+    fn validate(&self) -> validate::Result {
+        debit_payment(&self.payment)?;
+        ensure(self.returned || self.returned_on.is_none(), "debit.returned_on", "for a debit not returned")?;
+        self.details.validate()
     }
 }
 

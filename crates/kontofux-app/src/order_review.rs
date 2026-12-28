@@ -10,10 +10,12 @@
 // the order does and what its button says, and whether it destroys
 // something.
 
-use kontofux_banking::{OrderField, PreparedOrder};
-use kontofux_core::PaymentOrderKind;
+use kontofux_banking::{OrderField, PreparedOrder, RequestProblem};
+use kontofux_banking_app::payments::BeginError;
+use kontofux_core::{PaymentOrderError, PaymentOrderKind};
 
 use crate::bank_prompts::suspension_text;
+use crate::bank_service::request_problem_text;
 use crate::i18n::gettext;
 
 /// Where a text of the order is sent other than written, as the review
@@ -79,12 +81,30 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             gettext("_Delete Transfer"),
             true,
         ),
+        PaymentOrderKind::DirectDebitReturn(_) => (
+            gettext("Please check every detail. Your bank takes the money back from the creditor, who usually has to pay a fee for it and may charge you. If you owe the amount, you still owe it. A return can't be undone."),
+            gettext("_Return Direct Debit"),
+            true,
+        ),
         // Not sent by this version.
-        PaymentOrderKind::CollectiveTransfer { .. }
-        | PaymentOrderKind::DirectDebitReturn(_)
-        | PaymentOrderKind::Other(_) => {
+        PaymentOrderKind::CollectiveTransfer { .. } | PaymentOrderKind::Other(_) => {
             (gettext("Please check every detail before you send the order."), gettext("_Send Order"), false)
         }
+    }
+}
+
+/// Why an order can't be prepared or sent, before anything went to the bank,
+/// where the user can do something about it.
+pub fn begin_error_text(error: &BeginError) -> Option<String> {
+    match error {
+        BeginError::NotInternal => Some(request_problem_text(RequestProblem::NotAnInternalRecipient)),
+        BeginError::ReturnsNotOffered => {
+            Some(gettext("Your bank doesn't offer to return direct debits of this account."))
+        }
+        BeginError::Order(PaymentOrderError::AlreadyReturned) => Some(gettext(
+            "This direct debit was returned already, or a return of it was sent and it isn't known whether your bank has carried it out. See Payment Orders.",
+        )),
+        _ => None,
     }
 }
 
@@ -92,7 +112,7 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
 mod tests {
     use kontofux_banking::{FieldConversion, OrderKind, OrderSummary, PaymentKind};
     use kontofux_core::{
-        Currency, Date, HeldPayment, HeldStandingOrder, HeldTransfer, Money, StandingOrderPeriod,
+        Currency, Date, HeldPayment, HeldStandingOrder, HeldTransfer, Money, ReturnedDebit, StandingOrderPeriod,
         StandingOrderSchedule, StandingOrderSuspension,
     };
 
@@ -111,6 +131,7 @@ mod tests {
                 amount: Money::from_minor(1, Currency::EUR),
                 purpose: "Miete Maerz".into(),
                 end_to_end_reference: Some("KFX-1".into()),
+                price: None,
             },
             conversions: vec![
                 FieldConversion {
@@ -165,6 +186,7 @@ mod tests {
             PaymentOrderKind::StandingOrderDeletion { held: standing, effective: Date::new(2027, 1, 1) },
             PaymentOrderKind::ScheduledTransferChange { held: transfer.clone() },
             PaymentOrderKind::ScheduledTransferDeletion { held: transfer },
+            debit_return(),
         ];
         let texts: Vec<(String, String, bool)> = kinds.iter().map(review_texts).collect();
         let mut buttons: Vec<&String> = texts.iter().map(|(_, button, _)| button).collect();
@@ -172,8 +194,32 @@ mod tests {
         buttons.dedup();
         assert_eq!(buttons.len(), kinds.len(), "each button says what it does");
         let destroying: Vec<bool> = texts.iter().map(|(_, _, destructive)| *destructive).collect();
-        assert_eq!(destroying, [false, false, false, false, false, true, false, true]);
+        assert_eq!(destroying, [false, false, false, false, false, true, false, true, true]);
         assert!(texts[1].0.contains("without a check of the recipient's name"), "{}", texts[1].0);
         assert!(texts[4].0.contains("the next 2 executions"), "{}", texts[4].0);
+        assert!(texts[8].0.contains("If you owe the amount, you still owe it."), "{}", texts[8].0);
+    }
+
+    fn debit_return() -> PaymentOrderKind {
+        PaymentOrderKind::DirectDebitReturn(ReturnedDebit {
+            transaction: None,
+            booked_on: Date::new(2026, 12, 15).unwrap(),
+            booked_time: None,
+            bank_id: Some("1".into()),
+            transaction_code: None,
+            mandate_reference: None,
+            creditor_id: None,
+            reason: Some("MD06".into()),
+            details: Default::default(),
+        })
+    }
+
+    #[test]
+    fn an_order_that_cant_begin_says_why() {
+        let again = begin_error_text(&BeginError::Order(PaymentOrderError::AlreadyReturned)).unwrap();
+        assert!(again.contains("returned already"), "{again}");
+        assert!(begin_error_text(&BeginError::ReturnsNotOffered).unwrap().contains("doesn't offer"));
+        assert!(begin_error_text(&BeginError::NotInternal).is_some());
+        assert_eq!(begin_error_text(&BeginError::NotReviewed("x")), None);
     }
 }

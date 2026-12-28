@@ -185,6 +185,16 @@ impl std::fmt::Debug for MoreServices {
     }
 }
 
+impl AccountServices {
+    /// Whether the bank lets the user return direct debits: it lists them
+    /// and takes the returns.
+    pub fn offers_debit_returns(&self) -> bool {
+        [BankService::ReturnableDebits, BankService::DirectDebitReturn]
+            .into_iter()
+            .all(|service| MoreServices::availability(Some(self.more), service).is_usable())
+    }
+}
+
 impl BankService {
     const fn bit(self) -> u64 {
         1 << self as u8

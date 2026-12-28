@@ -51,6 +51,8 @@ pub enum OrderAction {
     DeleteStandingOrder,
     ChangeScheduledTransfer,
     DeleteScheduledTransfer,
+    /// The payee is the debit's creditor.
+    ReturnDebit,
 }
 
 /// When the order is executed.
@@ -59,6 +61,9 @@ pub enum Execution {
     AsSoonAsPossible,
     On(Date),
     Schedule(StandingOrderSchedule),
+    /// Nothing is executed on a day: the direct debit to return was booked
+    /// then.
+    Booked(Date),
 }
 
 impl OrderContext {
@@ -112,6 +117,9 @@ impl OrderContext {
             OrderRequest::DeleteScheduled { held: transfer, .. } => {
                 held(OrderAction::DeleteScheduledTransfer, &transfer.payment, Execution::On(transfer.execution_date))
             }
+            OrderRequest::ReturnDebit { payment, details, .. } => {
+                held(OrderAction::ReturnDebit, payment, Execution::Booked(details.booked_on))
+            }
         })
     }
 }
@@ -135,10 +143,12 @@ pub fn order_rows(order: &OrderContext, amount: &str, entered_name_title: Option
         OrderAction::DeleteStandingOrder => gettext("Deletion of a standing order"),
         OrderAction::ChangeScheduledTransfer => gettext("Change of a scheduled transfer"),
         OrderAction::DeleteScheduledTransfer => gettext("Deletion of a scheduled transfer"),
+        OrderAction::ReturnDebit => gettext("Return of a direct debit"),
     };
     let execution = match &order.execution {
         Execution::AsSoonAsPossible => (gettext("Execution"), gettext("As soon as possible")),
         Execution::On(date) => (gettext("Execution"), crate::dates::format_date(*date)),
+        Execution::Booked(date) => (gettext("Booking Date"), crate::dates::format_date(*date)),
         Execution::Schedule(schedule) => {
             let mut text = crate::payment_form::schedule_text(schedule);
             if let Some(first) = schedule.first_execution {
@@ -148,9 +158,14 @@ pub fn order_rows(order: &OrderContext, amount: &str, entered_name_title: Option
             (gettext("Schedule"), text)
         }
     };
+    let name_title = match (entered_name_title, order.action) {
+        (Some(title), _) => title.to_owned(),
+        (None, OrderAction::ReturnDebit) => gettext("Creditor"),
+        (None, _) => gettext("Recipient"),
+    };
     vec![
         (gettext("Order"), action),
-        (entered_name_title.map_or_else(|| gettext("Recipient"), str::to_owned), order.payee_name.clone()),
+        (name_title, order.payee_name.clone()),
         (gettext("IBAN"), kontofux_core::sepa::normalize_iban(&order.payee_iban)),
         (gettext("Amount"), amount.to_owned()),
         execution,
@@ -516,6 +531,7 @@ mod tests {
                 amount: payment.amount,
                 purpose: payment.purpose.clone(),
                 end_to_end_reference: Some(payment.end_to_end_reference.clone()),
+                price: None,
             },
             conversions: vec![],
             recipe: vec![1],
@@ -574,6 +590,7 @@ mod tests {
                 amount: Money::from_minor(12_345, kontofux_core::Currency::EUR),
                 purpose: "Rent".into(),
                 end_to_end_reference: None,
+                price: None,
             },
             conversions: vec![],
             recipe: vec![],
@@ -584,6 +601,24 @@ mod tests {
         assert_eq!(context.execution, Execution::Schedule(schedule));
         let rows = order_rows(&context, "123,45 €", None);
         assert_eq!(rows.last().unwrap().1, "Every month on day 15");
+    }
+
+    /// Approving a return, the user sees whose debit of which day it is, not
+    /// a payment to anyone.
+    #[test]
+    fn a_return_is_restated_with_its_creditor_and_booking_day() {
+        let day = Date::new(2026, 12, 15).unwrap();
+        let order = OrderContext {
+            action: OrderAction::ReturnDebit,
+            payee_name: "Stadtwerke".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            amount: Money::from_minor(7_800, kontofux_core::Currency::EUR),
+            execution: Execution::Booked(day),
+        };
+        let rows = order_rows(&order, "78,00 €", None);
+        assert_eq!(rows[0].1, "Return of a direct debit");
+        assert_eq!(rows[1], ("Creditor".to_owned(), "Stadtwerke".to_owned()));
+        assert_eq!(rows[4], ("Booking Date".to_owned(), crate::dates::format_date(day)));
     }
 
     #[test]

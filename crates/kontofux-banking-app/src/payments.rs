@@ -128,10 +128,14 @@ pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<Ord
         PaymentOrderKind::ScheduledTransferDeletion { held } => {
             OrderRequest::DeleteScheduled { order_ref, account, held: held.clone() }
         }
+        PaymentOrderKind::DirectDebitReturn(_) => {
+            let (payment, details, reason) = order.debit_to_return().ok_or(BeginError::Unsupported)?;
+            OrderRequest::ReturnDebit { order_ref, account, payment, details, reason }
+        }
         // Never sent as something else, e.g. as a transfer.
-        PaymentOrderKind::CollectiveTransfer { .. }
-        | PaymentOrderKind::DirectDebitReturn(_)
-        | PaymentOrderKind::Other(_) => return Err(BeginError::Unsupported),
+        PaymentOrderKind::CollectiveTransfer { .. } | PaymentOrderKind::Other(_) => {
+            return Err(BeginError::Unsupported)
+        }
     })
 }
 
@@ -191,6 +195,9 @@ pub enum BeginError {
     /// The bank doesn't offer internal transfers for the account (any more),
     /// or the payee isn't an account of the same login.
     NotInternal,
+    /// The bank doesn't let the user return direct debits of the account (any
+    /// more).
+    ReturnsNotOffered,
 }
 
 /// Whether an internal transfer may go to its payee
@@ -201,11 +208,27 @@ fn check_internal(database: &Database, order: &PaymentOrder) -> Result<(), Begin
     allowed.then_some(()).ok_or(BeginError::NotInternal)
 }
 
+/// Whether a direct debit may be returned: the bank offers it for the
+/// account, and no other order returned it or may have. Any other order may.
+fn check_return(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
+    if !matches!(order.kind(), PaymentOrderKind::DirectDebitReturn(_)) {
+        return Ok(());
+    }
+    if !database.offers_debit_returns(order.account_id()) {
+        return Err(BeginError::ReturnsNotOffered);
+    }
+    if database.is_returned_again(order) {
+        return Err(BeginError::Order(PaymentOrderError::AlreadyReturned));
+    }
+    Ok(())
+}
+
 /// Reserves `order`'s id and returns the request that prepares the
 /// validated order for review.
 pub fn prepare_request(database: &mut Database, order: &mut PaymentOrder) -> Result<Request, BeginError> {
     let target = order_target(database, order).map_err(BeginError::Target)?;
     check_internal(database, order)?;
+    check_return(database, order)?;
     database.reserve_payment_order_id(order).map_err(BeginError::Order)?;
     Ok(Request::PrepareOrder { connection: target.connection.clone(), order: order_request(order, &target)? })
 }
@@ -234,6 +257,7 @@ pub fn begin_sending(
         return Err(BeginError::NotReviewed("no id was reserved for the order"));
     }
     check_internal(database, &order)?;
+    check_return(database, &order)?;
     let request = order_request(&order, &target)?;
     prepared.check_describes(&request).map_err(BeginError::NotReviewed)?;
     let id = database.add_payment_order(order, at).map_err(BeginError::Order)?;

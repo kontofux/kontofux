@@ -48,6 +48,7 @@ pub mod consent;
 pub mod data_guard;
 pub mod date_row;
 pub mod dates;
+pub mod debit_returns;
 pub mod depot_bank_details;
 pub mod depot_edit;
 pub mod depot_payments;

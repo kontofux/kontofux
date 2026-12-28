@@ -104,7 +104,7 @@ fn held_transfer() -> HeldTransfer {
 /// bank listed a held order without one.
 fn sent_end_to_end_reference(order: &PaymentOrder) -> Option<String> {
     Some(order.end_to_end_reference())
-        .filter(|reference| *reference != kontofux_core::sepa::NOT_PROVIDED)
+        .filter(|reference| !reference.is_empty() && *reference != kontofux_core::sepa::NOT_PROVIDED)
         .map(Into::into)
 }
 
@@ -121,6 +121,7 @@ fn prepared_for(request: &OrderRequest, order: &PaymentOrder) -> PreparedOrder {
             amount: order.amount(),
             purpose: order.purpose().into(),
             end_to_end_reference: sent_end_to_end_reference(order),
+            price: None,
         },
         conversions: vec![],
         recipe: vec![1, 2, 3],
@@ -279,6 +280,7 @@ fn reviewed(db: &mut Database) -> (PaymentOrder, PreparedOrder) {
             amount: order.amount(),
             purpose: order.purpose().into(),
             end_to_end_reference: sent_end_to_end_reference(&order),
+            price: None,
         },
         conversions: vec![],
         recipe: vec![1, 2, 3],
@@ -564,6 +566,7 @@ fn an_order_of_a_kind_not_sent_yet_is_refused() {
     let mut db = database();
     let connection = db.bank_connections[0].id;
     let (_, prepared) = reviewed(&mut db);
+    offer_returns(&mut db, kontofux_core::Availability::Offered);
     for kind in kontofux_core::test_support::unsent_order_kinds(connection) {
         let mut order = validated(PaymentOrderKind::Transfer).with_kind_for_tests(kind.clone(), 1);
         assert_eq!(prepare_request(&mut db, &mut order), Err(BeginError::Unsupported), "{kind:?}");
@@ -603,4 +606,111 @@ fn an_order_for_a_login_goes_through_its_connection() {
     order.connection_id = None;
     let orphan = validated(PaymentOrderKind::Transfer).with_kind_for_tests(kind, 1);
     assert_eq!(order_target(&db, &orphan), Err(TargetError::NotLinked));
+}
+
+// -- Returning a direct debit ------------------------------------------------
+
+/// The bank says whether it takes returns of the first account's debits.
+fn offer_returns(db: &mut Database, availability: kontofux_core::Availability) {
+    use kontofux_core::{AccountServices, BankService, MoreServices};
+    let mut more = MoreServices::default();
+    more.set(BankService::ReturnableDebits, kontofux_core::Availability::Offered, false);
+    more.set(BankService::DirectDebitReturn, availability, false);
+    let services = AccountServices { more, ..kontofux_core::test_support::no_bank_services() };
+    db.account_links.iter_mut().for_each(|link| link.services = Some(services));
+}
+
+fn listed_debit(id: &str) -> kontofux_core::ReturnableDebit {
+    kontofux_core::ReturnableDebit {
+        payment: HeldPayment { end_to_end_reference: None, ..held_payment() },
+        details: kontofux_core::DebitDetails {
+            booked_on: Date::new(2026, 11, 10).unwrap(),
+            booked_time: None,
+            bank_id: Some(id.into()),
+            transaction_code: Some("NDDT+105".into()),
+            mandate_reference: Some(format!("MANDAT-{id}")),
+            creditor_id: Some("DE98ZZZ09999999999".into()),
+            value_date: Date::new(2026, 11, 11),
+        },
+        returned: false,
+        returned_on: None,
+    }
+}
+
+fn return_order(id: &str) -> PaymentOrder {
+    PaymentOrder::for_returned_debit(1, &listed_debit(id), kontofux_core::ReturnReason::Disputed, None, NOW).unwrap()
+}
+
+/// Reviews and sends the return of the debit `id`; its order's id.
+fn sent_return(db: &mut Database, id: &str) -> Result<(u64, Request), BeginError> {
+    let mut order = return_order(id);
+    let Request::PrepareOrder { order: request, .. } = prepare_request(db, &mut order)? else { panic!("prepared") };
+    let prepared = prepared_for(&request, &order);
+    begin_sending(db, order, prepared, NOW)
+}
+
+#[test]
+fn a_return_names_the_debit_as_listed_and_is_stored_first() {
+    let mut db = database();
+    offer_returns(&mut db, kontofux_core::Availability::Offered);
+    let (id, request) = sent_return(&mut db, "1").unwrap();
+    assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Sending);
+    let Request::SubmitOrder { order, .. } = &request else { panic!("{request:?}") };
+    let OrderRequest::ReturnDebit { order_ref, payment, details, reason, .. } = order else { panic!("{order:?}") };
+    let debit = listed_debit("1");
+    assert_eq!((*order_ref, payment, details), (id, &debit.payment, &debit.details));
+    assert_eq!(*reason, kontofux_core::ReturnReason::Disputed);
+    kontofux_banking::Validate::validate(order).unwrap();
+}
+
+/// Only where the bank says that it takes them: also not after the review,
+/// if it stopped meanwhile.
+#[test]
+fn a_return_isnt_sent_where_the_bank_doesnt_offer_it() {
+    let mut db = database();
+    let mut order = return_order("1");
+    assert_eq!(prepare_request(&mut db, &mut order), Err(BeginError::ReturnsNotOffered), "nothing reported yet");
+    offer_returns(&mut db, kontofux_core::Availability::Offered);
+    let Ok(Request::PrepareOrder { order: request, .. }) = prepare_request(&mut db, &mut order) else { panic!() };
+    let prepared = prepared_for(&request, &order);
+    offer_returns(&mut db, kontofux_core::Availability::NotOffered);
+    assert_eq!(begin_sending(&mut db, order, prepared, NOW), Err(BeginError::ReturnsNotOffered));
+    assert_eq!(db.payment_orders().count(), 0, "nothing stored");
+}
+
+/// No answer means unknown, and the same debit isn't returned again until the
+/// user found out that it wasn't.
+#[test]
+fn a_return_without_an_answer_is_unknown_and_never_sent_again() {
+    let again = Err(BeginError::Order(PaymentOrderError::AlreadyReturned));
+    let mut db = database();
+    offer_returns(&mut db, kontofux_core::Availability::Offered);
+    let (id, _) = sent_return(&mut db, "1").unwrap();
+    assert_eq!(sent_return(&mut db, "1").map(|_| ()), again, "being sent");
+    let outcome = finish_sending(&mut db, id, Delivery::Failed, NOW).unwrap();
+    assert_eq!(outcome.state, PaymentOrderState::Unknown);
+    assert_eq!(sent_return(&mut db, "1").map(|_| ()), again);
+    assert!(sent_return(&mut db, "2").is_ok(), "another debit");
+
+    db.resolve_unknown_payment(id, false, NOW).unwrap();
+    let (second, _) = sent_return(&mut db, "1").unwrap();
+    finish_sending(&mut db, second, result(second, PaymentOutcome::Accepted), NOW).unwrap();
+    assert_eq!(sent_return(&mut db, "1").map(|_| ()), again, "accepted");
+}
+
+/// Two reviews of the same debit are open: only one is sent.
+#[test]
+fn a_debit_reviewed_twice_is_returned_once() {
+    let mut db = database();
+    offer_returns(&mut db, kontofux_core::Availability::Offered);
+    let mut reviewed = || {
+        let mut order = return_order("1");
+        let Ok(Request::PrepareOrder { order: request, .. }) = prepare_request(&mut db, &mut order) else { panic!() };
+        let prepared = prepared_for(&request, &order);
+        (order, prepared)
+    };
+    let (first, second) = (reviewed(), reviewed());
+    begin_sending(&mut db, first.0, first.1, NOW).unwrap();
+    let refused = begin_sending(&mut db, second.0, second.1, NOW).map(|_| ());
+    assert_eq!(refused, Err(BeginError::Order(PaymentOrderError::AlreadyReturned)));
 }
