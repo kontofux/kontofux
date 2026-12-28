@@ -618,6 +618,24 @@ fn a_lost_connection_ends_the_sync_for_the_accounts_not_read_yet() {
     assert_eq!(results[1].as_ref().unwrap_err().kind, BankErrorKind::Network, "not tried in a dialog that's gone");
 }
 
+/// A refused TAN is one account's result only, unless the bank closes the
+/// dialog with it.
+#[test]
+fn a_refused_tan_that_closes_the_dialog_ends_the_sync_for_the_accounts_not_read_yet() {
+    let refused = Fault::Refused(ReturnCode::new(9941).unwrap());
+    let mock = MockBank::new(bank().sca(Transaction::StatementCamt, Sca::Required).fault(At::Authorisation, refused));
+    let mut app = App::new(&mock);
+    let (login, account) = set_up(&mut app);
+    let twice = vec![fetch_of(&account.reference, day(1, 1)), fetch_of(&account.reference, day(1, 1))];
+
+    let results = app.fetch(&connection(&login), twice);
+
+    let error = results[0].as_ref().unwrap_err();
+    assert_eq!(error.kind, BankErrorKind::Rejected);
+    assert_eq!(results[1].as_ref().unwrap_err(), error, "not tried in a dialog that's gone");
+    assert_eq!(app.tan_prompts(), 1);
+}
+
 #[test]
 fn a_challenge_an_earlier_operation_left_is_discarded_first() {
     let mock = MockBank::new(bank().sca(Transaction::Balance, Sca::Required));
