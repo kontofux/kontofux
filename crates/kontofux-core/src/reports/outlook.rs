@@ -211,7 +211,7 @@ pub enum ExpectedSource {
     Recurring { key: SeriesKey, cadence: Cadence },
     /// The bill of the credit card `card` (its account) of the day
     /// `statement`: what is on it so far, and what the card usually spends
-    /// until then (zero once that day is over); both above zero.
+    /// until then (zero once that day is over); neither below zero.
     CardBill { card: u64, statement: Date, so_far: Money, until_then: Money },
     /// The salary that starts the next period.
     Salary,

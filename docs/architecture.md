@@ -1172,24 +1172,29 @@ count on today), then:
   checking account in its currency has its bills foreseen
   (`ExpectedSource::CardBill`), if that account is in the selection. A bill is
   what is owed at the end of its statement day: until then what is owed on the
-  day the card was last read and its usual spending from there, afterwards the
-  balance traced back. A card whose bank never books its payments
-  (`books_payments`) owes its purchases between two statement days. Every bill
-  debited up to the forecast's end counts, on the banking day of its debit.
-  - *Paid.* What was paid to the card since the statement day, or is ordered to
-    be, lowers the bill. An entry from the banking day before the debit on, of at
-    least half of what is left, is the bill, whatever its amount; so is a
-    standing order to the card up to the next statement day. What isn't paid by
-    then stays owed and is on the next bill, as is a bill not booked 10 days
-    after its day. A payment only the card shows ends the expectation on the
-    paying account once that was read five days (`PAIR_WINDOW_DAYS`) later: until
-    then it may only not have been read there yet.
-  - *Once.* Past bills on the paying account (transfers to the card, or a text
-    that can only mean it: `Analysis::pays_card`) are neither a recurring payment
-    nor everyday spending of the forecast then. A card with a bill foreseen or
-    paid lately leaves the money at hand, with its purchases; any other counts
-    with its balance, so that no debt is in neither. `Outlook::later_bills` says
-    from which day on purchases are debited after the forecast.
+  day the card is known up to (`Analysis::known_to`: its last sync, for one
+  kept from files its balance's day or newest entry) and its usual spending
+  from there, afterwards the balance traced back. A card that never shows its
+  payments owes its purchases between two statement days. Every bill debited
+  up to the forecast's end counts, on the banking day of its debit.
+  - *Paid.* A payment lowers the bill if the card shows it after the statement
+    day (if it doesn't yet, by its day on the paying account), one that is only
+    ordered if its day isn't after the debit. It is the bill itself, whatever
+    its amount, if it is at least half of what is left and either booked from
+    the banking day before the debit on or of a standing order up to the next
+    statement day. What isn't paid by then stays owed and is on the next bill, as
+    is a bill the paying account doesn't show 10 days after its day. A payment
+    only the card shows ends the expectation on the paying account once that is
+    known up to five days (`PAIR_WINDOW_DAYS`) later: until then it may only not
+    have been read there yet.
+  - *Once.* Past bills on the paying account (`Analysis::pays_card`: transfers to
+    the card, a text that can only mean it, and of a text that could mean several
+    cards, all of them with days, the bill nearest in time and then in amount:
+    `share_bills`) are neither a recurring payment nor everyday spending of the
+    forecast then. A card with a bill foreseen or paid lately leaves the money at
+    hand, with its purchases; any other counts with its balance, so that no debt
+    is in neither. `Outlook::later_bills` says from which day on purchases are
+    debited after the forecast.
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the

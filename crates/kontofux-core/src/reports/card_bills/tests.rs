@@ -23,12 +23,12 @@
 
 use super::*;
 use crate::reports::planned::tests::{
-    add, at, date, eur, link, outlook, payment, scheduled, store, tx, world, CLUB, GIRO, TODAY,
+    add, at, date, eur, link, outlook, payment, scheduled, store, tx, world, CLUB, GIRO, LANDLORD, TODAY,
 };
 use crate::reports::{ExpectedSource, LaterBill, Outlook, TransferMark};
 use crate::{
-    BookingStatus, CardPayment, Currency, HeldItems, ListedStandingOrder, Money, StandingOrderPeriod,
-    StandingOrderSchedule, Transaction,
+    BookingStatus, CardPayment, Currency, HeldItems, ImportFormat, ListedStandingOrder, Money, StandingOrderPeriod,
+    StandingOrderSchedule, Transaction, TransactionSource,
 };
 
 const CARD: u64 = 3;
@@ -236,13 +236,152 @@ fn what_is_bought_since_the_card_was_read_is_estimated() {
 }
 
 #[test]
+fn a_bill_debited_on_the_day_before_is_the_bill() {
+    let mut database = history(nov(22));
+    pay(&mut database, CARD, 50_000, dec(1));
+    assert_eq!(only_bills(&database, dec(1)), [(date(2027, 1, 4), 2_000, 20_000)]);
+}
+
+#[test]
+fn a_bill_paid_after_the_next_statement_day_is_not_on_the_next_one() {
+    let mut database = world();
+    add_card(&mut database, "Visa", 5, Some(4));
+    let july = |day| date(2026, 7, day);
+    buy(&mut database, CARD, 50_000, date(2026, 6, 1));
+    buy(&mut database, CARD, 40_000, date(2026, 6, 20));
+    assert_eq!(only_bills(&database, july(2)), [(july(6), 50_000, 0), (date(2026, 8, 4), 40_000, 0)]);
+    pay(&mut database, CARD, 50_000, july(6));
+    assert_eq!(only_bills(&database, july(7)), [(date(2026, 8, 4), 40_000, 0)], "4 July is a Saturday");
+    pay(&mut database, CARD, 40_000, date(2026, 8, 4));
+    assert_eq!(only_bills(&database, date(2026, 8, 5)), []);
+}
+
+#[test]
+fn a_payment_the_card_shows_later_counts_once() {
+    let lagging = |database: &mut Database, minor: i64, day, on_card_day| {
+        add(database, tx(BILL, None, -minor, day));
+        on_card(database, CARD, "Zahlung", minor, on_card_day);
+    };
+    // The next statement day is between both.
+    let mut database = world();
+    add_card(&mut database, "Visa", 5, Some(4));
+    buy(&mut database, CARD, 50_000, nov(1));
+    buy(&mut database, CARD, 40_000, nov(20));
+    lagging(&mut database, 50_000, dec(4), dec(7));
+    assert_eq!(only_bills(&database, dec(8)), [(date(2027, 1, 4), 40_000, 0)]);
+    // So is that of the bill it lowers.
+    let mut database = history(nov(22));
+    lagging(&mut database, 20_000, nov(20), nov(23));
+    assert_eq!(only_bills(&database, nov(24)), [(dec(2), 32_000, 0)]);
+    // The card shows it first.
+    let mut database = world();
+    add_card(&mut database, "Visa", 5, Some(4));
+    buy(&mut database, CARD, 50_000, nov(1));
+    buy(&mut database, CARD, 40_000, nov(20));
+    lagging(&mut database, 50_000, dec(7), dec(4));
+    assert_eq!(only_bills(&database, dec(8)), [(date(2027, 1, 4), 40_000, 0)]);
+}
+
+#[test]
+fn a_card_kept_from_files_is_known_up_to_its_newest_data() {
+    let imported = |mut database: Database, balance_date| {
+        for index in 0..database.transactions.len() {
+            let tx = database.transactions.make_mut(index);
+            if tx.account_id == CARD {
+                tx.provenance.source = TransactionSource::FileImport(ImportFormat::Mt940);
+            }
+        }
+        database.account_mut(CARD).unwrap().balance_date = balance_date;
+        database
+    };
+    assert_eq!(only_bills(&imported(history(TODAY), None), TODAY), [(dec(2), 52_000, 9_000)], "the 12th");
+    assert_eq!(only_bills(&imported(history(TODAY), Some(nov(14))), TODAY), [(dec(2), 52_000, 7_000)]);
+    let mut database = history(nov(22));
+    buy(&mut database, CARD, 4_000, nov(22));
+    let mut database = imported(database, Some(nov(25)));
+    add(&mut database, tx(BILL, None, -52_000, dec(2)));
+    assert_eq!(only_bills(&database, dec(15)), [(date(2027, 1, 4), 4_000, 26_000)], "paid since");
+}
+
+#[test]
+fn a_payment_the_card_shows_with_any_text_is_one() {
+    let collected = |database: &mut Database, card: u64, minor: i64, day| {
+        add(database, tx(BILL, Some(CLUB), -minor, day));
+        on_card(database, card, "Vielen Dank", minor, day);
+    };
+    // The bank collects it for an account that isn't the card's.
+    let with_iban = |today| {
+        let mut database = history_with(today, collected);
+        database.account_mut(CARD).unwrap().iban = Some(LANDLORD.to_string());
+        database
+    };
+    let database = with_iban(TODAY);
+    assert!(!Analysis::build(&database, TODAY).books_payments[2]);
+    assert_eq!(only_bills(&database, TODAY), [(dec(2), 52_000, 5_000)]);
+    let database = with_iban(nov(22));
+    assert_eq!(only_bills(&database, nov(22)), [(dec(2), 52_000, 0)]);
+}
+
+#[test]
+fn bills_that_may_be_for_several_cards_count_once() {
+    let on_giro = |database: &mut Database, _: u64, minor: i64, day| {
+        add(database, tx(BILL, None, -minor, day));
+    };
+    let mut database = history_with(nov(21), on_giro);
+    let second = add_card(&mut database, "Visa Gold", 21, Some(2));
+    for month in 7..=11 {
+        buy(&mut database, second, 7_000, date(2026, month, 12));
+        if month < 11 {
+            on_giro(&mut database, second, 7_000, banking_day_on_or_after(date(2026, month + 1, 2)));
+        }
+    }
+    assert_eq!(only_bills(&database, nov(21)), [(dec(2), 52_000, 0), (dec(2), 7_000, 0)]);
+    on_giro(&mut database, second, 7_000, dec(2));
+    let first_only = only_bills(&database, dec(3));
+    assert_eq!(first_only[0], (dec(2), 52_000, 0), "the nearest amount is paid");
+    on_giro(&mut database, CARD, 52_000, dec(2));
+    assert!(only_bills(&database, dec(3)).iter().all(|(day, ..)| *day > dec(3)));
+}
+
+#[test]
+fn a_card_kept_twice_has_its_bills_once() {
+    let mut database = history(TODAY);
+    let copy = database.add_account("Cards", "Visa again".to_string(), AccountType::CreditCard, eur(-52_000));
+    database.account_mut(copy).unwrap().same_as = Some(CARD);
+    let all = outlook(&database, TODAY, ReportScope::All);
+    assert_eq!((all.balance_now, bills_in(&all)), (eur(200_000), vec![(dec(2), 52_000, 5_000)]));
+}
+
+#[test]
+fn bills_come_on_banking_days_and_after_short_months() {
+    let mut database = world();
+    add_card(&mut database, "Visa", 31, Some(14));
+    let day = |month, day| date(2027, month, day);
+    buy(&mut database, CARD, 5_000, day(1, 20));
+    buy(&mut database, CARD, 3_000, day(2, 5));
+    // Both are Sundays; February ends on the 28th.
+    assert_eq!(only_bills(&database, day(2, 10)), [(day(2, 15), 5_000, 0), (day(3, 15), 3_000, 0)]);
+}
+
+#[test]
 fn a_missing_bill_is_waited_for_ten_days() {
-    let database = history(nov(22));
+    let mut database = history(nov(22));
+    // Never read, or today.
+    let links = std::mem::take(&mut database.account_links);
     let first = |today| only_bills(&database, today)[0];
     assert_eq!(first(dec(3)), (dec(2), 52_000, 0), "late");
     assert_eq!(first(dec(12)), (dec(2), 52_000, 0));
     let (day, so_far, _) = first(dec(13));
     assert_eq!((day, so_far), (date(2027, 1, 4), 52_000), "still owed");
+
+    // It can't be missing on an account that wasn't read since.
+    let read = |day| {
+        let mut database = database.clone();
+        database.account_links = links.clone();
+        database.account_links[0].last_sync = Some(at(day, 6));
+        only_bills(&database, dec(14))[0].0
+    };
+    assert_eq!((read(nov(25)), read(dec(12)), read(dec(13))), (dec(2), dec(2), date(2027, 1, 4)));
 }
 
 #[test]
@@ -252,6 +391,9 @@ fn a_payment_before_the_debit_lowers_the_bill() {
     assert_eq!(only_bills(&database, nov(25)), [(dec(2), 32_000, 0)]);
     pay(&mut database, CARD, 32_000, nov(26));
     assert_eq!(only_bills(&database, nov(27)), [], "paid early");
+    let mut database = history(nov(22));
+    pay(&mut database, CARD, 30_000, nov(24));
+    assert_eq!(only_bills(&database, nov(25)), [(dec(2), 22_000, 0)], "most of it, but too early for the debit");
     // One before the statement day is in what is owed already.
     let mut database = history(TODAY);
     pay(&mut database, CARD, 20_000, TODAY);
@@ -386,12 +528,15 @@ fn what_the_user_ordered_for_the_card_is_not_added_to_its_bill() {
     for scope in [ReportScope::Account(GIRO), ReportScope::All] {
         assert_eq!(expected(&with_transfer(20_000, nov(25)), scope), [(nov(25), -20_000), (dec(2), -32_000)]);
         assert_eq!(expected(&with_transfer(50_000, dec(2)), scope), [(dec(2), -50_000), (dec(2), -2_000)]);
+        let both = [(dec(2), -52_000), (dec(10), -60_000)];
+        assert_eq!(expected(&with_transfer(60_000, dec(10)), scope), both, "too late for the debit");
     }
 
     let order = standing_order(10_000, 27);
     store(&mut database, GIRO, HeldItems::StandingOrders(vec![order]), at(nov(22), 6));
     for scope in [ReportScope::Account(GIRO), ReportScope::All] {
-        assert_eq!(expected(&database, scope), [(nov(27), -10_000), (dec(27), -10_000)]);
+        let due = [(nov(27), -10_000), (dec(2), -42_000), (dec(27), -10_000)];
+        assert_eq!(expected(&database, scope), due, "too little to be the bill");
     }
 }
 

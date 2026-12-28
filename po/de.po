@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 03:15+0100\n"
+"POT-Creation-Date: 2026-12-28 03:38+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -6736,8 +6736,12 @@ msgstr "Etwa {amount} pro Tag bis zum Ende des Zeitraums"
 #. Translators: which purchases with a credit card the forecast leaves
 #. out; {card} the card's name, {date} and {debit} e.g. "21 Nov".
 #: crates/kontofux-app/src/forecast_text.rs:197
-msgid "What you buy with {card} after {date} is debited on {debit}, after this forecast."
-msgstr "Was Sie nach dem {date} mit {card} kaufen, wird am {debit} abgebucht, nach dieser Prognose."
+msgid ""
+"What you buy with {card} after {date} is debited on {debit}, after this "
+"forecast."
+msgstr ""
+"Was Sie nach dem {date} mit {card} kaufen, wird am {debit} abgebucht, nach "
+"dieser Prognose."
 
 #. Translators: {date} e.g. "1 Dec".
 #: crates/kontofux-app/src/forecast_text.rs:208

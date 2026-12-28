@@ -53,8 +53,9 @@ use super::transfers::{
 use super::uncategorised::{Collected, Collector, Member};
 use crate::depot::{DepotPaymentSuggestion, SecuritiesTrades};
 use crate::known_balance::BalanceTrace;
+use crate::payments::date_of;
 use crate::sepa::validate_any_iban;
-use crate::{AccountType, Currency, Database, Date, Money, Timestamp, Transaction};
+use crate::{AccountType, Currency, Database, Date, Money, Timestamp, Transaction, TransactionSource};
 
 /// From this many transactions in a usual period on, a checking account is
 /// in regular use, so a period without any is a gap in its history.
@@ -190,6 +191,8 @@ pub struct Analysis {
     pub(super) bank_accounts: Vec<u32>,
     /// Per account index: when its bank was last asked, if ever.
     pub(super) last_read: Vec<Option<Timestamp>>,
+    /// Per account index: the day its entries and balance are known up to.
+    pub(super) known_to: Vec<Date>,
     /// Per account index: its group, if it is a known account.
     pub(super) account_groups: Vec<Option<u64>>,
     /// The earliest booking date of any transaction (`today` without).
@@ -219,6 +222,9 @@ pub struct Analysis {
     pub(super) planned: Plans,
     /// The credit cards whose bills can be foreseen.
     pub(super) linked_cards: Vec<LinkedCard>,
+    /// By transaction id: the card (its account at the bank, by index) a bill
+    /// pays whose text could mean several of them.
+    pub(super) shared_bills: HashMap<u64, u32>,
     /// Entries the bank dates after today, by
     /// transaction id: their counterparty.
     pub(super) ahead: HashMap<u64, String>,
@@ -427,7 +433,9 @@ impl Analysis {
 
         let links: HashMap<u64, Option<Timestamp>> =
             database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect();
-        let last_read = accounts.iter().map(|id| links.get(id).copied().flatten()).collect();
+        let last_read: Vec<Option<Timestamp>> = accounts.iter().map(|id| links.get(id).copied().flatten()).collect();
+        let known_to =
+            accounts.iter().zip(&last_read).map(|(&id, read)| known_to(database, id, *read, today)).collect();
         let originals = database.originals_of_copies();
         let bank_accounts = (0..)
             .zip(&accounts)
@@ -451,6 +459,7 @@ impl Analysis {
             traces,
             bank_accounts,
             last_read,
+            known_to,
             account_groups,
             salary: SalaryAnalysis::default(),
             plans: Vec::new(),
@@ -465,6 +474,7 @@ impl Analysis {
             recurring: Vec::new(),
             planned: Plans::default(),
             linked_cards,
+            shared_bills: HashMap::new(),
             ahead,
             trade_depots,
             bill_cards,
@@ -508,6 +518,7 @@ impl Analysis {
         analysis.account_plans = account_plans;
         analysis.group_plans = group_plans;
         analysis.add_recurring(occurrences, database);
+        analysis.shared_bills = analysis.share_bills();
         analysis.planned = Plans::new(&Source {
             database,
             today,
@@ -810,6 +821,21 @@ impl Analysis {
         let to = self.rows.partition_point(|row| row.day <= end);
         &self.rows[from..to.max(from)]
     }
+}
+
+/// The day up to which the entries and the balance of the account `id` are
+/// known: the last its bank was asked on (`read`), else, if it is kept from
+/// files, that of its balance or of the newest entry they brought; today for
+/// one kept by hand.
+fn known_to(database: &Database, id: u64, read: Option<Timestamp>, today: Date) -> Date {
+    if let Some(read) = read {
+        return date_of(read).min(today);
+    }
+    let of_account = database.transactions.iter().filter(|tx| tx.account_id == id);
+    let sourced = of_account.filter(|tx| tx.provenance.source != TransactionSource::Manual);
+    let newest = sourced.map(|tx| tx.booking_date).max();
+    let balance = database.account(id).and_then(|account| account.balance_date);
+    newest.map_or(today, |newest| balance.map_or(newest, |balance| balance.max(newest)).min(today))
 }
 
 /// Whether `row` is money in from the user's other accounts or of an excluded
