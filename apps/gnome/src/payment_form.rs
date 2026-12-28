@@ -213,6 +213,16 @@ impl PayeeFields {
         self.update_known_recipient();
     }
 
+    /// Calls `changed` whenever the IBAN is changed.
+    pub(crate) fn connect_iban_changed(&self, changed: impl Fn() + 'static) {
+        self.account.iban.connect_changed(move |_| changed());
+    }
+
+    /// The payee's IBAN as entered so far.
+    pub(crate) fn iban(&self) -> glib::GString {
+        self.account.iban.text()
+    }
+
     /// The recipients the picker offers now.
     fn recipient_choices(&self) -> Vec<RecipientChoice> {
         let Some(app) = self.app.upgrade() else { return Vec::new() };

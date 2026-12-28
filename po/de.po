@@ -3428,6 +3428,14 @@ msgstr ""
 "Der Name, die IBAN oder die BIC enthält Zeichen oder hat ein Format, das "
 "Ihre Bank für SEPA-Zahlungen nicht annimmt."
 
+#: crates/kontofux-app/src/bank_service.rs:311
+msgid ""
+"Your bank doesn't take internal transfers to this account. You can send a "
+"normal transfer instead."
+msgstr ""
+"Ihre Bank nimmt für dieses Konto keine internen Umbuchungen an. Sie können "
+"stattdessen eine normale Überweisung senden."
+
 #: crates/kontofux-app/src/bank_service.rs:312
 msgid "Your account's holder name"
 msgstr "Der Name des Inhabers Ihres Kontos"
@@ -8167,6 +8175,20 @@ msgstr "Überweisung _senden"
 
 #: crates/kontofux-app/src/order_review.rs:46
 msgid ""
+"Please check every detail. The transfer goes to your own account at the same "
+"bank, usually without a check of the recipient's name. Once your bank has "
+"executed it, it can't be undone."
+msgstr ""
+"Bitte prüfen Sie alle Angaben. Das Geld geht auf Ihr eigenes Konto bei "
+"derselben Bank, meist ohne Prüfung des Empfängernamens. Sobald Ihre Bank die "
+"Umbuchung ausgeführt hat, lässt sie sich nicht rückgängig machen."
+
+#: crates/kontofux-app/src/order_review.rs:47
+msgid "_Send Internal Transfer"
+msgstr "Umbuchung _senden"
+
+#: crates/kontofux-app/src/order_review.rs:46
+msgid ""
 "Please check every detail. Your bank will execute the standing order on "
 "schedule until it is changed or deleted."
 msgstr ""
@@ -8590,6 +8612,18 @@ msgstr ""
 #: apps/gnome/src/payment_dialog.rs:238
 msgid "Choose an Account"
 msgstr "Konto auswählen"
+
+#: apps/gnome/src/payment_dialog.rs:328
+msgid "Internal Transfer"
+msgstr "Interne Umbuchung"
+
+#: apps/gnome/src/payment_dialog.rs:330
+msgid ""
+"To your own account at the same bank: without a date, and usually without a "
+"check of the recipient's name"
+msgstr ""
+"Auf Ihr eigenes Konto bei derselben Bank: ohne Termin und meist ohne Prüfung "
+"des Empfängernamens"
 
 #: apps/gnome/src/payment_dialog.rs:295
 msgid "Instant Transfer"

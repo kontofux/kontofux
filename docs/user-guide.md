@@ -1395,6 +1395,17 @@ offers them, a transfer can be an instant transfer or be executed on a
 chosen date (**Execute On**, typed or picked in the calendar); standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
+
+If the recipient is another of your accounts with the same bank login and your
+bank offers it, **New Transfer…** switches on **Internal Transfer**: the money
+moves as soon as possible, usually without a check of the recipient's name and,
+at many banks, without a TAN. It has no date and isn't an instant transfer;
+switch it off for a normal transfer. Kontofux doesn't switch it on if you
+chose a date or an instant transfer already. Your bank decides which accounts
+it takes internal transfers to, and says so only when one is sent: if yours
+isn't among them, nothing is sent, and **Correct and Try Again** brings back the
+form for a normal transfer, which you review and send as usual.
+
 If a standing order wouldn't run on the day you enter, a first execution is
 changed to the next execution day, and a last one to the execution day before
 it (to a later one only if there is none before). Kontofux says so below the date, and
@@ -1658,7 +1669,9 @@ checking and savings accounts, so you can try transfers and standing
 orders with every step a bank asks for: any PIN and any six-digit TAN are
 accepted (except `000000`, which the demo bank refuses), larger amounts
 are approved "on another device" by themselves after a few seconds, and
-the payee check warns about a name that doesn't fit. Nothing is ever sent, so
+the payee check warns about a name that doesn't fit. After a synchronization
+you can also try internal transfers between these accounts, which need no TAN
+there. Nothing is ever sent, so
 a transfer you try never shows up as a transaction; the demo has one that looks
 sent and booked (to Erika Mustermann, a few days back).
 Developers can also use a local demo bank (see `docs/development.md`).

@@ -9,6 +9,11 @@ A release's section is also its release notes on GitHub.
 
 ### Added
 
+- **Internal transfers.** Between your own accounts with the same bank login,
+  New Transfer offers **Internal Transfer** where your bank does: usually without
+  a check of the recipient's name, and at many banks without a TAN. If your
+  bank doesn't take one to that account, nothing is sent, and Kontofux
+  proposes a normal transfer instead.
 - **Did the instant transfer arrive?** If your bank had no final answer right
   after sending, Kontofux asks again with each synchronization, for two weeks
   and never with a TAN. A transfer that failed after all is told after the

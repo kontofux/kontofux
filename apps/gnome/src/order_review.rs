@@ -21,8 +21,8 @@
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{BankErrorKind, PreparedOrder, Response};
-use kontofux_banking_app::payments;
+use kontofux_banking::{BankErrorKind, PreparedOrder, RequestProblem, Response};
+use kontofux_banking_app::payments::{self, BeginError};
 use kontofux_core::{PaymentOrder, PaymentOrderKind};
 
 use crate::application::KontofuxApplication;
@@ -32,7 +32,7 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::bank_prompts::suspension_text;
-use kontofux_app::bank_service::BankFailure;
+use kontofux_app::bank_service::{request_problem_text, BankFailure};
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
 use kontofux_app::order_review::{conversion_rows, review_texts};
@@ -50,9 +50,16 @@ pub(crate) async fn prepare(
     heading: &str,
 ) -> Option<PreparedOrder> {
     let request = app.core().try_mutate(Change::Hidden, |db| payments::prepare_request(db, order));
-    let Some(Ok(request)) = request else {
-        alert(parent, heading, &gettext("This account is no longer linked to a bank connection."));
-        return None;
+    let request = match request {
+        Some(Ok(request)) => request,
+        Some(Err(BeginError::NotInternal)) => {
+            alert(parent, heading, &request_problem_text(RequestProblem::NotAnInternalRecipient));
+            return None;
+        }
+        _ => {
+            alert(parent, heading, &gettext("This account is no longer linked to a bank connection."));
+            return None;
+        }
     };
     let failure = match app.bank_service().run(request).await {
         Ok(Response::Prepared(prepared)) => {
@@ -88,7 +95,7 @@ fn show_prepare_failure(
         }
         BankFailure::Bank(error) if error.kind == BankErrorKind::InvalidRequest => {
             let text = match error.problem {
-                Some(problem) => kontofux_app::bank_service::request_problem_text(problem),
+                Some(problem) => request_problem_text(problem),
                 None => gettext(
                     "Your bank's rules for this account don't allow this order, for example because the names contain characters it doesn't accept or the purpose is too long.",
                 ),
