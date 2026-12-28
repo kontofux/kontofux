@@ -492,6 +492,59 @@ fn an_outcome_is_recorded_once() {
     assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Unknown);
 }
 
+/// Sent as what it is, and only to an own account of the login whose bank
+/// offers it.
+#[test]
+fn an_internal_transfer_is_never_sent_as_another_one_or_to_anyone_else() {
+    use kontofux_core::{AccountServices, Availability, BankService, MoreServices};
+    let mut db = database();
+    let connection = db.bank_connections[0].id;
+    let savings = db.add_account("Bank", "Savings".into(), AccountType::Savings, Money::zero(Currency::EUR));
+    let remote = |backend_ref: &str, iban: &str| BankAccount {
+        backend_ref: Some(backend_ref.into()),
+        iban: Some(iban.into()),
+        currency: Some(Currency::EUR),
+        ..BankAccount::default()
+    };
+    let links = [
+        (remote("11", "DE89370400440532013000"), LinkDecision::Link(1)),
+        (remote("12", "DE02120300000000202051"), LinkDecision::Link(savings)),
+    ];
+    db.link_bank_accounts(connection, &links).unwrap();
+    let offer = |db: &mut Database, internal| {
+        let mut more = MoreServices::default();
+        more.set(BankService::InternalTransfer, internal, false);
+        let transfers = Availability::Offered;
+        let services = AccountServices { transfers, more, ..kontofux_core::test_support::no_bank_services() };
+        db.account_links.iter_mut().for_each(|link| link.services = Some(services));
+    };
+    let mut order = validated(PaymentOrderKind::InternalTransfer);
+    offer(&mut db, Availability::NotOffered);
+    assert_eq!(prepare_request(&mut db, &mut order), Err(BeginError::NotInternal));
+    assert_eq!(order.id(), 0, "nothing reserved");
+
+    offer(&mut db, Availability::Offered);
+    let Ok(Request::PrepareOrder { order: OrderRequest::Transfer(payment), .. }) = prepare_request(&mut db, &mut order)
+    else {
+        panic!("a transfer")
+    };
+    assert_eq!(payment.kind, PaymentKind::Internal);
+    let prepared = prepared_for(&OrderRequest::Transfer(payment), &order);
+    let mut standard = prepared.clone();
+    standard.summary.kind = OrderKind::Transfer(PaymentKind::Standard);
+    let refused = begin_sending(&mut db, order.clone(), standard, NOW);
+    assert!(matches!(refused, Err(BeginError::NotReviewed(_))), "{refused:?}");
+    // The bank stopped offering it, or the account left it, since the review.
+    offer(&mut db, Availability::NotOffered);
+    assert_eq!(begin_sending(&mut db, order.clone(), prepared.clone(), NOW), Err(BeginError::NotInternal));
+    assert_eq!(db.payment_orders().count(), 0, "nothing stored");
+
+    offer(&mut db, Availability::Offered);
+    let (_, request) = begin_sending(&mut db, order, prepared, NOW).unwrap();
+    let Request::SubmitOrder { order: OrderRequest::Transfer(payment), .. } = request else { panic!("a transfer") };
+    assert_eq!(payment.kind, PaymentKind::Internal);
+}
+
 /// Orders of the kinds this version doesn't send yet never leave as
 /// something else, e.g. as a transfer: neither prepared nor stored.
 #[test]

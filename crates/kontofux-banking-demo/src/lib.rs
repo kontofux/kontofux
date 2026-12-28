@@ -38,9 +38,9 @@ pub mod orders;
 pub mod payee;
 
 use kontofux_banking::types::{
-    AccountFetchResult, AccountRef, AccountStatements, AccountStatementsResult, Capabilities, ConnectionProtocol,
-    ConnectionRef, FetchRequest, FetchedData, StatementsRequest, SupportedOperations, SupportedTanKinds,
-    SyncStatements, SyncStatementsResult,
+    AccountFetchResult, AccountRef, AccountServicesReport, AccountStatements, AccountStatementsResult, Capabilities,
+    ConnectionProtocol, ConnectionRef, FetchRequest, FetchedData, LoginReport, StatementsRequest, SupportedOperations,
+    SupportedTanKinds, SyncStatements, SyncStatementsResult,
 };
 use kontofux_banking::{
     AccountData, AccountHeldOrders, BankBackend, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch,
@@ -49,7 +49,8 @@ use kontofux_banking::{
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
 use kontofux_model::{
-    Availability, BackendId, BankExtras, Currency, Date, InstantStatus, ListedStandingOrder, ListedTransfer,
+    AccountServices, Availability, BackendId, BankExtras, BankService, Currency, Date, InstantStatus,
+    ListedStandingOrder, ListedTransfer, MoreServices,
 };
 
 /// What the capabilities call the backend.
@@ -263,6 +264,7 @@ impl BankBackend for DemoBackend {
     ) -> Result<FetchedData, BankError> {
         serves(connection)?;
         log_in(op)?;
+        op.report_login(login_report());
         let accounts = (0..)
             .zip(&fetch.accounts)
             .map(|(index, asked)| {
@@ -368,6 +370,49 @@ impl BankBackend for DemoBackend {
     }
 }
 
+/// What the demo bank offers for its accounts, as a real one reports it: what
+/// can be tried here, for every account alike.
+fn login_report() -> LoginReport {
+    use Availability::{NotOffered, Offered};
+    let mut more = MoreServices::default();
+    for service in [
+        BankService::InternalTransfer,
+        BankService::InstantTransferStatus,
+        BankService::ScheduledTransferList,
+        BankService::StandingOrderList,
+    ] {
+        more.set(service, Offered, false);
+    }
+    let services = AccountServices {
+        balance: Offered,
+        transactions: Offered,
+        statements: Offered,
+        transfers: Offered,
+        instant_transfers: Offered,
+        scheduled_transfers: Offered,
+        standing_orders: Offered,
+        standing_order_changes: Offered,
+        standing_order_change_rules: None,
+        payee_verification: Offered,
+        scheduled_transfer_lead_days: None,
+        standing_order_lead_days: None,
+        standing_order_dated_changes: None,
+        standing_order_dated_deletions: None,
+        retention_days: None,
+        holdings: NotOffered,
+        holdings_tan_required: false,
+        depot_movements: NotOffered,
+        statements_tan_required: false,
+        more,
+    };
+    let account = |demo: &DemoAccount| AccountServicesReport {
+        account: AccountRef { iban: Some(demo.iban.into()), ..AccountRef::default() },
+        services,
+    };
+    let accounts = offline_demo::ACCOUNTS.iter().map(account).collect();
+    LoginReport { accounts, services: MoreServices::default(), tracked_orders: Vec::new() }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use kontofux_banking::testing::ScriptedInteraction;
@@ -456,9 +501,12 @@ pub(crate) mod tests {
             statements: vec![],
         };
 
-        let results = DemoBackend::on(today()).fetch_account_data(&operation(&script), &connection(), &fetch).unwrap();
+        let op = operation(&script);
+        let results = DemoBackend::on(today()).fetch_account_data(&op, &connection(), &fetch).unwrap();
 
         assert!(results.answers(&fetch));
+        let report = op.login_report().expect("what the bank offers");
+        assert_eq!((report.accounts.len(), report.validate()), (offline_demo::ACCOUNTS.len(), Ok(())));
         let data = results.accounts[0].outcome.as_ref().unwrap();
         assert_eq!((data.transactions.as_deref(), data.read_range), (Some(&[][..]), Some(range)));
         assert_eq!(data.booked_balance, None);

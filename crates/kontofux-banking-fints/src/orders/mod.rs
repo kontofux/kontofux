@@ -9,7 +9,7 @@
 //! lets the library check an order and write it as it would be sent,
 //! offline; [`submit`] sends exactly the order the user reviewed.
 //!
-//! Orders are transfers (standard, instant, on a later date), standing
+//! Orders are transfers (standard, instant, on a later date, internal), standing
 //! orders, and actions on the orders the bank holds (`held`): changing,
 //! suspending or deleting a standing order, changing or deleting a
 //! transfer on a later date, the held order named as the bank listed it.
@@ -32,6 +32,11 @@
 //! record holds as in doubt is never reported as failed or not sent
 //! (`settled_outcome`). An accepted instant transfer is asked about until
 //! it is final, for a bounded time (`instant`).
+//!
+//! An internal transfer goes only to an account the bank names as recipient:
+//! the library asks for these right before sending it. Where the bank names
+//! another, or none without a TAN, nothing is sent, and the user decides
+//! about a normal transfer.
 
 mod convert;
 mod held;
@@ -40,11 +45,11 @@ pub mod instant;
 use kontofux_banking::types::ConnectionRef;
 use kontofux_banking::{
     BankError, BankErrorKind, FieldConversion, Operation, OrderField, OrderKind, OrderRequest, OrderResult,
-    OrderSummary, PaymentKind, PaymentOutcome, PreparedOrder,
+    OrderSummary, PaymentKind, PaymentOutcome, PreparedOrder, RequestProblem,
 };
 use kontofux_fints_banking::ops::{
-    CreateStandingOrder, CreditTransfer, DeleteScheduledTransfer, DeleteStandingOrder, ModifyScheduledTransfer,
-    ModifyStandingOrder, Operation as Call, ScheduledTransfer, SuspendStandingOrder,
+    CreateStandingOrder, CreditTransfer, DeleteScheduledTransfer, DeleteStandingOrder, InternalTransfer,
+    ModifyScheduledTransfer, ModifyStandingOrder, Operation as Call, ScheduledTransfer, SuspendStandingOrder,
 };
 use kontofux_fints_banking::{Field, OrderId, OrderKind as BankKind, OrderReceipt, Request, Speed};
 use kontofux_model::extras::keys;
@@ -108,6 +113,9 @@ fn prepare_in<C: Connector>(
                     let date = mapping::bank_date(date).ok_or_else(|| invalid("the execution date"))?;
                     neutral(&bank.prepare_scheduled_transfer(&account, &transfer, date).map_err(refused)?)
                 }
+                PaymentKind::Internal => {
+                    neutral(&bank.prepare_internal_transfer(&account, &transfer).map_err(refused)?)
+                }
             }
         }
         OrderRequest::StandingOrder(standing) => {
@@ -165,6 +173,7 @@ pub fn submit<C: Connector>(
 enum Reviewed {
     Now(BankPrepared<CreditTransfer>),
     Dated(BankPrepared<ScheduledTransfer>),
+    Internal(BankPrepared<InternalTransfer>),
     Standing(BankPrepared<CreateStandingOrder>),
     ChangeStanding(BankPrepared<ModifyStandingOrder>),
     ChangeScheduled(BankPrepared<ModifyScheduledTransfer>),
@@ -182,6 +191,7 @@ impl Reviewed {
             OrderRequest::Transfer(payment) => match payment.kind {
                 PaymentKind::Standard | PaymentKind::Instant => Self::Now(read_as(order, prepared)?),
                 PaymentKind::Scheduled(_) => Self::Dated(read_as(order, prepared)?),
+                PaymentKind::Internal => Self::Internal(read_as(order, prepared)?),
             },
             OrderRequest::StandingOrder(_) => Self::Standing(read_as(order, prepared)?),
             OrderRequest::ChangeStandingOrder { .. } => Self::ChangeStanding(read_as(order, prepared)?),
@@ -248,9 +258,11 @@ fn send<C: Connector>(
         end_to_end_reference: summary.end_to_end_reference.clone(),
         payee_iban: summary.payee_iban.clone(),
     });
+    let internal = matches!(reviewed, Reviewed::Internal(_));
     let submitted = match reviewed {
         Reviewed::Now(prepared) => submit_order(login, prepared),
         Reviewed::Dated(prepared) => submit_order(login, prepared),
+        Reviewed::Internal(prepared) => submit_order(login, prepared),
         Reviewed::Standing(prepared) => submit_order(login, prepared),
         Reviewed::ChangeStanding(prepared) => submit_order(login, prepared),
         Reviewed::ChangeScheduled(prepared) => submit_order(login, prepared),
@@ -260,7 +272,14 @@ fn send<C: Connector>(
     };
     let outcome = match &submitted {
         Ok(_) => PaymentOutcome::Accepted,
-        Err(failure) => order_outcome(failure),
+        Err(failure) => match order_outcome(failure) {
+            // The bank names the recipients only with a TAN, or not at all.
+            PaymentOutcome::NotSent(error) if internal && error.kind == BankErrorKind::Unsupported => {
+                let problem = RequestProblem::NotAnInternalRecipient;
+                PaymentOutcome::NotSent(BankError::invalid_request(problem, error.detail))
+            }
+            outcome => outcome,
+        },
     };
     let outcome = settled_outcome(login, order_ref, outcome);
     let receipt = submitted.ok();
@@ -363,6 +382,12 @@ impl Prepared for ScheduledTransfer {
     fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
         let date = prepared.summary().execution_date().and_then(mapping::date)?;
         Some(OrderKind::Transfer(PaymentKind::Scheduled(date)))
+    }
+}
+
+impl Prepared for InternalTransfer {
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        (prepared.summary().kind() == BankKind::InternalTransfer).then_some(OrderKind::Transfer(PaymentKind::Internal))
     }
 }
 

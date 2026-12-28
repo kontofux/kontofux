@@ -42,6 +42,11 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             gettext("_Send Transfer"),
             false,
         ),
+        PaymentOrderKind::InternalTransfer => (
+            gettext("Please check every detail. The transfer goes to your own account at the same bank, usually without a check of the recipient's name. Once your bank has executed it, it can't be undone."),
+            gettext("_Send Internal Transfer"),
+            false,
+        ),
         PaymentOrderKind::StandingOrder(_) => (
             gettext("Please check every detail. Your bank will execute the standing order on schedule until it is changed or deleted."),
             gettext("_Send Standing Order"),
@@ -75,8 +80,7 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             true,
         ),
         // Not sent by this version.
-        PaymentOrderKind::InternalTransfer
-        | PaymentOrderKind::CollectiveTransfer { .. }
+        PaymentOrderKind::CollectiveTransfer { .. }
         | PaymentOrderKind::DirectDebitReturn(_)
         | PaymentOrderKind::Other(_) => {
             (gettext("Please check every detail before you send the order."), gettext("_Send Order"), false)
@@ -151,6 +155,7 @@ mod tests {
             HeldTransfer { backend_ref: "CSE-1".into(), payment, execution_date: Date::new(2027, 1, 1).unwrap() };
         let kinds = [
             PaymentOrderKind::Transfer,
+            PaymentOrderKind::InternalTransfer,
             PaymentOrderKind::StandingOrder(schedule.clone()),
             PaymentOrderKind::StandingOrderChange { held: standing.clone(), schedule, effective: None },
             PaymentOrderKind::StandingOrderSuspension {
@@ -167,7 +172,8 @@ mod tests {
         buttons.dedup();
         assert_eq!(buttons.len(), kinds.len(), "each button says what it does");
         let destroying: Vec<bool> = texts.iter().map(|(_, _, destructive)| *destructive).collect();
-        assert_eq!(destroying, [false, false, false, false, true, false, true]);
-        assert!(texts[3].0.contains("the next 2 executions"), "{}", texts[3].0);
+        assert_eq!(destroying, [false, false, false, false, false, true, false, true]);
+        assert!(texts[1].0.contains("without a check of the recipient's name"), "{}", texts[1].0);
+        assert!(texts[4].0.contains("the next 2 executions"), "{}", texts[4].0);
     }
 }

@@ -115,6 +115,16 @@ fn instant_and_dated_transfers_need_the_connection_to_offer_them() {
     assert_eq!(validate(&instant_dated, everything).unwrap_err(), [PaymentProblem::DateNotAllowed]);
 }
 
+/// Whether the bank takes one to this payee is checked where it is sent.
+#[test]
+fn an_internal_transfer_has_no_date() {
+    let internal = PaymentDraft { kind: PaymentOrderKind::InternalTransfer, ..draft() };
+    assert_eq!(*validate(&internal, rules()).unwrap().kind(), PaymentOrderKind::InternalTransfer);
+    let everything = PaymentRules { instant_transfers: true, dated_transfers: true, ..rules() };
+    let dated = PaymentDraft { requested_execution_date: Some(d(2026, 12, 1)), ..internal };
+    assert_eq!(validate(&dated, everything).unwrap_err(), [PaymentProblem::DateNotAllowed]);
+}
+
 fn held_standing_order(backend_ref: &str) -> HeldStandingOrder {
     HeldStandingOrder {
         backend_ref: backend_ref.into(),
@@ -1178,7 +1188,7 @@ fn every_kind_says_whether_it_pays() {
 #[test]
 fn no_form_enters_the_new_kinds() {
     let everything = PaymentRules { instant_transfers: true, dated_transfers: true, ..rules() };
-    for kind in [PaymentOrderKind::InternalTransfer, collective(&[]), returned("D"), other(Some(1))] {
+    for kind in [collective(&[]), returned("D"), other(Some(1))] {
         let entered = PaymentDraft { kind: kind.clone(), ..draft() };
         assert_eq!(validate(&entered, everything).unwrap_err(), [PaymentProblem::NotEntered], "{kind:?}");
         assert!(PaymentOrder::for_held_order(1, kind, TODAY, NOW).is_err());

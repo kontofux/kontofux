@@ -44,6 +44,7 @@ pub struct OrderContext {
 pub enum OrderAction {
     Transfer,
     InstantTransfer,
+    InternalTransfer,
     NewStandingOrder,
     ChangeStandingOrder,
     SuspendStandingOrder(StandingOrderSuspension),
@@ -76,14 +77,15 @@ impl OrderContext {
                 action: match (order, payment.kind) {
                     (OrderRequest::ChangeScheduled { .. }, _) => OrderAction::ChangeScheduledTransfer,
                     (_, PaymentKind::Instant) => OrderAction::InstantTransfer,
-                    _ => OrderAction::Transfer,
+                    (_, PaymentKind::Internal) => OrderAction::InternalTransfer,
+                    (_, PaymentKind::Standard | PaymentKind::Scheduled(_)) => OrderAction::Transfer,
                 },
                 payee_name: payment.payee_name.clone(),
                 payee_iban: payment.payee_iban.clone(),
                 amount: payment.amount,
                 execution: match payment.kind {
                     PaymentKind::Scheduled(date) => Execution::On(date),
-                    PaymentKind::Standard | PaymentKind::Instant => Execution::AsSoonAsPossible,
+                    PaymentKind::Standard | PaymentKind::Instant | PaymentKind::Internal => Execution::AsSoonAsPossible,
                 },
             },
             OrderRequest::StandingOrder(standing) | OrderRequest::ChangeStandingOrder { order: standing, .. } => Self {
@@ -122,6 +124,7 @@ pub fn order_rows(order: &OrderContext, amount: &str, entered_name_title: Option
     let action = match order.action {
         OrderAction::Transfer => gettext("Transfer"),
         OrderAction::InstantTransfer => gettext("Instant transfer"),
+        OrderAction::InternalTransfer => gettext("Internal transfer"),
         OrderAction::NewStandingOrder => gettext("New standing order"),
         OrderAction::ChangeStandingOrder => gettext("Standing order change"),
         OrderAction::SuspendStandingOrder(suspension) => {

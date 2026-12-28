@@ -25,7 +25,7 @@ use std::fmt;
 
 use crate::contacts::Contact;
 use crate::sepa::{normalize_iban, validate_bic, validate_iban};
-use crate::{Account, AccountType, Currency, Database};
+use crate::{Account, AccountType, BankService, Currency, Database, MoreServices};
 
 /// Where a [`RecipientChoice`] comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -266,6 +266,23 @@ pub fn sends_transfers(db: &Database, account_id: u64) -> bool {
         && db
             .account(account_id)
             .is_some_and(|account| account.currency() == Currency::EUR && account.account_type != AccountType::Depot)
+}
+
+/// Whether the account `account_id` can send an internal transfer to `iban`:
+/// its bank offers them for it, by its last report (never tried to see), and
+/// `iban` is another of the user's accounts with the same login that can
+/// receive a transfer. The bank has the last word on its own accounts, and
+/// says which it takes only when one is sent.
+pub fn offers_internal_transfer(db: &Database, account_id: u64, iban: &str) -> bool {
+    let (Some(link), Ok(iban)) = (db.account_link(account_id), validate_iban(iban)) else { return false };
+    let reported = link.services.map(|services| services.more);
+    let mut same_login = db.account_links.iter().filter(|other| other.connection_id == link.connection_id);
+    MoreServices::availability(reported, BankService::InternalTransfer).is_usable()
+        && sends_transfers(db, account_id)
+        && !account_ibans(db, account_id).contains(&iban)
+        && same_login.any(|other| {
+            db.account(other.account_id).is_some_and(can_receive) && account_ibans(db, other.account_id).contains(&iban)
+        })
 }
 
 /// The recipients the "Transfer To" shortcut of the account `from` offers
@@ -931,6 +948,54 @@ mod tests {
             assert_eq!(sends_transfers(&t.setup.db, t.giro), sends, "{transfers:?}");
             assert_eq!(t.targets(t.giro).is_empty(), !sends, "{transfers:?}");
         }
+    }
+
+    #[test]
+    fn an_internal_transfer_goes_only_to_an_own_account_of_the_same_login() {
+        let mut t = Setup::new();
+        let giro = t.account("Main", AccountType::Checking, None, None);
+        let savings = t.account("Savings", AccountType::Savings, Some(SAVINGS), None);
+        let depot = t.account("Depot", AccountType::Depot, None, None);
+        let elsewhere = t.account("Elsewhere", AccountType::Checking, None, None);
+        t.account("By Hand", AccountType::Checking, Some("DE75512108001245126199"), None);
+        t.link(giro, GIRO);
+        t.link(savings, SAVINGS);
+        t.link(depot, "DE68210501700012345678");
+        t.connection = Setup::connect(&mut t.db, offline_demo::connection_kind());
+        t.link(elsewhere, OTHER);
+        let offered = |db: &Database, iban| offers_internal_transfer(db, giro, iban);
+        let report = |db: &mut Database, transfers, internal| {
+            let mut more = MoreServices::default();
+            more.set(BankService::InternalTransfer, internal, false);
+            let link = db.account_links.iter_mut().find(|link| link.account_id == giro).unwrap();
+            link.services = Some(AccountServices { transfers, more, ..no_bank_services() });
+        };
+        use Availability::{BankDecides, NotOffered, Offered};
+
+        assert!(!offered(&t.db, SAVINGS), "nothing reported");
+        for (transfers, internal, expected) in [
+            (Offered, Offered, true),
+            (Offered, BankDecides, true),
+            (Offered, NotOffered, false),
+            (NotOffered, Offered, false),
+        ] {
+            report(&mut t.db, transfers, internal);
+            assert_eq!(offered(&t.db, SAVINGS), expected, "{transfers:?} {internal:?}");
+        }
+        report(&mut t.db, Offered, Offered);
+        assert!(offered(&t.db, "de02 1203 0000 0000 2020 51"));
+        for (iban, what) in [
+            (GIRO, "itself"),
+            (OTHER, "another login's"),
+            ("DE68210501700012345678", "a depot"),
+            ("DE75512108001245126199", "kept by hand"),
+            (AUSTRIAN, "a stranger's"),
+            ("DE021203", "not complete"),
+        ] {
+            assert!(!offered(&t.db, iban), "{what}");
+        }
+        assert!(!offers_internal_transfer(&t.db, savings, GIRO), "its bank didn't report it for this one");
+        assert!(!offers_internal_transfer(&t.db, 999, SAVINGS));
     }
 
     #[test]

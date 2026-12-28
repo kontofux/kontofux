@@ -834,19 +834,19 @@ fn check_kind(draft: &PaymentDraft, rules: PaymentRules) -> Result<(), PaymentPr
         | PaymentOrderKind::StandingOrderDeletion { .. }
         | PaymentOrderKind::ScheduledTransferDeletion { .. }
         // Not entered yet: Kontofux only keeps those of a later version.
-        | PaymentOrderKind::InternalTransfer
         | PaymentOrderKind::CollectiveTransfer { .. }
         | PaymentOrderKind::DirectDebitReturn(_)
         | PaymentOrderKind::Other(_) => Err(PaymentProblem::NotEntered),
         PaymentOrderKind::InstantTransfer if !rules.instant_transfers => Err(PaymentProblem::InstantUnavailable),
         PaymentOrderKind::InstantTransfer
+        | PaymentOrderKind::InternalTransfer
         | PaymentOrderKind::StandingOrder(_)
         | PaymentOrderKind::StandingOrderChange { .. }
             if draft.requested_execution_date.is_some() =>
         {
             Err(PaymentProblem::DateNotAllowed)
         }
-        PaymentOrderKind::InstantTransfer => Ok(()),
+        PaymentOrderKind::InstantTransfer | PaymentOrderKind::InternalTransfer => Ok(()),
         PaymentOrderKind::StandingOrder(schedule) => {
             sepa::validate_schedule(schedule, rules.today, true).map_err(PaymentProblem::Schedule)
         }
