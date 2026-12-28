@@ -66,8 +66,8 @@ live service.
 - Electronic statements (PDF): download by hand or with each
   synchronization on a schedule you choose per account (never asking for
   a TAN), store encrypted, view and save.
-- SEPA transfers, instant transfers where the bank offers them, transfers on
-  a chosen date, and standing orders (create, change, suspend, delete), with
+- SEPA transfers, instant and internal transfers where the bank offers them,
+  transfers on a chosen date, and standing orders (create, change, suspend, delete), with
   Verification of Payee and a review of exactly what is sent (including
   characters the bank's character set can't carry); payments whose outcome
   is unknown are tracked until you have checked them and never repeated

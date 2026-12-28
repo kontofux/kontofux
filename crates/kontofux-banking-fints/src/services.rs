@@ -111,6 +111,12 @@ fn more(capabilities: &Capabilities<'_>, account: &Account) -> MoreServices {
     for (service, order) in orders {
         note(&mut services, service, capabilities.service(order, Some(account)));
     }
+    // The bank says with each internal transfer which accounts it may go to,
+    // and the user isn't asked for a TAN of its own for that.
+    if capabilities.segment_tan_need(INTERNAL_RECIPIENTS) != TanNeed::Required {
+        let offer = capabilities.service(Service::InternalTransfer, Some(account));
+        note(&mut services, BankService::InternalTransfer, offer);
+    }
     let lists = [
         (BankService::ScheduledTransferList, HeldList::ScheduledTransfers),
         (BankService::StandingOrderList, HeldList::StandingOrders),
@@ -173,6 +179,9 @@ pub fn movements_need_tan(capabilities: &Capabilities<'_>) -> bool {
     capabilities.segment_tan_need(DEPOT_TRANSACTIONS) == TanNeed::Required
 }
 
+/// The request segment of the accounts internal transfers may go to.
+const INTERNAL_RECIPIENTS: SegmentId = SegmentId::from_static("HKCUB");
+
 /// The request segment of an instant transfer's status.
 const INSTANT_STATUS: SegmentId = SegmentId::from_static("HKIPS");
 
@@ -185,7 +194,7 @@ pub fn instant_status_needs_tan(capabilities: &Capabilities<'_>) -> bool {
 /// The orders [`noted_orders`] names, by their request segments: the bank's own
 /// list of pending transactions (HKVMK), the accounts it takes internal
 /// transfers to (HKCUB) and such a transfer (HKCUM), and the messages in its
-/// mailbox (HKPOF). Kontofux uses only the first.
+/// mailbox (HKPOF). Kontofux doesn't use the last.
 const NOTED_ORDERS: [&str; 4] = ["HKVMK", "HKCUB", "HKCUM", "HKPOF"];
 
 /// Which of a few orders the bank's parameters offer (`NOTED_ORDERS`), whether

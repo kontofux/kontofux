@@ -58,6 +58,10 @@ pub enum PaymentKind {
     Instant,
     /// A SEPA credit transfer executed on this date.
     Scheduled(Date),
+    /// A transfer to one of the accounts the bank keeps as recipients for the
+    /// account, usually the user's own at the same bank ("SEPA-Übertrag"), as
+    /// soon as possible. Never sent as anything else.
+    Internal,
 }
 
 /// A single outgoing SEPA credit transfer.

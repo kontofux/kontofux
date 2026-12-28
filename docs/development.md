@@ -561,7 +561,7 @@ document names none:
 
 The orders are HKVMK (this list), HKCUB and HKCUM (internal transfers: the
 accounts they may go to, and the transfer) and HKPOF (the bank's mailbox);
-Kontofux uses the first one only. "With a TAN" is what the bank's parameters
+Kontofux doesn't use the last. "With a TAN" is what the bank's parameters
 say; the bank may waive it.
 
 The line counts what the bank sent, not what Kontofux stored: if the

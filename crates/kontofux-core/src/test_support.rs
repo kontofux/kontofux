@@ -53,16 +53,11 @@ pub fn unsent_order_kinds(connection_id: u64) -> Vec<PaymentOrderKind> {
         PaymentOrderKind::Other(OtherOrder { number, connection_id, target: None, details: BankExtras::default() })
     };
     let known = crate::OtherOrderKind::ALL.map(|kind| other(kind.number()));
-    [
-        PaymentOrderKind::InternalTransfer,
-        collective(false),
-        collective(true),
-        PaymentOrderKind::DirectDebitReturn(debit),
-    ]
-    .into_iter()
-    .chain(known)
-    .chain([other(60_000)])
-    .collect()
+    [collective(false), collective(true), PaymentOrderKind::DirectDebitReturn(debit)]
+        .into_iter()
+        .chain(known)
+        .chain([other(60_000)])
+        .collect()
 }
 
 /// The services of an account whose bank offers none: for tests that need

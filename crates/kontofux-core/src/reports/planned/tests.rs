@@ -695,6 +695,37 @@ fn a_transfer_among_the_accounts_is_left_out_and_one_to_savings_is_not() {
 }
 
 #[test]
+fn an_internal_transfer_takes_nothing_from_the_accounts_together() {
+    let iban = "FR1420041010050500013M02606";
+    let sent = |to: &str| {
+        let mut database = world();
+        let second = database.add_account("Bank", "Second".to_string(), AccountType::Checking, eur(10_000));
+        database.account_mut(second).unwrap().iban = Some(iban.to_string());
+        let kind = PaymentOrderKind::InternalTransfer;
+        send(&mut database, kind, &payment("Ich", to, 20_000), None, at(TODAY, 7), ACCEPTED);
+        database
+    };
+    let coming = |database: &Database, scope| {
+        let outlook = outlook(database, TODAY, scope);
+        let amounts: Vec<i64> = outlook.payments.iter().map(|payment| payment.amount.minor()).collect();
+        (amounts, outlook.periods[1].expected_end)
+    };
+    let giro = ReportScope::Account(GIRO);
+    let database = sent(iban);
+    assert_eq!(coming(&database, giro), (vec![-20_000], eur(180_000)));
+    assert_eq!(coming(&database, ReportScope::All), (vec![], eur(210_000)), "it stays among them");
+    // The forecast doesn't count savings, so what goes there is gone.
+    assert_eq!(coming(&sent(SAVINGS_IBAN), ReportScope::All), (vec![-20_000], eur(190_000)));
+    // Booked, or read since: the balance has it.
+    let mut booked = database.clone();
+    entry(&mut booked, "Ich", Some(iban), -20_000, TODAY);
+    assert_eq!(coming(&booked, giro).0, []);
+    let mut read = database;
+    synced(&mut read, GIRO, at(TODAY, 8));
+    assert_eq!(coming(&read, giro).0, []);
+}
+
+#[test]
 fn an_order_in_another_currency_is_left_out() {
     let mut database = world();
     let dollars = HeldPayment {

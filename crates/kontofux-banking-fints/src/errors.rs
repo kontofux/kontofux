@@ -82,7 +82,9 @@ pub fn order_outcome(failure: &Failure) -> PaymentOutcome {
 fn problem(error: &Error) -> Option<RequestProblem> {
     match error {
         Error::Field(field) => {
+            let unlisted = matches!(field.problem(), FieldProblem::NotListed | FieldProblem::ListIncomplete);
             let order_field = match field.field() {
+                Field::PayeeIban | Field::PayeeBic if unlisted => return Some(RequestProblem::NotAnInternalRecipient),
                 Field::OrderingName => OrderField::OrderingName,
                 Field::PayeeName => OrderField::PayeeName,
                 Field::Purpose => OrderField::Purpose,

@@ -15,7 +15,8 @@
 //   - Only offered when the banking backend can verify payees (otherwise
 //     `open_payment_dialog` explains why not) — and only for accounts
 //     that send transfers (`sender_accounts`); instant and dated transfers only where
-//     the bank offers them for the account.
+//     the bank offers them for the account, internal ones also only to
+//     another of the user's accounts with the same login (`InternalOffer`).
 //   - Before the review page, the user is reminded of any similar order
 //     (same account, IBAN and amount) whose outcome is open or that was
 //     accepted in the last 24 hours (`Database::similar_orders`). "Review
@@ -45,7 +46,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_banking::{Capabilities, PreparedOrder, Response};
+use kontofux_banking::{Capabilities, PreparedOrder, RequestProblem, Response};
 use kontofux_banking_app::payments::{self, BeginError, Delivery};
 use kontofux_core::recipients::{self, RecipientChoice, RecipientSource};
 use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, Timestamp};
@@ -65,14 +66,15 @@ use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
 use kontofux_app::address_book::ContactDraft;
-use kontofux_app::bank_service::{BankFailure, OutcomeRecorder};
+use kontofux_app::bank_service::{request_problem_text, BankFailure, OutcomeRecorder};
 use kontofux_app::change::Change;
+use kontofux_app::date_row::Entered;
 use kontofux_app::iban_text::{IbanText, Piece};
 use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, cannot_send_text, delivery_of, no_sender_text, offers_correction, offers_save,
-    result_status, result_texts, sender_accounts, similar_order_line, unavailable_reason, OrderSummary, PayeeResult,
-    PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, cannot_send_text, delivery_of, is_no_internal_recipient, no_sender_text,
+    offers_correction, offers_save, result_status, result_texts, sender_accounts, similar_order_line,
+    unavailable_reason, InternalOffer, InternalSwitch, OrderSummary, PayeeResult, PaymentFeature, SendResult,
 };
 use kontofux_app::payment_form::{format_amount, validate_input};
 
@@ -288,6 +290,9 @@ struct TransferDialog {
     account: adw::ComboRow,
     /// The account of each item of `account` (see [`sender_row`]).
     senders: Vec<Option<u64>>,
+    /// An internal transfer: shown where one is possible.
+    internal: adw::SwitchRow,
+    internal_offer: RefCell<InternalOffer>,
     instant: adw::SwitchRow,
     /// A later execution date, where the bank offers one.
     execute_on: Rc<DateRow>,
@@ -320,6 +325,11 @@ impl TransferDialog {
         let cannot_send = app.with_database(|database| cannot_send_text(database, account_id)).flatten();
         let (account, senders) = sender_row(&accounts, account_id, cannot_send.as_deref());
         let sender = senders.get(account.selected() as usize).copied().flatten();
+        let internal = plain_text::switch_row(&gettext("Internal Transfer"));
+        internal.set_subtitle(&gettext(
+            "To your own account at the same bank: without a date, and usually without a check of the recipient's name",
+        ));
+        internal.set_visible(false);
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
         instant.set_subtitle(&gettext("Arrives within seconds; your bank may charge a fee"));
         let execute_on = execution_date_row(
@@ -336,6 +346,8 @@ impl TransferDialog {
             capabilities,
             account,
             senders,
+            internal,
+            internal_offer: RefCell::default(),
             instant,
             execute_on,
             fields: PayeeFields::new(app, PayeeValues::default(), sender),
@@ -352,8 +364,16 @@ impl TransferDialog {
                 this.fields.set_sender(this.selected_account());
             }
         });
+        for switch in [&this.internal, &this.instant] {
+            let weak = Rc::downgrade(&this);
+            switch.connect_active_notify(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.update_services();
+                }
+            });
+        }
         let weak = Rc::downgrade(&this);
-        this.instant.connect_active_notify(move |_| {
+        this.fields.connect_iban_changed(move || {
             if let Some(this) = weak.upgrade() {
                 this.update_services();
             }
@@ -373,15 +393,32 @@ impl TransferDialog {
         recipients::recipient_choices(database, self.selected_account()).into_iter().find(|c| c.source == source)
     }
 
-    /// Offers instant and dated transfers where backend and bank offer
-    /// them for the selected account (an instant transfer has no date).
+    /// The sender and the payee's IBAN, if an internal transfer can go there.
+    fn internal_payee(&self) -> Option<(u64, String)> {
+        let (app, account_id) = (self.app.upgrade()?, self.selected_account()?);
+        let iban = kontofux_core::sepa::normalize_iban(&self.fields.iban());
+        let session = app.session();
+        recipients::offers_internal_transfer(&session.as_ref()?.database, account_id, &iban)
+            .then_some((account_id, iban))
+    }
+
+    /// Offers internal, instant and dated transfers where backend and bank
+    /// offer them for the selected account and payee (an internal transfer is
+    /// neither, an instant one has no date).
     fn update_services(&self) {
+        let chose_execution = self.instant.is_active() || self.execute_on.entered() != Entered::Nothing;
+        let internal = self.internal_offer.borrow_mut().update(self.internal_payee(), chose_execution);
+        if let Some(switch) = internal {
+            self.internal.set_visible(switch != InternalSwitch::Hidden);
+            self.internal.set_active(switch == InternalSwitch::Shown { on: true });
+        }
+        let internal = self.internal.is_active();
         let (instant, scheduled) = match (self.app.upgrade(), self.selected_account()) {
             (Some(app), Some(account_id)) => transfer_services(&app, account_id),
             _ => (false, false),
         };
-        let instant = instant && self.capabilities.operations.instant_transfers;
-        let scheduled = scheduled && self.capabilities.operations.dated_transfers;
+        let instant = instant && !internal && self.capabilities.operations.instant_transfers;
+        let scheduled = scheduled && !internal && self.capabilities.operations.dated_transfers;
         self.instant.set_visible(instant);
         if !instant {
             self.instant.set_active(false);
@@ -398,6 +435,7 @@ impl TransferDialog {
         content.append(&self.problems);
         let from = adw::PreferencesGroup::new();
         from.add(&self.account);
+        from.add(&self.internal);
         from.add(&self.instant);
         self.execute_on.add_to(&from);
         content.append(&from);
@@ -432,8 +470,13 @@ impl TransferDialog {
             return;
         };
         let Some([execute_on]) = read_dates([&self.execute_on], &self.problems) else { return };
-        let kind =
-            if self.instant.is_active() { PaymentOrderKind::InstantTransfer } else { PaymentOrderKind::Transfer };
+        let kind = if self.internal.is_active() {
+            PaymentOrderKind::InternalTransfer
+        } else if self.instant.is_active() {
+            PaymentOrderKind::InstantTransfer
+        } else {
+            PaymentOrderKind::Transfer
+        };
         let rules = PaymentRules {
             today: kontofux_app::dates::today(),
             instant_transfers: self.instant.is_visible(),
@@ -498,6 +541,10 @@ impl TransferDialog {
             review.set_can_pop(false);
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
+        if is_no_internal_recipient(&outcome) {
+            // Back in the form, "Continue" is about a normal transfer.
+            self.internal.set_active(false);
+        }
         let save = offers_save(&outcome, is_new_payee(&app, &payee.iban)).then_some(payee);
         let correct = offers_correction(&kind, &outcome).then(|| correct_button(&self.navigation));
         let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save, correct);
@@ -583,6 +630,9 @@ pub(crate) async fn send_order(
         Some(Err(BeginError::NotReviewed(what))) => {
             log::error!("A payment order was not sent: it doesn't match what was reviewed ({what})");
             return SendResult::NotStored(gettext("The order doesn't match what you reviewed, so it was not sent."));
+        }
+        Some(Err(BeginError::NotInternal)) => {
+            return SendResult::NotStored(request_problem_text(RequestProblem::NotAnInternalRecipient));
         }
         Some(Err(e)) => {
             log::error!("A payment order could not be stored: {e:?}");

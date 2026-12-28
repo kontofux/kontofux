@@ -21,12 +21,12 @@ use std::time::Duration;
 
 use kontofux_banking::types::ConnectionRef;
 use kontofux_banking::{
-    BankError, BankErrorKind, DecoupledPrompt, InstantStatus, Operation, OrderRequest, OrderResult, OrderSummary,
-    PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder, RequestProblem,
-    StandingOrderRequest, TanChallenge, TanPrompt,
+    BankError, BankErrorKind, DecoupledPrompt, InstantStatus, Operation, OrderKind, OrderRequest, OrderResult,
+    OrderSummary, PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder,
+    RequestProblem, StandingOrderRequest, TanChallenge, TanPrompt,
 };
 use kontofux_model::extras::keys;
-use kontofux_model::offline_demo::DemoAccount;
+use kontofux_model::offline_demo::{DemoAccount, ACCOUNTS};
 use kontofux_model::sepa::{self, ScheduleError, MAX_SCHEDULE_DAYS};
 use kontofux_model::{BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule};
 
@@ -112,7 +112,8 @@ pub fn submit(
     }
 
     let payment = payment_of(order);
-    let (verification, shown) = if order.kind().sends_payment() {
+    let internal = order.kind() == OrderKind::Transfer(PaymentKind::Internal);
+    let (verification, shown) = if order.kind().sends_payment() && !internal {
         let verification = payee::verify(&payment.payee_iban, &payment.payee_name);
         let check = PayeeCheck { result: Some(verification.clone()), detail: String::new() };
         match payee::notice(&verification) {
@@ -128,8 +129,14 @@ pub fn submit(
         (None, None)
     };
 
-    let authorized =
-        if payment.amount.minor() >= APPROVAL_FROM.minor() { approve(op, shown) } else { enter_tan(op, shown) };
+    let authorized = if internal {
+        // As at many banks: between the user's own accounts without a TAN.
+        Authorization::Given
+    } else if payment.amount.minor() >= APPROVAL_FROM.minor() {
+        approve(op, shown)
+    } else {
+        enter_tan(op, shown)
+    };
     let outcome = match authorized {
         Authorization::Given => PaymentOutcome::Accepted,
         Authorization::Refused(reason) => PaymentOutcome::Rejected { reason: Some(reason.into()) },
@@ -151,7 +158,7 @@ fn references(order: &OrderRequest) -> BankExtras {
     let reference = format!("DEMO-{:06}", order.order_ref());
     let mut extras = BankExtras::builder();
     match order {
-        OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Standard, .. }) => {
+        OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Standard | PaymentKind::Internal, .. }) => {
             extras.text(keys::PROCESSING_REFERENCE, &*reference)
         }
         OrderRequest::Transfer(PaymentRequest { kind: PaymentKind::Instant, .. }) => {
@@ -258,6 +265,11 @@ fn check(order: &OrderRequest, account: &DemoAccount, today: Date) -> Result<(),
         OrderRequest::Transfer(payment) => match payment.kind {
             PaymentKind::Standard | PaymentKind::Instant => Ok(()),
             PaymentKind::Scheduled(date) => execution_date(date, today),
+            PaymentKind::Internal => {
+                ACCOUNTS.iter().any(|own| own.iban == payment.payee_iban).then_some(()).ok_or_else(|| {
+                    BankError::invalid_request(RequestProblem::NotAnInternalRecipient, "not a demo account")
+                })
+            }
         },
         OrderRequest::StandingOrder(order) => schedule(&order.schedule, today, true),
         OrderRequest::ChangeStandingOrder { held, order, .. } => {
@@ -458,6 +470,20 @@ mod tests {
         assert_eq!(result.instant_status, Some(InstantStatus::Executed));
         assert!(result.extras.text(keys::ORDER_ID).is_some(), "{:?}", result.extras);
         assert_eq!(kontofux_banking::Validate::validate(&result), Ok(()));
+    }
+
+    #[test]
+    fn an_internal_transfer_goes_to_a_demo_account_without_a_check_or_a_tan() {
+        let script = ScriptedInteraction::new();
+        script.answer(pin());
+        let own = transfer(ACCOUNTS[1].owner, ACCOUNTS[1].iban, 2_000, PaymentKind::Internal);
+        let (result, prompts) = send(&own, &script);
+        assert_eq!((result.outcome, result.payee_verification), (PaymentOutcome::Accepted, None));
+        assert_eq!(prompts.len(), 1, "only the PIN: {prompts:?}");
+
+        let other = transfer("Erika Mustermann", "DE53123456780000004300", 5, PaymentKind::Internal);
+        let refused = prepare(today(), &connection(), &other).unwrap_err();
+        assert_eq!(refused.problem, Some(RequestProblem::NotAnInternalRecipient));
     }
 
     #[test]

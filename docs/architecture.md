@@ -4231,7 +4231,7 @@ given up if that happens again before the bank answered
 (mostly a login that failed before anything was asked) only pauses them.
 
 **Kinds.** `OrderRequest::{Transfer(PaymentRequest { kind:
-PaymentKind::{Standard, Instant, Scheduled(date)} }), StandingOrder,
+PaymentKind::{Standard, Instant, Scheduled(date), Internal} }), StandingOrder,
 ChangeStandingOrder { held, order, effective }, SuspendStandingOrder,
 DeleteStandingOrder { held, effective }, ChangeScheduled { held, order },
 DeleteScheduled}`. Standing orders and scheduled transfers are listed on
@@ -4252,8 +4252,24 @@ doesn't count, as some banks name the next one there); otherwise the user
 chooses in the new list. Once an order was sent, a fetched list counts as a kept one.
 Suspensions and deletions are made from the listing
 (`PaymentOrder::for_held_order`: the listed values shown, only the bank's id
-sent), never entered. The GUI: transfer dialog with an optional
-execution date and instant transfers where offered; "Standing Orders"
+sent), never entered.
+
+An internal transfer (`PaymentKind::Internal`, `HKCUM`) goes to an account the
+bank keeps as recipient. The app offers one only where the bank reported the
+service for the account and the payee is another account linked to the same
+login (`recipients::offers_internal_transfer`), and checks that again before it
+prepares and before it stores and sends the order
+(`payments::check_internal`). The bank's own list (`HKCUB`) decides: the
+library reads it right before sending, in the same dialog. If the payee isn't
+among the entries that could be read, or the list needs a TAN (which nobody is
+asked for; where the bank announces it the service isn't reported), nothing is
+sent and the outcome is `NotSent` with `RequestProblem::NotAnInternalRecipient`. Nothing ever
+turns an internal transfer into a normal one by itself: the form is offered
+again with the switch off, and the normal transfer is an order of its own.
+
+The GUI: transfer dialog with an optional execution date, instant and internal
+transfers where offered (`payment_dialog::InternalOffer` proposes the last once
+per sender and payee); "Standing Orders"
 (create, change from an execution on, suspend for n executions or until a
 date, delete from a date) and "Scheduled Transfers" (change, delete) per
 account (`held_orders.rs`, `standing_orders_view.rs`,
@@ -4538,7 +4554,8 @@ order, and that the user sent it anyway only if there was a warning
 (`ClientSession` records it from the user's own answer).
 
 **Correct and Try Again** on the result page of New Transfer
-(`payment_dialog::offers_correction`) goes back to the form as it was left:
+(`payment_dialog::offers_correction`) goes back to the form as it was left
+(after `NotAnInternalRecipient` with "Internal Transfer" switched off):
 only where the order is recorded as cancelled, rejected or not sent, never
 where the bank may have executed it, nor while unsettled orders block new
 ones. The review with its prepared order is dropped, so the next attempt is
@@ -4656,7 +4673,7 @@ state, no record of orders):
 - a sync finds nothing new (no balances, no transactions in the range;
   booked entries are never removed by a sync, so the demo history stays);
   electronic statements: none; the login lists the demo accounts and one
-  TAN method ("Demo TAN");
+  TAN method ("Demo TAN"). A sync reports what the demo bank offers;
 - orders are prepared like a bank checks them (an account of the demo
   login, execution dates and schedules within the SEPA limits from the
   local date on, as in the app's forms (read before the sandbox applies,
@@ -4670,7 +4687,9 @@ state, no record of orders):
   but a match is the real payee warning), then a TAN (any six digits,
   `000000` refused: the order is rejected) or, from 1,000.00 € on, an
   approval "on another device" that arrives by itself after three
-  seconds; declining anything cancels the order (nothing was sent);
+  seconds; declining anything cancels the order (nothing was sent). An internal
+  transfer goes only to an account of the demo login, without a payee check or
+  a TAN;
 - the main account lists one standing order (the demo data's rent) to
   try changing, suspending and deleting; there are no transfers on a later
   date. A sync brings both lists along.

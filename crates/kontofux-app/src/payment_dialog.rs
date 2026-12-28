@@ -12,7 +12,7 @@
 // open, and an outcome that isn't certain is shown as "unknown" — never
 // as failed or done — with the advice to check with the bank.
 
-use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, Response};
+use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, RequestProblem, Response};
 use kontofux_banking_app::payments::Delivery;
 use kontofux_core::extras::keys;
 use kontofux_core::recipients::sends_transfers;
@@ -167,15 +167,16 @@ pub enum PaymentSubject {
 impl PaymentSubject {
     pub fn of(kind: &PaymentOrderKind) -> Self {
         match kind {
-            PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer => Self::Transfer,
+            PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::InternalTransfer => {
+                Self::Transfer
+            }
             PaymentOrderKind::StandingOrder(_) => Self::StandingOrder,
             PaymentOrderKind::StandingOrderChange { .. } => Self::StandingOrderChange,
             PaymentOrderKind::StandingOrderSuspension { .. } => Self::StandingOrderSuspension,
             PaymentOrderKind::StandingOrderDeletion { .. } => Self::StandingOrderDeletion,
             PaymentOrderKind::ScheduledTransferChange { .. } => Self::ScheduledTransferChange,
             PaymentOrderKind::ScheduledTransferDeletion { .. } => Self::ScheduledTransferDeletion,
-            PaymentOrderKind::InternalTransfer
-            | PaymentOrderKind::CollectiveTransfer { .. }
+            PaymentOrderKind::CollectiveTransfer { .. }
             | PaymentOrderKind::DirectDebitReturn(_)
             | PaymentOrderKind::Other(_) => Self::Other,
         }
@@ -435,7 +436,10 @@ impl PayeeResult {
 /// (unknown, accepted, an instant transfer that failed afterwards), and not
 /// while orders nobody checked block every new one.
 pub fn offers_correction(kind: &PaymentOrderKind, result: &SendResult) -> bool {
-    let new_transfer = matches!(kind, PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer);
+    let new_transfer = matches!(
+        kind,
+        PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::InternalTransfer
+    );
     let nothing_sent = match result {
         SendResult::Recorded { state, .. } => match state {
             PaymentOrderState::Cancelled | PaymentOrderState::Rejected { .. } => true,
@@ -445,6 +449,49 @@ pub fn offers_correction(kind: &PaymentOrderKind, result: &SendResult) -> bool {
         SendResult::NotStored(_) => false,
     };
     new_transfer && nothing_sent && !blocked_by_unsettled_orders(result)
+}
+
+/// Whether an internal transfer wasn't sent because the bank doesn't take one
+/// to that account: the form then proposes a normal one, which the user
+/// reviews and sends like any other.
+pub fn is_no_internal_recipient(result: &SendResult) -> bool {
+    matches!(
+        result,
+        SendResult::Recorded { outcome: Some(PaymentOutcome::NotSent(error)), .. }
+            if error.problem == Some(RequestProblem::NotAnInternalRecipient)
+    )
+}
+
+/// When New Transfer offers "Internal Transfer", and when it switches it on
+/// by itself: as soon as sender and payee allow it
+/// (`kontofux_core::recipients::offers_internal_transfer`). After that the
+/// switch is the user's, until another sender or payee is entered.
+#[derive(Default)]
+pub struct InternalOffer {
+    /// The sender and the payee's IBAN the switch was last set for.
+    offered_for: Option<(u64, String)>,
+}
+
+/// What becomes of the switch "Internal Transfer".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InternalSwitch {
+    Hidden,
+    Shown { on: bool },
+}
+
+impl InternalOffer {
+    /// The switch after a change of the form, now with this sender and payee
+    /// if they allow an internal transfer; `None`: it stays as it is. It isn't
+    /// switched on over what the user chose already (`chose_execution`: an
+    /// instant transfer or a date), which it would discard.
+    pub fn update(&mut self, allowed: Option<(u64, String)>, chose_execution: bool) -> Option<InternalSwitch> {
+        if allowed == self.offered_for {
+            return None;
+        }
+        let shown = allowed.is_some();
+        self.offered_for = allowed;
+        Some(if shown { InternalSwitch::Shown { on: !chose_execution } } else { InternalSwitch::Hidden })
+    }
 }
 
 /// Whether the result page offers to save the payee to the address book:
@@ -822,11 +869,47 @@ mod tests {
     }
 
     #[test]
+    fn an_internal_transfer_is_proposed_once_per_payee_and_never_over_a_date() {
+        use InternalSwitch::{Hidden, Shown};
+        let savings = || Some((1, "DE02120300000000202051".to_owned()));
+        let joint = || Some((1, "DE89370400440532013000".to_owned()));
+        let mut offer = InternalOffer::default();
+        assert_eq!(offer.update(None, false), None, "hidden from the start");
+        assert_eq!(offer.update(savings(), false), Some(Shown { on: true }));
+        assert_eq!(offer.update(savings(), false), None, "the user's choice from now on");
+        assert_eq!(offer.update(joint(), false), Some(Shown { on: true }));
+        assert_eq!(offer.update(None, false), Some(Hidden));
+        assert_eq!(offer.update(joint(), true), Some(Shown { on: false }), "a date would be lost");
+        assert_eq!(offer.update(joint(), false), None);
+    }
+
+    #[test]
+    fn only_a_payee_the_bank_doesnt_take_leads_to_a_normal_transfer() {
+        let not_sent_because =
+            |error| recorded(not_sent(NotSentReason::Refused, None), Some(PaymentOutcome::NotSent(error)));
+        let refused = not_sent_because(BankError::invalid_request(RequestProblem::NotAnInternalRecipient, "x"));
+        assert!(is_no_internal_recipient(&refused));
+        assert!(offers_correction(&PaymentOrderKind::InternalTransfer, &refused));
+        let summary = OrderSummary { amount: "1 €".into(), payee: "Max".into(), subject: PaymentSubject::Transfer };
+        let (_, title, text) = result_texts(&summary, &refused);
+        assert_eq!(title, "Transfer Not Sent");
+        assert!(text.contains("normal transfer") && text.contains("No money was sent."), "{text}");
+        for other in [
+            not_sent_because(BankError::invalid_request(RequestProblem::NotAccepted, "x")),
+            recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown)),
+            recorded(PaymentOrderState::Rejected { reason: None }, Some(PaymentOutcome::Rejected { reason: None })),
+        ] {
+            assert!(!is_no_internal_recipient(&other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn correcting_is_offered_only_where_a_new_transfer_was_not_sent() {
         let cancelled = recorded(PaymentOrderState::Cancelled, Some(PaymentOutcome::Cancelled));
         let rejected = recorded(PaymentOrderState::Rejected { reason: None }, None);
         let not_sent_network = recorded(not_sent(NotSentReason::Network, None), None);
-        for kind in [PaymentOrderKind::Transfer, PaymentOrderKind::InstantTransfer] {
+        for kind in [PaymentOrderKind::Transfer, PaymentOrderKind::InstantTransfer, PaymentOrderKind::InternalTransfer]
+        {
             for result in [&cancelled, &rejected, &not_sent_network] {
                 assert!(offers_correction(&kind, result), "{kind:?} {result:?}");
             }

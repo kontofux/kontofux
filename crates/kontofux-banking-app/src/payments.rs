@@ -41,8 +41,8 @@
 //! the user's.
 
 use kontofux_core::{
-    BankExtras, Database, NotSentReason, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState,
-    PaymentOutcome as OrderOutcome, Timestamp,
+    recipients, BankExtras, Database, NotSentReason, PaymentOrder, PaymentOrderError, PaymentOrderKind,
+    PaymentOrderState, PaymentOutcome as OrderOutcome, Timestamp,
 };
 
 use crate::orders;
@@ -105,7 +105,7 @@ pub fn order_target(database: &Database, order: &PaymentOrder) -> Result<Payment
 pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<OrderRequest, BeginError> {
     let (order_ref, account) = (order.id(), target.account.clone());
     Ok(match order.kind() {
-        PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer => {
+        PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer | PaymentOrderKind::InternalTransfer => {
             OrderRequest::Transfer(payment_request(order, target))
         }
         PaymentOrderKind::StandingOrder(schedule) => {
@@ -129,8 +129,7 @@ pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<Ord
             OrderRequest::DeleteScheduled { order_ref, account, held: held.clone() }
         }
         // Never sent as something else, e.g. as a transfer.
-        PaymentOrderKind::InternalTransfer
-        | PaymentOrderKind::CollectiveTransfer { .. }
+        PaymentOrderKind::CollectiveTransfer { .. }
         | PaymentOrderKind::DirectDebitReturn(_)
         | PaymentOrderKind::Other(_) => return Err(BeginError::Unsupported),
     })
@@ -141,6 +140,7 @@ pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<Ord
 fn payment_request(order: &PaymentOrder, target: &PaymentTarget) -> PaymentRequest {
     let kind = match (order.kind(), order.requested_execution_date()) {
         (PaymentOrderKind::InstantTransfer, _) => PaymentKind::Instant,
+        (PaymentOrderKind::InternalTransfer, _) => PaymentKind::Internal,
         (_, Some(date)) => PaymentKind::Scheduled(date),
         (_, None) => PaymentKind::Standard,
     };
@@ -188,12 +188,24 @@ pub enum BeginError {
     /// The database can hold orders of this kind, but this version doesn't
     /// send them.
     Unsupported,
+    /// The bank doesn't offer internal transfers for the account (any more),
+    /// or the payee isn't an account of the same login.
+    NotInternal,
+}
+
+/// Whether an internal transfer may go to its payee
+/// ([`recipients::offers_internal_transfer`]); any other order may.
+fn check_internal(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
+    let allowed = *order.kind() != PaymentOrderKind::InternalTransfer
+        || recipients::offers_internal_transfer(database, order.account_id(), order.payee_iban());
+    allowed.then_some(()).ok_or(BeginError::NotInternal)
 }
 
 /// Reserves `order`'s id and returns the request that prepares the
 /// validated order for review.
 pub fn prepare_request(database: &mut Database, order: &mut PaymentOrder) -> Result<Request, BeginError> {
     let target = order_target(database, order).map_err(BeginError::Target)?;
+    check_internal(database, order)?;
     database.reserve_payment_order_id(order).map_err(BeginError::Order)?;
     Ok(Request::PrepareOrder { connection: target.connection.clone(), order: order_request(order, &target)? })
 }
@@ -221,6 +233,7 @@ pub fn begin_sending(
     if order.id() == 0 {
         return Err(BeginError::NotReviewed("no id was reserved for the order"));
     }
+    check_internal(database, &order)?;
     let request = order_request(&order, &target)?;
     prepared.check_describes(&request).map_err(BeginError::NotReviewed)?;
     let id = database.add_payment_order(order, at).map_err(BeginError::Order)?;
