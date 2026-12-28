@@ -469,17 +469,45 @@ struct AmountChange {
     first: usize,
 }
 
+/// What was found twice, on accounts kept more than once.
+#[derive(Debug, Default)]
+pub(super) struct Copies {
+    /// By transaction of a copy, the one that counts.
+    pub same: HashMap<u64, u64>,
+    /// By account at the bank, direction (in or not) and payee as one copy
+    /// names it, how the payments that count name it.
+    names: HashMap<(u32, bool, PayeeKey), Vec<PayeeKey>>,
+}
+
+impl Copies {
+    /// The transaction that counts for `transaction`.
+    pub(super) fn of(&self, transaction: u64) -> u64 {
+        *self.same.get(&transaction).unwrap_or(&transaction)
+    }
+
+    /// How else payments to the payee of `key` are named that this name was
+    /// found for: what the user decided about them is stored under it.
+    fn other_names(&self, key: &SeriesKey) -> Vec<&PayeeKey> {
+        let money_in = key.direction == Direction::In;
+        let of_key = self.names.iter().filter(|((_, positive, payee), _)| *positive == money_in && *payee == key.payee);
+        let mut others: Vec<&PayeeKey> =
+            of_key.flat_map(|(_, names)| names).filter(|name| **name != key.payee).collect();
+        others.sort_unstable();
+        others.dedup();
+        others
+    }
+}
+
 /// `occurrences` without those another copy of the same account has too
 /// (`banks`: per account index the account it is at the bank): same day,
 /// amount and payee, as often as one copy has it. Copies may name the payee
 /// differently (one has the IBAN, the other only the name), so what is left
 /// then is compared without it, and gets the payee's name in the latest copy:
-/// a payment only the older one has is one of the same series. Also which one
-/// each of these is, by transaction.
-pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) -> (Vec<Occurrence>, HashMap<u64, u64>) {
+/// a payment only the older one has is one of the same series.
+pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) -> (Vec<Occurrence>, Copies) {
     let kept_twice = |bank: &u32| banks.iter().filter(|other| *other == bank).count() > 1;
     let kept_twice: Vec<bool> = banks.iter().map(kept_twice).collect();
-    let mut copies = HashMap::new();
+    let mut copies = Copies::default();
     if !kept_twice.contains(&true) {
         return (occurrences, copies);
     }
@@ -494,10 +522,6 @@ pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) ->
     type Payment = (u32, Date, i64, Currency, Option<PayeeKey>);
     // By what is kept, the accounts that have it.
     let mut held_by: HashMap<u64, Vec<u32>> = HashMap::new();
-    // By how a copy names a payee, what the payments it was found by are kept
-    // as; `None` if they don't agree.
-    type Named = (u32, bool, PayeeKey);
-    let mut names: HashMap<Named, Option<PayeeKey>> = HashMap::new();
     let named = |one: &Occurrence| (banks[one.account as usize], one.amount > 0, one.payee.clone());
     for by_payee in [true, false] {
         let mut kept: HashMap<Payment, Vec<(u64, PayeeKey)>> = HashMap::new();
@@ -517,23 +541,24 @@ pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) ->
                 return true;
             };
             held_by.entry(id).or_default().extend(own);
-            copies.insert(one.transaction, id);
-            let name = names.entry(named(one)).or_insert_with(|| Some(payee.clone()));
-            if name.as_ref() != Some(&payee) {
-                *name = None;
+            copies.same.insert(one.transaction, id);
+            let names = copies.names.entry(named(one)).or_default();
+            if !names.contains(&payee) {
+                names.push(payee);
             }
             false
         });
     }
     for one in occurrences.iter_mut().filter(|one| kept_twice[one.account as usize]) {
-        if let Some(Some(name)) = names.get(&named(one)) {
+        // Where they don't agree on one, nobody knows which it is.
+        if let Some([name]) = copies.names.get(&named(one)).map(Vec::as_slice) {
             one.payee = name.clone();
         }
     }
     // What the first pass found to be one the second one found to be another.
     let of_first: Vec<(u64, u64)> =
-        copies.iter().filter_map(|(&copy, same)| Some((copy, *copies.get(same)?))).collect();
-    copies.extend(of_first);
+        copies.same.iter().filter_map(|(&copy, same)| Some((copy, *copies.same.get(same)?))).collect();
+    copies.same.extend(of_first);
     (occurrences, copies)
 }
 
@@ -546,14 +571,16 @@ type Candidate<'a> = (Vec<&'a Occurrence>, Shape);
 /// Finds the series among `occurrences` (any order, the last
 /// [`LONG_LOOKBACK_DAYS`]) as of `today`; `salary` holds the transactions
 /// of the salary that starts periods. Adds the series the user marked
-/// (`manual`) and applies the user's `overrides`; the result is sorted
-/// (see [`RecurringReport::series`]).
+/// (`manual`) and applies the user's `overrides`, also those for a payee
+/// `copies` has another name for; the result is sorted (see
+/// [`RecurringReport::series`]).
 pub(super) fn detect(
     occurrences: Vec<Occurrence>,
     overrides: &[RecurringOverride],
     manual: &[ManualRecurring],
     today: Date,
     salary: &HashSet<u64>,
+    copies: &Copies,
 ) -> Vec<Detected> {
     let mut groups: Groups = HashMap::new();
     for occurrence in occurrences {
@@ -573,10 +600,14 @@ pub(super) fn detect(
             found.push(build(&payments, shape, today, salary));
         }
     }
-    for marked in manual {
-        add_manual(&mut found, &groups, marked, today, salary);
+    // One stored under a payee's name of now comes before one under another
+    // name of it: the same payment may be marked on both copies.
+    let (renamed, named): (Vec<_>, Vec<_>) =
+        manual.iter().map(|marked| (marked, copies.other_names(&marked.key))).partition(|(_, names)| !names.is_empty());
+    for (marked, names) in named.into_iter().chain(renamed) {
+        add_manual(&mut found, &groups, marked, &names, copies.of(marked.transaction), today, salary);
     }
-    apply_overrides(&mut found, overrides);
+    apply_overrides(&mut found, overrides, copies);
     found.sort_by(|a, b| {
         let order = |d: &Detected| {
             (d.series.status, d.series.key.direction == Direction::In, d.series.next_date, d.series.name.to_lowercase())
@@ -655,50 +686,56 @@ fn series_among<'a>(members: &[&'a Occurrence], cadences: &[Cadence]) -> Vec<Can
 /// Adds the series the user marked as `marked`: the payee's payments
 /// within 15 % or two currency units of its amount (and the one it was
 /// marked on), merged with the detected series of the same key (else the
-/// one holding the payment it was marked on), whose payments it takes
-/// over; payments of the payee's other series stay theirs. Nothing
-/// without a payment.
+/// one holding the payment it was marked on, `transaction`), whose payments
+/// it takes over; payments of the payee's other series stay theirs. The
+/// payee may have `other_names` by now. Nothing without a payment.
 fn add_manual(
     found: &mut Vec<Detected>,
     groups: &Groups,
     marked: &ManualRecurring,
+    other_names: &[&PayeeKey],
+    transaction: u64,
     today: Date,
     salary: &HashSet<u64>,
 ) {
     let key = &marked.key;
     let currency = key.amount.currency();
-    let Some(members) = groups.get(&(key.payee.clone(), currency, key.direction == Direction::In)) else { return };
+    let payees: Vec<&PayeeKey> = std::iter::once(&key.payee).chain(other_names.iter().copied()).collect();
+    let mut members: Vec<&Occurrence> = payees
+        .iter()
+        .filter_map(|&payee| groups.get(&(payee.clone(), currency, key.direction == Direction::In)))
+        .flatten()
+        .collect();
+    members.sort_by_key(|o| (o.date, o.transaction));
     let detected_here = |detected: &Detected| {
         let series = &detected.series;
         series.manual.is_none()
-            && series.key.payee == key.payee
+            && payees.contains(&&series.key.payee)
             && series.key.direction == key.direction
             && detected.currency() == currency
     };
     // The detected series of about its amount, else the one holding the
     // payment it was marked on: the user changed that series' amount.
-    let merged =
-        find_series(found.iter().map(|d| &d.series), key).filter(|&index| detected_here(&found[index])).or_else(|| {
-            found.iter().position(|detected| {
-                detected_here(detected) && detected.series.transactions.contains(&marked.transaction)
-            })
-        });
+    let of_its_amount = |payee: &&PayeeKey| {
+        let named = SeriesKey { payee: (*payee).clone(), ..key.clone() };
+        find_series(found.iter().map(|d| &d.series), &named).filter(|&index| detected_here(&found[index]))
+    };
+    let merged = payees.iter().find_map(of_its_amount).or_else(|| {
+        found.iter().position(|detected| detected_here(detected) && detected.series.transactions.contains(&transaction))
+    });
     let mut theirs: HashSet<u64> = HashSet::new();
     let mut merged_ids: HashSet<u64> = HashSet::new();
     for (index, detected) in found.iter().enumerate() {
-        let series = &detected.series;
-        if series.key.payee != key.payee || series.key.direction != key.direction || detected.currency() != currency {
-            continue;
-        }
+        // One marked under another name of the payee has its payments, too.
         let ids = if Some(index) == merged { &mut merged_ids } else { &mut theirs };
-        ids.extend(series.transactions.iter().copied());
+        ids.extend(detected.series.transactions.iter().copied());
     }
     let wanted = i128::from(key.amount.minor());
     let payments: Vec<&Occurrence> = members
-        .iter()
+        .into_iter()
         .filter(|o| !theirs.contains(&o.transaction))
         .filter(|o| {
-            o.transaction == marked.transaction
+            o.transaction == transaction
                 || merged_ids.contains(&o.transaction)
                 || near((i128::from(o.amount).abs() - wanted).abs(), wanted, currency, CLUSTER)
         })
@@ -784,11 +821,17 @@ fn near(difference: i128, reference: i128, currency: Currency, tolerance: Tolera
 }
 
 /// Marks or drops the series the user decided about; a series the user
-/// marked by hand isn't dropped.
-fn apply_overrides(found: &mut Vec<Detected>, overrides: &[RecurringOverride]) {
+/// marked by hand isn't dropped. Of a payee that has one other name in
+/// `copies` by now, it is the series under that one.
+fn apply_overrides(found: &mut Vec<Detected>, overrides: &[RecurringOverride], copies: &Copies) {
     let mut drop = vec![false; found.len()];
     for decided in overrides {
-        let Some(index) = find_series(found.iter().map(|d| &d.series), &decided.key) else { continue };
+        let position = |key: &SeriesKey| find_series(found.iter().map(|d| &d.series), key);
+        let renamed = || match copies.other_names(&decided.key)[..] {
+            [name] => position(&SeriesKey { payee: name.clone(), ..decided.key.clone() }),
+            _ => None,
+        };
+        let Some(index) = position(&decided.key).or_else(renamed) else { continue };
         let series = &mut found[index].series;
         match decided.decision {
             RecurringDecision::NotRecurring => drop[index] = series.manual.is_none(),

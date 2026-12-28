@@ -587,9 +587,9 @@ impl Analysis {
             .map(|anchor| anchor.payments.iter().map(|p| p.transaction).collect())
             .unwrap_or_default();
         let settings = &database.report_settings;
-        let paid: HashSet<u64> = salary.iter().map(|id| *copies.get(id).unwrap_or(id)).collect();
+        let paid: HashSet<u64> = salary.iter().map(|&id| copies.of(id)).collect();
         self.recurring =
-            recurring::detect(occurrences, &settings.recurring, &settings.manual_recurring, self.today, &paid);
+            recurring::detect(occurrences, &settings.recurring, &settings.manual_recurring, self.today, &paid, &copies);
         let mut series_of: HashMap<u64, u32> = HashMap::new();
         for (index, detected) in self.recurring.iter_mut().enumerate() {
             detected.series.account = self.accounts[detected.account as usize];
@@ -600,7 +600,7 @@ impl Analysis {
                 series_of.insert(transaction, index as u32);
             }
         }
-        for (copy, same) in copies {
+        for (copy, same) in copies.same {
             if let Some(&index) = series_of.get(&same) {
                 series_of.insert(copy, index);
             }

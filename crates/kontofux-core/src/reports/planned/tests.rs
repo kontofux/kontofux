@@ -23,7 +23,9 @@
 // December.
 
 use super::*;
-use crate::reports::{Analysis, Outlook, PeriodMode, ReportScope};
+use crate::reports::{
+    Analysis, ManualRecurring, Outlook, PeriodMode, RecurringDecision, RecurringSeries, ReportScope, SeriesKey,
+};
 use crate::{
     AccountType, Availability, BackendId, BankAccount, BankExtras, BookingStatus, CollectivePayment, ConnectionKind,
     FinTsPinTan, HeldItems, HeldStandingOrder, HeldTransfer, LinkDecision, ListedSuspension, PaymentDraft,
@@ -1595,6 +1597,76 @@ fn a_copy_with_a_short_history_names_the_payee_of_all() {
     assert_eq!(payee_of_the_oldest(LANDLORD), PayeeKey::Name("verein".to_string()));
 }
 
+/// The current account from files, which name payees only, with the insurance
+/// of 300 € on 15 September and `earlier` days; and since 12 November linked,
+/// with that payment and its IBAN. The insurance as the files name it.
+fn insured(earlier: &[Date]) -> (Database, SeriesKey) {
+    let mut database = world();
+    database.account_links.clear();
+    for day in earlier.iter().chain([&date(2026, 9, 15)]) {
+        entry(&mut database, "Versicherung AG", None, -30_000, *day);
+    }
+    let copy = database.add_account("Other", "Giro again".to_string(), AccountType::Checking, eur(200_000));
+    link(&mut database, copy, GIRO_IBAN, at(TODAY, 7));
+    database.set_same_as(copy, Some(GIRO)).unwrap();
+    for (name, iban, minor, day) in
+        [("Versicherung AG", Some(CLUB), -30_000, date(2026, 9, 15)), ("Bakery", None, -500, nov(12))]
+    {
+        add(&mut database, Transaction { account_id: copy, ..tx(name, iban, minor, day) });
+    }
+    let payee = PayeeKey::Name(name_key("Versicherung AG"));
+    (database, SeriesKey { payee, direction: Direction::Out, amount: eur(30_000) })
+}
+
+fn insurances(database: &Database) -> Vec<RecurringSeries> {
+    let report = Analysis::build(database, TODAY).recurring(ReportScope::All).unwrap();
+    report.series.into_iter().filter(|series| series.name == "Versicherung AG").collect()
+}
+
+#[test]
+fn a_payment_marked_as_recurring_stays_so_when_a_copy_names_its_payee_differently() {
+    let (mut database, key) = insured(&[]);
+    let marked_on = database.transactions.iter().find(|tx| tx.amount == eur(-30_000)).unwrap().id;
+    let mark = ManualRecurring {
+        key: key.clone(),
+        cadence: Cadence::Quarterly,
+        next: None,
+        transaction: marked_on,
+        earlier: Vec::new(),
+    };
+    database.set_manual_recurring(None, mark.clone()).unwrap();
+    let once = |database: &Database| {
+        assert_eq!(all(database, TODAY), [(dec(15), -30_000)]);
+        let insurances = insurances(database);
+        assert_eq!(insurances.len(), 1);
+        insurances[0].clone()
+    };
+    let series = once(&database);
+    assert_eq!((&series.key, series.manual), (&key, Some(mark.clone())), "it can be changed and removed");
+    // Marked on the other copy, too: one of the marks counts.
+    let named_now = SeriesKey { payee: PayeeKey::Iban(CLUB.to_string()), ..key.clone() };
+    let of_the_copy = database.transactions.iter().rfind(|tx| tx.amount == eur(-30_000)).unwrap().id;
+    let again = ManualRecurring { key: named_now.clone(), transaction: of_the_copy, ..mark };
+    database.set_manual_recurring(None, again).unwrap();
+    assert_eq!(once(&database).key, named_now);
+    assert!(database.remove_manual_recurring(&named_now));
+    assert!(database.remove_manual_recurring(&key));
+    assert_eq!(all(&database, TODAY), []);
+}
+
+#[test]
+fn a_decision_about_a_series_stays_when_a_copy_names_its_payee_differently() {
+    let (database, key) = insured(&[date(2026, 3, 15), date(2026, 6, 15)]);
+    assert_eq!(all(&database, TODAY), [(dec(15), -30_000)]);
+    for decision in [RecurringDecision::NotRecurring, RecurringDecision::Ended { last: date(2026, 9, 15) }] {
+        let mut database = database.clone();
+        database.set_recurring_override(key.clone(), Some(decision)).unwrap();
+        assert_eq!(all(&database, TODAY), [], "{decision:?}");
+        let listed = if decision == RecurringDecision::NotRecurring { 0 } else { 1 };
+        assert_eq!(insurances(&database).len(), listed);
+    }
+}
+
 #[test]
 fn what_a_copy_of_three_is_found_to_be_is_kept() {
     let one = |id: u64, account: u32, iban: Option<&str>| {
@@ -1605,7 +1677,7 @@ fn what_a_copy_of_three_is_found_to_be_is_kept() {
     let occurrences = vec![one(1, 0, Some(CLUB)), one(2, 1, None), one(3, 2, None)];
     let (single, copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0, 0]);
     assert_eq!(single.len(), 1);
-    assert_eq!(copies, std::collections::HashMap::from([(2, 1), (3, 1)]));
+    assert_eq!(copies.same, std::collections::HashMap::from([(2, 1), (3, 1)]));
 }
 
 #[test]
@@ -1624,7 +1696,8 @@ fn a_copy_of_three_is_found_whatever_names_the_payee() {
         one(5, 2, None),
         one(6, 2, None),
     ];
-    let (single, mut copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0, 0, 3]);
+    let (single, copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0, 0, 3]);
+    let mut copies = copies.same;
     let kept: Vec<u64> = single.iter().map(|one| one.transaction).collect();
     assert_eq!(kept.len(), 4, "three of the last copy, one of the other account: {kept:?}");
     assert_eq!(copies.len(), 2);
@@ -1644,5 +1717,5 @@ fn two_equal_payments_on_a_day_stay_two_on_an_account_kept_twice() {
         crate::reports::recurring::Occurrence::new(tx, account, Counterpart::None, None).unwrap()
     });
     let (single, copies) = crate::reports::recurring::without_copies(occurrences.collect(), &[0, 0]);
-    assert_eq!((single.len(), copies.len()), (2, 1));
+    assert_eq!((single.len(), copies.same.len()), (2, 1));
 }

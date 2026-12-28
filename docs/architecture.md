@@ -1045,7 +1045,9 @@ count on today), then:
   an account kept twice have (same day, amount and payee; what is left then
   without the payee, which one copy may know by IBAN and the other only by
   name) taken once; what else that copy has of the payee gets the name the
-  other one gives it, if they agree on one (`without_copies`). Grouped by payee (creditor
+  other one gives it, if they agree on one (`without_copies`). What the user
+  marked or decided stays stored under the payee's name of then and applies to
+  the payments under the other one, too (`Copies::other_names`). Grouped by payee (creditor
   id + mandate, IBAN, else name key), currency and direction; a group is one
   series or, failing that, split into amount clusters (within 15 % or two
   units of the cluster median: a subscription among one-off purchases), and
