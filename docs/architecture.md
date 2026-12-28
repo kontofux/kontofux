@@ -373,7 +373,7 @@ book in `contacts.rs` and the orders the banks hold in `held_orders.rs`).
 | `categories` | `Category { id, parent_id, builtin, name, role, color }` | At most two levels. Default categories carry a `BuiltinCategory` key and `name: None` (the UI shows the translated label until the user renames them). `role` (Spending, Income, Saving, Excluded) is set on top-level categories; children copy it. Types in `reports/model.rs`. |
 | `category_rules` | `CategoryRule { id, category_id, conditions, enabled }` | The user's categorisation rules: 1–8 `RuleCondition`s (IBAN, creditor id, mandate, transaction code, counterparty is/contains, purpose/text contains, direction, amount range, account), at least one identifying. |
 | `budgets` | `Budget { id, category_id, limits, rollover }` | One per spending category: the amount per report period over time (`BudgetLimit { from, amount }`, sorted, a period's limit is the last starting by its end) and whether what is left carries over. |
-| `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction, earlier }`; `earlier`: up to 20 keys it had before its payee, mandate or amount changed, each with the day of its last payment), payments the user said don't continue one (`RejectedContinuation { key, transaction }`, at most 1,000, the oldest go; forgotten with the transaction), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
+| `report_settings` | `ReportSettings` | Period mode of all accounts (salary, calendar month, fixed day) and those of groups and accounts with their own (`ScopePeriod { owner: PeriodOwner::{Group \| Account}, mode }`), salary choice, switched-off built-in rules, decisions about recurring payments (`RecurringOverride { key: SeriesKey { payee, direction, amount }, decision: NotRecurring \| Ended { last } }`), payments marked as recurring (`ManualRecurring { key, cadence, next, transaction, earlier }`; `earlier`: up to 20 keys it had before its payee, mandate or amount changed, each with the last day a payment by it belongs to it), payments the user said don't continue one (`RejectedContinuation { key, transaction }`, at most 1,000, the oldest go; forgotten with the transaction), the user's accounts outside Kontofux (`OtherAccount { id, name, iban, kind: Savings \| Everyday }`, at most 100, unique IBANs no account in Kontofux has) and payees rejected as own accounts (`rejected_transfers: Vec<PayeeKey>`, IBAN or name keys, at most 1,000). |
 | `bank_connections` | `BankConnection` | One online-banking login: `kind: ConnectionKind` (`FinTsPinTan`, or `Plugin(PluginLogin { plugin, signer, settings })`: a login through the plugin `plugin` signed by `signer`, with at most 16 non-secret settings, no control characters or invisible formatting; never served by the bank helper: its requests go through the plugin gate and fail before anything starts unless every check passes (§9 "Plugins"; a build without a plugin host: `BankFailure::NoPluginHost`), "sync all" leaves it out, and an answer's login must be of the request's protocol, for a plugin exactly the request's login), `backend: BackendId`, `backend_ref`, `last_sync`, `pin: PinStorage` (`Off` by default, `Pending`, or `Stored(LoginSecret)` — the login PIN, only if the user turned on "Remember PIN"; see §9 "Remembered PINs"). `services: Option<MoreServices>`: what the bank offers the login rather than an account (`None` until it said so: not offered). Never holds a TAN. |
 | `account_links` | `AccountLink` | Kontofux account ↔ account behind a connection: `backend_ref` plus IBAN / account number / sub-account as fallback; sync progress (`last_sync`, `synced_through`, for a depot's movements `depot_synced_through`); what the bank offers the account (`AccountServices`, including statements of holdings and depot movements; `more: MoreServices` holds further services as bits numbered by `BankService`, for accounts and logins alike: a service the bank didn't report is not offered, and bits this version doesn't know are kept); `extras`: the limits of these services as the bank gives them; `backfill_due`: its transactions were stored by a version that kept less of what the bank says (set by the migration to version 3), so the next sync reads the first sync's range again, until one is complete (§9); `statement_fetch`: when its statements are fetched automatically and the last attempt (`statement_schedule.rs`: `StatementFetch::is_due`, `next_due`, pure and by calendar day), kept when the connection's accounts are linked again. `source_start`: the day the connection took over the account from another source, if it did (`None` for an account's first link), kept when the accounts are linked again. |
 | `payment_orders` | `PaymentOrder` | Outgoing transfers, standing orders (new or changed) and other orders (below) with an explicit state machine (`Draft ⇄ Validated → Sending → Accepted/Rejected/NotSent/Unknown/Cancelled`, `Unknown → Accepted/Cancelled`, a booking proving `Rejected/NotSent/Cancelled → Accepted`) and its history (whose last entry is the state; fields private, made only by validation), the unique end-to-end reference, the backend's reserved job reference (`backend_ref`), the Verification-of-Payee result, whether the user sent despite the payee warning, and the booking it was matched with. See §9 "Payments" and "Kinds of orders" below. |
@@ -1069,10 +1069,33 @@ count on today), then:
   (two payments: at most 40, a fixed yearly direct debit just enough for
   the forecast).
   `RecurringOverride`s apply to the payee's series nearest in amount.
-  `ManualRecurring` series (marked by the user) take the payee's payments
-  within 15 % or two units of their amount and merge with the detected series
-  of the same key (the user's cadence, amount and next date win; confidence
-  100); `Analysis::recurring_proposal` prefills the dialog.
+  `ManualRecurring` series (marked by the user, `recurring/marked.rs`) take the
+  payee's payments within 15 % or two units of their amount and merge with the
+  detected series of the same key (the user's cadence, amount and next date
+  win; confidence 100). They learn: the user's amount counts until a payment
+  comes after the one marked (`transaction`), then the latest one within 15 % or
+  two units of that or of the amount learned so far; one further away is learned
+  only once detection expects it, too (varying: the median of the up to three
+  latest of those, the user's amount standing in for missing ones). A payment
+  about the learned amount belongs to them, too, unless it comes within half a
+  cadence.
+  `Analysis::recurring_proposal` prefills the dialog.
+  A payment can continue another recurring payment ("Belongs To",
+  `recurring/belongs.rs`): `Analysis::recurring_candidates` lists which, the
+  likeliest first, `Analysis::joined` turns the proposal into one that goes on
+  with it, and `Database::save_recurring` stores the mark with what the old
+  payments were known by as its `earlier` keys, each made from a payment as its
+  bank or file names the payee (of every copy) and valid up to the day before
+  the change. Nothing is written to transactions. A payment by an old key after
+  that day isn't taken: the detected series, or the mark that was continued and
+  stays stored beneath, goes on with it, so in doubt the forecast counts a
+  payment too many rather than one too few. Each payment is in one series only:
+  a mark that continues another is made before it, and where several marks could
+  take the payments of one payee, they are shared out one to one per cycle, by
+  the smallest total difference from the learned amounts
+  (`recurring/sharing.rs`), so that a mark leaves a payment only to one that
+  takes it. Removing the mark brings back what was there before, except a "Has
+  Ended" decision and a mark the new payment had itself.
   `recurring(scope)` lists them with monthly totals (savings plans apart from
   fixed costs); `series_transactions`
   resolves a series key for drill-downs.

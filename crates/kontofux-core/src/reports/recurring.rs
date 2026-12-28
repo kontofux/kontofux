@@ -55,7 +55,10 @@
 //    (`RecurringOverride`), or mark one by hand (`ManualRecurring`): it
 //    takes the payee's payments within 15 % or two currency units of its
 //    amount, merges with a detected series of the same key (its own
-//    cadence, amount and next date winning) and is reliable at once.
+//    cadence, amount and next date winning) and is reliable at once. It
+//    learns the amount from later payments, and has the payments by its
+//    earlier keys as its past (`marked`); a payment marked by hand can
+//    continue another recurring payment (`belongs`).
 //
 // Transfers between the user's own accounts form series too: the
 // forecast needs a monthly transfer to savings, but they aren't listed.
@@ -72,6 +75,12 @@ use super::stats::{div_round, median};
 use super::text::{is_valid_creditor_id, normalize_identifier};
 use crate::sepa::validate_any_iban;
 use crate::{Currency, Date, Money, MoneyError, Transaction};
+
+mod belongs;
+mod marked;
+mod sharing;
+
+pub use belongs::Continued;
 
 /// How far back detection looks (about 24 months).
 pub(super) const LOOKBACK_DAYS: i64 = 730;
@@ -419,6 +428,14 @@ pub(super) struct Detected {
     /// The days of the month of its latest payments, the latest first
     /// (at most six).
     pub recent_days: Vec<u32>,
+    /// The day of its first payment.
+    first: Date,
+    /// The day of its first payment as it is paid now: of a marked one,
+    /// after its last earlier key.
+    since: Date,
+    /// The latest amount, if it alone differs from fixed earlier ones in a
+    /// series whose amount seems to vary by that.
+    changed_to: Option<Money>,
 }
 
 impl Detected {
@@ -600,13 +617,7 @@ pub(super) fn detect(
             found.push(build(&payments, shape, today, salary));
         }
     }
-    // One stored under a payee's name of now comes before one under another
-    // name of it: the same payment may be marked on both copies.
-    let (renamed, named): (Vec<_>, Vec<_>) =
-        manual.iter().map(|marked| (marked, copies.other_names(&marked.key))).partition(|(_, names)| !names.is_empty());
-    for (marked, names) in named.into_iter().chain(renamed) {
-        add_manual(&mut found, &groups, marked, &names, copies.of(marked.transaction), today, salary);
-    }
+    marked::add_marked(&mut found, &groups, manual, copies, today, salary);
     apply_overrides(&mut found, overrides, copies);
     found.sort_by(|a, b| {
         let order = |d: &Detected| {
@@ -681,101 +692,6 @@ fn series_among<'a>(members: &[&'a Occurrence], cadences: &[Cadence]) -> Vec<Can
         }
     }
     found
-}
-
-/// Adds the series the user marked as `marked`: the payee's payments
-/// within 15 % or two currency units of its amount (and the one it was
-/// marked on), merged with the detected series of the same key (else the
-/// one holding the payment it was marked on, `transaction`), whose payments
-/// it takes over; payments of the payee's other series stay theirs. The
-/// payee may have `other_names` by now. Nothing without a payment.
-fn add_manual(
-    found: &mut Vec<Detected>,
-    groups: &Groups,
-    marked: &ManualRecurring,
-    other_names: &[&PayeeKey],
-    transaction: u64,
-    today: Date,
-    salary: &HashSet<u64>,
-) {
-    let key = &marked.key;
-    let currency = key.amount.currency();
-    let payees: Vec<&PayeeKey> = std::iter::once(&key.payee).chain(other_names.iter().copied()).collect();
-    let mut members: Vec<&Occurrence> = payees
-        .iter()
-        .filter_map(|&payee| groups.get(&(payee.clone(), currency, key.direction == Direction::In)))
-        .flatten()
-        .collect();
-    members.sort_by_key(|o| (o.date, o.transaction));
-    let detected_here = |detected: &Detected| {
-        let series = &detected.series;
-        series.manual.is_none()
-            && payees.contains(&&series.key.payee)
-            && series.key.direction == key.direction
-            && detected.currency() == currency
-    };
-    // The detected series of about its amount, else the one holding the
-    // payment it was marked on: the user changed that series' amount.
-    let of_its_amount = |payee: &&PayeeKey| {
-        let named = SeriesKey { payee: (*payee).clone(), ..key.clone() };
-        find_series(found.iter().map(|d| &d.series), &named).filter(|&index| detected_here(&found[index]))
-    };
-    let merged = payees.iter().find_map(of_its_amount).or_else(|| {
-        found.iter().position(|detected| detected_here(detected) && detected.series.transactions.contains(&transaction))
-    });
-    let mut theirs: HashSet<u64> = HashSet::new();
-    let mut merged_ids: HashSet<u64> = HashSet::new();
-    for (index, detected) in found.iter().enumerate() {
-        // One marked under another name of the payee has its payments, too.
-        let ids = if Some(index) == merged { &mut merged_ids } else { &mut theirs };
-        ids.extend(detected.series.transactions.iter().copied());
-    }
-    let wanted = i128::from(key.amount.minor());
-    let payments: Vec<&Occurrence> = members
-        .into_iter()
-        .filter(|o| !theirs.contains(&o.transaction))
-        .filter(|o| {
-            o.transaction == transaction
-                || merged_ids.contains(&o.transaction)
-                || near((i128::from(o.amount).abs() - wanted).abs(), wanted, currency, CLUSTER)
-        })
-        .collect();
-    if payments.is_empty() {
-        return;
-    }
-    let base = merged.map(|index| found.remove(index));
-    found.push(build_manual(&payments, marked, base.as_ref(), today, salary));
-}
-
-/// The series of `payments` (by date, at least one) the user marked as
-/// `marked`, merged with the detected series `base`: the user's cadence,
-/// amount and next date, reliable while active.
-fn build_manual(
-    payments: &[&Occurrence],
-    marked: &ManualRecurring,
-    base: Option<&Detected>,
-    today: Date,
-    salary: &HashSet<u64>,
-) -> Detected {
-    let cadence = marked.cadence;
-    let gaps = payments.len() - 1;
-    let kind = base.map_or(AmountKind::Fixed, |base| base.series.amount_kind);
-    let expected = i128::from(marked.key.amount.minor());
-    let shape = Shape { cadence, hits: gaps, misses: 0, gaps, kind, expected, price_change: None };
-    let mut detected = build(payments, shape, today, salary);
-    let series = &mut detected.series;
-    let following = series.next_date;
-    // The user's date until a payment comes within half a cadence of it.
-    series.next_date = match marked.next {
-        Some(next) if series.last_date < next.add_days(-(cadence.days() / 2)) => next,
-        _ => following,
-    };
-    series.status = status(cadence, series.next_date, today);
-    series.key = marked.key.clone();
-    series.confidence = MANUAL_CONFIDENCE;
-    series.price_change = base.and_then(|base| base.series.price_change);
-    series.manual = Some(marked.clone());
-    detected
 }
 
 /// The series of `found` that `key` stands for: same payee, direction and
@@ -992,7 +908,7 @@ fn is_moderately_variable(amounts: &[i128]) -> bool {
     variance.sqrt() / mean <= MAX_VARIABLE_CV
 }
 
-/// The series of `payments` (by date, at least two) shaped `shape`.
+/// The series of `payments` (by date, at least one) shaped `shape`.
 fn build(payments: &[&Occurrence], shape: Shape, today: Date, salary: &HashSet<u64>) -> Detected {
     let latest = payments[payments.len() - 1];
     let currency = latest.currency;
@@ -1039,7 +955,20 @@ fn build(payments: &[&Occurrence], shape: Shape, today: Date, salary: &HashSet<u
         transactions: payments.iter().map(|p| p.transaction).collect(),
     };
     let recent_days = payments.iter().rev().take(MAX_TYPICAL_DAY_PAYMENTS).map(|p| p.date.day()).collect();
-    Detected { series, account: latest.account, counterpart: latest.counterpart, typical_day, recent_days }
+    let first = payments[0].date;
+    let amounts: Vec<i128> = payments.iter().map(|p| i128::from(p.amount).abs()).collect();
+    let changed = shape.kind == AmountKind::Variable && is_fixed(&amounts[..amounts.len() - 1]);
+    let changed_to = changed.then(|| money(amounts[amounts.len() - 1]));
+    Detected {
+        series,
+        account: latest.account,
+        counterpart: latest.counterpart,
+        typical_day,
+        recent_days,
+        first,
+        since: first,
+        changed_to,
+    }
 }
 
 /// The usual day of the month of payments on `days`: their median, taken
@@ -1209,22 +1138,11 @@ impl Analysis {
         let name: String = latest.counterparty.trim().chars().take(MAX_PAYER_NAME_LEN).collect();
         let name = if name.is_empty() { payee_text(&payee) } else { name };
         let amount = latest.amount.checked_abs().map_err(|_| ProposalError::NoPayee)?;
+        let chosen = transactions.iter().map(|tx| tx.id);
         if let Some(index) = self.series_of.get(&latest.id) {
-            let detected = &self.recurring[*index as usize];
-            let series = &detected.series;
-            return Ok(RecurringProposal {
-                key: series.manual.as_ref().map_or_else(
-                    || SeriesKey { payee, direction, amount: series.expected_amount },
-                    |manual| manual.key.clone(),
-                ),
-                name: series.name.clone(),
-                cadence: series.cadence,
-                last_date: series.last_date,
-                recent_days: detected.recent_days.clone(),
-                current: Some((series.cadence, series.next_date)),
-                transaction: series.manual.as_ref().map_or(latest.id, |manual| manual.transaction),
-                existing: series.manual.clone(),
-            });
+            let mut proposal = self.series_proposal(*index, payee);
+            proposal.own.extend(chosen);
+            return Ok(proposal);
         }
         let mut dates: Vec<Date> = transactions.iter().map(|tx| tx.booking_date).collect();
         dates.sort_unstable();
@@ -1241,6 +1159,8 @@ impl Analysis {
             current: None,
             transaction: latest.id,
             existing: None,
+            own: chosen.collect(),
+            continues: None,
         })
     }
 }
@@ -1258,8 +1178,8 @@ pub enum ProposalError {
 /// [`Analysis::recurring_proposal`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecurringProposal {
-    /// Payee, direction and the expected amount (for a series marked
-    /// before, its key as stored).
+    /// Payee (for a series marked before, as stored), direction and the
+    /// expected amount.
     pub key: SeriesKey,
     /// The payee as the bank wrote it.
     pub name: String,
@@ -1271,10 +1191,15 @@ pub struct RecurringProposal {
     recent_days: Vec<u32>,
     /// The series' cadence and next date, for one already detected.
     current: Option<(Cadence, Date)>,
-    /// The payment to mark it on.
+    /// The payment to mark it on: the latest, so that the amount the user
+    /// confirms counts until another one comes.
     pub transaction: u64,
     /// The user's settings, for a series marked by hand before.
     pub existing: Option<ManualRecurring>,
+    /// Its payments so far, those of every copy of an account.
+    own: HashSet<u64>,
+    /// The recurring payment it belongs to by the user's choice.
+    continues: Option<belongs::Joined>,
 }
 
 impl RecurringProposal {

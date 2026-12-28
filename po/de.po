@@ -1207,14 +1207,14 @@ msgstr ""
 #: apps/gnome/src/depot_dialogs.rs:871 apps/gnome/src/depot_dialogs.rs:974
 #: apps/gnome/src/depot_dialogs.rs:1271 apps/gnome/src/depot_dialogs.rs:1401
 #: apps/gnome/src/import_dialog.rs:340 apps/gnome/src/import_history.rs:103
-#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:597
+#: apps/gnome/src/import_profiles.rs:175 apps/gnome/src/payment_dialog.rs:608
 #: apps/gnome/src/payment_orders_view.rs:498
 #: crates/kontofux-app/src/plugins_page.rs:553
 #: crates/kontofux-app/src/plugins_page.rs:572
 #: crates/kontofux-app/src/plugins_page.rs:596
 #: crates/kontofux-app/src/plugins_page.rs:611
 #: crates/kontofux-app/src/plugins_page.rs:704
-#: apps/gnome/src/recurring_dialog.rs:139 apps/gnome/src/reports.rs:443
+#: apps/gnome/src/recurring_dialog.rs:180 apps/gnome/src/reports.rs:443
 #: apps/gnome/src/rule_dialog.rs:304 apps/gnome/src/salary_dialog.rs:80
 #: crates/kontofux-app/src/save_copy.rs:29 crates/kontofux-app/src/saver.rs:405
 #: crates/kontofux-app/src/sign_in_window.rs:318
@@ -1231,7 +1231,7 @@ msgstr "_Abbrechen"
 #: apps/gnome/src/address_book.rs:362 apps/gnome/src/bank_connections.rs:557
 #: apps/gnome/src/bank_connections.rs:611 apps/gnome/src/budget_dialog.rs:85
 #: apps/gnome/src/depot_dialogs.rs:416 apps/gnome/src/depot_dialogs.rs:1132
-#: apps/gnome/src/depot_dialogs.rs:1344 apps/gnome/src/recurring_dialog.rs:140
+#: apps/gnome/src/depot_dialogs.rs:1344 apps/gnome/src/recurring_dialog.rs:181
 #: apps/gnome/src/rule_dialog.rs:305 apps/gnome/src/transfers_dialog.rs:482
 msgid "_Save"
 msgstr "_Speichern"
@@ -4220,7 +4220,7 @@ msgid "The bank's data could not be used."
 msgstr "Die Daten der Bank konnten nicht verwendet werden."
 
 #: apps/gnome/src/budget_dialog.rs:43 apps/gnome/src/categorise_dialog.rs:233
-#: apps/gnome/src/recurring_dialog.rs:52 apps/gnome/src/salary_dialog.rs:43
+#: apps/gnome/src/recurring_dialog.rs:57 apps/gnome/src/salary_dialog.rs:43
 msgid "Kontofux is still analysing your transactions"
 msgstr "Kontofux wertet Ihre Transaktionen noch aus"
 
@@ -4255,7 +4255,7 @@ msgid ""
 msgstr ""
 "Der Betrag gilt ab dem aktuellen Zeitraum; frühere Zeiträume behalten ihren."
 
-#: apps/gnome/src/budget_dialog.rs:143 apps/gnome/src/recurring_dialog.rs:172
+#: apps/gnome/src/budget_dialog.rs:143 apps/gnome/src/recurring_dialog.rs:213
 #: crates/kontofux-app/src/reports.rs:123
 msgid "Please enter an amount above zero."
 msgstr "Bitte geben Sie einen Betrag über null ein."
@@ -4264,7 +4264,7 @@ msgstr "Bitte geben Sie einen Betrag über null ein."
 #. Translators: {example} e.g. "12,99".
 #: apps/gnome/src/budget_dialog.rs:149
 #: crates/kontofux-app/src/payment_form.rs:209
-#: apps/gnome/src/recurring_dialog.rs:175
+#: apps/gnome/src/recurring_dialog.rs:216
 msgid "Enter the amount as a number, for example {example}."
 msgstr "Geben Sie den Betrag als Zahl ein, zum Beispiel {example}."
 
@@ -10971,33 +10971,37 @@ msgstr "In Ihrem Adressbuch: {name}"
 msgid "This is the account the money leaves from."
 msgstr "Das ist das Konto, von dem das Geld abgeht."
 
-#: apps/gnome/src/recurring_dialog.rs:74
+#: apps/gnome/src/recurring_dialog.rs:79
 msgid "This recurring payment no longer exists."
 msgstr "Diese regelmäßige Zahlung gibt es nicht mehr."
 
-#: apps/gnome/src/recurring_dialog.rs:87
+#: apps/gnome/src/recurring_dialog.rs:92
+msgid "Belongs To"
+msgstr "Gehört zu"
+
+#: apps/gnome/src/recurring_dialog.rs:102
 msgid "Repeats"
 msgstr "Wiederholung"
 
 #. Translators: {currency} e.g. "€".
-#: apps/gnome/src/recurring_dialog.rs:92
+#: apps/gnome/src/recurring_dialog.rs:107
 msgid "Expected Amount ({currency})"
 msgstr "Erwarteter Betrag ({currency})"
 
-#: apps/gnome/src/recurring_dialog.rs:99
-#: crates/kontofux-app/src/recurring_dialog.rs:46
+#: apps/gnome/src/recurring_dialog.rs:114
+#: crates/kontofux-app/src/recurring_dialog.rs:116
 msgid "The next payment must lie within the next four years."
 msgstr "Die nächste Zahlung muss in den nächsten vier Jahren liegen."
 
-#: apps/gnome/src/recurring_dialog.rs:100
+#: apps/gnome/src/recurring_dialog.rs:115
 msgid "Next payment"
 msgstr "Nächste Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:101
+#: apps/gnome/src/recurring_dialog.rs:116
 msgid "Next Payment"
 msgstr "Nächste Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:107
+#: crates/kontofux-app/src/recurring_dialog.rs:71
 msgid ""
 "Payments to “{payee}” of about this amount count as this recurring payment. "
 "The forecast and the fixed costs expect the next one at once."
@@ -11005,7 +11009,7 @@ msgstr ""
 "Zahlungen an „{payee}“ in etwa dieser Höhe zählen zu dieser regelmäßigen "
 "Zahlung. Prognose und Fixkosten rechnen sofort mit der nächsten."
 
-#: apps/gnome/src/recurring_dialog.rs:110
+#: crates/kontofux-app/src/recurring_dialog.rs:74
 msgid ""
 "Payments from “{payee}” of about this amount count as this recurring "
 "payment. The forecast expects the next one at once."
@@ -11013,38 +11017,75 @@ msgstr ""
 "Zahlungen von „{payee}“ in etwa dieser Höhe zählen zu dieser regelmäßigen "
 "Zahlung. Die Prognose rechnet sofort mit der nächsten."
 
-#: apps/gnome/src/recurring_dialog.rs:140
+#. Translators: {payee} e.g. "Spotify AB".
+#: crates/kontofux-app/src/recurring_dialog.rs:83
+msgid ""
+"Adds this older payment to “{payee}”. What is expected next stays as set "
+"here."
+msgstr ""
+"Fügt diese ältere Zahlung zu „{payee}“ hinzu. Was als Nächstes erwartet wird, "
+"bleibt wie hier angegeben."
+
+#. Translators: {payee} e.g. "Allianz", {before} and {now} are amounts.
+#: crates/kontofux-app/src/recurring_dialog.rs:86
+msgid ""
+"Continues “{payee}”: {before} → {now}. Its earlier payments stay with it."
+msgstr ""
+"Setzt „{payee}“ fort: {before} → {now}. Die früheren Zahlungen gehören weiter "
+"dazu."
+
+#. Translators: {payee} e.g. "Allianz".
+#: crates/kontofux-app/src/recurring_dialog.rs:91
+msgid "Continues “{payee}”. Its earlier payments stay with it."
+msgstr ""
+"Setzt „{payee}“ fort. Die früheren Zahlungen gehören weiter dazu."
+
+#: apps/gnome/src/recurring_dialog.rs:181
 msgid "_Mark"
 msgstr "_Markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:150 apps/gnome/src/transactions.rs:2212
+#: apps/gnome/src/recurring_dialog.rs:191 apps/gnome/src/transactions.rs:2212
 msgid "Recurring Payment"
 msgstr "Regelmäßige Zahlung"
 
-#: apps/gnome/src/recurring_dialog.rs:150
+#: apps/gnome/src/recurring_dialog.rs:191
 msgid "Mark as Recurring"
 msgstr "Als regelmäßig markieren"
 
-#: apps/gnome/src/recurring_dialog.rs:197
+#: apps/gnome/src/recurring_dialog.rs:237
 msgid "“{payee}” saved"
 msgstr "„{payee}“ gespeichert"
 
-#: apps/gnome/src/recurring_dialog.rs:197
+#: apps/gnome/src/recurring_dialog.rs:237
 msgid "“{payee}” marked as recurring"
 msgstr "„{payee}“ als regelmäßig markiert"
 
 #. Translators: {payee} e.g. "Spotify AB".
-#: apps/gnome/src/recurring_dialog.rs:225
+#: apps/gnome/src/recurring_dialog.rs:265
 msgid "“{payee}” is no longer marked as recurring"
 msgstr "„{payee}“ ist nicht mehr als regelmäßig markiert"
 
-#: crates/kontofux-app/src/recurring_dialog.rs:29
+#: crates/kontofux-app/src/recurring_dialog.rs:40
+msgid "This Recurring Payment"
+msgstr "Diese regelmäßige Zahlung"
+
+#: crates/kontofux-app/src/recurring_dialog.rs:40
+msgid "New Recurring Payment"
+msgstr "Neue regelmäßige Zahlung"
+
+#. Translators: a recurring payment that has ended, after its
+#. payee, amount and rhythm.
+#: crates/kontofux-app/src/recurring_dialog.rs:47
+msgid "ended"
+msgstr "beendet"
+
+#: crates/kontofux-app/src/recurring_dialog.rs:99
 msgid "This transaction names no counterparty to recognise its payments by."
 msgstr ""
 "Diese Transaktion nennt keine Gegenseite, an der ihre Zahlungen erkannt "
 "werden könnten."
 
-#: crates/kontofux-app/src/recurring_dialog.rs:31
+#: crates/kontofux-app/src/recurring_dialog.rs:101
 msgid ""
 "Only payments of one counterparty in one direction can be marked as one "
 "recurring payment."
@@ -11052,7 +11093,7 @@ msgstr ""
 "Nur Zahlungen einer Gegenseite in eine Richtung können als eine regelmäßige "
 "Zahlung markiert werden."
 
-#: crates/kontofux-app/src/recurring_dialog.rs:42
+#: crates/kontofux-app/src/recurring_dialog.rs:112
 msgid "The next payment must come after the latest one on {date}."
 msgstr "Die nächste Zahlung muss nach der letzten am {date} kommen."
 

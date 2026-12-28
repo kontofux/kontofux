@@ -275,7 +275,8 @@ pub struct ReportSettings {
     pub recurring: Vec<RecurringOverride>,
     /// Recurring payments the user marked by hand, at most one per key
     /// (payee, direction, currency and an amount within 15 % or two
-    /// currency units).
+    /// currency units), but for those another one continues, which are kept
+    /// for when that one is removed.
     pub manual_recurring: Vec<ManualRecurring>,
     /// The user's own accounts that aren't in Kontofux (a depot, an
     /// account at another bank): money to or from their IBANs moves
@@ -346,9 +347,11 @@ pub enum PeriodOwner {
 /// A recurring payment the user marked by hand ("Mark as Recurring…"): it
 /// counts as reliable at once, even after a single payment. It takes the
 /// payee's payments in its direction and currency whose amount is within
-/// 15 % or two currency units of `key.amount` (and `transaction`), and
-/// merges with a series detection finds for the same key, its own
-/// settings winning.
+/// 15 % or two currency units of `key.amount` or of the latest one (and
+/// `transaction`), and merges with a series detection finds for the same key,
+/// its own settings winning. `key.amount` is expected until a payment comes
+/// after `transaction`, then the latest amount. The payments of its `earlier`
+/// keys are its past.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManualRecurring {
     /// Payee, direction and the expected amount.
@@ -359,7 +362,7 @@ pub struct ManualRecurring {
     /// within half a cadence before it.
     pub next: Option<Date>,
     /// The payment it was marked on, which belongs to it whatever its
-    /// amount (it may no longer exist).
+    /// amount or payee (it may no longer exist).
     pub transaction: u64,
     /// The keys it had before its payee, mandate or amount changed, with
     /// `until` ascending, at most [`ManualRecurring::MAX_EARLIER`].
@@ -375,7 +378,8 @@ impl ManualRecurring {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EarlierSeries {
     pub key: SeriesKey,
-    /// The day of its last payment by that key.
+    /// The last day on which a payment by that key belongs to it: the day of
+    /// its last one, or the day before it changed.
     pub until: Date,
 }
 
