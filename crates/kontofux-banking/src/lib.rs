@@ -43,6 +43,7 @@ pub mod held;
 pub mod hhd;
 pub mod image;
 pub mod import;
+pub mod instant;
 pub mod log_forward;
 pub mod operation;
 pub mod orders;
@@ -65,6 +66,7 @@ pub use image::ImageFormat;
 pub use import::{
     DateOrder, Dialect, DialectCandidate, EncodingSource, FileContent, ImportFileKind, ReadHints, TableRead, TableRow,
 };
+pub use instant::{InstantAnswer, InstantOrder, InstantOutcome};
 pub use operation::{Approval, Interaction, Interrupted, Operation, WaitEnd};
 pub use orders::{
     FieldConversion, InstantStatus, OrderField, OrderKind, OrderRequest, OrderResult, OrderSummary, PaymentKind,

@@ -35,7 +35,7 @@
 
 mod convert;
 mod held;
-mod instant;
+pub mod instant;
 
 use kontofux_banking::types::ConnectionRef;
 use kontofux_banking::{
@@ -284,7 +284,7 @@ fn send<C: Connector>(
     extras
         .text(keys::ORDER_ID, receipt.as_ref().and_then(OrderReceipt::order_id).map(OrderId::as_str))
         .text(keys::PROCESSING_REFERENCE, receipt.as_ref().and_then(OrderReceipt::processing_reference))
-        .put(keys::PAYMENT_STATUS, status.map(instant::status_number))
+        .put(keys::PAYMENT_STATUS, status.map(instant::status_number).map(i64::from))
         .text(keys::PAYEE_CHECK_TEXT, note.text.as_str())
         .mark(keys::PAYEE_CHECK_UNREADABLE, note.unreadable);
     OrderResult {

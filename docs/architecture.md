@@ -3975,9 +3975,10 @@ as delivered that the app hasn't stored:
   were left at the bank (`AccountStatements { left_at_bank }`, the most of
   one fetch).
 - With a sync (`FetchRequest::statements`, answered by `FetchedData {
-  accounts, held_orders, statements }`): the same, in the sync's dialog, after
-  the data of all accounts and the lists of held orders
-  (`documents::fetch_with_sync`). The backend reports each
+  accounts, held_orders, instant_orders, statements }`): the same, in the
+  sync's dialog, after the data of all accounts, the lists of held orders and
+  the questions about instant transfers (`documents::fetch_with_sync`). The
+  backend reports each
   account's turn (`Event::Progress`: `AccountData { account }`, then
   `Statements { account }`, by the index in the request; `LoggingIn` before
   the login), which the app names
@@ -4122,6 +4123,17 @@ it isn't left alone (`asks_for_held_orders`), and keeps what comes. If the
 helper breaks down, the planned lists count as failed, and so do lists
 `NotTried` after one that failed. Only the sync's summary says that a list
 failed or that an older complete one stayed; no dialog opens for it.
+
+**Instant transfers with a sync.** `FetchRequest::instant_orders` names up to
+10 instant transfers sent before whose status was not final, by the bank's id
+(only along with account data; the answers are `FetchedData::instant_orders`,
+one each). The adapter (`orders::instant::fetch_with_sync`) asks once about
+each, after the lists of held orders and before the statements, without a login
+of its own. An answer about another id than the one asked for counts as none.
+Nobody is asked for a TAN: where `HIPINS` demands one for `HKIPS` the bank isn't
+asked, and a challenge that comes all the same is cancelled without a prompt
+(`Asking::Never`); both are `WantsTan`, also for the transfers after it.
+Whatever else goes wrong is `NotAnswered`.
 
 **Kinds.** `OrderRequest::{Transfer(PaymentRequest { kind:
 PaymentKind::{Standard, Instant, Scheduled(date)} }), StandingOrder,
@@ -4325,7 +4337,13 @@ bank's rules, unsettled orders, stale, cancelled, other).
    Orders" shows it as such and the similar-order reminder doesn't count it
    as paid). `kontofux_app::instant_status` words it for the result page, the
    details of the matched transaction and "Payment Orders"; a booking never
-   counts as received. An error response, a lost helper or a killed operation →
+   counts as received. For one in process `PaymentOrder::open_instant_status`
+   gives the bank's id by which to ask again, for 14 days; the status only goes
+   forward (`Database::record_instant_status`), and asking ends for good when
+   the bank wants a TAN for it or the account's link ends
+   (`INSTANT_STATUS_GIVEN_UP`). When the order is removed, its matched
+   transaction keeps the status and its time (`Transaction::kept_instant_report`).
+   An error response, a lost helper or a killed operation →
    `Unknown`; only a request that never reached a helper counts as not sent
    (`BankFailure::sent_nothing`: busy, locked, unavailable, demo bank only,
    no sandbox, cancelled before it was sent, a connection of another

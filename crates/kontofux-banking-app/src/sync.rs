@@ -119,6 +119,7 @@ impl ConnectionPlan {
             fetch: FetchRequest {
                 accounts: self.accounts.iter().map(|a| a.fetch.clone()).collect(),
                 held_orders: self.held_orders.iter().map(|planned| planned.fetch.clone()).collect(),
+                instant_orders: Vec::new(),
                 statements: self.statements.iter().map(|planned| planned.account.clone()).collect(),
                 movements_without_tan: self.movements_without_tan,
             },

@@ -42,6 +42,7 @@ use kontofux_banking::{AccountHeldOrders, HeldListing, HeldOrdersBatch, HeldOrde
 use kontofux_banking::{
     DateOrder, Dialect, DialectCandidate, EncodingSource, FileContent, ReadHints, TableRead, TableRow,
 };
+use kontofux_banking::{InstantAnswer, InstantOrder, InstantOutcome};
 use kontofux_fuzz::{leb128, text, Campaign, TrackingAllocator};
 use kontofux_model::extras::{keys, ExactAmount, Key, Moment, Record, TimeOfDay, MAX_EXTRAS_RECORDS};
 use kontofux_model::import_profile::{
@@ -454,6 +455,7 @@ fn client_messages() -> Vec<ClientMessage> {
             Request::FetchAccountData {
                 connection: connection(),
                 fetch: FetchRequest {
+                    instant_orders: vec![InstantOrder { order_ref: 5, account: account(), order_id: "IP-1".into() }],
                     held_orders: vec![HeldOrdersFetch {
                         account: account(),
                         standing_orders: true,
@@ -643,6 +645,14 @@ fn service_messages() -> Vec<ServiceMessage> {
                     scheduled_transfers: Some(SyncHeldOrders::NotTried),
                 },
             ],
+            instant_orders: [
+                InstantOutcome::Reported { status: InstantStatus::Failed, code: Some(9) },
+                InstantOutcome::Reported { status: InstantStatus::InProcess, code: None },
+                InstantOutcome::WantsTan,
+                InstantOutcome::NotAnswered,
+            ]
+            .map(|outcome| InstantAnswer { order_ref: 5, outcome })
+            .into(),
             statements: [
                 SyncStatements::Fetched(kontofux_banking::AccountStatements { left_at_bank: 2 }),
                 SyncStatements::Skipped,

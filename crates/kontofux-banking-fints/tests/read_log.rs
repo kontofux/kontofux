@@ -116,6 +116,7 @@ fn logged_with(scenario: Scenario, pending_list: bool) -> (Vec<String>, usize) {
     };
     let fetch = FetchRequest {
         held_orders: vec![],
+        instant_orders: vec![],
         accounts: vec![wanted],
         movements_without_tan: false,
         statements: Vec::new(),

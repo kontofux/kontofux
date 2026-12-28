@@ -51,10 +51,10 @@ use kontofux_banking::sign_in::{Cookie, Cookies, WindowEnd, WindowNetwork, Windo
 use kontofux_banking::types::{AccountFetchResult, AccountRef, ConnectionRef, FetchRequest};
 use kontofux_banking::{
     AccountData, AccountHeldOrders, AccountStatements, AccountStatementsResult, Answer, BankBackend, BankError,
-    BankErrorKind, Capabilities, DecoupledPrompt, Event, FetchedData, HeldListing, HeldOrdersFetch, Interrupted,
-    Operation, OrderRequest, OrderResult, PaymentOutcome, PreparedOrder, Progress, Prompt, Request, Response, Secret,
-    SecretPrompt, Severity, SignInAnswer, SignInPrompt, Statement, StatementsRequest, SyncHeldOrders, SyncStatements,
-    SyncStatementsResult, TanChallenge, TanPrompt,
+    BankErrorKind, Capabilities, DecoupledPrompt, Event, FetchedData, HeldListing, HeldOrdersFetch, InstantAnswer,
+    InstantOrder, InstantOutcome, Interrupted, Operation, OrderRequest, OrderResult, PaymentOutcome, PreparedOrder,
+    Progress, Prompt, Request, Response, Secret, SecretPrompt, Severity, SignInAnswer, SignInPrompt, Statement,
+    StatementsRequest, SyncHeldOrders, SyncStatements, SyncStatementsResult, TanChallenge, TanPrompt,
 };
 use kontofux_banking_app::payments::{self, Delivery};
 use kontofux_banking_app::statements::StatementScope;
@@ -366,7 +366,10 @@ impl BankBackend for TestBackend {
                 Err(error) => SyncStatements::Failed(error),
             },
         });
-        Ok(FetchedData { accounts, held_orders, statements: statements.collect() })
+        let unanswered =
+            |order: &InstantOrder| InstantAnswer { order_ref: order.order_ref, outcome: InstantOutcome::NotAnswered };
+        let instant_orders = fetch.instant_orders.iter().map(unanswered).collect();
+        Ok(FetchedData { accounts, held_orders, instant_orders, statements: statements.collect() })
     }
 
     fn list_scheduled_transfers(
@@ -1402,8 +1405,13 @@ fn a_request_the_protocol_refuses_fails_at_once_and_starts_nothing() {
 
     let (banking, host) = banking_with_plugin_host("bank-plugin-invalid-request", PluginBehaviour::Answers);
     let connection = install_test_plugin(&banking);
-    let fetch =
-        FetchRequest { held_orders: vec![], accounts: vec![], statements: vec![], movements_without_tan: false };
+    let fetch = FetchRequest {
+        held_orders: vec![],
+        instant_orders: vec![],
+        accounts: vec![],
+        statements: vec![],
+        movements_without_tan: false,
+    };
     let failure = banking.run(Request::FetchAccountData { connection, fetch }).unwrap_err();
     assert!(matches!(failure, BankFailure::InvalidRequest(_)), "{failure:?}");
     assert!(host.started.borrow().is_empty() && lock(&host.loaded).is_empty(), "no plugin host started");
@@ -2078,6 +2086,7 @@ fn no_plugin_request_starts_anything() {
                 connection: connection.clone(),
                 fetch: FetchRequest {
                     held_orders: vec![],
+                    instant_orders: vec![],
                     accounts: vec![],
                     statements: vec![],
                     movements_without_tan: false,
@@ -2762,6 +2771,7 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
             connection: connection.clone(),
             fetch: FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![asked],
                 statements: vec![],
                 movements_without_tan: false,

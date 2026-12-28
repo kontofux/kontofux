@@ -299,6 +299,7 @@ mod tests {
             },
             fetch: FetchRequest {
                 held_orders: vec![],
+                instant_orders: vec![],
                 accounts: vec![account("a"), account("b")],
                 movements_without_tan: false,
                 statements: vec![],

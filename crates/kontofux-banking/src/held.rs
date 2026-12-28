@@ -269,6 +269,7 @@ mod tests {
         let request = FetchRequest {
             accounts: vec![],
             held_orders: vec![both("a"), HeldOrdersFetch { scheduled_transfers: false, ..both("b") }],
+            instant_orders: vec![],
             statements: vec![],
             movements_without_tan: false,
         };
@@ -291,6 +292,7 @@ mod tests {
         let fetch = |accounts, held_orders| FetchRequest {
             accounts,
             held_orders,
+            instant_orders: vec![],
             statements: vec![account("s")],
             movements_without_tan: false,
         };

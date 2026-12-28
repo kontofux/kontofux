@@ -152,12 +152,30 @@ pub fn depot_fetch(account: &AccountRef, holdings: bool, movements: Option<DateR
 /// Fetches `fetch`, answering the PIN and a TAN for each page a bank that
 /// wants one may send.
 pub fn fetch(app: &mut App, accounts: Vec<AccountFetch>) -> Vec<Result<AccountData, BankError>> {
-    fetch_all(app, FetchRequest { held_orders: vec![], accounts, movements_without_tan: false, statements: vec![] })
+    fetch_all(
+        app,
+        FetchRequest {
+            held_orders: vec![],
+            instant_orders: vec![],
+            accounts,
+            movements_without_tan: false,
+            statements: vec![],
+        },
+    )
 }
 
 /// [`fetch`] as a synchronization of all accounts asks.
 pub fn fetch_without_tan(app: &mut App, accounts: Vec<AccountFetch>) -> Vec<Result<AccountData, BankError>> {
-    fetch_all(app, FetchRequest { held_orders: vec![], accounts, movements_without_tan: true, statements: vec![] })
+    fetch_all(
+        app,
+        FetchRequest {
+            held_orders: vec![],
+            instant_orders: vec![],
+            accounts,
+            movements_without_tan: true,
+            statements: vec![],
+        },
+    )
 }
 
 fn fetch_all(app: &mut App, request: FetchRequest) -> Vec<Result<AccountData, BankError>> {

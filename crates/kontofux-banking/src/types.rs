@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::BankError;
 use crate::held::{AccountHeldOrders, HeldOrdersFetch};
 use crate::import::{ImportFileKind, ReadHints};
+use crate::instant::{InstantAnswer, InstantOrder};
 use crate::validate::{self, ensure, Validate};
 
 /// A connection protocol, i.e. a [`ConnectionKind`] without its settings.
@@ -324,6 +325,10 @@ pub struct FetchRequest {
     /// for these; only along with account data. They never make the bank or
     /// the user be asked for a TAN ([`crate::SyncHeldOrders`]).
     pub held_orders: Vec<HeldOrdersFetch>,
+    /// Then where these instant transfers stand, each asked once; as the lists
+    /// only along with account data, and without a TAN
+    /// ([`crate::InstantOutcome`]). At most [`validate::MAX_INSTANT_ORDERS`].
+    pub instant_orders: Vec<InstantOrder>,
     /// Then the new electronic statements of these
     /// (as [`StatementsRequest`] does): they come along with a sync, by the
     /// accounts' schedules. A TAN or approval for them the user may skip
@@ -342,6 +347,8 @@ pub struct FetchedData {
     pub accounts: Vec<AccountFetchResult>,
     /// One result per entry of [`FetchRequest::held_orders`], in its order.
     pub held_orders: Vec<AccountHeldOrders>,
+    /// One answer per entry of [`FetchRequest::instant_orders`], in its order.
+    pub instant_orders: Vec<InstantAnswer>,
     /// One result per account of [`FetchRequest::statements`], in its order.
     pub statements: Vec<SyncStatementsResult>,
 }
@@ -361,6 +368,8 @@ impl FetchedData {
             && self.accounts.iter().zip(&request.accounts).all(|(result, asked)| result.answers(asked))
             && self.held_orders.len() == request.held_orders.len()
             && self.held_orders.iter().zip(&request.held_orders).all(|(result, asked)| result.answers(asked))
+            && self.instant_orders.len() == request.instant_orders.len()
+            && self.instant_orders.iter().zip(&request.instant_orders).all(|(answer, asked)| answer.answers(asked))
             && self.statements.len() == request.statements.len()
             && self.statements.iter().zip(&request.statements).all(|(result, asked)| result.account == *asked)
     }
@@ -991,12 +1000,11 @@ impl Validate for FetchRequest {
     fn validate(&self) -> validate::Result {
         ensure(!self.accounts.is_empty() || !self.statements.is_empty(), "fetch.accounts", "empty")?;
         validate::items("fetch.accounts", &self.accounts, validate::MAX_CHOICES)?;
-        ensure(
-            self.held_orders.is_empty() || !self.accounts.is_empty(),
-            "fetch.held_orders",
-            "only along with account data",
-        )?;
+        let alone = self.accounts.is_empty();
+        ensure(!alone || self.held_orders.is_empty(), "fetch.held_orders", "only along with account data")?;
         validate::items("fetch.held_orders", &self.held_orders, validate::MAX_CHOICES)?;
+        ensure(!alone || self.instant_orders.is_empty(), "fetch.instant_orders", "only along with account data")?;
+        validate::items("fetch.instant_orders", &self.instant_orders, validate::MAX_INSTANT_ORDERS)?;
         validate::items("fetch.statements", &self.statements, validate::MAX_CHOICES)
     }
 }
@@ -1008,6 +1016,8 @@ impl Validate for FetchedData {
         validate::items("account_data.held_orders", &self.held_orders, validate::MAX_CHOICES)?;
         let held: usize = self.held_orders.iter().map(AccountHeldOrders::len).sum();
         ensure(held <= validate::MAX_HELD_ORDERS_TOTAL, "account_data.held_orders", "too many orders")?;
+        let answers = self.instant_orders.len();
+        ensure(answers <= validate::MAX_INSTANT_ORDERS, "account_data.instant_orders", "too many")?;
         validate::items("account_data.documents", &self.statements, validate::MAX_CHOICES)
     }
 }

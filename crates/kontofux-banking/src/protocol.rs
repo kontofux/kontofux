@@ -39,7 +39,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -1353,7 +1353,13 @@ mod tests {
         assert!(Request::FetchStatements { connection: connection(), request: statements }.may_checkpoint());
         let sync = |statements| Request::FetchAccountData {
             connection: connection(),
-            fetch: FetchRequest { held_orders: vec![], accounts: vec![], statements, movements_without_tan: true },
+            fetch: FetchRequest {
+                held_orders: vec![],
+                instant_orders: vec![],
+                accounts: vec![],
+                statements,
+                movements_without_tan: true,
+            },
         };
         assert!(sync(vec![AccountRef::default()]).may_checkpoint());
         assert!(!sync(vec![]).may_checkpoint(), "a sync that brings no documents never waits for the database");
@@ -1409,6 +1415,7 @@ mod tests {
                 connection: connection(),
                 fetch: crate::types::FetchRequest {
                     held_orders: vec![],
+                    instant_orders: vec![],
                     accounts: vec![],
                     movements_without_tan: false,
                     statements: vec![],

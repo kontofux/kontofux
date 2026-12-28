@@ -82,7 +82,7 @@ impl App {
             Ok(_) => Err(BankFailure::Interrupted("unexpected response to a fetch request".into())),
             Err(failure) => Err(failure),
         };
-        let applied = data.and_then(|FetchedData { accounts, held_orders, statements }| {
+        let applied = data.and_then(|FetchedData { accounts, held_orders, statements, .. }| {
             // First: account data that don't answer the plan are no reason
             // to fetch the lists and statements again.
             self.note_held_orders(plan, held_orders, today, report);

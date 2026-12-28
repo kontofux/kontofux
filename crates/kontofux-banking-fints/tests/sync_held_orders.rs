@@ -89,6 +89,7 @@ fn request() -> FetchRequest {
     FetchRequest {
         accounts: ibans.map(fetch).into(),
         held_orders: ibans.map(both_lists).into(),
+        instant_orders: vec![],
         statements: ibans.map(account).into(),
         movements_without_tan: true,
     }
