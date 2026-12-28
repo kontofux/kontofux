@@ -162,6 +162,21 @@ fn a_list_not_read_leaves_the_kept_one_and_notes_why() {
     }
 }
 
+#[test]
+fn either_list_failing_makes_the_account_one_that_failed() {
+    fn refused<T>() -> SyncHeldOrders<T> {
+        SyncHeldOrders::Failed(BankError::new(BankErrorKind::Rejected, "x"))
+    }
+    let (mut db, plan) = planned_account();
+    let plans = [plan.clone()];
+    for (standing, scheduled, fails) in
+        [(refused(), read(vec![]), true), (read(vec![]), refused(), true), (read(vec![]), read(vec![]), false)]
+    {
+        let results = vec![result(&plan, standing, scheduled)];
+        assert_eq!(apply(&mut db, FIRST, &plans, results, TODAY, AT).len(), usize::from(fails));
+    }
+}
+
 /// A list cut short counts as failed only where the complete one stays.
 #[test]
 fn a_list_cut_short_never_replaces_a_complete_one() {
@@ -211,6 +226,12 @@ fn results_that_dont_answer_the_plan_are_not_kept() {
 /// without those planned, and only those.
 #[test]
 fn a_breakdown_counts_against_the_lists_planned() {
+    let (mut db, plan) = planned_account();
+    record_breakdown(&mut db, FIRST, std::slice::from_ref(&plan), TODAY);
+    for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
+        assert!(!db.asks_for_held_orders(plan.account_id, kind, TODAY), "{kind:?}");
+    }
+
     let (mut db, mut plan) = planned_account();
     let account = plan.account_id;
     plan.fetch.scheduled_transfers = false;

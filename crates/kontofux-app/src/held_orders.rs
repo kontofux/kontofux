@@ -530,6 +530,14 @@ mod tests {
     }
 
     #[test]
+    fn a_transfer_of_another_amount_on_the_same_day_is_another_one() {
+        let mut changed = transfer(day_of_test());
+        changed.payment.amount = kontofux_core::Money::from_minor(1, kontofux_core::Currency::EUR);
+        let now = ListState::fetched(HeldListing::all(vec![changed]), AT);
+        assert!(now.find(&transfer(day_of_test()), |_| true).is_err());
+    }
+
+    #[test]
     fn a_transfer_whose_day_has_passed_is_due() {
         assert_eq!(execution_text(day_of_test(), day_of_test()), format_date(day_of_test()));
         let past = day_of_test().add_days(-1);
