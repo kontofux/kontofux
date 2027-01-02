@@ -15,17 +15,21 @@
 //! Only the payments of one booking are added up, never any entries that
 //! happen to give the amount: those of one source and day that name the same
 //! booking by its reference, else the same batch of payments, and as many as
-//! the bank says it has. If one is missing (deleted, or unreadable), nothing
-//! is said.
+//! the bank says it has. If one is missing (deleted, or unreadable), no new
+//! entry is marked; those marked before still say what is left
+//! ([`Database::possible_duplicate_of`]).
 
 use std::collections::{HashMap, HashSet};
 
-use crate::extras::keys;
+use super::also_reported::AlsoReported;
+use crate::extras::{keys, ExactAmount};
 use crate::{Database, Date, Money, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
 
 /// What the payments of one booking have in common.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Batch<'a> {
+    /// The account whose data brought them in.
+    account: u64,
     source: TransactionSource,
     day: Date,
     reference: Reference<'a>,
@@ -55,7 +59,94 @@ impl<'a> Batch<'a> {
             }
             None => return None,
         };
-        Some(Batch { source: tx.provenance.source, day: tx.booking_date, reference, count })
+        let account = tx.provenance.origin_account_id.unwrap_or(tx.account_id);
+        Some(Batch { account, source: tx.provenance.source, day: tx.booking_date, reference, count })
+    }
+}
+
+/// The payments of one booking that are there, each with its index.
+pub(crate) struct Payments<'a> {
+    batch: Batch<'a>,
+    of: Vec<(usize, &'a Transaction)>,
+}
+
+/// How payments fit a total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Fit {
+    /// All are there and add up to it.
+    Whole,
+    /// It is the total the bank names for them, but they don't add up to it:
+    /// one is missing, or was changed.
+    Rest,
+    /// Some are missing and the bank names no total: it may be theirs.
+    Perhaps,
+}
+
+/// The booked ones of `transactions` that are a booking each, and the payments
+/// of those of several. One alone that only names its batch may be either: a
+/// total that differs from the batch's, e.g. by its fee, or the last payment.
+pub(crate) fn sort_out<'a>(
+    transactions: impl Iterator<Item = (usize, &'a Transaction)>,
+) -> (Vec<(usize, &'a Transaction)>, Vec<Payments<'a>>) {
+    let mut totals = Vec::new();
+    let mut batches: HashMap<Batch<'a>, Vec<(usize, &'a Transaction)>> = HashMap::new();
+    for (index, tx) in transactions.filter(|(_, tx)| tx.status.is_booked()) {
+        match Batch::of(tx) {
+            Some(batch) => batches.entry(batch).or_default().push((index, tx)),
+            None => totals.push((index, tx)),
+        }
+    }
+    let batches: Vec<Payments<'a>> = batches.into_iter().map(|(batch, of)| Payments { batch, of }).collect();
+    totals.extend(batches.iter().filter_map(|payments| match (payments.batch.reference, payments.of.as_slice()) {
+        (Reference::Batch(_), [only]) => Some(*only),
+        _ => None,
+    }));
+    (totals, batches)
+}
+
+impl<'a> Payments<'a> {
+    pub(crate) fn account(&self) -> u64 {
+        self.batch.account
+    }
+
+    pub(crate) fn day(&self) -> Date {
+        self.batch.day
+    }
+
+    pub(crate) fn transactions(&self) -> impl Iterator<Item = &'a Transaction> + '_ {
+        self.of.iter().map(|(_, tx)| *tx)
+    }
+
+    /// Whether as many are there as the bank says it has, as far as it does.
+    fn is_complete(&self) -> bool {
+        self.batch.count.is_none_or(|count| usize::try_from(count) == Ok(self.of.len()))
+    }
+
+    /// Their sum; `None` for one that can't be had, which is no booking's
+    /// amount.
+    fn sum(&self) -> Option<Money> {
+        let mut amounts = self.transactions().map(|tx| tx.amount);
+        let first = amounts.next()?;
+        amounts.try_fold(first, Money::checked_add).ok()
+    }
+
+    /// Whether `total` is the amount of their booking, or may be.
+    pub(crate) fn fit(&self, total: Money) -> Option<Fit> {
+        let sum = self.sum();
+        if self.of.len() > 1 && self.is_complete() && sum == Some(total) {
+            return Some(Fit::Whole);
+        }
+        let mut stated = self.transactions().filter_map(|tx| tx.extras.get(keys::BATCH_TOTAL)).peekable();
+        if stated.peek().is_some() {
+            let total = ExactAmount::of(total)?;
+            return stated.any(|stated| stated == total).then_some(Fit::Rest);
+        }
+        let sum = sum.filter(|sum| !self.is_complete() && sum.currency() == total.currency())?;
+        let more = match total.is_negative() {
+            true => total.minor() < sum.minor() && sum.is_negative(),
+            false => total.minor() > sum.minor() && !sum.is_negative(),
+        };
+        more.then_some(Fit::Perhaps)
     }
 }
 
@@ -77,26 +168,14 @@ struct Booked {
 impl Booked {
     fn of<'a>(transactions: impl Iterator<Item = (usize, &'a Transaction)>) -> Self {
         let mut booked = Self::default();
-        let mut payments: HashMap<Batch<'_>, Vec<(usize, Money)>> = HashMap::new();
-        for (index, tx) in transactions.filter(|(_, tx)| tx.status.is_booked()) {
-            match Batch::of(tx) {
-                Some(batch) => payments.entry(batch).or_default().push((index, tx.amount)),
-                None => booked.totals.entry(tx.amount).or_default().push((tx.booking_date, index)),
-            }
+        let (totals, batches) = sort_out(transactions);
+        for (index, tx) in totals {
+            booked.totals.entry(tx.amount).or_default().push((tx.booking_date, index));
         }
-        for (batch, payments) in payments {
-            let complete = batch.count.is_none_or(|count| usize::try_from(count) == Ok(payments.len()));
-            if let (Reference::Batch(_), [(index, amount)]) = (batch.reference, payments.as_slice()) {
-                // A total that differs from the batch's, e.g. by its fee.
-                booked.totals.entry(*amount).or_default().push((batch.day, *index));
-                continue;
-            }
-            let mut amounts = payments.iter().map(|(_, amount)| *amount);
-            let Some(first) = amounts.next().filter(|_| complete && payments.len() > 1) else { continue };
-            // A sum that can't be had is no booking's amount.
-            let Ok(sum) = amounts.try_fold(first, Money::checked_add) else { continue };
-            let indices = payments.into_iter().map(|(index, _)| index).collect();
-            booked.batches.entry(sum).or_default().push((batch.day, indices));
+        for payments in batches.iter().filter(|payments| payments.of.len() > 1 && payments.is_complete()) {
+            let Some(sum) = payments.sum() else { continue };
+            let indices = payments.of.iter().map(|(index, _)| *index).collect();
+            booked.batches.entry(sum).or_default().push((payments.batch.day, indices));
         }
         booked
     }
@@ -144,10 +223,20 @@ pub enum PossibleDuplicateOf {
     /// Another booking that looks the same.
     Booking,
     /// It is one payment of a booking the account also has as one total.
-    Total { amount: Money, day: Date },
+    /// Unless the payments are `whole`, they no longer add up to it: then only
+    /// the total has all of the money.
+    Total { amount: Money, day: Date, whole: bool },
+    /// It is one payment of a booking of which others are missing, and the
+    /// account may also have that as one total: the bank doesn't name its
+    /// amount.
+    PerhapsTotal,
     /// It is the total of a booking whose payments the account also has, so
-    /// many.
-    Payments { count: usize },
+    /// many. Unless they are `whole`, they don't add up to it, or may be those
+    /// of another.
+    Payments { count: usize, whole: bool },
+    /// Nothing: what looks the same stands for another booking of the same
+    /// bank connection, which has reported both.
+    BothReported,
     /// None of these is there (any more): nothing is to be deleted for it.
     Gone,
 }
@@ -170,46 +259,97 @@ fn other_version<'a>(tx: &Transaction, booked: impl Iterator<Item = &'a Transact
         let source = other.provenance.source;
         source != tx.provenance.source && !(from_bank && source == TransactionSource::Manual)
     };
+    // One that stands for another booking of the connection is none that this
+    // one is: deleting either would lose a payment.
+    let may_be = |other: &Transaction| other_source(other) && !both_reported(tx, other);
+
     let near = booked.clone().filter(|other| other.account_id == tx.account_id);
-    let near: Vec<&Transaction> = near.filter(|other| is_near(other.booking_date, tx.booking_date)).collect();
-    let version =
-        near.iter().position(|other| other.id == tx.id).and_then(|own| batched_version(&near, own, other_source));
-    version.unwrap_or_else(|| {
-        // Also a booking in the account one of the two was moved away from.
-        let accounts = |tx: &Transaction| [Some(tx.account_id), tx.provenance.origin_account_id];
-        let of_account =
-            |other: &Transaction| accounts(other).iter().flatten().any(|id| accounts(tx).contains(&Some(*id)));
-        let looks_the_same = |other: &Transaction| {
-            let on_value_date = other.value_date == Some(tx.booking_date) || tx.value_date == Some(other.booking_date);
-            other.amount == tx.amount && (on_value_date || is_near(other.booking_date, tx.booking_date))
-        };
-        match booked.into_iter().any(|other| of_account(other) && other_source(other) && looks_the_same(other)) {
-            true => PossibleDuplicateOf::Booking,
-            false => PossibleDuplicateOf::Gone,
-        }
-    })
+    let near = sort_out(near.filter(|other| is_near(other.booking_date, tx.booking_date)).enumerate());
+    // Also a booking in the account one of the two was moved away from.
+    let accounts = |tx: &Transaction| [Some(tx.account_id), tx.provenance.origin_account_id];
+    let of_account = |other: &Transaction| accounts(other).iter().flatten().any(|id| accounts(tx).contains(&Some(*id)));
+    let looks_the_same = |other: &Transaction| {
+        let on_value_date = other.value_date == Some(tx.booking_date) || tx.value_date == Some(other.booking_date);
+        other.amount == tx.amount && (on_value_date || is_near(other.booking_date, tx.booking_date))
+    };
+    let like: Vec<&Transaction> = booked.filter(|other| of_account(other) && looks_the_same(other)).collect();
+
+    let batched = batched_version(tx, &near, may_be);
+    match batched {
+        Some((Fit::Whole | Fit::Rest, version)) => version,
+        _ if like.iter().any(|other| may_be(other)) => PossibleDuplicateOf::Booking,
+        Some((Fit::Perhaps, version)) => version,
+        None if like.iter().any(|other| other_source(other)) => PossibleDuplicateOf::BothReported,
+        None => match batched_version(tx, &near, other_source) {
+            Some((Fit::Whole | Fit::Rest, _)) => PossibleDuplicateOf::BothReported,
+            _ => PossibleDuplicateOf::Gone,
+        },
+    }
 }
 
-/// The total of the booking that the one at `own` among the transactions
-/// `near` it is a payment of, or the payments of the one it is the total of,
-/// from an `other_source`.
+/// Whether a bank connection has reported both: one of them is its, and it
+/// reports another booking of its own as the other one.
+fn both_reported(one: &Transaction, other: &Transaction) -> bool {
+    let stands_for_one_of =
+        |tx: &Transaction, source| AlsoReported::noted_on(tx).is_some_and(|reported| reported.source() == source);
+    stands_for_one_of(one, other.provenance.source) || stands_for_one_of(other, one.provenance.source)
+}
+
+/// The total of the booking that `tx` is a payment of, or the payments of the
+/// one it is the total of, among the `totals` and `batches` near it that
+/// `may_be` it, and how they fit: the nearest, of payments the best.
 fn batched_version(
-    near: &[&Transaction],
-    own: usize,
-    other_source: impl Fn(&Transaction) -> bool,
-) -> Option<PossibleDuplicateOf> {
-    let days_away = |day: Date| near[own].booking_date.days_until(day).abs();
-    let Booked { totals, batches } = Booked::of(near.iter().copied().enumerate());
-    let amount = near[own].amount;
-    if totals.get(&amount).is_some_and(|totals| totals.iter().any(|(_, index)| *index == own)) {
-        let of_others = |(_, payments): &&(Date, Vec<usize>)| payments.iter().all(|&index| other_source(near[index]));
-        let batches = batches.get(&amount)?.iter().filter(of_others);
-        let (_, payments) = batches.min_by_key(|(day, payments)| (days_away(*day), payments.first().copied()))?;
-        return Some(PossibleDuplicateOf::Payments { count: payments.len() });
+    tx: &Transaction,
+    (totals, batches): &(Vec<(usize, &Transaction)>, Vec<Payments<'_>>),
+    may_be: impl Fn(&Transaction) -> bool,
+) -> Option<(Fit, PossibleDuplicateOf)> {
+    let days_away = |day: Date| tx.booking_date.days_until(day).abs();
+    let is_total = totals.iter().any(|(_, total)| total.id == tx.id);
+    let payments = batches.iter().filter(|payments| is_total && payments.transactions().all(&may_be));
+    let payments = payments.filter_map(|payments| Some((payments.fit(tx.amount)?, payments)));
+    let first = |payments: &Payments<'_>| payments.transactions().map(|tx| tx.id).min();
+    if let Some((fit, payments)) = payments.min_by_key(|(fit, of)| (*fit, days_away(of.day()), first(of))) {
+        let count = payments.of.len();
+        return Some((fit, PossibleDuplicateOf::Payments { count, whole: fit == Fit::Whole }));
     }
-    let of_own = |batches: &[(Date, Vec<usize>)]| batches.iter().any(|(_, payments)| payments.contains(&own));
-    let (sum, _) = batches.iter().find(|(_, batches)| of_own(batches))?;
-    let totals = totals.get(sum)?.iter().filter(|(_, index)| other_source(near[*index]));
-    let (day, _) = totals.min_by_key(|(day, index)| (days_away(*day), *index))?;
-    Some(PossibleDuplicateOf::Total { amount: *sum, day: *day })
+    let own = batches.iter().find(|payments| payments.transactions().any(|payment| payment.id == tx.id))?;
+    let totals = totals.iter().filter(|(_, total)| may_be(total));
+    let totals = totals.filter_map(|(_, total)| Some((own.fit(total.amount)?, total)));
+    let (fit, total) = totals.min_by_key(|(_, total)| (days_away(total.booking_date), total.id))?;
+    let version = match fit {
+        Fit::Perhaps => PossibleDuplicateOf::PerhapsTotal,
+        _ => PossibleDuplicateOf::Total { amount: total.amount, day: total.booking_date, whole: fit == Fit::Whole },
+    };
+    Some((fit, version))
+}
+
+/// The accounts, totals and days of the collective bookings from bank syncs
+/// whose payments the user deleted, all or some of them. Only those whose
+/// payments Kontofux numbered by the booking's reference (`reference#2`):
+/// nothing else is known of a deleted payment's booking.
+pub(crate) fn deleted_totals(database: &Database) -> Vec<(u64, Money, Date)> {
+    let from_bank = |source| matches!(source, TransactionSource::BankSync { .. });
+    let mut payments: HashMap<(u64, TransactionSource, Date, &str), Vec<Money>> = HashMap::new();
+    for deleted in database.dismissed_bookings.iter().filter(|deleted| deleted.booked && from_bank(deleted.source)) {
+        if let Some(booking) = deleted.bank_ref.as_deref().and_then(numbered) {
+            let key = (deleted.account_id, deleted.source, deleted.booking_date, booking);
+            payments.entry(key).or_default().push(deleted.amount);
+        }
+    }
+    if payments.is_empty() {
+        return Vec::new();
+    }
+    for tx in database.transactions.iter().filter(|tx| tx.status.is_booked() && from_bank(tx.provenance.source)) {
+        if let Some(Batch { account, source, day, reference: Reference::Booking(booking), .. }) = Batch::of(tx) {
+            if let Some(deleted) = payments.get_mut(&(account, source, day, booking)) {
+                deleted.push(tx.amount);
+            }
+        }
+    }
+    let total = |((account, _, day, _), amounts): (_, Vec<Money>)| {
+        let (first, rest) = amounts.split_first()?;
+        let sum = rest.iter().try_fold(*first, |sum, amount| sum.checked_add(*amount)).ok()?;
+        Some((account, sum, day))
+    };
+    payments.into_iter().filter_map(total).collect()
 }

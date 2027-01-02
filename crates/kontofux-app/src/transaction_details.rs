@@ -107,14 +107,27 @@ fn possible_duplicate_row(database: &Database, tx: &Transaction, settings: Setti
         PossibleDuplicateOf::Booking => gettext(
             "When this transaction was added, the account had a booking from another source that looks the same. If it is the same booking, delete one of them; if not, mark this one reviewed.",
         ),
-        PossibleDuplicateOf::Total { amount, day } => gettext(
-            // Translators: shown at one payment of a collective booking
-            // ("Sammelbuchung"). {amount} and {date} are those of the total.
-            "This is one payment of a collective booking. The account also has the whole booking as one total from another source: {amount} on {date}. Keep either the total or all the payments: delete the total or every payment, and mark what you keep reviewed. If they are different bookings, mark this one reviewed.",
-        )
+        PossibleDuplicateOf::Total { amount, day, whole } => match whole {
+            true => gettext(
+                // Translators: shown at one payment of a collective booking
+                // ("Sammelbuchung"). {amount} and {date} are those of the total.
+                "This is one payment of a collective booking. The account also has the whole booking as one total from another source: {amount} on {date}. Keep either the total or all the payments: delete the total or every payment, and mark what you keep reviewed. If they are different bookings, mark this one reviewed.",
+            ),
+            false => gettext(
+                // Translators: shown at one payment of a collective booking
+                // ("Sammelbuchung") of which others were deleted. {amount} and
+                // {date} are those of the total.
+                "This is one payment of a collective booking. The account also has the whole booking as one total from another source: {amount} on {date}. The payments that are left no longer add up to it, for example because you deleted one. So keep the total, and delete the payments that are left. If they are different bookings, mark this one reviewed.",
+            ),
+        }
         .replace("{amount}", &crate::report_text::money_text(settings, amount.checked_abs().unwrap_or(amount)))
         .replace("{date}", &format_date(day)),
-        PossibleDuplicateOf::Payments { count } => ngettext(
+        PossibleDuplicateOf::PerhapsTotal => gettext(
+            // Translators: shown at one payment of a collective booking
+            // ("Sammelbuchung") of which others were deleted.
+            "This is one payment of a collective booking, and not all of its payments are there any more. If the account also has the whole booking as one total, keep the total and delete the payments that are left. If not, mark this one reviewed.",
+        ),
+        PossibleDuplicateOf::Payments { count, whole: true } => ngettext(
             // Translators: shown at the total of a collective booking
             // ("Sammelbuchung"); {n} is the number of its payments.
             "This is the total of a collective booking. The account also has its {n} payment one by one from another source. Keep either the total or all the payments: delete the total or every payment, and mark what you keep reviewed. If they are different bookings, mark this one reviewed.",
@@ -122,6 +135,18 @@ fn possible_duplicate_row(database: &Database, tx: &Transaction, settings: Setti
             u32::try_from(count).unwrap_or(u32::MAX),
         )
         .replace("{n}", &count.to_string()),
+        PossibleDuplicateOf::Payments { count, whole: false } => ngettext(
+            // Translators: shown at the total of a collective booking
+            // ("Sammelbuchung") of which payments were deleted; {n} is the
+            // number of those left.
+            "The account also has {n} payment of a collective booking from another source, but not the whole booking. If this transaction is its total, keep this one and delete that payment. If not, mark this one reviewed.",
+            "The account also has {n} payments of a collective booking from another source, but not the whole booking. If this transaction is its total, keep this one and delete those payments. If not, mark this one reviewed.",
+            u32::try_from(count).unwrap_or(u32::MAX),
+        )
+        .replace("{n}", &count.to_string()),
+        PossibleDuplicateOf::BothReported => gettext(
+            "When this transaction was added, the account had a booking from another source that looks the same. But your bank has reported both, so they are two bookings: keep both, and mark this one reviewed.",
+        ),
         PossibleDuplicateOf::Gone => gettext(
             "When this transaction was added, the account seemed to have it already. Now no other booking looks the same. If it isn't there in another form, mark it reviewed.",
         ),
@@ -631,7 +656,11 @@ mod tests {
                 .map(|(minor, bank_ref)| add(minor, bank_ref, ImportFormat::Camt, !total_marked));
             if total_marked {
                 let row = first_row(&database, total);
-                database.remove_transactions(&payments.into()).unwrap();
+                database.remove_transaction(payments[1]).unwrap();
+                let rest = first_row(&database, total);
+                assert!(rest.contains("has 1 payment of a collective booking"), "{rest}");
+                assert!(rest.contains("keep this one and delete that payment"), "{rest}");
+                database.remove_transaction(payments[0]).unwrap();
                 let alone = first_row(&database, total);
                 assert!(alone.contains("no other booking looks the same") && !alone.contains("delete"), "{alone}");
                 assert!(row.starts_with("Possible duplicate: This is the total of a collective booking."), "{row}");
@@ -643,10 +672,44 @@ mod tests {
                 assert!(row.starts_with("Possible duplicate: This is one payment of a collective booking."), "{row}");
                 assert!(row.contains("1.200,00 €") && !row.contains("-1.200") && row.contains("16"), "{row}");
             }
+            database.remove_transaction(payments[1]).unwrap();
+            let row = first_row(&database, payments[0]);
+            assert!(row.contains("not all of its payments are there any more"), "{row}");
+            assert!(row.contains("keep the total and delete the payments that are left"), "{row}");
+            let named = kontofux_core::extras::ExactAmount::of(eur(-120_000)).unwrap();
+            let tx = database.transaction_mut(payments[0]).unwrap();
+            tx.extras = tx.extras.edit().put(keys::BATCH_TOTAL, named).clone().build();
+            let row = first_row(&database, payments[0]);
+            assert!(row.contains("1.200,00 €") && row.contains("So keep the total"), "{row}");
             database.remove_transaction(total).unwrap();
             let row = first_row(&database, payments[0]);
             assert!(row.contains("no other booking looks the same") && !row.contains("delete"), "{row}");
         }
+    }
+
+    /// Two bookings the bank reported both are to be kept.
+    #[test]
+    fn a_booking_that_stands_for_another_is_not_to_be_deleted() {
+        let mut database = database();
+        let mut add = |source, change: &dyn Fn(&mut kontofux_core::extras::ExtrasBuilder)| {
+            let tx = Transaction { amount: eur(-290), booking_date: day(16), ..Transaction::default() };
+            let id = database.add_transaction(1, tx).unwrap();
+            let tx = database.transaction_mut(id).unwrap();
+            tx.provenance.source = source;
+            let mut extras = kontofux_core::BankExtras::builder();
+            change(&mut extras);
+            tx.extras = extras.build();
+            id
+        };
+        add(TransactionSource::FileImport(ImportFormat::Camt), &|extras| {
+            extras.text(keys::ALSO_REPORTED_AS, "2 2026-05-17 fp1:00112233445566778899aabbccddeeff#0 B1");
+        });
+        let marked = add(TransactionSource::BankSync { connection_id: 2 }, &|extras| {
+            extras.mark(keys::POSSIBLE_DUPLICATE, true);
+        });
+        let tx = database.transaction(marked).unwrap();
+        let row = shown(&transaction_details(&database, tx, DetailsContext::default()).payment).remove(0);
+        assert!(row.contains("your bank has reported both") && !row.contains("delete"), "{row}");
     }
 
     #[test]

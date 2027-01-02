@@ -104,7 +104,7 @@
 //   source's total, a sync and an import mark what comes second (`batches`).
 
 mod also_reported;
-mod batches;
+pub(crate) mod batches;
 mod complete;
 mod earlier;
 mod overlap;

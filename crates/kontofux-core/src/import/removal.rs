@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::sync::batches;
 use crate::{Database, Date, Money, MoneyError, Transaction, TransactionSource};
 
 /// What removing an import does with the transactions it brought in, each
@@ -42,8 +43,10 @@ pub struct ImportRemoval {
     pub also_imported: Vec<u64>,
     /// Unchanged, but the user deleted a booking of the bank's that may be
     /// the same: no sync brings that one again, so this may be the only copy
-    /// left. Kept, also where they only happen to have the same amount within
-    /// two weeks: one too many is seen and deleted, one lost isn't.
+    /// left. Or a payment of a booking whose total, or the total of one whose
+    /// payments, the user deleted so. Kept, also where they only happen to have
+    /// the same amount within two weeks: one too many is seen and deleted, one
+    /// lost isn't.
     pub bank_copy_deleted: Vec<u64>,
 }
 
@@ -164,28 +167,52 @@ impl Database {
 /// of a purchase that the bank books a week later.
 const DELETED_COPY_DAYS: i64 = 14;
 
-/// The bookings from bank syncs the user deleted, by account and amount.
-struct DeletedOfBank(HashMap<(u64, Money), Vec<Date>>);
+/// What the user deleted of a bank's, where a file may have the only copy left.
+struct DeletedOfBank {
+    /// The bookings from bank syncs, by account and amount; also the totals of
+    /// those deleted payment by payment.
+    bookings: HashMap<u64, HashMap<Money, Vec<Date>>>,
+    /// The transactions that are payments of a booking that may be one of
+    /// these.
+    payments: HashSet<u64>,
+}
 
 impl DeletedOfBank {
     fn of(database: &Database) -> Self {
-        let mut days: HashMap<(u64, Money), Vec<Date>> = HashMap::new();
+        let mut bookings: HashMap<u64, HashMap<Money, Vec<Date>>> = HashMap::new();
+        let mut add = |account: u64, amount: Money, day: Date| {
+            bookings.entry(account).or_default().entry(amount).or_default().push(day);
+        };
         for deleted in database.dismissed_bookings.iter().filter(|deleted| deleted.booked) {
             if matches!(deleted.source, TransactionSource::BankSync { .. }) {
-                days.entry((deleted.account_id, deleted.amount)).or_default().push(deleted.booking_date);
+                add(deleted.account_id, deleted.amount, deleted.booking_date);
             }
         }
-        Self(days)
+        batches::deleted_totals(database).into_iter().for_each(|(account, total, day)| add(account, total, day));
+        let imported = |tx: &&Transaction| tx.provenance.import_batch.is_some();
+        let (_, batches) = batches::sort_out(database.transactions.iter().filter(imported).enumerate());
+        let may_be_deleted = |payments: &&batches::Payments<'_>| {
+            let bookings = bookings.get(&payments.account()).into_iter().flatten();
+            let mut near = bookings.filter(|(_, days)| days.iter().any(|day| is_near(*day, payments.day())));
+            near.any(|(total, _)| payments.fit(*total).is_some())
+        };
+        let payments = batches.iter().filter(may_be_deleted).flat_map(|payments| payments.transactions());
+        let payments = payments.map(|tx| tx.id).collect();
+        Self { bookings, payments }
     }
 
-    /// Whether one of them may be the booking `tx`: of its amount, at most
-    /// [`DELETED_COPY_DAYS`] days from it.
+    /// Whether one of them may be the booking `tx`, of its amount at most
+    /// [`DELETED_COPY_DAYS`] days from it, or that `tx` is a payment of.
     fn may_be(&self, tx: &Transaction) -> bool {
         let account = tx.provenance.origin_account_id.unwrap_or(tx.account_id);
-        let days = self.0.get(&(account, tx.amount));
-        let near = |day: &Date| day.days_until(tx.booking_date).abs() <= DELETED_COPY_DAYS;
-        tx.status.is_booked() && days.is_some_and(|days| days.iter().any(near))
+        let days = self.bookings.get(&account).and_then(|bookings| bookings.get(&tx.amount));
+        let is_one = days.is_some_and(|days| days.iter().any(|day| is_near(*day, tx.booking_date)));
+        tx.status.is_booked() && (is_one || self.payments.contains(&tx.id))
     }
+}
+
+fn is_near(deleted: Date, day: Date) -> bool {
+    deleted.days_until(day).abs() <= DELETED_COPY_DAYS
 }
 
 #[cfg(test)]

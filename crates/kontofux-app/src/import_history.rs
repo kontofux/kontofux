@@ -191,8 +191,8 @@ pub fn removal_question(removal: &ImportRemoval) -> String {
     if !removal.bank_copy_deleted.is_empty() {
         sentences.push(
             ngettext(
-                "{n} entry stays because you deleted a booking of the same amount from your bank, which won’t come back.",
-                "{n} entries stay because you deleted bookings of the same amounts from your bank, which won’t come back.",
+                "{n} entry stays because it may be a booking from your bank that you deleted, which won’t come back.",
+                "{n} entries stay because they may be bookings from your bank that you deleted, which won’t come back.",
                 count(removal.bank_copy_deleted.len()),
             )
             .replace("{n}", &removal.bank_copy_deleted.len().to_string()),
@@ -288,7 +288,7 @@ mod tests {
         assert!(removal_question(&handed_over).contains("1 entry a later import holds too stays with that import."));
         let copy_deleted = ImportRemoval { bank_copy_deleted: vec![7], ..removal(2, 0, 0) };
         assert!(removal_question(&copy_deleted).contains(
-            "1 entry stays because you deleted a booking of the same amount from your bank, which won’t come back."
+            "1 entry stays because it may be a booking from your bank that you deleted, which won’t come back."
         ));
         assert_eq!(
             removal_question(&removal(1, 2, 2)),

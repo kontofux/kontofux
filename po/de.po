@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2027-01-02 14:28+0100\n"
+"POT-Creation-Date: 2027-01-02 15:18+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -76,7 +76,7 @@ msgstr "Kontoinhaber"
 
 #: apps/gnome/resources/account-dialog.ui:87
 #: apps/gnome/resources/transaction-dialog.ui:104
-#: crates/kontofux-app/src/transaction_details.rs:362
+#: crates/kontofux-app/src/transaction_details.rs:387
 msgid "Comment"
 msgstr "Kommentar"
 
@@ -161,14 +161,14 @@ msgid "BIC"
 msgstr "BIC"
 
 #: apps/gnome/resources/account-dialog.ui:188
-#: crates/kontofux-app/src/transaction_details.rs:317
+#: crates/kontofux-app/src/transaction_details.rs:342
 msgid "Account Number"
 msgstr "Kontonummer"
 
 #: apps/gnome/resources/account-dialog.ui:194
 #: apps/gnome/src/bank_connections.rs:294 apps/gnome/src/bank_setup.rs:1186
 #: apps/gnome/src/bank_setup.rs:1349 apps/gnome/src/bank_setup.rs:1363
-#: crates/kontofux-app/src/transaction_details.rs:318
+#: crates/kontofux-app/src/transaction_details.rs:343
 msgid "Bank Code"
 msgstr "Bankleitzahl"
 
@@ -319,7 +319,7 @@ msgstr ""
 #: apps/gnome/resources/reports-view.ui:735
 #: crates/kontofux-app/src/overview.rs:345
 #: crates/kontofux-app/src/overview.rs:753
-#: crates/kontofux-app/src/transaction_details.rs:410
+#: crates/kontofux-app/src/transaction_details.rs:435
 msgid "Securities"
 msgstr "Wertpapiere"
 
@@ -556,7 +556,7 @@ msgid "Transaction"
 msgstr "Transaktion"
 
 #: apps/gnome/resources/transaction-dialog.ui:60
-#: crates/kontofux-app/src/transaction_details.rs:311
+#: crates/kontofux-app/src/transaction_details.rs:336
 msgid "Counterparty"
 msgstr "Gegenseite"
 
@@ -566,7 +566,7 @@ msgstr "Gegenseite"
 #: apps/gnome/src/order_review.rs:210
 #: crates/kontofux-app/src/order_review.rs:31
 #: apps/gnome/src/payment_form.rs:175 apps/gnome/src/payment_orders_view.rs:387
-#: crates/kontofux-app/src/transaction_details.rs:362
+#: crates/kontofux-app/src/transaction_details.rs:387
 msgid "Purpose"
 msgstr "Verwendungszweck"
 
@@ -583,27 +583,27 @@ msgstr "Betrag"
 #: crates/kontofux-app/src/debit_returns.rs:165
 #: crates/kontofux-app/src/debit_returns.rs:209
 #: crates/kontofux-app/src/import_table.rs:1025
-#: crates/kontofux-app/src/transaction_details.rs:373
+#: crates/kontofux-app/src/transaction_details.rs:398
 msgid "Booking Date"
 msgstr "Buchungsdatum"
 
 #: apps/gnome/resources/transaction-dialog.ui:92
 #: crates/kontofux-app/src/debit_returns.rs:166
 #: crates/kontofux-app/src/import_table.rs:1026
-#: crates/kontofux-app/src/transaction_details.rs:374
+#: crates/kontofux-app/src/transaction_details.rs:399
 msgid "Value Date"
 msgstr "Wertstellung"
 
 #: apps/gnome/resources/transaction-dialog.ui:112
 #: apps/gnome/src/bank_connections.rs:311
 #: crates/kontofux-app/src/import_table.rs:1044
-#: crates/kontofux-app/src/transaction_details.rs:376
+#: crates/kontofux-app/src/transaction_details.rs:401
 msgid "Status"
 msgstr "Status"
 
 #: apps/gnome/resources/transaction-dialog.ui:116
 #: crates/kontofux-app/src/import_table.rs:540
-#: crates/kontofux-app/src/transaction_details.rs:370
+#: crates/kontofux-app/src/transaction_details.rs:395
 msgid "Booked"
 msgstr "Gebucht"
 
@@ -612,7 +612,7 @@ msgid "Off for a planned or pending transaction"
 msgstr "Aus bei einer geplanten oder vorgemerkten Transaktion"
 
 #: apps/gnome/resources/transaction-dialog.ui:124
-#: crates/kontofux-app/src/transaction_details.rs:377
+#: crates/kontofux-app/src/transaction_details.rs:402
 msgid "Reviewed"
 msgstr "Geprüft"
 
@@ -2865,7 +2865,7 @@ msgstr "Zahlungsempfänger"
 #: apps/gnome/src/order_review.rs:202
 #: crates/kontofux-app/src/order_review.rs:30
 #: apps/gnome/src/payment_form.rs:172 apps/gnome/src/payment_form.rs:183
-#: crates/kontofux-app/src/transaction_details.rs:307
+#: crates/kontofux-app/src/transaction_details.rs:332
 #: crates/kontofux-app/src/trusted_payees.rs:230
 #: apps/gnome/src/trusted_payees_view.rs:257
 msgid "Recipient"
@@ -5272,7 +5272,7 @@ msgstr ""
 #: crates/kontofux-app/src/debit_returns.rs:210
 #: crates/kontofux-app/src/import_table.rs:1040
 #: crates/kontofux-app/src/rule_dialog.rs:74
-#: crates/kontofux-app/src/transaction_details.rs:423
+#: crates/kontofux-app/src/transaction_details.rs:448
 msgid "Mandate Reference"
 msgstr "Mandatsreferenz"
 
@@ -5280,25 +5280,25 @@ msgstr "Mandatsreferenz"
 #: crates/kontofux-app/src/debit_returns.rs:211
 #: crates/kontofux-app/src/import_table.rs:1041
 #: crates/kontofux-app/src/rule_dialog.rs:73
-#: crates/kontofux-app/src/transaction_details.rs:424
+#: crates/kontofux-app/src/transaction_details.rs:449
 msgid "Creditor ID"
 msgstr "Gläubiger-ID"
 
 #: crates/kontofux-app/src/debit_returns.rs:170
 #: crates/kontofux-app/src/import_table.rs:1039
 #: apps/gnome/src/order_review.rs:212 apps/gnome/src/payment_orders_view.rs:388
-#: crates/kontofux-app/src/transaction_details.rs:425
+#: crates/kontofux-app/src/transaction_details.rs:450
 msgid "End-to-End Reference"
 msgstr "Ende-zu-Ende-Referenz"
 
 #: crates/kontofux-app/src/debit_returns.rs:171
-#: crates/kontofux-app/src/transaction_details.rs:428
+#: crates/kontofux-app/src/transaction_details.rs:453
 msgid "Bank Reference"
 msgstr "Bankreferenz"
 
 #: crates/kontofux-app/src/debit_returns.rs:172
 #: crates/kontofux-app/src/rule_dialog.rs:75
-#: crates/kontofux-app/src/transaction_details.rs:447
+#: crates/kontofux-app/src/transaction_details.rs:472
 msgid "Transaction Code"
 msgstr "Geschäftsvorfallcode"
 
@@ -8214,17 +8214,17 @@ msgstr[1] "{n} Umsätze, die Ihre Bank seitdem gemeldet hat, bleiben."
 
 #: crates/kontofux-app/src/import_history.rs:194
 msgid ""
-"{n} entry stays because you deleted a booking of the same amount from your "
-"bank, which won’t come back."
+"{n} entry stays because it may be a booking from your bank that you deleted, "
+"which won’t come back."
 msgid_plural ""
-"{n} entries stay because you deleted bookings of the same amounts from your "
-"bank, which won’t come back."
+"{n} entries stay because they may be bookings from your bank that you "
+"deleted, which won’t come back."
 msgstr[0] ""
-"{n} Umsatz bleibt, weil Sie einen Umsatz Ihrer Bank mit demselben Betrag "
-"gelöscht haben, der nicht wiederkommt."
+"{n} Umsatz bleibt, weil er eine Buchung Ihrer Bank sein kann, die Sie "
+"gelöscht haben und die nicht wiederkommt."
 msgstr[1] ""
-"{n} Umsätze bleiben, weil Sie Umsätze Ihrer Bank mit denselben Beträgen "
-"gelöscht haben, die nicht wiederkommen."
+"{n} Umsätze bleiben, weil sie Buchungen Ihrer Bank sein können, die Sie "
+"gelöscht haben und die nicht wiederkommen."
 
 #: crates/kontofux-app/src/import_history.rs:204
 msgid "{n} entry a later import holds too stays with that import."
@@ -8559,7 +8559,7 @@ msgstr "Auftraggeber oder Empfänger"
 #. Translators: who money came from, as banks call them on a
 #. statement (the other way round it is the "Recipient").
 #: crates/kontofux-app/src/import_table.rs:1033
-#: crates/kontofux-app/src/transaction_details.rs:310
+#: crates/kontofux-app/src/transaction_details.rs:335
 msgid "Payer"
 msgstr "Auftraggeber"
 
@@ -8576,7 +8576,7 @@ msgid "Payer’s or Payee’s BIC"
 msgstr "BIC des Auftraggebers oder Empfängers"
 
 #: crates/kontofux-app/src/import_table.rs:1038
-#: crates/kontofux-app/src/transaction_details.rs:375
+#: crates/kontofux-app/src/transaction_details.rs:400
 msgid "Booking Text"
 msgstr "Buchungstext"
 
@@ -10832,7 +10832,7 @@ msgstr "Lizenz"
 
 #. Translators: how a transaction got into Kontofux.
 #: crates/kontofux-app/src/plugins_page.rs:284
-#: crates/kontofux-app/src/transaction_details.rs:457
+#: crates/kontofux-app/src/transaction_details.rs:482
 msgid "Source"
 msgstr "Herkunft"
 
@@ -12725,7 +12725,7 @@ msgid "Counterparty, Purpose or Booking Text Contains"
 msgstr "Gegenseite, Verwendungszweck oder Buchungstext enthält"
 
 #: crates/kontofux-app/src/rule_dialog.rs:72
-#: crates/kontofux-app/src/transaction_details.rs:311
+#: crates/kontofux-app/src/transaction_details.rs:336
 msgid "Counterparty IBAN"
 msgstr "IBAN der Gegenseite"
 
@@ -14147,7 +14147,7 @@ msgstr ""
 
 #. Translators: shown at one payment of a collective booking
 #. ("Sammelbuchung"). {amount} and {date} are those of the total.
-#: crates/kontofux-app/src/transaction_details.rs:113
+#: crates/kontofux-app/src/transaction_details.rs:114
 msgid ""
 "This is one payment of a collective booking. The account also has the whole "
 "booking as one total from another source: {amount} on {date}. Keep either "
@@ -14161,9 +14161,41 @@ msgstr ""
 "Summe oder jede Zahlung und markieren Sie als geprüft, was Sie behalten. "
 "Sind es verschiedene Buchungen, markieren Sie diese als geprüft."
 
+#. Translators: shown at one payment of a collective booking
+#. ("Sammelbuchung") of which others were deleted. {amount} and
+#. {date} are those of the total.
+#: crates/kontofux-app/src/transaction_details.rs:120
+msgid ""
+"This is one payment of a collective booking. The account also has the whole "
+"booking as one total from another source: {amount} on {date}. The payments "
+"that are left no longer add up to it, for example because you deleted one. "
+"So keep the total, and delete the payments that are left. If they are "
+"different bookings, mark this one reviewed."
+msgstr ""
+"Dies ist eine Zahlung einer Sammelbuchung. Das Konto hat die ganze "
+"Sammelbuchung auch als eine Summe aus einer anderen Quelle: {amount} am "
+"{date}. Die übrigen Zahlungen ergeben diese Summe nicht mehr, zum Beispiel "
+"weil Sie eine gelöscht haben. Behalten Sie deshalb die Summe und löschen Sie"
+" die übrigen Zahlungen. Sind es verschiedene Buchungen, markieren Sie diese "
+"als geprüft."
+
+#. Translators: shown at one payment of a collective booking
+#. ("Sammelbuchung") of which others were deleted.
+#: crates/kontofux-app/src/transaction_details.rs:128
+msgid ""
+"This is one payment of a collective booking, and not all of its payments are "
+"there any more. If the account also has the whole booking as one total, keep "
+"the total and delete the payments that are left. If not, mark this one "
+"reviewed."
+msgstr ""
+"Dies ist eine Zahlung einer Sammelbuchung, von der nicht mehr alle Zahlungen"
+" da sind. Hat das Konto die ganze Sammelbuchung auch als eine Summe, "
+"behalten Sie die Summe und löschen Sie die übrigen Zahlungen. Wenn nicht, "
+"markieren Sie diese als geprüft."
+
 #. Translators: shown at the total of a collective booking
 #. ("Sammelbuchung"); {n} is the number of its payments.
-#: crates/kontofux-app/src/transaction_details.rs:120
+#: crates/kontofux-app/src/transaction_details.rs:133
 msgid ""
 "This is the total of a collective booking. The account also has its {n} "
 "payment one by one from another source. Keep either the total or all the "
@@ -14187,130 +14219,163 @@ msgstr[1] ""
 "Sie als geprüft, was Sie behalten. Sind es verschiedene Buchungen, markieren "
 "Sie diese als geprüft."
 
-#: crates/kontofux-app/src/transaction_details.rs:126
+#. Translators: shown at the total of a collective booking
+#. ("Sammelbuchung") of which payments were deleted; {n} is the
+#. number of those left.
+#: crates/kontofux-app/src/transaction_details.rs:142
+msgid ""
+"The account also has {n} payment of a collective booking from another "
+"source, but not the whole booking. If this transaction is its total, keep "
+"this one and delete that payment. If not, mark this one reviewed."
+msgid_plural ""
+"The account also has {n} payments of a collective booking from another "
+"source, but not the whole booking. If this transaction is its total, keep "
+"this one and delete those payments. If not, mark this one reviewed."
+msgstr[0] ""
+"Das Konto hat auch {n} Zahlung einer Sammelbuchung aus einer anderen Quelle,"
+" aber nicht die ganze Sammelbuchung. Ist dieser Umsatz ihre Summe, behalten "
+"Sie ihn und löschen Sie diese Zahlung. Wenn nicht, markieren Sie ihn als "
+"geprüft."
+msgstr[1] ""
+"Das Konto hat auch {n} Zahlungen einer Sammelbuchung aus einer anderen "
+"Quelle, aber nicht die ganze Sammelbuchung. Ist dieser Umsatz ihre Summe, "
+"behalten Sie ihn und löschen Sie diese Zahlungen. Wenn nicht, markieren Sie "
+"ihn als geprüft."
+
+#: crates/kontofux-app/src/transaction_details.rs:148
+msgid ""
+"When this transaction was added, the account had a booking from another "
+"source that looks the same. But your bank has reported both, so they are two "
+"bookings: keep both, and mark this one reviewed."
+msgstr ""
+"Als dieser Umsatz hinzukam, hatte das Konto eine gleich aussehende Buchung "
+"aus einer anderen Quelle. Ihre Bank hat aber beide gemeldet, es sind also "
+"zwei Buchungen: Behalten Sie beide und markieren Sie diese als geprüft."
+
+#: crates/kontofux-app/src/transaction_details.rs:151
 msgid ""
 "When this transaction was added, the account seemed to have it already. Now "
 "no other booking looks the same. If it isn't there in another form, mark it "
 "reviewed."
 msgstr ""
 "Als dieser Umsatz hinzukam, schien ihn das Konto schon zu haben. Jetzt sieht "
-"keine andere Buchung gleich aus. Wenn er nicht in anderer Form vorhanden ist, "
-"markieren Sie ihn als geprüft."
+"keine andere Buchung gleich aus. Wenn er nicht in anderer Form vorhanden "
+"ist, markieren Sie ihn als geprüft."
 
 #. Translators: how the bank reports a booking: its day and who the
 #. money went to or came from.
-#: crates/kontofux-app/src/transaction_details.rs:141
+#: crates/kontofux-app/src/transaction_details.rs:166
 msgid "On {date}: {name}"
 msgstr "Am {date}: {name}"
 
-#: crates/kontofux-app/src/transaction_details.rs:142
+#: crates/kontofux-app/src/transaction_details.rs:167
 msgid "On {date}"
 msgstr "Am {date}"
 
 #. Translators: heads the bank's version of a booking that the account
 #. has from a statement file or an earlier connection already, and that
 #. was therefore left out.
-#: crates/kontofux-app/src/transaction_details.rs:147
+#: crates/kontofux-app/src/transaction_details.rs:172
 msgid "Also Reported by Your Bank"
 msgstr "Auch von Ihrer Bank gemeldet"
 
-#: crates/kontofux-app/src/transaction_details.rs:307
+#: crates/kontofux-app/src/transaction_details.rs:332
 msgid "Recipient IBAN"
 msgstr "IBAN des Empfängers"
 
-#: crates/kontofux-app/src/transaction_details.rs:307
+#: crates/kontofux-app/src/transaction_details.rs:332
 msgid "Recipient BIC"
 msgstr "BIC des Empfängers"
 
-#: crates/kontofux-app/src/transaction_details.rs:310
+#: crates/kontofux-app/src/transaction_details.rs:335
 msgid "Payer IBAN"
 msgstr "IBAN des Auftraggebers"
 
-#: crates/kontofux-app/src/transaction_details.rs:310
+#: crates/kontofux-app/src/transaction_details.rs:335
 msgid "Payer BIC"
 msgstr "BIC des Auftraggebers"
 
-#: crates/kontofux-app/src/transaction_details.rs:311
+#: crates/kontofux-app/src/transaction_details.rs:336
 msgid "Counterparty BIC"
 msgstr "BIC der Gegenseite"
 
 #. Translators: on whose behalf the recipient of a payment is paid,
 #. e.g. the shop behind a payment service ("Abweichender Empfänger").
-#: crates/kontofux-app/src/transaction_details.rs:323
+#: crates/kontofux-app/src/transaction_details.rs:348
 msgid "Ultimate Recipient"
 msgstr "Abweichender Empfänger"
 
 #. Translators: on whose behalf the payer pays ("Abweichender
 #. Auftraggeber").
-#: crates/kontofux-app/src/transaction_details.rs:326
+#: crates/kontofux-app/src/transaction_details.rs:351
 msgid "Ultimate Payer"
 msgstr "Abweichender Auftraggeber"
 
-#: crates/kontofux-app/src/transaction_details.rs:327
+#: crates/kontofux-app/src/transaction_details.rs:352
 msgid "Ultimate Counterparty"
 msgstr "Abweichende Gegenseite"
 
 #. Translators: below a recipient's name, IBAN or BIC the bank didn't
 #. send, taken from the transfer the user sent with Kontofux.
-#: crates/kontofux-app/src/transaction_details.rs:346
+#: crates/kontofux-app/src/transaction_details.rs:371
 msgid "From your transfer"
 msgstr "Aus Ihrer Überweisung"
 
-#: crates/kontofux-app/src/transaction_details.rs:350
+#: crates/kontofux-app/src/transaction_details.rs:375
 msgid "From the details of your account “{account}”"
 msgstr "Aus den Angaben zu Ihrem Konto „{account}“"
 
-#: crates/kontofux-app/src/transaction_details.rs:371
+#: crates/kontofux-app/src/transaction_details.rs:396
 #: apps/gnome/src/transactions.rs:2250
 msgid "Yes"
 msgstr "Ja"
 
-#: crates/kontofux-app/src/transaction_details.rs:371
+#: crates/kontofux-app/src/transaction_details.rs:396
 #: apps/gnome/src/transactions.rs:2201 apps/gnome/src/transactions.rs:2224
 #: apps/gnome/src/transactions.rs:2250
 msgid "No"
 msgstr "Nein"
 
 #. Translators: the user's account a transaction is on.
-#: crates/kontofux-app/src/transaction_details.rs:391
+#: crates/kontofux-app/src/transaction_details.rs:416
 msgid "Your Account"
 msgstr "Ihr Konto"
 
 #. Translators: when a transaction's transfer was sent, e.g. "Instant
 #. transfer · 11.12.2026 14:05".
-#: crates/kontofux-app/src/transaction_details.rs:397
+#: crates/kontofux-app/src/transaction_details.rs:422
 msgid "Sent With Kontofux"
 msgstr "Mit Kontofux gesendet"
 
-#: crates/kontofux-app/src/transaction_details.rs:426
+#: crates/kontofux-app/src/transaction_details.rs:451
 msgid "Customer Reference"
 msgstr "Kundenreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:427
+#: crates/kontofux-app/src/transaction_details.rs:452
 msgid "Batch Reference"
 msgstr "Sammlerreferenz"
 
-#: crates/kontofux-app/src/transaction_details.rs:442
+#: crates/kontofux-app/src/transaction_details.rs:467
 msgid "Imported from a file"
 msgstr "Aus Datei importiert"
 
-#: crates/kontofux-app/src/transaction_details.rs:443
+#: crates/kontofux-app/src/transaction_details.rs:468
 msgid "Online banking"
 msgstr "Onlinebanking"
 
-#: crates/kontofux-app/src/transaction_details.rs:446
+#: crates/kontofux-app/src/transaction_details.rs:471
 msgid "Purpose Code"
 msgstr "Purpose Code"
 
-#: crates/kontofux-app/src/transaction_details.rs:448
+#: crates/kontofux-app/src/transaction_details.rs:473
 msgid "Booking Key"
 msgstr "Buchungsschlüssel"
 
-#: crates/kontofux-app/src/transaction_details.rs:449
+#: crates/kontofux-app/src/transaction_details.rs:474
 msgid "Text Key Extension"
 msgstr "Textschlüsselergänzung"
 
-#: crates/kontofux-app/src/transaction_details.rs:450
+#: crates/kontofux-app/src/transaction_details.rs:475
 msgid "Primanota Number"
 msgstr "Primanota-Nummer"
 

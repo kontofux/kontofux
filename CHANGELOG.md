@@ -247,7 +247,8 @@ A release's section is also its release notes on GitHub.
   had reported too, which no synchronization brings back: one Kontofux had
   left out because of the imported one after switching the account to
   another connection, or one whose copy from the bank you had deleted. Both
-  stay now, and the question says how many. (What version 0.0.8 left out
+  stay now, and the question says how many; so do the payments of a
+  collective transfer whose total from your bank you deleted. (What version 0.0.8 left out
   isn't known any more once an account was synchronized for ten days after
   the switch: look at what goes before you remove an older import of such an
   account.)

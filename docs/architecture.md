@@ -3747,8 +3747,12 @@ vanished meanwhile):
   payments (`PARTS`). The details of a marked transaction work out by the same
   rule what the account has now (`Database::possible_duplicate_of`): at a
   payment they name the total, at the total the number of payments, and say to
-  keep the one or all of the others. Deleting one of two is only advised while a
-  booking that looks the same is there: otherwise it would lose the money. Known limits: in an import such an entry is marked but has
+  keep the one or all of the others. Once some of the payments are gone, only
+  the total has all of the money: then they say to keep that, by the total the
+  bank names for the payments (`BATCH_TOTAL`), else with an "if". Deleting one of two is only advised while a
+  booking that looks the same is there: otherwise it would lose the money. One
+  that stands for another booking of the same connection (`ALSO_REPORTED_AS`)
+  doesn't count: the bank has reported both, and they say to keep both. Known limits: in an import such an entry is marked but has
   no switch among the possible duplicates; a bank that names another number of
   payments than it lists, one that repeats the booking's reference for every
   payment and names no batch (the repeated reference isn't kept), or two runs of
@@ -4220,7 +4224,13 @@ moved, a category, transfer mark, comment, reviewed mark, attachment, a
 recurring-payment mark or a chosen depot link, or other content than the
 fingerprint's) and those a
 bank sync reported since (`reported_by_bank`: the next sync would not bring
-them back). The removed ones are not remembered as deleted, so the file can
+them back). Nor does it remove what may be the last copy of a booking of the
+bank's that the user deleted (`bank_copy_deleted`): one of its amount within two
+weeks, the payments of a booking whose total was deleted, and the total of one
+whose payments were, all or some of them. The last only if Kontofux numbered
+those by the booking's reference (`reference#2`); a deleted payment with a
+reference of its own, or of a booking without one, names no booking any more
+(known limit: then the total goes with its import). The removed ones are not remembered as deleted, so the file can
 be imported again; their links (a payment order's match, a depot entry's
 automatic link) go as with a deletion. The record goes when nothing of the
 import is left; its counts stay what the import did. What the import

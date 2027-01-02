@@ -280,6 +280,40 @@ fn more_than_a_week_can_hold_are_kept() {
     }
 }
 
+/// A copy that stands for another booking the same connection reported isn't
+/// there twice: deleting it, or the one the bank has more, would lose one.
+#[test]
+fn nothing_is_to_be_deleted_for_a_booking_that_stands_for_another() {
+    use crate::PossibleDuplicateOf::{Booking, BothReported};
+    let (mut db, account) = setup();
+    import(&mut db, account, &[filed(5), filed(6)]);
+    let summary = db.apply_sync_batch(report(account, all_at_bank(&[5, 6, 7]))).unwrap();
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (2, 1));
+    let version = |db: &Database| {
+        let marked = db.transactions.iter().filter_map(|tx| db.possible_duplicate_of(tx));
+        marked.collect::<Vec<_>>()
+    };
+    assert_eq!(version(&db), [BothReported]);
+
+    // Nor the other way round, where the marked one stands for another.
+    let mut all_marked = db.clone();
+    for tx in of_account(&db, account) {
+        let edited = tx.extras.edit().mark(keys::POSSIBLE_DUPLICATE, true).clone().build();
+        all_marked.transaction_mut(tx.id).unwrap().extras = edited;
+    }
+    assert_eq!(version(&all_marked), [BothReported; 3]);
+
+    // Another connection's note says nothing about this one's bookings.
+    for tx in of_account(&db.clone(), account) {
+        if let Some(noted) = tx.extras.text(keys::ALSO_REPORTED_AS) {
+            let other = noted.replacen(&CONNECTION.to_string(), "9", 1);
+            let edited = tx.extras.edit().text(keys::ALSO_REPORTED_AS, other.as_str()).clone().build();
+            db.transaction_mut(tx.id).unwrap().extras = edited;
+        }
+    }
+    assert_eq!(version(&db), [Booking]);
+}
+
 /// Files and reports of any mix of payments: however they are paired, the
 /// account has as many of each amount, and to each payee, as the bank; what
 /// may be there twice is marked; a later sync changes nothing; and removing
@@ -295,7 +329,7 @@ fn no_payment_of_the_bank_is_ever_lost() {
         state ^= state << 17;
         state % below
     };
-    let (mut left_out, mut kept, mut deleted) = (0, 0, 0);
+    let (mut left_out, mut kept, mut deleted, mut advised) = (0, 0, 0, 0);
     for round in 0..3_000 {
         let (mut file, mut second, mut bank) = (Vec::new(), Vec::new(), Vec::new());
         // Half of the rounds of one payee, so that there is much to pair.
@@ -373,6 +407,50 @@ fn no_payment_of_the_bank_is_ever_lost() {
         let before = db.transactions.len();
         let again = db.apply_sync_batch(report(account, bank.clone())).unwrap();
         assert_eq!((again.new_transactions, db.transactions.len()), (0, before), "{}", case());
+        // The user follows the advice at each marked booking of the bank, and
+        // deletes that or the file's, which then is the copy of this one only.
+        // (A pending one comes again once it is booked.)
+        let mut tidy = db.clone();
+        let mut copies: HashSet<u64> = HashSet::new();
+        for id in of_account(&db, account).into_iter().map(|tx| tx.id) {
+            let Some(tx) = tidy.transaction(id) else { continue };
+            let from_bank = matches!(tx.provenance.source, TransactionSource::BankSync { .. });
+            if !from_bank
+                || !tx.status.is_booked()
+                || tidy.possible_duplicate_of(tx) != Some(crate::PossibleDuplicateOf::Booking)
+            {
+                continue;
+            }
+            let payee = |tx: &Transaction| {
+                PAYEES.iter().position(|(file, bank)| tx.counterparty == *file || tx.counterparty == *bank)
+            };
+            let looks_the_same = |one: &&Transaction| {
+                matches!(one.provenance.source, TransactionSource::FileImport(_))
+                    && one.amount == tx.amount
+                    && one.booking_date.days_until(tx.booking_date).abs() <= 3
+                    && payee(one) == payee(tx)
+                    && one.extras.text(keys::ALSO_REPORTED_AS).is_none()
+                    && !copies.contains(&one.id)
+            };
+            let Some(copy) = of_account(&tidy, account).into_iter().find(looks_the_same).map(|one| one.id) else {
+                continue;
+            };
+            advised += 1;
+            if next(2) == 0 {
+                tidy.remove_transaction(copy).unwrap();
+            } else {
+                copies.insert(copy);
+                tidy.remove_transaction(id).unwrap();
+            }
+        }
+        all_there(&tidy);
+        tidy.apply_sync_batch(report(account, bank.clone())).unwrap();
+        all_there(&tidy);
+        if let Some(batch) = batch.filter(|_| second.is_empty()) {
+            tidy.remove_import(batch).unwrap().unwrap();
+            all_there(&tidy);
+        }
+
         // The user deletes what the second file brought of payments the first
         // one has, and synchronizes again.
         let is_of = |file: &[Transaction], tx: &Transaction| {
@@ -390,7 +468,8 @@ fn no_payment_of_the_bank_is_ever_lost() {
             all_there(&db);
         }
     }
-    assert!(left_out > 2_000 && kept > 2_000 && deleted > 1_000, "all happen: {left_out}, {kept}, {deleted}");
+    let counts = [left_out, kept, deleted, advised];
+    assert!(left_out > 2_000 && kept > 2_000 && deleted > 1_000 && advised > 1_000, "all happen: {counts:?}");
 }
 
 /// Brings `entries` from a file of `format` into the account, each of them

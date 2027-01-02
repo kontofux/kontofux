@@ -1456,7 +1456,11 @@ One source may report a collective transfer as one booking, another each of its
 payments. Kontofux adds both and marks what came second: the total, or each of
 the payments. The details of a marked one name the other version. Keep one of
 the two: delete the total, or all of the payments, and mark what you keep
-reviewed.
+reviewed. If some of the payments are gone already, keep the total and delete
+the rest.
+
+If the details say that your bank has reported both, keep both: the one that
+looks the same is another booking.
 
 The synchronization's summary says how many were left out and names up
 to three, first those where one of the two names no person or shop (worth a
@@ -1485,8 +1489,12 @@ and what stays: entries you changed (edited, categorised, commented,
 reviewed, given an attachment, moved), entries your bank has reported since
 (they stand for your bank's), entries a later import holds too (they stay
 with that import), and entries that may be a transaction from your bank you
-deleted (the same amount within two weeks): your bank's copy won't come
+deleted (the same amount within two weeks, or the payments of a collective
+transfer whose total you deleted): your bank's copy won't come
 back, so this may be the only one. If it is another one, delete it yourself.
+If it was the payments from your bank that you deleted, the total stays where
+your bank gave the whole transfer a reference and the payments none of their
+own; otherwise check after the removal that the transfer is still there.
 After **Allow Deleted Transactions Again…** Kontofux no longer knows which you
 deleted: fetch that time with **Fetch Older Transactions…** first, then remove
 the import, or the only copy may go. Details the import added to other
