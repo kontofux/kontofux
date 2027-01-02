@@ -503,8 +503,9 @@ third parties: `Debug` of these types prints counts, dates and states only.
 `PaymentOrderKind` decides what is sent, whether an order pays someone
 (`pays`) and which bookings it matches. Whatever depends on it names every
 kind, without a catch-all arm: a new kind must not be taken for a transfer.
-`CollectiveTransfer` and `Other` can be stored but are not entered or sent yet
-(`BeginError::Unsupported`); Payment Orders shows them with a title:
+`CollectiveTransfer` and the exemption orders among `Other` can be stored but are
+not entered or sent yet (`BeginError::Unsupported`); Payment Orders shows them with
+a title:
 
 - `InternalTransfer`: a transfer to an account the bank lists as the user's.
 - `CollectiveTransfer`: one order with several payments, each with its own
@@ -519,6 +520,7 @@ kind, without a catch-all arm: a new kind must not be taken for a transfer.
   for one that doesn't pay. Such an order is given to a login: it has a
   connection, and account 0 (none) unless the bank asks for one. It stays, as
   the record of what was ordered, when its account or connection is removed.
+  The orders on trusted payees are sent; see "Payments", "Trusted payees".
 
 ### Securities accounts
 
@@ -2712,7 +2714,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (50). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (52). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -4241,8 +4243,9 @@ instant_transfers, dated_transfers, standing_orders,
 standing_order_changes}`; `Capabilities` validation refuses payment
 operations without VoP), and per account where the bank's `AccountServices`
 don't say `NotOffered` (`BankDecides` and not yet reported are offered). Returning a direct debit
-(`SupportedOperations::debit_returns`) pays nobody: it needs no VoP, but the
-bank must have reported it.
+(`SupportedOperations::debit_returns`) and changing the trusted payees
+(`SupportedOperations::trusted_payees`) pay nobody: they need no VoP, but the
+bank must have reported them.
 Without VoP the UI explains why (`payment_dialog::unavailable_reason`).
 
 **Rules (pure, `kontofux-model/src/sepa.rs`).** IBAN of a SEPA country
@@ -4410,6 +4413,49 @@ The view is
 `returnable_debits_view.rs` in the frame of the held orders' views (its
 `ListedItem` is no `HeldOrder`, as nothing is kept), its texts and rows
 `kontofux_app::debit_returns`.
+
+**Trusted payees** (`OrderRequest::TrustedPayee { order_ref, order }`, `HKPWE`,
+`HKPWA`, `HKPWL`; the list is `HKPWB`): "Trusted Recipients", for which the bank may ask no
+TAN. They belong to a login, so these requests name no account
+(`OrderRequest::account` is `None`) and the stored order is a
+`PaymentOrderKind::Other` with the connection and account 0.
+`ListTrustedPayees` answers with a `HeldListing<TrustedPayee>` (the bank's id, the
+entry's name, the payee's name, IBAN and BIC, each as far as the bank says it)
+and what of an entry the bank lets a change touch (`TrustedPayeeParts`; `None` if
+nothing). The list is never fetched with a sync and never kept.
+`TrustedPayeeOrder::{Add, Change, Remove}` is the same type in the request, the
+prepared order's summary and the review.
+
+A change or removal carries the entry by its values as listed, no reference:
+preparing stays offline in its own helper run. Sending logs in and reads the list
+in the same dialog (`OrderRequest::is_compared_before_sending`). Unless
+exactly one entry has the id, and it is equal in every field, nothing is sent
+(`NotSent`, `RequestProblem::ListedEntryChanged`); nor if the list can't be read, the
+entry isn't in the part that could be read, or its TAN isn't given. An addition is compared with nothing. The bank
+may so ask twice. The backend says where it is (`Progress::{TrustedPayees,
+Order}`), and while it reads the list the TAN dialog restates no order but says
+that the TAN is for the list (`Question::before_order`). The app believes that only
+of a request it knows to be compared (`Active::compares_first`).
+
+Where it is offered: `Database::lists_trusted_payees` and
+`takes_trusted_payee_order`, by the login's last report (nothing reported means
+no); `payments::check_trusted_payee` checks it again when it prepares and when it
+stores and sends. `PaymentOrder::for_trusted_payee` makes the order from the list
+just fetched only: the entry to change or remove must be in it exactly once, and
+no entry may say already what is wanted. `add_payment_order` refuses one that
+comes to the same as another that may have reached the bank and whose outcome
+isn't known (`PaymentOrderError::SameOrderOpen`).
+
+An unknown outcome is settled only by a list fetched later
+(`Database::confirm_trusted_payees`), never as "not carried out": an addition or
+change by an entry that says what it wanted, if the list read before was complete
+and had none (`keys::TRUSTED_WAS_NOT_LISTED`, kept with the order), a change only
+if the new list is complete, too, and the former entry is gone; a removal by a
+complete list without any entry for that account; and none of them if another order
+came to the same. A list that looks as before
+proves nothing. The view is `trusted_payees_view.rs`, opened from the connection's
+page, in the frame of the held orders' views; its texts, rows and form
+`kontofux_app::trusted_payees`.
 
 The GUI: transfer dialog with an optional execution date, instant and internal
 transfers where offered (`payment_dialog::InternalOffer` proposes the last for

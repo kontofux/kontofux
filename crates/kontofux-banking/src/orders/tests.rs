@@ -7,7 +7,7 @@
 
 use kontofux_model::{
     Currency, DebitDetails, HeldPayment, HeldStandingOrder, HeldTransfer, ReturnReason, StandingOrderPeriod,
-    StandingOrderSchedule,
+    StandingOrderSchedule, TrustedPayee, TrustedPayeeDetails,
 };
 
 use super::*;
@@ -133,12 +133,24 @@ fn prepared_as_written(order: &OrderRequest) -> PreparedOrder {
         }
         OrderRequest::DeleteScheduled { held: h, .. } => held(&h.payment),
         OrderRequest::ReturnDebit { payment, .. } => held(payment),
+        OrderRequest::TrustedPayee { order, .. } => {
+            let zero = Money::zero(Currency::EUR);
+            match (order.details().cloned(), order.entry().cloned()) {
+                (Some(to), _) => (to.name, to.iban, to.bic, zero, String::new(), None),
+                (None, Some(entry)) => {
+                    let (name, iban) = (entry.name.unwrap_or_default(), entry.iban.unwrap_or_default());
+                    (name, iban, entry.bic, zero, String::new(), None)
+                }
+                (None, None) => unreachable!(),
+            }
+        }
     };
+    let account = order.account();
     PreparedOrder {
         summary: OrderSummary {
             kind: order.kind(),
-            account_iban: order.account().iban.clone(),
-            ordering_name: "Erika Mustermann".into(),
+            account_iban: account.and_then(|account| account.iban.clone()),
+            ordering_name: if account.is_some() { "Erika Mustermann".into() } else { String::new() },
             payee_name,
             payee_iban,
             payee_bic,
@@ -168,6 +180,131 @@ fn debit_return() -> OrderRequest {
         },
         reason: ReturnReason::Disputed,
     }
+}
+
+fn trusted_entry() -> TrustedPayee {
+    TrustedPayee {
+        id: "1".into(),
+        entry_name: Some("Miete".into()),
+        name: Some("Hausverwaltung".into()),
+        iban: Some("DE02120300000000202051".into()),
+        bic: None,
+    }
+}
+
+fn trusted_details() -> TrustedPayeeDetails {
+    TrustedPayeeDetails {
+        entry_name: "Wohnung".into(),
+        name: "Hausverwaltung Nord".into(),
+        iban: "DE89370400440532013000".into(),
+        bic: Some("COBADEFFXXX".into()),
+    }
+}
+
+fn trusting(order: TrustedPayeeOrder) -> OrderRequest {
+    OrderRequest::TrustedPayee { order_ref: 7, order }
+}
+
+fn trusted_orders() -> [OrderRequest; 3] {
+    [
+        trusting(TrustedPayeeOrder::Add(trusted_details())),
+        trusting(TrustedPayeeOrder::Change { entry: trusted_entry(), details: trusted_details() }),
+        trusting(TrustedPayeeOrder::Remove(trusted_entry())),
+    ]
+}
+
+/// Every field of the entry and of what it is to say: what the user saw is
+/// what goes.
+#[test]
+fn a_prepared_order_on_a_trusted_payee_keeps_every_field() {
+    fn entry_of(summary: &mut OrderSummary) -> &mut TrustedPayee {
+        let OrderKind::TrustedPayee(order) = &mut summary.kind else { unreachable!() };
+        let (TrustedPayeeOrder::Change { entry, .. } | TrustedPayeeOrder::Remove(entry)) = &mut **order else {
+            unreachable!()
+        };
+        entry
+    }
+    fn details_of(summary: &mut OrderSummary) -> &mut TrustedPayeeDetails {
+        let OrderKind::TrustedPayee(order) = &mut summary.kind else { unreachable!() };
+        let (TrustedPayeeOrder::Change { details, .. } | TrustedPayeeOrder::Add(details)) = &mut **order else {
+            unreachable!()
+        };
+        details
+    }
+    let of_entry: [fn(&mut OrderSummary); 5] = [
+        |summary| entry_of(summary).id = "2".into(),
+        |summary| entry_of(summary).entry_name = None,
+        |summary| entry_of(summary).name = Some("Other".into()),
+        |summary| entry_of(summary).iban = None,
+        |summary| entry_of(summary).bic = Some("COBADEFFXXX".into()),
+    ];
+    let of_details: [fn(&mut OrderSummary); 4] = [
+        |summary| details_of(summary).entry_name.push('x'),
+        |summary| details_of(summary).name.push('x'),
+        |summary| details_of(summary).iban = "DE02120300000000202051".into(),
+        |summary| details_of(summary).bic = None,
+    ];
+    let shown: [fn(&mut OrderSummary); 7] = [
+        |summary| summary.payee_name.push('x'),
+        |summary| summary.payee_iban.push('x'),
+        |summary| summary.payee_bic = Some("DEUTDEFFXXX".into()),
+        |summary| summary.amount = Money::from_minor(1, Currency::EUR),
+        |summary| summary.purpose.push('x'),
+        |summary| summary.account_iban = Some("DE02120300000000202051".into()),
+        |summary| summary.ordering_name.push('x'),
+    ];
+    for order in trusted_orders() {
+        let prepared = prepared_as_written(&order);
+        assert_eq!(prepared.check_describes(&order), Ok(()));
+        assert!(prepared.validate().is_ok() && order.validate().is_ok());
+        let OrderRequest::TrustedPayee { order: what, .. } = &order else { unreachable!() };
+        let changes = [
+            shown.as_slice(),
+            if what.entry().is_some() { &of_entry } else { &[] },
+            if what.details().is_some() { &of_details } else { &[] },
+        ];
+        for change in changes.into_iter().flatten() {
+            let mut other = prepared.clone();
+            change(&mut other.summary);
+            assert!(other.check_describes(&order).is_err(), "{other:?}");
+        }
+        for other in trusted_orders().iter().filter(|other| **other != order) {
+            assert!(prepared.check_describes(other).is_err());
+        }
+        let mut converted = prepared.clone();
+        converted.conversions.push(FieldConversion {
+            field: OrderField::EntryName,
+            original: "Miete".into(),
+            sent: "Miet".into(),
+        });
+        assert!(converted.check_describes(&order).is_err());
+    }
+}
+
+#[test]
+fn an_order_on_a_trusted_payee_is_valid_and_pays_nothing() {
+    let invalid = [
+        TrustedPayeeOrder::Add(TrustedPayeeDetails { iban: "DE03120300000000202051".into(), ..trusted_details() }),
+        TrustedPayeeOrder::Remove(TrustedPayee { id: String::new(), ..trusted_entry() }),
+    ];
+    for order in invalid {
+        let order = trusting(order);
+        assert!(order.validate().is_err());
+        assert!(prepared_as_written(&order).validate().is_err());
+    }
+    let mut paying = prepared_as_written(&trusted_orders()[0]);
+    paying.summary.amount = Money::from_minor(1, Currency::EUR);
+    assert!(paying.validate().is_err());
+    let mut transfer = prepared(&payment(1));
+    transfer.summary.amount = Money::zero(Currency::EUR);
+    assert!(transfer.validate().is_err(), "only such an order pays nothing");
+}
+
+#[test]
+fn only_an_order_on_a_listed_entry_is_compared_before_it_is_sent() {
+    let compared: Vec<bool> = trusted_orders().iter().map(OrderRequest::is_compared_before_sending).collect();
+    assert_eq!(compared, [false, true, true]);
+    assert!(!OrderRequest::Transfer(payment(1)).is_compared_before_sending());
 }
 
 fn every_kind() -> Vec<OrderRequest> {
@@ -206,6 +343,9 @@ fn every_kind() -> Vec<OrderRequest> {
         OrderRequest::DeleteScheduled { order_ref: 5, account, held: held_transfer() },
         debit_return(),
     ]
+    .into_iter()
+    .chain(trusted_orders())
+    .collect()
 }
 
 #[test]

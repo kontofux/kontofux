@@ -22,6 +22,7 @@ use crate::date::Date;
 use crate::debits::{DebitDetails, ReturnableDebit};
 use crate::money::{Currency, Money};
 use crate::payment::{HeldPayment, StandingOrderPeriod, StandingOrderSchedule};
+use crate::trusted::TrustedPayee;
 
 /// The demo backend's id, stored with the demo connection.
 pub const BACKEND_ID: &str = "kontofux-demo";
@@ -129,6 +130,22 @@ pub fn rent_order(today: Date) -> (HeldPayment, StandingOrderSchedule) {
         last_execution: None,
     };
     (payment, schedule)
+}
+
+/// The payees the demo login trusts: the landlord, and an entry its bank lists
+/// with its id only.
+pub fn trusted_payees() -> [TrustedPayee; 2] {
+    let landlord = HOLDERS[4];
+    [
+        TrustedPayee {
+            id: "1".into(),
+            entry_name: Some("Miete".into()),
+            name: Some(landlord.name.into()),
+            iban: Some(landlord.iban.into()),
+            bic: None,
+        },
+        TrustedPayee { id: "2".into(), entry_name: None, name: None, iban: None, bic: None },
+    ]
 }
 
 /// The direct debits the demo bank lists for the first account, newest first:

@@ -19,8 +19,8 @@ use kontofux_banking_app::payments::{BeginError, Delivery};
 use kontofux_core::extras::keys;
 use kontofux_core::recipients::sends_transfers;
 use kontofux_core::{
-    Database, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderError, PaymentOrderKind, PaymentOrderState,
-    Settings,
+    Database, NotSentReason, OtherOrderKind, PayeeVerification, PaymentOrder, PaymentOrderError, PaymentOrderKind,
+    PaymentOrderState, Settings,
 };
 
 use crate::bank_prompts::payee_finding_stands_out;
@@ -44,6 +44,8 @@ pub enum PaymentFeature {
     ScheduledTransfers,
     /// Listing direct debits that can be returned, and returning them.
     DebitReturns,
+    /// Listing the recipients a login trusts, and changing that list.
+    TrustedPayees,
 }
 
 /// Why payments aren't offered, if they aren't.
@@ -56,12 +58,14 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
         }
         PaymentFeature::ScheduledTransfers => capabilities.operations.dated_transfers,
         PaymentFeature::DebitReturns => capabilities.operations.debit_returns,
+        PaymentFeature::TrustedPayees => capabilities.operations.trusted_payees,
     };
     if offered {
         return None;
     }
-    // A return pays nobody whose name could be checked.
-    Some(if !capabilities.verification_of_payee && feature != PaymentFeature::DebitReturns {
+    let pays = !matches!(feature, PaymentFeature::DebitReturns | PaymentFeature::TrustedPayees);
+    // What pays nobody needs no check of a name.
+    Some(if !capabilities.verification_of_payee && pays {
         // Translators: {backend} is the name of the banking backend.
         gettext(
             "Sending money requires Verification of Payee, which checks the recipient's name with the bank. The banking backend of this installation ({backend}) doesn't support it, so Kontofux can only fetch balances, transactions and statements here.",
@@ -132,6 +136,9 @@ pub enum SendResult {
     /// A return, not sent: the debit was returned before, or may have been
     /// ([`kontofux_core::PaymentOrderError::AlreadyReturned`]).
     AlreadyReturned,
+    /// Not sent: nobody knows what became of an earlier order that comes to
+    /// the same ([`kontofux_core::PaymentOrderError::SameOrderOpen`]).
+    SameOrderOpen,
 }
 
 /// A request that never reached a helper sent nothing (the failure says
@@ -161,6 +168,8 @@ impl OrderSummary {
             payee: match (order.payee_name(), order.kind()) {
                 // Translators: as in "the direct debit of 12,50 € by the creditor".
                 ("", PaymentOrderKind::DirectDebitReturn(_)) => gettext("the creditor"),
+                // Translators: as in "no longer trusts the recipient".
+                ("", PaymentOrderKind::Other(_)) => gettext("the recipient"),
                 (name, _) => name.to_owned(),
             },
             subject: PaymentSubject::of(order.kind()),
@@ -179,6 +188,9 @@ pub enum PaymentSubject {
     ScheduledTransferChange,
     ScheduledTransferDeletion,
     DebitReturn,
+    TrustedPayeeAddition,
+    TrustedPayeeChange,
+    TrustedPayeeRemoval,
     /// Any other order.
     Other,
 }
@@ -196,7 +208,13 @@ impl PaymentSubject {
             PaymentOrderKind::ScheduledTransferChange { .. } => Self::ScheduledTransferChange,
             PaymentOrderKind::ScheduledTransferDeletion { .. } => Self::ScheduledTransferDeletion,
             PaymentOrderKind::DirectDebitReturn(_) => Self::DebitReturn,
-            PaymentOrderKind::CollectiveTransfer { .. } | PaymentOrderKind::Other(_) => Self::Other,
+            PaymentOrderKind::Other(other) => match other.kind() {
+                Some(OtherOrderKind::TrustedPayeeAddition) => Self::TrustedPayeeAddition,
+                Some(OtherOrderKind::TrustedPayeeChange) => Self::TrustedPayeeChange,
+                Some(OtherOrderKind::TrustedPayeeRemoval) => Self::TrustedPayeeRemoval,
+                _ => Self::Other,
+            },
+            PaymentOrderKind::CollectiveTransfer { .. } => Self::Other,
         }
     }
 }
@@ -212,6 +230,12 @@ struct SubjectTexts {
     nothing: String,
     /// The outcome is unknown: what to do.
     unknown: String,
+}
+
+fn trusted_unknown() -> String {
+    gettext(
+        "Kontofux can't tell whether your bank has carried out the order. Fetch the list of trusted recipients again to check before you send it again.",
+    )
 }
 
 // Translators (all below): {amount} e.g. "12,50 €", {payee} a name.
@@ -295,6 +319,27 @@ fn subject_texts(subject: PaymentSubject) -> SubjectTexts {
                 "It isn't known whether your bank has carried this out. Check with your bank before sending it again, then record what you found in Payment Orders.",
             ),
         ),
+        PaymentSubject::TrustedPayeeAddition => texts(
+            gettext("Recipient Trusted"),
+            gettext("Your bank accepted {payee} as a trusted recipient."),
+            gettext("Order Not Sent"),
+            gettext("Recipient Not Trusted"),
+            trusted_unknown(),
+        ),
+        PaymentSubject::TrustedPayeeChange => texts(
+            gettext("Trusted Recipient Changed"),
+            gettext("Your bank accepted the change of the trusted recipient {payee}."),
+            gettext("Change Not Sent"),
+            gettext("Trusted Recipient Not Changed"),
+            trusted_unknown(),
+        ),
+        PaymentSubject::TrustedPayeeRemoval => texts(
+            gettext("Trusted Recipient Removed"),
+            gettext("Your bank accepted the removal and no longer trusts {payee}."),
+            gettext("Removal Not Sent"),
+            gettext("Trusted Recipient Not Removed"),
+            trusted_unknown(),
+        ),
         PaymentSubject::Other => texts(
             gettext("Order Sent"),
             gettext("Your bank accepted the order."),
@@ -322,7 +367,10 @@ pub fn blocked_by_unsettled_orders(result: &SendResult) -> bool {
 pub fn result_status(result: &SendResult) -> Option<DetailTexts> {
     match result {
         SendResult::Recorded { instant_status, .. } => instant_status.map(InstantTransferStatus::result_row),
-        SendResult::NotStored(_) | SendResult::NotInternal | SendResult::AlreadyReturned => None,
+        SendResult::NotStored(_)
+        | SendResult::NotInternal
+        | SendResult::AlreadyReturned
+        | SendResult::SameOrderOpen => None,
     }
 }
 
@@ -332,9 +380,12 @@ pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static st
     let nothing = &texts.nothing;
     match result {
         SendResult::NotStored(reason) => ("dialog-error-symbolic", texts.not_sent_title, format!("{reason} {nothing}")),
-        // Not "nothing was changed at your bank": the earlier return may have.
-        SendResult::AlreadyReturned => {
-            let refused = BeginError::Order(PaymentOrderError::AlreadyReturned);
+        // Not "nothing was changed at your bank": the earlier order may have.
+        SendResult::AlreadyReturned | SendResult::SameOrderOpen => {
+            let refused = BeginError::Order(match result {
+                SendResult::SameOrderOpen => PaymentOrderError::SameOrderOpen,
+                _ => PaymentOrderError::AlreadyReturned,
+            });
             ("dialog-error-symbolic", texts.not_sent_title, begin_error_text(&refused).unwrap_or_default())
         }
         SendResult::NotInternal => {
@@ -482,7 +533,7 @@ pub fn offers_correction(kind: &PaymentOrderKind, result: &SendResult) -> bool {
             PaymentOrderState::NotSent { reason, .. } => *reason != NotSentReason::OrdersUnsettled,
             _ => false,
         },
-        SendResult::NotStored(_) | SendResult::AlreadyReturned => false,
+        SendResult::NotStored(_) | SendResult::AlreadyReturned | SendResult::SameOrderOpen => false,
         SendResult::NotInternal => true,
     };
     new_transfer && nothing_sent && !blocked_by_unsettled_orders(result)
@@ -499,7 +550,10 @@ pub fn proposes_normal_transfer(kind: &PaymentOrderKind, result: &SendResult) ->
         SendResult::Recorded { outcome: Some(PaymentOutcome::NotSent(error)), .. } => {
             error.problem == Some(RequestProblem::NotAnInternalRecipient)
         }
-        SendResult::Recorded { .. } | SendResult::NotStored(_) | SendResult::AlreadyReturned => false,
+        SendResult::Recorded { .. }
+        | SendResult::NotStored(_)
+        | SendResult::AlreadyReturned
+        | SendResult::SameOrderOpen => false,
     };
     *kind == PaymentOrderKind::InternalTransfer && not_taken
 }
@@ -607,6 +661,11 @@ mod tests {
         assert!(unavailable_reason(&capabilities(true, reading), changing).is_some(), "only their list");
         let changes = SupportedOperations { standing_order_changes: true, ..reading };
         assert_eq!(unavailable_reason(&capabilities(true, changes), changing), None);
+        let trusting = PaymentFeature::TrustedPayees;
+        let reason = unavailable_reason(&capabilities(false, reading), trusting).unwrap();
+        assert!(!reason.contains("Verification of Payee"), "{reason}");
+        let lists = SupportedOperations { trusted_payees: true, ..reading };
+        assert_eq!(unavailable_reason(&capabilities(false, lists), trusting), None);
         let paying = SupportedOperations { transfers: true, ..reading };
         assert_eq!(unavailable_reason(&capabilities(true, paying), PaymentFeature::Transfers), None);
     }
@@ -1003,6 +1062,41 @@ mod tests {
         assert!(text.contains("accepted already") && !text.contains("Nothing was changed"), "{text}");
         let (_, _, unknown) = result_texts(&summary, &recorded(PaymentOrderState::Unknown, None));
         assert!(unknown.contains("before sending it again"), "{unknown}");
+    }
+
+    /// Nobody knows whether the earlier order was carried out, so nothing says
+    /// that nothing was changed.
+    #[test]
+    fn the_same_trusted_recipient_order_again_says_what_stands_in_its_way() {
+        let (_, title, text) =
+            result_texts(&summary_of(PaymentSubject::TrustedPayeeRemoval), &SendResult::SameOrderOpen);
+        assert_eq!(title, "Removal Not Sent");
+        assert!(text.contains("it isn't known") && text.contains("Nothing was sent now"), "{text}");
+        assert!(!text.contains("Nothing was changed"), "{text}");
+        assert!(!offers_correction(&PaymentOrderKind::Transfer, &SendResult::SameOrderOpen));
+        assert!(!proposes_normal_transfer(&PaymentOrderKind::InternalTransfer, &SendResult::SameOrderOpen));
+    }
+
+    #[test]
+    fn a_trusted_recipients_result_says_who_it_is_and_what_to_do_in_doubt() {
+        let subjects = [
+            PaymentSubject::TrustedPayeeAddition,
+            PaymentSubject::TrustedPayeeChange,
+            PaymentSubject::TrustedPayeeRemoval,
+        ];
+        for subject in subjects {
+            let accepted = recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted));
+            let (_, _, text) = result_texts(&summary_of(subject), &accepted);
+            assert!(text.contains("Erika") && !text.contains("12,34"), "{text}");
+            let unknown = recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown));
+            let (_, title, text) = result_texts(&summary_of(subject), &unknown);
+            assert_eq!(title, "Outcome Unknown");
+            assert!(text.contains("Fetch the list of trusted recipients again"), "{text}");
+            let changed = BankError::invalid_request(RequestProblem::ListedEntryChanged, "x");
+            let changed = recorded(not_sent(NotSentReason::Refused, None), Some(PaymentOutcome::NotSent(changed)));
+            let (_, _, text) = result_texts(&summary_of(subject), &changed);
+            assert!(text.contains("no longer has the entry") && text.contains("Nothing was changed"), "{text}");
+        }
     }
 
     #[test]

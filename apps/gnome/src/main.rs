@@ -107,6 +107,7 @@ mod transaction_dialog;
 mod transactions;
 mod transfer_shortcut;
 mod transfers_dialog;
+mod trusted_payees_view;
 mod unfocus;
 mod unlock_page;
 mod widgets;

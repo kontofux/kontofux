@@ -87,6 +87,8 @@ pub struct SupportedOperations {
     pub standing_order_changes: bool,
     /// Listing direct debits that can be returned, and returning them.
     pub debit_returns: bool,
+    /// Listing the payees the login trusts, and changing that list.
+    pub trusted_payees: bool,
 }
 
 impl SupportedOperations {
@@ -1797,6 +1799,8 @@ mod tests {
         assert!(caps(false, reading).validate().is_ok(), "listing and deleting standing orders moves no money");
         let returning = SupportedOperations { debit_returns: true, ..none };
         assert!(caps(false, returning).validate().is_ok(), "a returned debit pays nobody");
+        let trusting = SupportedOperations { trusted_payees: true, ..none };
+        assert!(caps(false, trusting).validate().is_ok(), "a trusted payee is paid nothing");
         for paying in [
             SupportedOperations { transfers: true, ..none },
             SupportedOperations { instant_transfers: true, ..none },

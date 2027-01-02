@@ -8,7 +8,9 @@
 // The "Bank Connections" dialog: lists the stored connections and, per
 // connection, shows bank, login, TAN method and linked accounts, with the
 // actions "Change TAN Method", "Refresh Accounts" and "Remove Connection",
-// and the "Remember PIN" switch (turning it off forgets a stored PIN).
+// and the "Remember PIN" switch (turning it off forgets a stored PIN). Where
+// the bank has a list of recipients the login trusts, it opens from here
+// (`trusted_payees_view`).
 //
 // An `AdwDialog` with an `AdwNavigationView` (list → details → forms).
 // Every change is stored in the database right away and saved; the
@@ -395,6 +397,19 @@ impl Connections {
             history_row.connect_activated(move |_| {
                 if let Some(connections) = weak.upgrade() {
                     glib::spawn_future_local(async move { connections.fetch_older(id).await });
+                }
+            });
+        }
+
+        if app.with_database(|database| database.lists_trusted_payees(id)) == Some(true) {
+            let group = adw::PreferencesGroup::new();
+            let row = plain_text::button_row(&gettext("Trusted Reci_pients"));
+            row.set_use_underline(true);
+            group.add(&row);
+            content.add(&group);
+            row.connect_activated(move |row| {
+                if let Some(window) = row.root().and_downcast::<gtk::Window>().and_downcast::<KontofuxWindow>() {
+                    crate::trusted_payees_view::present(&window, id);
                 }
             });
         }

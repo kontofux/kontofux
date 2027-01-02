@@ -49,9 +49,10 @@ use kontofux_app::payment_dialog::PayeeResult;
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::{
-    count_u32, executed_despite_text, kind_label, needs_attention, not_sent_text, order_state_label, order_title,
-    reference_rows, sent_from, state_label, unrecognised_title, Listed, PAGE_SIZE,
+    count_u32, executed_despite_text, kind_label, needs_attention, not_sent_text, order_line, order_state_label,
+    order_title, reference_rows, sent_from, state_label, unknown_texts, unrecognised_title, Listed, PAGE_SIZE,
 };
+use kontofux_app::trusted_payees;
 
 fn state_icon(order: &PaymentOrder) -> &'static str {
     match order.state() {
@@ -344,11 +345,7 @@ impl View {
     ) -> adw::ExpanderRow {
         let title = order_title(&order);
         let row = plain_text::expander_row(&title, "");
-        // Translators: "<amount> · <state> · <date>" of a payment order.
-        let subtitle = gettext("{amount} · {state} · {date}")
-            .replace("{amount}", &format_amount(app.settings(), order.amount()))
-            .replace("{state}", &order_state_label(&order))
-            .replace("{date}", &format_timestamp(order.created_at()));
+        let subtitle = order_line(app.settings(), &order);
         row.set_subtitle(&subtitle);
         crate::iban_text::say_dates(&row, &title, &subtitle);
         let icon = gtk::Image::from_icon_name(state_icon(&order));
@@ -396,7 +393,7 @@ impl View {
             detail.add_css_class("property");
             row.add_row(&detail);
         }
-        for (title, value) in debit_returns::order_rows(order) {
+        for (title, value) in debit_returns::order_rows(order).into_iter().chain(trusted_payees::order_rows(order)) {
             let detail = plain_row(&title, Some(&value));
             detail.add_css_class("property");
             row.add_row(&detail);
@@ -450,12 +447,8 @@ impl View {
     fn add_actions(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder) {
         let id = order.id();
         if *order.state() == PaymentOrderState::Unknown {
-            let explanation = DetailTexts::new(
-                gettext("Check Your Account"),
-                &gettext(
-                    "Kontofux couldn't tell whether the bank executed this order. Check your account, then record what you found. Don't send the order again before.",
-                ),
-            );
+            let (title, text) = unknown_texts(order);
+            let explanation = DetailTexts::new(title, &text);
             let executed = gtk::Button::with_mnemonic(&gettext("_Executed"));
             let not_executed = gtk::Button::with_mnemonic(&gettext("_Not Executed"));
             for (button, was_executed) in [(&executed, true), (&not_executed, false)] {

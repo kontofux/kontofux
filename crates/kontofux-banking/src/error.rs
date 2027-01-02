@@ -130,6 +130,9 @@ pub enum RequestProblem {
     /// A file's dates could be read day first or month first, and none of
     /// them tells which: the user says ([`crate::ReadHints::date_order`]).
     AmbiguousDateOrder,
+    /// The bank doesn't list the entry the order changes or removes as it was
+    /// shown to the user, or not for sure: the user looks at the list again.
+    ListedEntryChanged,
 }
 
 /// A failed bank operation.

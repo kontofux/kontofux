@@ -189,6 +189,7 @@ impl App {
             scheduled_transfers: lists_of(scheduled_transfers_step),
             statements: statements.collect(),
             logging_in,
+            ..StepNames::default()
         }
     }
 

@@ -110,7 +110,8 @@ fn served_by_plugins(request: &Request) -> bool {
         | Request::SubmitOrder { .. }
         | Request::ListStandingOrders { .. }
         | Request::ListScheduledTransfers { .. }
-        | Request::ListReturnableDebits { .. } => false,
+        | Request::ListReturnableDebits { .. }
+        | Request::ListTrustedPayees { .. } => false,
     }
 }
 

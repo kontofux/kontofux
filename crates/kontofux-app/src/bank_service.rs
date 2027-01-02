@@ -315,6 +315,7 @@ pub fn request_problem_text(problem: RequestProblem) -> String {
                 OrderField::OrderingName => gettext("Your account's holder name"),
                 OrderField::PayeeName => gettext("The payee's name"),
                 OrderField::Purpose => gettext("The purpose"),
+                OrderField::EntryName => gettext("The name of the entry"),
             };
             // Translators: {field} is e.g. "The purpose", {character} the
             // character, {position} its position counted from 1.
@@ -356,6 +357,9 @@ pub fn request_problem_text(problem: RequestProblem) -> String {
             // Translators: {part} is e.g. "the amount".
             gettext("Your bank doesn't let you change {part} of this standing order.")
                 .replace("{part}", &standing_order_part_text(part))
+        }
+        RequestProblem::ListedEntryChanged => {
+            gettext("Your bank's list no longer has the entry exactly as you saw it. Fetch the list again and look at it first.")
         }
         RequestProblem::UnknownFormat => {
             gettext("The file's format isn't recognised. Kontofux reads camt, MT940, MT942, OFX and QIF statements.")

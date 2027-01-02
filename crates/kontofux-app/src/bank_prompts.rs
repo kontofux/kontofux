@@ -24,14 +24,24 @@ use kontofux_banking::{
 };
 use kontofux_core::{
     ConnectionKind, Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
+    TrustedPayeeOrder,
 };
 
 use crate::i18n::{gettext, ngettext};
+use crate::trusted_payees;
 
 /// What an operation's order is, as the app sent it: the trusted facts the
 /// dialogs that authorise it restate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrderContext {
+pub enum OrderContext {
+    Payment(PaymentFacts),
+    /// Pays nothing.
+    TrustedPayee(TrustedPayeeOrder),
+}
+
+/// A payment, or an action on one the bank holds or booked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentFacts {
     pub action: OrderAction,
     pub payee_name: String,
     /// Normalized.
@@ -70,15 +80,15 @@ impl OrderContext {
     /// The order `request` sends, if it sends one.
     pub fn of(request: &Request) -> Option<Self> {
         let Request::SubmitOrder { order, .. } = request else { return None };
-        let held = |action, payment: &HeldPayment, execution| Self {
+        let held = |action, payment: &HeldPayment, execution| PaymentFacts {
             action,
             payee_name: payment.payee_name.clone(),
             payee_iban: payment.payee_iban.clone(),
             amount: payment.amount,
             execution,
         };
-        Some(match order {
-            OrderRequest::Transfer(payment) | OrderRequest::ChangeScheduled { order: payment, .. } => Self {
+        Some(Self::Payment(match order {
+            OrderRequest::Transfer(payment) | OrderRequest::ChangeScheduled { order: payment, .. } => PaymentFacts {
                 action: match (order, payment.kind) {
                     (OrderRequest::ChangeScheduled { .. }, _) => OrderAction::ChangeScheduledTransfer,
                     (_, PaymentKind::Instant) => OrderAction::InstantTransfer,
@@ -93,17 +103,19 @@ impl OrderContext {
                     PaymentKind::Standard | PaymentKind::Instant | PaymentKind::Internal => Execution::AsSoonAsPossible,
                 },
             },
-            OrderRequest::StandingOrder(standing) | OrderRequest::ChangeStandingOrder { order: standing, .. } => Self {
-                action: if matches!(order, OrderRequest::StandingOrder(_)) {
-                    OrderAction::NewStandingOrder
-                } else {
-                    OrderAction::ChangeStandingOrder
-                },
-                payee_name: standing.payee_name.clone(),
-                payee_iban: standing.payee_iban.clone(),
-                amount: standing.amount,
-                execution: Execution::Schedule(standing.schedule.clone()),
-            },
+            OrderRequest::StandingOrder(standing) | OrderRequest::ChangeStandingOrder { order: standing, .. } => {
+                PaymentFacts {
+                    action: if matches!(order, OrderRequest::StandingOrder(_)) {
+                        OrderAction::NewStandingOrder
+                    } else {
+                        OrderAction::ChangeStandingOrder
+                    },
+                    payee_name: standing.payee_name.clone(),
+                    payee_iban: standing.payee_iban.clone(),
+                    amount: standing.amount,
+                    execution: Execution::Schedule(standing.schedule.clone()),
+                }
+            }
             OrderRequest::SuspendStandingOrder { held: standing, suspension, .. } => held(
                 OrderAction::SuspendStandingOrder(*suspension),
                 &standing.payment,
@@ -120,15 +132,31 @@ impl OrderContext {
             OrderRequest::ReturnDebit { payment, details, .. } => {
                 held(OrderAction::ReturnDebit, payment, Execution::Booked(details.booked_on))
             }
-        })
+            OrderRequest::TrustedPayee { order, .. } => return Some(Self::TrustedPayee(order.clone())),
+        }))
+    }
+
+    /// What it pays, if it is about a payment.
+    pub fn amount(&self) -> Option<Money> {
+        match self {
+            Self::Payment(payment) => Some(payment.amount),
+            Self::TrustedPayee(_) => None,
+        }
     }
 }
 
-/// The rows restating `order` (title, value); `amount` is its amount as
-/// the user's number format shows it. With `entered_name_title`, the payee
+/// The rows restating `order` (title, value); `amount` is its amount
+/// ([`OrderContext::amount`]) as the user's number format shows it. With `entered_name_title`, the payee
 /// row is titled that way (the payee warning compares it with the account
 /// holder's name).
 pub fn order_rows(order: &OrderContext, amount: &str, entered_name_title: Option<&str>) -> Vec<(String, String)> {
+    let order = match order {
+        OrderContext::Payment(order) => order,
+        OrderContext::TrustedPayee(order) => {
+            let action = (gettext("Order"), trusted_payees::kind_label(order));
+            return std::iter::once(action).chain(trusted_payees::detail_rows(order)).collect();
+        }
+    };
     let action = match order.action {
         OrderAction::Transfer => gettext("Transfer"),
         OrderAction::InstantTransfer => gettext("Instant transfer"),
@@ -368,6 +396,13 @@ pub fn skip_hint() -> String {
     gettext("If you skip it, the synchronization goes on without this and asks again on the next day you synchronize.")
 }
 
+/// What a TAN or approval the bank wants before it lets Kontofux read a list
+/// is for, while an order waits to be sent
+/// ([`crate::bank_service::shell::Question::before_order`]).
+pub fn before_order_hint() -> String {
+    gettext("This is only for reading the list of trusted recipients, which Kontofux checks before it sends your order. If your bank shows an order here, cancel.")
+}
+
 /// Which TAN medium to use, in Kontofux's words; the medium's name is the
 /// bank's.
 pub fn tan_medium_text(medium: &str) -> String {
@@ -549,6 +584,7 @@ mod tests {
             ["Transfer", "Erika Mustermann", "DE02120300000000202051", "123,45 €", "As soon as possible"]
         );
         let dated = OrderContext::of(&payment_request(Some(Date::new(2026, 12, 1).unwrap()))).unwrap();
+        let OrderContext::Payment(dated) = dated else { panic!("a payment") };
         assert_eq!(dated.execution, Execution::On(Date::new(2026, 12, 1).unwrap()));
         // The payee warning titles the name as the user's own entry.
         let rows = order_rows(&order, "123,45 €", Some("You Entered"));
@@ -597,8 +633,11 @@ mod tests {
         };
         let request = Request::SubmitOrder { connection, order, prepared };
         let context = OrderContext::of(&request).unwrap();
-        assert_eq!(context.action, OrderAction::DeleteStandingOrder);
-        assert_eq!(context.execution, Execution::Schedule(schedule));
+        let OrderContext::Payment(facts) = &context else { panic!("a payment") };
+        assert_eq!(
+            (facts.action, &facts.execution),
+            (OrderAction::DeleteStandingOrder, &Execution::Schedule(schedule))
+        );
         let rows = order_rows(&context, "123,45 €", None);
         assert_eq!(rows.last().unwrap().1, "Every month on day 15");
     }
@@ -608,17 +647,31 @@ mod tests {
     #[test]
     fn a_return_is_restated_with_its_creditor_and_booking_day() {
         let day = Date::new(2026, 12, 15).unwrap();
-        let order = OrderContext {
+        let order = OrderContext::Payment(PaymentFacts {
             action: OrderAction::ReturnDebit,
             payee_name: "Stadtwerke".into(),
             payee_iban: "DE02120300000000202051".into(),
             amount: Money::from_minor(7_800, kontofux_core::Currency::EUR),
             execution: Execution::Booked(day),
-        };
+        });
         let rows = order_rows(&order, "78,00 €", None);
         assert_eq!(rows[0].1, "Return of a direct debit");
         assert_eq!(rows[1], ("Creditor".to_owned(), "Stadtwerke".to_owned()));
         assert_eq!(rows[4], ("Booking Date".to_owned(), crate::dates::format_date(day)));
+    }
+
+    /// Nothing is paid, and nothing says so; what the TAN is for, and for
+    /// whom, does.
+    #[test]
+    fn an_order_on_a_trusted_recipient_is_restated_without_an_amount() {
+        let [entry, _] = kontofux_core::offline_demo::trusted_payees();
+        let order = OrderContext::TrustedPayee(TrustedPayeeOrder::Remove(entry.clone()));
+        assert_eq!(order.amount(), None);
+        let rows = order_rows(&order, "0,00 €", None);
+        assert_eq!(rows[0], ("Order".to_owned(), "Trusted recipient removal".to_owned()));
+        assert!(rows.contains(&("Recipient".to_owned(), entry.name.unwrap())));
+        assert!(rows.contains(&("IBAN".to_owned(), entry.iban.unwrap())));
+        assert!(!rows.iter().any(|(title, value)| title == "Amount" || value.contains("0,00")), "{rows:?}");
     }
 
     #[test]
@@ -627,13 +680,13 @@ mod tests {
         assert_eq!(suspension_text(StandingOrderSuspension::Executions(3)), "the next 3 executions");
         let until = StandingOrderSuspension::Until(Date::new(2027, 3, 1).unwrap());
         assert!(suspension_text(until).starts_with("every execution until "));
-        let order = OrderContext {
+        let order = OrderContext::Payment(PaymentFacts {
             action: OrderAction::SuspendStandingOrder(StandingOrderSuspension::Executions(2)),
             payee_name: "Erika".into(),
             payee_iban: "DE02120300000000202051".into(),
             amount: Money::from_minor(1, kontofux_core::Currency::EUR),
             execution: Execution::AsSoonAsPossible,
-        };
+        });
         assert!(order_rows(&order, "0,01 €", None)[0].1.contains("the next 2 executions"));
     }
 

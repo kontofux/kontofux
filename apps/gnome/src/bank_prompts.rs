@@ -51,6 +51,9 @@
 // (`OrderContext`, built from the request the app sent, never from what
 // the helper says), so the user can compare it with the TAN device or
 // banking app, and the name they entered with the account holder's.
+//
+// Before a trusted recipient is changed or removed the bank may want a TAN
+// just for its list. That question restates no order and says what it is for.
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -67,8 +70,9 @@ use crate::plain_text;
 use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
 use kontofux_app::bank_prompts::{
-    decoupled_texts, link_texts, manual_entry_items, order_rows, payee_dialog, payee_finding, payee_finding_stands_out,
-    secret_texts, skip_hint, tan_instructions, tan_medium_text, OrderContext, PinContext, RememberOffer,
+    before_order_hint, decoupled_texts, link_texts, manual_entry_items, order_rows, payee_dialog, payee_finding,
+    payee_finding_stands_out, secret_texts, skip_hint, tan_instructions, tan_medium_text, OrderContext, PinContext,
+    RememberOffer,
 };
 
 /// Response id of declining; also the close response of most dialogs.
@@ -99,7 +103,7 @@ fn authorising_section(parent: &gtk::Widget, order: &OrderContext) -> gtk::Box {
     heading.add_css_class("caption-heading");
     heading.set_xalign(0.0);
     section.append(&heading);
-    section.append(&detail_list(&order_rows(order, &amount_text(parent, order.amount), None)));
+    section.append(&detail_list(&order_rows(order, &amount_text(parent, order.amount()), None)));
     let hint = text_label(&gettext(
         "Compare this with what your TAN device or banking app shows. If anything differs, cancel.",
     ));
@@ -108,8 +112,9 @@ fn authorising_section(parent: &gtk::Widget, order: &OrderContext) -> gtk::Box {
     section
 }
 
-/// An amount in the user's number format (with the currency).
-fn amount_text(parent: &gtk::Widget, amount: Money) -> String {
+/// An amount in the user's number format (with the currency); empty for none.
+fn amount_text(parent: &gtk::Widget, amount: Option<Money>) -> String {
+    let Some(amount) = amount else { return String::new() };
     match application_of(parent) {
         Some(app) => kontofux_app::payment_form::format_amount(app.settings(), amount),
         None => format!("{} {}", amount.to_plain_string(), amount.currency().as_str()),
@@ -118,23 +123,24 @@ fn amount_text(parent: &gtk::Widget, amount: Money) -> String {
 
 /// Asks `prompt` in a dialog on `parent` and waits for the answer.
 /// `order` is what the operation sends, if anything (see
-/// [`OrderContext`]), `pin` whose PIN it may ask for ([`PinContext`]),
-/// `step` what the operation was doing when it asked (what a TAN is for).
+/// [`OrderContext`]; not where the bank asks before the order, for the list
+/// the order is compared with), `purpose` what a TAN is for, `pin` whose PIN it
+/// may ask for ([`PinContext`]).
 /// `register` gets the dialog before it is shown, so the caller can close
 /// it when the question becomes moot (then the answer is `Cancel`).
 pub(crate) async fn ask(
     parent: &gtk::Widget,
     prompt: &Prompt,
     order: Option<&OrderContext>,
+    purpose: Purpose<'_>,
     pin: Option<&PinContext>,
-    step: Option<&str>,
     link: Option<&str>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     match prompt {
         Prompt::Secret(prompt) => ask_secret_with(parent, prompt, pin, None, register).await.0,
-        Prompt::Tan(prompt) => ask_tan(parent, prompt, order, step, register).await,
-        Prompt::Decoupled(prompt) => ask_decoupled(parent, prompt, order, step, register).await,
+        Prompt::Tan(prompt) => ask_tan(parent, prompt, order, purpose, register).await,
+        Prompt::Decoupled(prompt) => ask_decoupled(parent, prompt, order, purpose, register).await,
         Prompt::PayeeVerification(prompt) => ask_payee(parent, prompt, order, register).await,
         // A plugin connection's credential bundle (an API key and private
         // key) is entered in the connection's settings, where it can be
@@ -181,10 +187,19 @@ async fn ask_open_link(
     }
 }
 
-/// What a TAN or approval is for (`step`), and what skipping it does where
-/// it may be skipped; `None` if there is nothing to say.
-fn step_section(step: Option<&str>, skippable: bool) -> Option<gtk::Box> {
-    if step.is_none() && !skippable {
+/// What a TAN or approval is for.
+#[derive(Clone, Copy)]
+pub(crate) struct Purpose<'a> {
+    /// What the operation was doing.
+    pub(crate) step: Option<&'a str>,
+    /// It comes before an order, and isn't about it.
+    pub(crate) before_order: bool,
+}
+
+/// What a TAN or approval is for, and what skipping it does where it may be
+/// skipped; `None` if there is nothing to say.
+fn step_section(Purpose { step, before_order }: Purpose<'_>, skippable: bool) -> Option<gtk::Box> {
+    if step.is_none() && !before_order && !skippable {
         return None;
     }
     let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -193,6 +208,11 @@ fn step_section(step: Option<&str>, skippable: bool) -> Option<gtk::Box> {
         label.set_selectable(false);
         label.add_css_class("heading");
         section.append(&label);
+    }
+    if before_order {
+        let hint = text_label(&before_order_hint());
+        hint.set_selectable(false);
+        section.append(&hint);
     }
     if skippable {
         let hint = text_label(&skip_hint());
@@ -380,13 +400,13 @@ async fn ask_tan(
     parent: &gtk::Widget,
     prompt: &TanPrompt,
     order: Option<&OrderContext>,
-    step: Option<&str>,
+    purpose: Purpose<'_>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     let (heading, instructions) = tan_instructions(&prompt.challenge);
     let dialog = alert(&heading, &instructions);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    if let Some(section) = step_section(step, prompt.skippable) {
+    if let Some(section) = step_section(purpose, prompt.skippable) {
         content.append(&section);
     }
     if let Some(order) = order {
@@ -498,13 +518,13 @@ async fn ask_decoupled(
     parent: &gtk::Widget,
     prompt: &DecoupledPrompt,
     order: Option<&OrderContext>,
-    step: Option<&str>,
+    purpose: Purpose<'_>,
     register: impl FnOnce(&adw::Dialog),
 ) -> Answer {
     let (heading, instructions, warning) = decoupled_texts(prompt, order.is_some());
     let dialog = alert(&heading, &instructions);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    if let Some(section) = step_section(step, prompt.skippable) {
+    if let Some(section) = step_section(purpose, prompt.skippable) {
         content.append(&section);
     }
     if prompt.automatic {
@@ -564,7 +584,7 @@ async fn ask_payee(
     if let Some(order) = order {
         // The name the user entered next to the account holder's, with the
         // payment it is about.
-        let mut rows = order_rows(order, &amount_text(parent, order.amount), Some(&gettext("You Entered")));
+        let mut rows = order_rows(order, &amount_text(parent, order.amount()), Some(&gettext("You Entered")));
         if let Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) = result {
             rows.insert(2, (gettext("Account Holder at the Bank"), name.clone()));
         }

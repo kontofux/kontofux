@@ -36,9 +36,10 @@ use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
 use kontofux_app::debit_returns::review_rows;
-use kontofux_app::order_review::{begin_error_text, conversion_rows, refused_text, review_texts};
+use kontofux_app::order_review::{begin_error_text, conversion_rows, not_offered_text, refused_text, review_texts};
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
+use kontofux_app::trusted_payees;
 
 /// Lets the backend prepare `order` for review (reserving its id first)
 /// and checks that the prepared order is `order`'s. On failure tells the
@@ -91,7 +92,7 @@ fn show_prepare_failure(
     let Some(window) = window.upgrade() else { return };
     match failure {
         BankFailure::Bank(error) if error.kind == BankErrorKind::Unsupported => {
-            alert(parent, heading, &gettext("Your bank doesn't offer this for this account."));
+            alert(parent, heading, &not_offered_text(kind));
         }
         BankFailure::Bank(error) if error.kind == BankErrorKind::InvalidRequest => {
             alert(parent, heading, &refused_text(kind, error.problem));
@@ -112,7 +113,8 @@ fn detail(title: &str, value: &str) -> adw::ActionRow {
 
 /// The review page: every detail of `order` as it will be sent
 /// (`prepared`, the backend's prepared order, with every text sent other
-/// than written), what it does and an explicit button. `on_send` gets the
+/// than written), what it does and an explicit button. `account` is the
+/// account's name, or the connection's for an order of the login. `on_send` gets the
 /// order and the prepared order.
 pub(crate) fn review_page(
     app: &KontofuxApplication,
@@ -128,11 +130,14 @@ pub(crate) fn review_page(
     amount.add_css_class("title-1");
     amount.set_selectable(true);
     let to = gtk::Label::new(Some(order.payee_name()));
+    to.set_visible(!order.payee_name().is_empty());
     to.set_use_markup(false);
     to.set_wrap(true);
     to.add_css_class("title-4");
     content.append(&what);
-    content.append(&amount);
+    if !order.is_for_login() {
+        content.append(&amount);
+    }
     content.append(&to);
     content.append(&details(app, order, account, &prepared));
     if let Some(rows) = Some(conversion_rows(&prepared)).filter(|rows| !rows.is_empty()) {
@@ -182,6 +187,11 @@ fn details(
     let group = adw::PreferencesGroup::new();
     if let Some(rows) = review_rows(app.settings(), &prepared.summary) {
         group.add(&detail(&gettext("Account"), account));
+        rows.iter().for_each(|(title, value)| group.add(&detail(title, value)));
+        return group;
+    }
+    if let Some(rows) = trusted_payees::review_rows(app.settings(), &prepared.summary) {
+        group.add(&detail(&gettext("Bank"), account));
         rows.iter().for_each(|(title, value)| group.add(&detail(title, value)));
         return group;
     }

@@ -204,6 +204,7 @@ async fn ask_password(weak: &Weak<Active>, id: PromptId, stored_rejected: bool) 
     let question = Question {
         prompt,
         order: None,
+        before_order: false,
         pin: active.pin_context.clone(),
         remember: Some(RememberOffer { remember: true, stored_rejected }),
         step: active.step.borrow().clone(),

@@ -8,7 +8,7 @@
 //! The one rule that holds a prepared order to the order the app stores:
 //! what was reviewed is what is sent.
 
-use kontofux_model::{HeldPayment, Money};
+use kontofux_model::{Currency, HeldPayment, Money, TrustedPayeeOrder};
 
 use super::{OrderField, OrderRequest, PreparedOrder};
 
@@ -46,6 +46,27 @@ impl<'a> Written<'a> {
             }
             OrderRequest::DeleteScheduled { held, .. } => Self::held(&held.payment),
             OrderRequest::ReturnDebit { payment, .. } => Self::held(payment),
+            OrderRequest::TrustedPayee { order, .. } => Self::trusted(order),
+        }
+    }
+
+    /// The payee trusted from then on, or no longer. What the bank didn't say
+    /// of an entry is empty; its id, its name and what it said before are in
+    /// the kind of the order.
+    fn trusted(order: &'a TrustedPayeeOrder) -> Self {
+        let (name, iban, bic) = match order {
+            TrustedPayeeOrder::Add(details) | TrustedPayeeOrder::Change { details, .. } => {
+                (Some(&details.name), Some(&details.iban), &details.bic)
+            }
+            TrustedPayeeOrder::Remove(entry) => (entry.name.as_ref(), entry.iban.as_ref(), &entry.bic),
+        };
+        Self {
+            payee_name: name.map_or("", String::as_str),
+            payee_iban: iban.map_or("", String::as_str),
+            payee_bic: bic.as_deref(),
+            amount: Money::zero(Currency::EUR),
+            purpose: "",
+            end_to_end_reference: None,
         }
     }
 
@@ -69,7 +90,9 @@ impl PreparedOrder {
     /// written or as their conversions say;
     /// each conversion says what it changed. A suspension or deletion
     /// names the held order, and the return of a direct debit the debit,
-    /// exactly as the bank listed it, converting nothing. The error names what doesn't fit (for the log).
+    /// exactly as the bank listed it, converting nothing; an order on the
+    /// trusted payees names the entry as listed and says what the user wrote.
+    /// The error names what doesn't fit (for the log).
     ///
     /// # Errors
     ///
@@ -78,8 +101,11 @@ impl PreparedOrder {
         let summary = &self.summary;
         let kind = order.kind();
         ensure_fits(summary.kind == kind, "the kind of order, its date or schedule")?;
-        let account = order.account();
-        ensure_fits(account.iban.is_none() || summary.account_iban == account.iban, "the account the order is for")?;
+        let of_account = match order.account() {
+            Some(account) => account.iban.is_none() || summary.account_iban == account.iban,
+            None => summary.account_iban.is_none() && summary.ordering_name.is_empty(),
+        };
+        ensure_fits(of_account, "the account the order is for")?;
         let written = Written::of(order);
         ensure_fits(summary.payee_iban == written.payee_iban, "the payee's IBAN")?;
         ensure_fits(summary.payee_bic.as_deref() == written.payee_bic, "the payee's BIC")?;

@@ -62,10 +62,10 @@ use kontofux_banking_app::sync::{self, ConnectionPlan, SyncOptions, SyncScope};
 use kontofux_banking_demo::DemoBackend;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, Currency, Database, Date,
-    HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus, ListedTransfer, LoginSecret, Money,
-    PaymentDraft, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome, StatementSchedule,
-    Timestamp,
+    generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, BankService as Offer, Currency,
+    Database, Date, HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus, ListedTransfer,
+    LoginSecret, Money, MoreServices, PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules,
+    PinChange, StatementOutcome, StatementSchedule, Timestamp, TrustedPayeeList, TrustedPayeeOrder,
 };
 use kontofux_platform::helper::{Input, Output};
 
@@ -133,6 +133,9 @@ struct Bank {
     login_fails: Option<BankErrorKind>,
     /// It gives these lists only with a TAN.
     lists_want_tan: bool,
+    /// Before any order it says that it reads the trusted recipients, and
+    /// asks for a TAN then.
+    reads_list_first: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
     acknowledged: Vec<u32>,
     /// Where the bank waits for the test, by name; see [`Bank::pause`].
@@ -449,6 +452,12 @@ impl BankBackend for TestBackend {
         op.store_state(offline_demo::LOGIN, 1, b"before the order leaves".to_vec());
         op.checkpoint()?;
         Bank::pause(&self.bank, LEAVING);
+        let reads_list_first = lock(&self.bank).reads_list_first;
+        if reads_list_first {
+            op.emit(Event::Progress(Progress::TrustedPayees));
+            self.ask_tan(op, false)?;
+            op.emit(Event::Progress(Progress::Order));
+        }
         self.ask_tan(op, false)?;
         Ok(OrderResult {
             order_ref: order.order_ref(),
@@ -1028,7 +1037,6 @@ impl Banking {
 
     /// As [`Self::order_to_send`], of the `kind` given.
     fn order_of_kind_to_send(&self, kind: PaymentOrderKind) -> (u64, Request) {
-        let app = &self.fixture.app;
         let account = self.read(|database| database.account_by_iban(offline_demo::ACCOUNTS[0].iban).unwrap().id);
         let draft = PaymentDraft {
             account_id: account,
@@ -1042,9 +1050,32 @@ impl Banking {
             requested_execution_date: None,
         };
         let rules = PaymentRules { today: self.today, instant_transfers: true, dated_transfers: false };
-        let mut order =
-            kontofux_core::PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now())
-                .unwrap();
+        self.ready_to_send(
+            PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now()).unwrap(),
+        )
+    }
+
+    /// The removal of the first trusted recipient, as
+    /// [`Self::order_to_send`].
+    fn trusted_removal_to_send(&self) -> (u64, Request) {
+        let connection = self.connection_id();
+        let offered = |database: &mut Database| {
+            let mut services = MoreServices::default();
+            for service in [Offer::TrustedPayeeList, Offer::TrustedPayeeRemoval] {
+                services.set(service, Availability::Offered, false);
+            }
+            database.bank_connections.iter_mut().for_each(|bank| bank.services = Some(services));
+        };
+        self.fixture.app.mutate(Change::Hidden, offered).unwrap();
+        let entries = offline_demo::trusted_payees();
+        let removal = TrustedPayeeOrder::Remove(entries[0].clone());
+        let list = TrustedPayeeList { entries: &entries, complete: true };
+        self.ready_to_send(PaymentOrder::for_trusted_payee(connection, &removal, list, Timestamp::now()).unwrap())
+    }
+
+    /// Prepares, reviews and stores the validated `order`.
+    fn ready_to_send(&self, mut order: PaymentOrder) -> (u64, Request) {
+        let app = &self.fixture.app;
         let prepare = app.mutate(Change::Hidden, |database| payments::prepare_request(database, &mut order)).unwrap();
         let Ok(Response::Prepared(prepared)) = self.run(prepare.unwrap()) else { panic!("prepared") };
         self.read(|database| payments::check_prepared(database, &order, &prepared)).unwrap();
@@ -1402,6 +1433,31 @@ fn sending_an_instant_transfer_says_that_kontofux_waits_for_its_status() {
         let calls = banking.shell.views.borrow().last().unwrap().1.calls.borrow().join("\n");
         assert_eq!(calls.contains("Sending Instant Transfer…"), waits, "{calls}");
         assert_eq!(calls.contains("waits for your bank to confirm"), waits, "{calls}");
+    }
+}
+
+/// The TAN for the list the bank wants before a trusted recipient is removed
+/// isn't shown as the order's, and says what it is for. Where the app sends an
+/// order that reads no list first, every TAN restates it, whatever the helper
+/// says it is doing.
+#[test]
+fn a_tan_before_the_order_isnt_shown_as_the_orders() {
+    for removes in [true, false] {
+        let banking = Banking::new("bank-order-list", full_sandbox());
+        banking.bank().reads_list_first = true;
+        let (order_id, request) = if removes { banking.trusted_removal_to_send() } else { banking.order_to_send() };
+        banking.shell.answers([PIN, TAN, TAN].map(|text| Scripted::Types(text, false)));
+        let result = banking.send_order(order_id, request, &Rc::new(Cell::new(0)));
+        banking.fixture.host.run_until(|| result.borrow().is_some());
+
+        assert_eq!(banking.order_state(order_id), PaymentOrderState::Accepted);
+        let asked = banking.shell.asked.borrow();
+        let [_, list, order] = asked.as_slice() else { panic!("{} questions", asked.len()) };
+        assert_eq!((list.before_order, list.order.is_none()), (removes, removes));
+        assert!(!order.before_order && order.order.is_some());
+        let steps = [list.step.as_deref(), order.step.as_deref()];
+        let named = [Some("Reading the list of trusted recipients"), Some("Sending your order")];
+        assert_eq!(steps, if removes { named } else { [None, None] });
     }
 }
 

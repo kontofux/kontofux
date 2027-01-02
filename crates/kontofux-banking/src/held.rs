@@ -20,7 +20,8 @@
 //!
 //! The direct debits an account's user can return
 //! ([`crate::Request::ListReturnableDebits`]) are a listing too, of bounded
-//! texts that fit into the response.
+//! texts that fit into the response. So are the payees a login trusts
+//! ([`TrustedPayees`]).
 //!
 //! The orders travel ahead of the response, in batches
 //! ([`crate::protocol::ServiceMessage::HeldOrders`]): with their references
@@ -28,6 +29,7 @@
 
 use kontofux_model::{
     DebitDetails, HeldPayment, ListedStandingOrder, ListedTransfer, ReturnableDebit, StandingOrderSuspension,
+    TrustedPayee, TrustedPayeeParts,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +57,15 @@ impl<T> HeldListing<T> {
     pub fn all(orders: Vec<T>) -> Self {
         Self { orders, cut_short: false, left_out: 0 }
     }
+}
+
+/// The payees a login trusts ([`crate::Request::ListTrustedPayees`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedPayees {
+    pub listing: HeldListing<TrustedPayee>,
+    /// What of an entry the bank lets a change touch; `None` if it takes no
+    /// changes.
+    pub changeable: Option<TrustedPayeeParts>,
 }
 
 /// Which lists of an account's held orders come along with a sync: at
@@ -236,6 +247,19 @@ impl Validate for ReturnableDebit {
         debit_payment(&self.payment)?;
         ensure(self.returned || self.returned_on.is_none(), "debit.returned_on", "for a debit not returned")?;
         self.details.validate()
+    }
+}
+
+/// An entry that can be named in an order as it is listed.
+impl Validate for TrustedPayee {
+    fn validate(&self) -> validate::Result {
+        ensure(self.is_usable(), "trusted_payee", "an entry that can't be named")
+    }
+}
+
+impl Validate for TrustedPayees {
+    fn validate(&self) -> validate::Result {
+        self.listing.validate()
     }
 }
 

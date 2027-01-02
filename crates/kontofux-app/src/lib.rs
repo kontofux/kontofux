@@ -111,6 +111,7 @@ pub mod tan_image;
 pub mod transaction_details;
 pub mod transaction_dialog;
 pub mod transaction_rows;
+pub mod trusted_payees;
 pub mod undo;
 pub mod unlock_page;
 pub mod window;

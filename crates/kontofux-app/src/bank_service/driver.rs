@@ -94,7 +94,7 @@ use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::validate::Validate;
 use kontofux_banking::{
     Answer, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo, ComponentVersion, Event,
-    LoginReport, Prompt, Request, Response, SetupRequest, SetupResponse, StateLogin, Statement,
+    LoginReport, Progress, Prompt, Request, Response, SetupRequest, SetupResponse, StateLogin, Statement,
 };
 use kontofux_banking_app::finished::{self, ConsentReport, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
@@ -957,6 +957,12 @@ struct Active {
     /// The order it sends, as the app built the request: what the TAN,
     /// approval and payee dialogs restate.
     order: Option<OrderContext>,
+    /// The backend reads a list before it sends the order
+    /// ([`kontofux_banking::OrderRequest::is_compared_before_sending`]): only then does it count
+    /// that it says it is reading it.
+    compares_first: bool,
+    /// It is reading it: what the bank asks for isn't about the order.
+    before_order: Cell<bool>,
     /// Whose PIN its PIN dialogs ask for: its connection, as the app knows
     /// it.
     pin_context: Option<PinContext>,
@@ -1079,6 +1085,8 @@ impl Active {
             stop_silently: request.is_interruptible_without_asking(),
             sends_order: request.sends_order(),
             order: OrderContext::of(request),
+            compares_first: matches!(request, Request::SubmitOrder { order, .. } if order.is_compared_before_sending()),
+            before_order: Cell::new(false),
             pin_context,
             plugin,
             plugin_code: RefCell::new(plugin_code),
@@ -1090,7 +1098,10 @@ impl Active {
             asking: RefCell::default(),
             pin: RefCell::default(),
             bank_messages: RefCell::default(),
-            steps: RefCell::default(),
+            steps: RefCell::new(match request {
+                Request::SubmitOrder { order, .. } => StepNames::of_order(order),
+                _ => StepNames::default(),
+            }),
             step: RefCell::default(),
             pin_declined: Cell::new(false),
             user_cancelled: Cell::new(false),
@@ -1215,6 +1226,7 @@ impl Active {
             return;
         }
         if let Event::Progress(step) = event {
+            self.before_order.set(self.compares_first && *step == Progress::TrustedPayees);
             // A step the request doesn't have leaves the last one shown.
             let Some(name) = self.steps.borrow().of(*step).map(str::to_owned) else { return };
             if let Some(display) = &self.display {
@@ -1306,7 +1318,8 @@ impl Active {
             display.begin_turn(UserTurn::Prompt(id));
         }
         let weak = Rc::downgrade(self);
-        let order = self.order.clone();
+        let before_order = self.before_order.get();
+        let order = self.order.clone().filter(|_| !before_order);
         let pin_context = self.pin_context.clone();
         let step = self.step.borrow().clone();
         // The address is the approval's: the plugin only names which page.
@@ -1340,7 +1353,8 @@ impl Active {
             drop(active);
             // "Remember PIN" goes with a PIN prompt only.
             let remember = offer.filter(|_| matches!(prompt, Prompt::Secret(_)));
-            let question = Question { prompt: prompt.clone(), order, pin: pin_context, remember, step, link };
+            let question =
+                Question { prompt: prompt.clone(), order, before_order, pin: pin_context, remember, step, link };
             let reply = shell.ask(id, question).await;
             if let Some(active) = weak.upgrade() {
                 if remember.is_some() {

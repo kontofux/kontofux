@@ -137,6 +137,8 @@ crates/kontofux-app/src/transaction_rows.rs
 apps/gnome/src/transactions.rs
 apps/gnome/src/transfer_shortcut.rs
 apps/gnome/src/transfers_dialog.rs
+crates/kontofux-app/src/trusted_payees.rs
+apps/gnome/src/trusted_payees_view.rs
 apps/gnome/src/unlock_page.rs
 crates/kontofux-app/src/unlock_page.rs
 apps/gnome/src/widgets.rs

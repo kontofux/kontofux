@@ -1547,6 +1547,37 @@ that is shown, too. Only **Return Direct Debit** sends the return.
 - Kontofux can't tell two debits apart that have the same day, amount, creditor and
   references. After returning one, return the other in your bank's online banking.
 
+### Trusted recipients
+
+Many banks keep a list of recipients you trust, and may carry out transfers to
+them without asking for a TAN. Where your bank offers this online, open **Bank
+Connections** in the main menu, choose the connection and press **Trusted
+Recipients**. The row appears once Kontofux has talked to the bank, e.g. after a
+synchronization. The list belongs to your login, not to one account.
+**Fetch Trusted Recipients** gets it from your bank, which may ask for your PIN
+and a TAN. Kontofux doesn't keep it.
+
+- **New Trusted Recipient** (the plus button) takes a name for the entry, the
+  recipient's name and the IBAN. Check the IBAN well: whoever can use your online
+  banking may then send money there without a TAN.
+- The pencil changes an entry. Some banks let you change only parts of it, or
+  nothing; the other fields can't be edited then. To change anything else, remove
+  the entry and add a new one. Kontofux never does that by itself.
+- The bin removes an entry. Your bank then asks for a TAN again for transfers to
+  this recipient.
+
+Before anything is sent you see every detail, for a change also what the entry
+said before. Your bank usually asks for a TAN for each of these orders. Before a change or a
+removal Kontofux reads your bank's list once more; if your bank wants a TAN for
+that, too, it asks twice, and each time the window says what the TAN is for. If
+the entry is no longer exactly as you saw it, nothing is sent: fetch the list
+again and look at it first.
+
+If your bank doesn't answer, it isn't known whether it has carried the order out.
+Kontofux never sends it again by itself. **Payment Orders** shows it, and the next
+list you fetch settles it if it shows what became of it. Kontofux never suggests
+trusting somebody, and trusts nobody by itself, e.g. after a transfer.
+
 ### Choosing a recipient
 
 To send money to one of your own accounts or to a contact of your address
@@ -1784,7 +1815,8 @@ transactions. It never touches your real data, and its window title starts
 with "DEMO". Online banking in this mode talks to no real bank. The demo
 database comes with a bank connection "Demo Bank (offline)" for its
 checking and savings accounts, so you can try transfers and standing
-orders, and return a direct debit, with every step a bank asks for: any PIN and any six-digit TAN are
+orders, return a direct debit, and change the trusted recipients of the connection
+(after a synchronization), with every step a bank asks for: any PIN and any six-digit TAN are
 accepted (except `000000`, which the demo bank refuses), larger amounts
 are approved "on another device" by themselves after a few seconds, and
 the payee check warns about a name that doesn't fit. After a synchronization

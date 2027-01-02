@@ -10,7 +10,7 @@
 use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 
 use crate::error::BankError;
-use crate::held::HeldListing;
+use crate::held::{HeldListing, TrustedPayees};
 use crate::import::{FileContent, ImportFileKind};
 use crate::operation::Operation;
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder};
@@ -156,6 +156,16 @@ pub trait BankBackend {
     ) -> Result<HeldListing<ReturnableDebit>, BankError> {
         Err(BankError::unsupported("returnable direct debits"))
     }
+
+    /// The payees the login trusts: the bank may execute payments to them
+    /// without a TAN. Adding, changing and removing one are orders.
+    fn list_trusted_payees(
+        &mut self,
+        _op: &Operation,
+        _connection: &ConnectionRef,
+    ) -> Result<TrustedPayees, BankError> {
+        Err(BankError::unsupported("trusted payees"))
+    }
 }
 
 /// Runs `request` on `backend`.
@@ -226,6 +236,9 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
         }
         Request::ListReturnableDebits { connection, account } => {
             backend.list_returnable_debits(op, connection, account).map(Response::ReturnableDebits)
+        }
+        Request::ListTrustedPayees { connection } => {
+            backend.list_trusted_payees(op, connection).map(Response::TrustedPayees)
         }
     }
 }

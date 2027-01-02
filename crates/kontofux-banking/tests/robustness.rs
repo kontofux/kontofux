@@ -404,6 +404,31 @@ fn returnable_debit() -> kontofux_model::ReturnableDebit {
     }
 }
 
+fn trusted_payee() -> kontofux_model::TrustedPayee {
+    kontofux_model::TrustedPayee {
+        id: "1".into(),
+        entry_name: Some("Miete".into()),
+        name: Some("Hausverwaltung".into()),
+        iban: Some("DE02120300000000202051".into()),
+        bic: Some("BYLADEM1001".into()),
+    }
+}
+
+fn trusted_payee_change() -> OrderRequest {
+    OrderRequest::TrustedPayee {
+        order_ref: 13,
+        order: kontofux_model::TrustedPayeeOrder::Change {
+            entry: trusted_payee(),
+            details: kontofux_model::TrustedPayeeDetails {
+                entry_name: "Wohnung".into(),
+                name: "Hausverwaltung".into(),
+                iban: "DE02120300000000202051".into(),
+                bic: None,
+            },
+        },
+    }
+}
+
 /// The orders on what the bank holds: changing a standing order, deleting
 /// a transfer on a later date.
 fn held_orders() -> [OrderRequest; 3] {
@@ -516,6 +541,8 @@ fn client_messages() -> Vec<ClientMessage> {
         request(8, Some(state()), Request::ListScheduledTransfers { connection: connection(), account: account() }),
         request(11, Some(state()), Request::ListReturnableDebits { connection: connection(), account: account() }),
         request(12, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[2].clone() }),
+        request(13, Some(state()), Request::ListTrustedPayees { connection: connection() }),
+        request(14, Some(state()), Request::PrepareOrder { connection: connection(), order: trusted_payee_change() }),
         request(
             4,
             Some(state()),
@@ -610,6 +637,10 @@ fn service_messages() -> Vec<ServiceMessage> {
             event: Event::Progress(kontofux_banking::Progress::Statements { account: 1 }),
         },
         ServiceMessage::Event { request: RequestId(1), event: Event::Progress(kontofux_banking::Progress::LoggingIn) },
+        ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::Progress(kontofux_banking::Progress::TrustedPayees),
+        },
         prompt(
             1,
             Prompt::Secret(SecretPrompt {
@@ -716,6 +747,11 @@ fn service_messages() -> Vec<ServiceMessage> {
             left_out: 3,
         }))),
         response(Ok(Response::ReturnableDebits(HeldListing::all(vec![returnable_debit()])))),
+        response(Ok(Response::TrustedPayees(kontofux_banking::TrustedPayees {
+            listing: HeldListing::all(vec![trusted_payee()]),
+            changeable: Some(kontofux_model::TrustedPayeeParts { entry_name: true, name: false, account: false }),
+        }))),
+        response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::ListedEntryChanged, "changed"))),
         ServiceMessage::HeldOrders {
             request: RequestId(1),
             account: 0,

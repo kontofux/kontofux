@@ -12,7 +12,7 @@
 
 use kontofux_banking::{OrderField, PreparedOrder, RequestProblem};
 use kontofux_banking_app::payments::BeginError;
-use kontofux_core::{PaymentOrderError, PaymentOrderKind};
+use kontofux_core::{OtherOrderKind, PaymentOrderError, PaymentOrderKind};
 
 use crate::bank_prompts::suspension_text;
 use crate::bank_service::request_problem_text;
@@ -29,10 +29,36 @@ pub fn conversion_rows(prepared: &PreparedOrder) -> Vec<(String, String, String)
                 OrderField::OrderingName => gettext("Account Holder"),
                 OrderField::PayeeName => gettext("Recipient"),
                 OrderField::Purpose => gettext("Purpose"),
+                OrderField::EntryName => gettext("Name of the Entry"),
             };
             (field, conversion.original.clone(), conversion.sent.clone())
         })
         .collect()
+}
+
+/// What the review page of an order on the trusted recipients says; see
+/// [`review_texts`].
+fn trusted_payee_texts(kind: OtherOrderKind) -> Option<(String, String, bool)> {
+    Some(match kind {
+        OtherOrderKind::TrustedPayeeAddition => (
+            gettext("Please make sure that the IBAN really is the recipient's. Your bank may no longer ask for a TAN for transfers to it."),
+            gettext("_Trust Recipient"),
+            false,
+        ),
+        OtherOrderKind::TrustedPayeeChange => (
+            gettext("Please check every detail, above all the IBAN. Your bank may no longer ask for a TAN for transfers to it."),
+            gettext("_Change Trusted Recipient"),
+            false,
+        ),
+        OtherOrderKind::TrustedPayeeRemoval => (
+            gettext("Your bank will ask for a TAN again for transfers to this recipient. Transfers you have already sent don't change."),
+            gettext("_Remove Trusted Recipient"),
+            true,
+        ),
+        OtherOrderKind::ExemptionOrderCreation
+        | OtherOrderKind::ExemptionOrderChange
+        | OtherOrderKind::ExemptionOrderRemoval => return None,
+    })
 }
 
 /// What the review page of an order of `kind` warns of, and what its
@@ -86,10 +112,23 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             gettext("_Return Direct Debit"),
             true,
         ),
-        // Not sent by this version.
-        PaymentOrderKind::CollectiveTransfer { .. } | PaymentOrderKind::Other(_) => {
-            (gettext("Please check every detail before you send the order."), gettext("_Send Order"), false)
+        PaymentOrderKind::Other(other) => {
+            other.kind().and_then(trusted_payee_texts).unwrap_or_else(unsent_texts)
         }
+        PaymentOrderKind::CollectiveTransfer { .. } => unsent_texts(),
+    }
+}
+
+/// Of an order this version doesn't send.
+fn unsent_texts() -> (String, String, bool) {
+    (gettext("Please check every detail before you send the order."), gettext("_Send Order"), false)
+}
+
+/// That the bank doesn't take an order of `kind`.
+pub fn not_offered_text(kind: &PaymentOrderKind) -> String {
+    match kind {
+        PaymentOrderKind::Other(_) => gettext("Your bank doesn't offer this for your login."),
+        _ => gettext("Your bank doesn't offer this for this account."),
     }
 }
 
@@ -104,6 +143,10 @@ pub fn begin_error_text(error: &BeginError) -> Option<String> {
         BeginError::Order(PaymentOrderError::AlreadyReturned) => Some(gettext(
             "The return of this direct debit, or of one with the same details, was accepted already, or was sent and it isn't known whether your bank has carried it out. See Payment Orders. Nothing was sent now.",
         )),
+        BeginError::TrustedPayeesNotOffered => Some(gettext("Your bank doesn't offer this for your login.")),
+        BeginError::Order(PaymentOrderError::SameOrderOpen) => Some(gettext(
+            "You already sent an order that comes to the same, and it isn't known whether your bank has carried it out. See Payment Orders. Nothing was sent now.",
+        )),
         _ => None,
     }
 }
@@ -117,6 +160,7 @@ pub fn refused_text(kind: &PaymentOrderKind, problem: Option<RequestProblem>) ->
             "Your bank's list doesn't say enough about this direct debit to return it with Kontofux. Return it in your bank's online banking, or ask your bank.",
         ),
         (_, Some(problem)) => request_problem_text(problem),
+        (PaymentOrderKind::Other(_), None) => gettext("Your bank's rules don't allow this order."),
         (_, None) => gettext(
             "Your bank's rules for this account don't allow this order, for example because the names contain characters it doesn't accept or the purpose is too long.",
         ),
@@ -127,8 +171,8 @@ pub fn refused_text(kind: &PaymentOrderKind, problem: Option<RequestProblem>) ->
 mod tests {
     use kontofux_banking::{FieldConversion, OrderKind, OrderSummary, PaymentKind};
     use kontofux_core::{
-        Currency, Date, HeldPayment, HeldStandingOrder, HeldTransfer, Money, ReturnedDebit, StandingOrderPeriod,
-        StandingOrderSchedule, StandingOrderSuspension,
+        Currency, Date, HeldPayment, HeldStandingOrder, HeldTransfer, Money, OtherOrder, ReturnedDebit,
+        StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension,
     };
 
     use super::*;
@@ -202,6 +246,9 @@ mod tests {
             PaymentOrderKind::ScheduledTransferChange { held: transfer.clone() },
             PaymentOrderKind::ScheduledTransferDeletion { held: transfer },
             debit_return(),
+            trusted(OtherOrderKind::TrustedPayeeAddition),
+            trusted(OtherOrderKind::TrustedPayeeChange),
+            trusted(OtherOrderKind::TrustedPayeeRemoval),
         ];
         let texts: Vec<(String, String, bool)> = kinds.iter().map(review_texts).collect();
         let mut buttons: Vec<&String> = texts.iter().map(|(_, button, _)| button).collect();
@@ -209,10 +256,13 @@ mod tests {
         buttons.dedup();
         assert_eq!(buttons.len(), kinds.len(), "each button says what it does");
         let destroying: Vec<bool> = texts.iter().map(|(_, _, destructive)| *destructive).collect();
-        assert_eq!(destroying, [false, false, false, false, false, true, false, true, true]);
+        assert_eq!(destroying, [false, false, false, false, false, true, false, true, true, false, false, true]);
         assert!(texts[1].0.contains("without a check of the recipient's name"), "{}", texts[1].0);
         assert!(texts[4].0.contains("the next 2 executions"), "{}", texts[4].0);
         assert!(texts[8].0.contains("If you owe the amount, you still owe it."), "{}", texts[8].0);
+        for text in [&texts[9].0, &texts[10].0] {
+            assert!(text.contains("IBAN") && text.contains("no longer ask for a TAN"), "{text}");
+        }
     }
 
     fn debit_return() -> PaymentOrderKind {
@@ -229,8 +279,22 @@ mod tests {
         })
     }
 
+    fn trusted(kind: OtherOrderKind) -> PaymentOrderKind {
+        PaymentOrderKind::Other(OtherOrder {
+            number: kind.number(),
+            connection_id: Some(1),
+            target: None,
+            details: Default::default(),
+        })
+    }
+
     #[test]
     fn an_order_that_cant_begin_says_why() {
+        let open = begin_error_text(&BeginError::Order(PaymentOrderError::SameOrderOpen)).unwrap();
+        assert!(open.contains("it isn't known"), "{open}");
+        let not_offered = not_offered_text(&trusted(OtherOrderKind::TrustedPayeeChange));
+        assert_eq!(begin_error_text(&BeginError::TrustedPayeesNotOffered).as_ref(), Some(&not_offered));
+        assert!(not_offered_text(&PaymentOrderKind::Transfer).contains("this account"));
         let again = begin_error_text(&BeginError::Order(PaymentOrderError::AlreadyReturned)).unwrap();
         assert!(again.contains("accepted already"), "{again}");
         assert!(begin_error_text(&BeginError::ReturnsNotOffered).unwrap().contains("doesn't offer"));

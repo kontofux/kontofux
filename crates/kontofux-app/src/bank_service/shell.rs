@@ -106,7 +106,12 @@ pub struct Question {
     pub prompt: Prompt,
     /// The order the operation sends, as the app built it: what a TAN,
     /// approval or payee warning dialog restates.
+    /// `None` too while [`Question::before_order`].
     pub order: Option<OrderContext>,
+    /// The bank asks before it lets the backend read the list the order is
+    /// compared with; the order comes after that, with its own TAN. The dialog
+    /// says so (`bank_prompts::before_order_hint`).
+    pub before_order: bool,
     /// Whose PIN a PIN dialog asks for: the operation's connection, as the
     /// app knows it.
     pub pin: Option<PinContext>,

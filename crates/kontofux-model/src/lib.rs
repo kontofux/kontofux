@@ -56,6 +56,7 @@ pub mod sepa;
 mod services;
 pub mod text;
 mod tracked;
+mod trusted;
 
 pub use account::{AccountType, BankAccount};
 pub use booking::{BookingStatus, PendingListFailure, PendingReport};
@@ -78,6 +79,9 @@ pub use securities::{
 };
 pub use services::{AccountServices, Availability, BankService, LeadDays, MoreServices};
 pub use tracked::{DoubtReason, TrackedOrder, TrackedStatus};
+pub use trusted::{
+    TrustedPayee, TrustedPayeeDetails, TrustedPayeeOrder, TrustedPayeeParts, TrustedPayeeProblem, MAX_ENTRY_NAME_LEN,
+};
 
 /// Largest statement file accepted, in bytes: by the app's own parsers and,
 /// for the formats a banking backend reads, by the bank helper.

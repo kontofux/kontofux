@@ -23,7 +23,8 @@
 //!
 //! The user asks for one list ([`standing_orders`],
 //! [`scheduled_transfers`], and of the direct debits that can be returned
-//! [`returnable_debits`]). A sync brings those of several accounts along
+//! [`returnable_debits`]; of the payees the login trusts [`trusted_payees`]).
+//! A sync brings those of several accounts along
 //! ([`Along`]), in its dialog and after all account data, and whatever goes
 //! wrong with one is only its own result. They cause a TAN or an approval only
 //! where the user wants that for the account
@@ -40,19 +41,21 @@ use kontofux_banking::types::{AccountRef, ConnectionRef};
 use kontofux_banking::validate::{MAX_HELD_ORDERS, MAX_HELD_ORDERS_TOTAL};
 use kontofux_banking::{
     AccountHeldOrders, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch, LeftOut, Operation, Progress,
-    SyncHeldOrders,
+    SyncHeldOrders, TrustedPayees,
 };
 use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
-use kontofux_fints_banking::{Account, Error, Gap, Listed, NotOffered, Payment, Period, Reply};
+use kontofux_fints_banking::{
+    Account, Error, Gap, Listed, NotOffered, Payment, Period, Reply, TrustedPayee as BankPayee,
+};
 use kontofux_model::{
     Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer, ReturnableDebit,
-    StandingOrderSuspension,
+    StandingOrderSuspension, TrustedPayee, TrustedPayeeParts,
 };
 
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::{LoginOperation, Turn};
-use crate::orders::{listed_debit, listed_schedule};
+use crate::orders::{any_account, listed_debit, listed_payee, listed_schedule};
 use crate::services::{self, HeldList};
 use crate::store::Checkpoints;
 use crate::{held_ref, identity, mapping};
@@ -105,6 +108,43 @@ pub fn returnable_debits<C: Connector>(
             login.session().run(|bank, credentials| bank.returnable_debits(credentials, account, Period::all()));
         read(listed, |debit| listed_debit(account, &debit.clone().with_known_account(account.reference())))
     })
+}
+
+/// The payees the login trusts, and what of them the bank lets a change touch.
+///
+/// # Errors
+///
+/// As [`standing_orders`].
+pub fn trusted_payees<C: Connector>(
+    connector: &C,
+    op: &Operation,
+    connection: &ConnectionRef,
+) -> Result<TrustedPayees, BankError> {
+    let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
+    let read = trusted_payees_in(&mut login);
+    login.finish();
+    let (read, changeable) = read?;
+    Ok(TrustedPayees { listing: read.up_to(MAX_HELD_ORDERS), changeable })
+}
+
+fn trusted_payees_in<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+) -> Result<(Read<TrustedPayee>, Option<TrustedPayeeParts>), BankError> {
+    login.log_in()?;
+    let account = any_account(&login.accounts()?)?;
+    let listed = login.session().run(|bank, credentials| bank.trusted_payees(credentials, &account));
+    let read = read(listed, listed_payee)?;
+    Ok((read, services::changeable_parts(&login.bank.capabilities())))
+}
+
+/// The entries of the trusted payees as the library has them, as far as they
+/// could be read, in the open dialog of `login`.
+pub(crate) fn trusted_entries<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    account: &Account,
+) -> Result<Vec<BankPayee>, Failure> {
+    let listed = login.session().run(|bank, credentials| bank.trusted_payees(credentials, account));
+    Ok(read(listed, |entry: &BankPayee| Some(entry.clone()))?.orders)
 }
 
 /// Lists with `read` what the bank holds for `wanted`, in one operation;

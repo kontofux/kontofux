@@ -18,7 +18,8 @@
 // order the list is marked as possibly outdated. Where the list is kept, the
 // view says whether a synchronization fetches it, and "Automatic Fetching…"
 // changes that (`held_fetching_dialog`). "Returnable Direct Debits" uses the
-// same frame for a list that isn't kept.
+// same frame for a list that isn't kept, and "Trusted Recipients" for one that
+// belongs to a login, not to an account.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -45,7 +46,8 @@ use kontofux_app::payment_dialog::{OrderSummary, PaymentFeature};
 
 /// The texts that tell one kind of view from the other.
 pub(crate) struct ViewTexts {
-    /// The dialog's title; {account} is the account's name.
+    /// The dialog's title; {account} is the account's name, or the
+    /// connection's for a list of the login.
     pub(crate) title: String,
     pub(crate) intro: String,
     pub(crate) fetch: String,
@@ -104,9 +106,39 @@ pub(crate) fn open(
         alert(window, &gettext("Not Offered"), not_offered);
         return None;
     }
+    Some(opened(app, feature, texts, account_name, target, services))
+}
+
+/// The account of a view whose list belongs to a login: none has this id.
+pub(crate) const OF_LOGIN: u64 = 0;
+
+/// As [`open`], for the login of `connection_id`; the caller checked that the
+/// bank offers it. `None` if there is no such connection any more.
+pub(crate) fn open_for_login(
+    window: &KontofuxWindow,
+    connection_id: u64,
+    feature: PaymentFeature,
+    texts: ViewTexts,
+) -> Option<Opened> {
+    let app = window.application().and_downcast::<KontofuxApplication>()?;
+    let (name, target) = app.with_database(|database| {
+        let name = database.bank_connection(connection_id)?.name.clone();
+        Some((name, payments::login_target(database, connection_id).ok()?))
+    })??;
+    Some(opened(app, feature, texts, name, target, None))
+}
+
+fn opened(
+    app: KontofuxApplication,
+    feature: PaymentFeature,
+    texts: ViewTexts,
+    account_name: String,
+    target: PaymentTarget,
+    services: Option<AccountServices>,
+) -> Opened {
     let title = texts.title.replace("{account}", &account_name);
     let frame = PaymentDialog::new(&title, 580, 680);
-    Some(Opened { app, frame, texts, feature, account_name, target, services })
+    Opened { app, frame, texts, feature, account_name, target, services }
 }
 
 /// A view of the orders a bank holds: its dialog, list and navigation.
@@ -115,7 +147,9 @@ pub(crate) struct HeldOrdersView {
     pub(crate) window: glib::WeakRef<KontofuxWindow>,
     /// What the backend has to offer for the list.
     feature: PaymentFeature,
+    /// The account, or [`OF_LOGIN`].
     pub(crate) account_id: u64,
+    /// The account's name, or the connection's.
     pub(crate) account_name: String,
     pub(crate) target: PaymentTarget,
     pub(crate) services: Option<AccountServices>,
@@ -362,11 +396,22 @@ impl HeldOrdersView {
 
     /// Shows what `state` knows of the bank's orders, with a row for each.
     pub(crate) fn show<T: ListedItem>(&self, state: &ListState<T>, row: impl Fn(&T) -> adw::ActionRow) {
+        self.show_with(state, Vec::new(), row);
+    }
+
+    /// As [`Self::show`], with `known` against the list before what `state`
+    /// says itself.
+    pub(crate) fn show_with<T: ListedItem>(
+        &self,
+        state: &ListState<T>,
+        known: Vec<String>,
+        row: impl Fn(&T) -> adw::ActionRow,
+    ) {
         self.list.remove_all();
         for order in state.orders() {
             self.list.append(&row(order));
         }
-        let (page, doubts) = (state.page(), state.doubts());
+        let (page, doubts) = (state.page(), [known, state.doubts()].concat());
         self.stack.set_visible_child_name(page_name(page));
         // The page with the button to fetch the list says it itself.
         let never_fetched = page == ListPage::NeverFetched;

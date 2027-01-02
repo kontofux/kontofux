@@ -43,6 +43,11 @@ A release's section is also its release notes on GitHub.
   shows every detail before anything is sent. If you owe the money, you still
   owe it. If your bank doesn't answer, the return is never sent again until you
   have checked what became of it.
+- **Trusted recipients.** Many banks ask for no TAN for transfers to recipients you
+  trust. Where your bank offers it, a bank connection has **Trusted Recipients**:
+  fetch the list, add a recipient, change or remove one. You see every detail
+  before anything is sent. Before a change or removal Kontofux reads the list
+  again, and sends nothing if the entry isn't exactly as you saw it.
 - **Did the instant transfer arrive?** If your bank had no final answer right
   after sending, Kontofux asks again with each synchronization, for two weeks
   and never with a TAN. A transfer that failed after all is told after the

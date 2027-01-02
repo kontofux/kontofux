@@ -56,14 +56,33 @@ pub struct StepNames {
     /// While logging in, if the login is for something to name (it is for
     /// everything that follows).
     pub logging_in: Option<String>,
+    /// Reading the list an order is compared with before it is sent, and
+    /// sending the order then.
+    pub comparing: Option<String>,
+    pub sending: Option<String>,
 }
 
 impl StepNames {
+    /// The steps of sending `order` if a list is read before; no names for any
+    /// other.
+    pub fn of_order(order: &OrderRequest) -> Self {
+        if !order.is_compared_before_sending() {
+            return Self::default();
+        }
+        Self {
+            comparing: Some(gettext("Reading the list of trusted recipients")),
+            sending: Some(gettext("Sending your order")),
+            ..Self::default()
+        }
+    }
+
     /// What `step` is called; `None` for an account the request doesn't
     /// have.
     pub fn of(&self, step: Progress) -> Option<&str> {
         let (names, account) = match step {
             Progress::LoggingIn => return self.logging_in.as_deref(),
+            Progress::TrustedPayees => return self.comparing.as_deref(),
+            Progress::Order => return self.sending.as_deref(),
             Progress::AccountData { account } => (&self.account_data, account),
             Progress::StandingOrders { account } => (&self.standing_orders, account),
             Progress::ScheduledTransfers { account } => (&self.scheduled_transfers, account),
@@ -283,6 +302,8 @@ impl ProgressGate {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_core::{TrustedPayeeDetails, TrustedPayeeOrder};
+
     use super::*;
 
     #[test]
@@ -308,7 +329,7 @@ mod tests {
             standing_orders: vec![standing_orders_step("Giro")],
             scheduled_transfers: vec![scheduled_transfers_step("Giro")],
             statements: vec![statements_step("Giro")],
-            logging_in: None,
+            ..StepNames::default()
         };
         assert_eq!(names.of(Progress::AccountData { account: 0 }), Some("Fetching transactions for Giro"));
         assert_eq!(names.of(Progress::AccountData { account: 1 }), Some("Fetching securities for Depot"));
@@ -324,6 +345,26 @@ mod tests {
         let alone = StepNames { logging_in: Some(bank_statements_step("Sparkasse")), ..names };
         assert_eq!(alone.of(Progress::LoggingIn), Some("Fetching statements from Sparkasse"));
         assert_eq!(log_line(&Event::Progress(Progress::Statements { account: 0 })), None, "no log line");
+    }
+
+    /// The step before an order names what is read, so that a TAN asked for then
+    /// isn't taken for the order's.
+    #[test]
+    fn an_order_compared_with_a_list_first_names_both_steps() {
+        let of = |order| StepNames::of_order(&OrderRequest::TrustedPayee { order_ref: 1, order });
+        let [entry, _] = kontofux_core::offline_demo::trusted_payees();
+        let details = TrustedPayeeDetails {
+            entry_name: "Miete".into(),
+            name: "Max Vermieter".into(),
+            iban: "DE89370400440532013000".into(),
+            bic: None,
+        };
+        let add = of(TrustedPayeeOrder::Add(details));
+        assert_eq!((add.of(Progress::TrustedPayees), add.of(Progress::Order)), (None, None), "no list is read");
+        let names = of(TrustedPayeeOrder::Remove(entry));
+        assert_eq!(names.of(Progress::TrustedPayees), Some("Reading the list of trusted recipients"));
+        assert_eq!(names.of(Progress::Order), Some("Sending your order"));
+        assert_eq!(names.of(Progress::LoggingIn), None);
     }
 
     #[test]
