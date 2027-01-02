@@ -24,6 +24,7 @@ use kontofux_core::{
 
 use crate::application::App;
 use crate::change::Change;
+use crate::held_orders::ListState;
 use crate::i18n::{gettext, ngettext};
 use crate::payment_form::{format_amount, problem_text};
 
@@ -208,8 +209,8 @@ fn former_rows(order: &TrustedPayeeOrder) -> Vec<(String, String)> {
             // change.
             (gettext("Name of the Entry Before"), entry.entry_name.clone().filter(|_| changed.entry_name)),
             (gettext("Recipient Before"), entry.name.clone().filter(|_| changed.name)),
-            (gettext("IBAN Before"), entry.iban.clone().filter(|_| changed.account)),
-            (gettext("BIC Before"), entry.bic.clone().filter(|_| changed.account)),
+            (gettext("IBAN Before"), entry.iban.clone().filter(|iban| *iban != details.iban)),
+            (gettext("BIC Before"), entry.bic.clone().filter(|_| changed.account && entry.bic != details.bic)),
         ];
     }
     if let Some(entry) = order.entry().filter(|entry| entry.name.is_none() || entry.iban.is_none()) {
@@ -250,12 +251,21 @@ pub fn order_rows(order: &PaymentOrder) -> Vec<(String, String)> {
     rows.into_iter().filter(|(_, value)| !value.is_empty()).chain(former_rows(&order)).collect()
 }
 
+/// The list an order is held to: the one shown, if it was fetched since the
+/// last order.
+pub fn current_list(shown: &ListState<TrustedPayee>) -> Option<TrustedPayeeList<'_>> {
+    shown.is_current().then(|| TrustedPayeeList { entries: shown.orders(), complete: shown.is_complete() })
+}
+
 /// Why an order can't be given by the list shown, as a sentence.
 pub fn refusal_text(refusal: TrustedPayeeRefusal) -> String {
     match refusal {
         TrustedPayeeRefusal::AlreadyListed => gettext("Your bank's list has the same entry already."),
         TrustedPayeeRefusal::NotListed => {
             gettext("Your bank's list may have changed, or has this entry twice. Fetch it again.")
+        }
+        TrustedPayeeRefusal::NoList => {
+            gettext("Fetch your bank's list first: Kontofux compares your order with what the list has now.")
         }
         TrustedPayeeRefusal::Invalid => gettext("The order is not valid."),
     }
@@ -405,13 +415,45 @@ mod tests {
         let order = PaymentOrder::for_trusted_payee(
             1,
             &change,
-            TrustedPayeeList { entries: &[entry()], complete: true },
+            Some(TrustedPayeeList { entries: &[entry()], complete: true }),
             Timestamp(1_780_000_000),
         )
         .unwrap();
         let kept = order_rows(&order);
         assert_eq!(titles(&kept), ["Name of the Entry", "Recipient Before", "IBAN Before", "BIC Before"]);
         assert_eq!(kind_label(&change), crate::payment_orders_view::kind_label(order.kind()));
+    }
+
+    /// Only what changes has a value before.
+    #[test]
+    fn a_change_of_the_bic_alone_says_so() {
+        let without = TrustedPayee { bic: None, ..entry() };
+        for (from, bic, before) in
+            [(without, "BYLADEM1001", None), (entry(), "COBADEFFXXX", Some("BYLADEM1001".to_owned()))]
+        {
+            let form = TrustedPayeeForm { bic: bic.into(), ..TrustedPayeeForm::of(&from) };
+            let details = form.check(Some((&from, ALL))).unwrap();
+            let change = TrustedPayeeOrder::Change { entry: from.clone(), details };
+            let before = before.map(|bic| ("BIC Before".to_owned(), bic));
+            assert_eq!(former_rows(&change), before.into_iter().collect::<Vec<_>>());
+            let list = [from];
+            let list = Some(TrustedPayeeList { entries: &list, complete: true });
+            assert!(PaymentOrder::for_trusted_payee(1, &change, list, Timestamp(1_780_000_000)).is_ok());
+        }
+    }
+
+    /// A list not fetched yet, or read before the last order, is none.
+    #[test]
+    fn an_order_is_held_only_to_a_list_fetched_since_the_last_one() {
+        assert!(current_list(&ListState::default()).is_none());
+        for cut_short in [false, true] {
+            let listing = HeldListing { orders: vec![entry()], cut_short, left_out: 0 };
+            let mut state = ListState::fetched(listing, Timestamp(1_780_000_000));
+            let list = current_list(&state).unwrap();
+            assert_eq!((list.entries, list.complete), (&[entry()][..], !cut_short));
+            state.order_sent();
+            assert!(current_list(&state).is_none() && !state.orders().is_empty(), "shown, but old");
+        }
     }
 
     #[test]

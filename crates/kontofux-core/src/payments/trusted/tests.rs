@@ -71,7 +71,7 @@ fn given(
     before: TrustedPayeeList<'_>,
     state: PaymentOrderState,
 ) -> u64 {
-    let order = PaymentOrder::for_trusted_payee(connection, order, before, NOW).unwrap();
+    let order = PaymentOrder::for_trusted_payee(connection, order, Some(before), NOW).unwrap();
     let id = db.add_payment_order(order, NOW).unwrap();
     let outcome = PaymentOutcome {
         state,
@@ -96,7 +96,7 @@ fn an_order_keeps_everything_it_names() {
         TrustedPayeeOrder::Remove(listed[0].clone()),
         TrustedPayeeOrder::Remove(listed[1].clone()),
     ] {
-        let given = PaymentOrder::for_trusted_payee(7, &order, complete(&listed), NOW).unwrap();
+        let given = PaymentOrder::for_trusted_payee(7, &order, Some(complete(&listed)), NOW).unwrap();
         assert_eq!(*given.state(), PaymentOrderState::Validated);
         assert_eq!(given.trusted_payee_order().as_ref(), Some(&order));
         assert_eq!((given.login_connection(), given.account_id()), (Some(7), 0));
@@ -112,7 +112,7 @@ fn an_order_keeps_everything_it_names() {
 fn an_order_fits_the_list_the_user_saw() {
     let listed = [entry("1", "Miete"), entry("2", "Wohnung")];
     let make = |order: &TrustedPayeeOrder, list: &[TrustedPayee]| {
-        PaymentOrder::for_trusted_payee(7, order, complete(list), NOW).map(drop)
+        PaymentOrder::for_trusted_payee(7, order, Some(complete(list)), NOW).map(drop)
     };
     assert_eq!(make(&add("Miete"), &listed), Err(TrustedPayeeRefusal::AlreadyListed));
     assert_eq!(make(&rename(listed[0].clone(), "Wohnung"), &listed), Err(TrustedPayeeRefusal::AlreadyListed));
@@ -126,12 +126,98 @@ fn an_order_fits_the_list_the_user_saw() {
     }
 }
 
+/// Without a list read since the last order an entry may be added twice, and
+/// nothing could ever show that it was.
+#[test]
+fn nothing_is_ordered_without_a_list() {
+    let old = entry("1", "Miete");
+    for order in [add("Wohnung"), rename(old.clone(), "Wohnung"), TrustedPayeeOrder::Remove(old)] {
+        let refused = PaymentOrder::for_trusted_payee(7, &order, None, NOW).map(drop);
+        assert_eq!(refused, Err(TrustedPayeeRefusal::NoList), "{order:?}");
+    }
+}
+
+/// An entry without a BIC says the details with one, too. That is the entry
+/// being changed, no other.
+#[test]
+fn a_bic_can_be_added_to_an_entry() {
+    let without = TrustedPayee { bic: None, ..entry("1", "Miete") };
+    let order = TrustedPayeeOrder::Change { entry: without.clone(), details: details("Miete") };
+    let make = |list: &[TrustedPayee]| PaymentOrder::for_trusted_payee(7, &order, Some(complete(list)), NOW).map(drop);
+    assert_eq!(make(std::slice::from_ref(&without)), Ok(()));
+    assert_eq!(make(&[without, entry("2", "Miete")]), Err(TrustedPayeeRefusal::AlreadyListed));
+}
+
+/// The form fills in the BIC once it is looked up: the same order again has
+/// one.
+#[test]
+fn an_order_with_the_bic_added_is_the_same_one() {
+    let without = TrustedPayeeOrder::Add(TrustedPayeeDetails { bic: None, ..details("Miete") });
+    let list = [entry("1", "Miete")];
+    for (first, second) in [(&without, &add("Miete")), (&add("Miete"), &without)] {
+        let (mut db, login, _) = database();
+        given(&mut db, login, first, complete(&[]), PaymentOrderState::Unknown);
+        let again = PaymentOrder::for_trusted_payee(login, second, Some(complete(&[])), NOW).unwrap();
+        assert_eq!(db.add_payment_order(again, NOW), Err(PaymentOrderError::SameOrderOpen));
+        assert!(db.confirm_trusted_payees(login, complete(&list), NOW), "the one order");
+
+        // One entry doesn't show that both were carried out.
+        let (mut db, login, _) = database();
+        given(&mut db, login, first, complete(&[]), PaymentOrderState::Accepted);
+        given(&mut db, login, second, complete(&[]), PaymentOrderState::Unknown);
+        assert!(!db.confirm_trusted_payees(login, complete(&list), NOW));
+    }
+}
+
+/// The list is the login's: what its connection is, or whether it was set up
+/// again, makes no difference.
+#[test]
+fn an_open_order_counts_for_its_login_through_any_connection() {
+    let (mut db, first, second) = database();
+    let listed = [entry("1", "Miete")];
+    let order = |connection| PaymentOrder::for_trusted_payee(connection, &add("Miete"), Some(complete(&[])), NOW);
+    let add_again = |db: &mut Database, kind: ConnectionKind| {
+        db.add_bank_connection("Again".into(), kind, BackendId::new("fake").unwrap(), Some("again".into()))
+    };
+    let id = given(&mut db, first, &add("Miete"), complete(&[]), PaymentOrderState::Unknown);
+    let kind = db.bank_connection(first).unwrap().kind.clone();
+    let mut other_bank = kind.clone();
+    other_bank.fints_mut().unwrap().bank_code = "50010517".into();
+    let same = add_again(&mut db, kind.clone());
+    let other_bank = add_again(&mut db, other_bank);
+    assert!(db.open_trusted_payee_order(&order(same).unwrap()).is_some());
+    assert!(db.has_open_trusted_payee_order(same));
+    for other in [second, other_bank] {
+        assert!(db.open_trusted_payee_order(&order(other).unwrap()).is_none());
+        assert!(
+            !db.has_open_trusted_payee_order(other)
+                && !db.clone().confirm_trusted_payees(other, complete(&listed), NOW)
+        );
+    }
+    assert!(db.clone().confirm_trusted_payees(same, complete(&listed), NOW), "the login's list shows it");
+
+    // Without its connection nobody can tell whose list it was on.
+    db.remove_bank_connection(same);
+    db.remove_bank_connection(first);
+    let again = add_again(&mut db, kind);
+    for connection in [again, second] {
+        assert_eq!(
+            db.clone().add_payment_order(order(connection).unwrap(), NOW),
+            Err(PaymentOrderError::SameOrderOpen)
+        );
+        assert!(!db.confirm_trusted_payees(connection, complete(&listed), NOW));
+        assert!(!db.has_open_trusted_payee_order(connection));
+    }
+    db.resolve_unknown_payment(id, false, NOW).unwrap();
+    assert!(db.add_payment_order(order(again).unwrap(), NOW).is_ok(), "the user checked");
+}
+
 #[test]
 fn nothing_is_ordered_again_while_the_outcome_is_unknown() {
     let (mut db, first, second) = database();
     given(&mut db, first, &add("Miete"), complete(&[]), PaymentOrderState::Unknown);
     let again = |connection, order: &TrustedPayeeOrder, listed: &[TrustedPayee]| {
-        PaymentOrder::for_trusted_payee(connection, order, complete(listed), NOW).unwrap()
+        PaymentOrder::for_trusted_payee(connection, order, Some(complete(listed)), NOW).unwrap()
     };
     let old = entry("1", "Garage");
     let to_the_same = again(first, &rename(old.clone(), "Miete"), std::slice::from_ref(&old));

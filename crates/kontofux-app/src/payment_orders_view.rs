@@ -305,7 +305,7 @@ mod tests {
         let list = TrustedPayeeList { entries: &entries, complete: true };
         let removal = |entry: usize| {
             let order = TrustedPayeeOrder::Remove(entries[entry].clone());
-            PaymentOrder::for_trusted_payee(1, &order, list, Timestamp(1_794_830_400)).unwrap()
+            PaymentOrder::for_trusted_payee(1, &order, Some(list), Timestamp(1_794_830_400)).unwrap()
         };
         let line = order_line(Settings::default(), &removal(0));
         assert!(line.starts_with("Trusted recipient removal · Checked · "), "{line}");

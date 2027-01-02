@@ -1570,7 +1570,8 @@ synchronization. The list belongs to your login, not to one account.
 and a TAN. Kontofux doesn't keep it.
 
 - **New Trusted Recipient** (the plus button) takes a name for the entry, the
-  recipient's name and the IBAN. Check the IBAN well: whoever can use your online
+  recipient's name and the IBAN. Fetch the list first: Kontofux compares your
+  order with it, so that nothing is added twice. Check the IBAN well: whoever can use your online
   banking may then send money there without a TAN.
 - The pencil changes an entry. Some banks let you change only parts of it, or
   nothing; the other fields can't be edited then. To change anything else, remove
@@ -1583,11 +1584,16 @@ said before. Your bank usually asks for a TAN for each of these orders. Before a
 removal Kontofux reads your bank's list once more; if your bank wants a TAN for
 that, too, it asks twice, and each time the window says what the TAN is for. If
 the entry is no longer exactly as you saw it, nothing is sent: fetch the list
-again and look at it first.
+again and look at it first. If your bank sent only a part of the list, Kontofux
+says so; whether the rest has another entry with the same number can't be seen
+then.
 
 If your bank doesn't answer, it isn't known whether it has carried the order out.
 Kontofux never sends it again by itself. **Payment Orders** shows it, and the next
-list you fetch settles it if it shows what became of it. Kontofux never suggests
+list you fetch settles it if it shows what became of it. Otherwise, e.g. if your
+bank sent only a part of the list before you added the recipient, look it up in
+your bank's online banking and record it there yourself. Until then the same
+order can't be sent again with this login. Kontofux never suggests
 trusting somebody, and trusts nobody by itself, e.g. after a transfer.
 
 ### Choosing a recipient

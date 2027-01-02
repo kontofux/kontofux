@@ -743,7 +743,7 @@ fn trusted_entry(id: &str) -> TrustedPayee {
 fn trusted_order(db: &Database, order: &TrustedPayeeOrder) -> PaymentOrder {
     let entries = [trusted_entry("1"), trusted_entry("2")];
     let list = TrustedPayeeList { entries: &entries, complete: true };
-    PaymentOrder::for_trusted_payee(db.bank_connections[0].id, order, list, NOW).unwrap()
+    PaymentOrder::for_trusted_payee(db.bank_connections[0].id, order, Some(list), NOW).unwrap()
 }
 
 /// Has the order prepared and reviewed.

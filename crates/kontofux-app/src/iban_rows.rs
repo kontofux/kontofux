@@ -24,10 +24,11 @@ pub fn is_other_iban(previous: &str, text: &str) -> bool {
     sepa::normalize_iban(text) != previous
 }
 
-/// The BIC to fill in after a lookup found `found` for the IBAN's bank:
-/// only into an empty row.
-pub fn bic_to_fill(text: &str, found: Option<&str>) -> Option<String> {
-    found.filter(|_| text.trim().is_empty()).map(str::to_owned)
+/// The BIC to fill in after a lookup found `found` for the bank of `iban`
+/// (normalised): only into an empty row, and not for the IBAN `left_out`, whose
+/// entry is without one.
+pub fn bic_to_fill(text: &str, found: Option<&str>, iban: &str, left_out: Option<&str>) -> Option<String> {
+    found.filter(|_| text.trim().is_empty() && left_out != Some(iban)).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -46,10 +47,18 @@ mod tests {
         assert!(is_auto_filled("Erika Mustermann", Some("Erika Mustermann")));
         assert!(!is_auto_filled("Erika Musterfrau", Some("Erika Mustermann")));
         // A lookup fills only an empty row.
-        assert_eq!(bic_to_fill("", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
-        assert_eq!(bic_to_fill("  ", Some("BYLADEM1001")).as_deref(), Some("BYLADEM1001"));
-        assert_eq!(bic_to_fill("COBADEFFXXX", Some("BYLADEM1001")), None);
-        assert_eq!(bic_to_fill("", None), None);
+        let (own, other) = ("DE02120300000000202051", "DE89370400440532013000");
+        let found = Some("BYLADEM1001");
+        for (text, found, left_out, filled) in [
+            ("", found, None, found),
+            ("  ", found, None, found),
+            ("COBADEFFXXX", found, None, None),
+            ("", None, None, None),
+            ("", found, Some(own), None),
+            ("", found, Some(other), found),
+        ] {
+            assert_eq!(bic_to_fill(text, found, own, left_out).as_deref(), filled, "{text:?} {left_out:?}");
+        }
     }
 
     #[test]

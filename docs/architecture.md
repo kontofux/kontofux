@@ -4446,8 +4446,10 @@ preparing stays offline in its own helper run. Sending logs in and reads the lis
 in the same dialog (`OrderRequest::is_compared_before_sending`). Unless
 exactly one entry has the id, and it is equal in every field, nothing is sent
 (`NotSent`, `RequestProblem::ListedEntryChanged`); nor if the list can't be read, the
-entry isn't in the part that could be read, or its TAN isn't given. An addition is compared with nothing. The bank
-may so ask twice. The backend says where it is (`Progress::{TrustedPayees,
+entry isn't in the part that could be read, or its TAN isn't given. In a list the
+bank cut short, a second entry with the same id beyond the cut can't be seen: the
+entry is then compared with the part that was read. An addition is compared with
+nothing at the bank. The bank may so ask twice. The backend says where it is (`Progress::{TrustedPayees,
 Order}`), and while it reads the list the TAN dialog restates no order but says
 that the TAN is for the list (`Question::before_order`). The app believes that only
 of a request it knows to be compared (`Active::compares_first`).
@@ -4456,10 +4458,15 @@ Where it is offered: `Database::lists_trusted_payees` and
 `takes_trusted_payee_order`, by the login's last report (nothing reported means
 no); `payments::check_trusted_payee` checks it again when it prepares and when it
 stores and sends. `PaymentOrder::for_trusted_payee` makes the order from the list
-just fetched only: the entry to change or remove must be in it exactly once, and
-no entry may say already what is wanted. `add_payment_order` refuses one that
-comes to the same as another that may have reached the bank and whose outcome
-isn't known (`PaymentOrderError::SameOrderOpen`).
+just fetched only, also an addition (`TrustedPayeeRefusal::NoList`): the entry to
+change or remove must be in it exactly once, and no other entry may say already
+what is wanted. `add_payment_order` refuses one that comes to the same as another
+of the same login that may have reached the bank and whose outcome isn't known
+(`PaymentOrderError::SameOrderOpen`). The same login is the same bank code and
+user id, not the same connection: one that was removed and set up again counts,
+and an order whose connection is gone blocks every login, as nobody can tell
+whose it was. Two orders come to the same even if only one of them names a BIC
+(`TrustedPayeeOrder::has_result_of`).
 
 An unknown outcome is settled only by a list fetched later
 (`Database::confirm_trusted_payees`), never as "not carried out": an addition or

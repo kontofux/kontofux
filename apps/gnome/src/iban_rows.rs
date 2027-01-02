@@ -66,6 +66,8 @@ pub(crate) struct IbanRows {
     looked_up: RefCell<Option<String>>,
     /// The BIC the app filled in, while the BIC row still holds it.
     auto_bic: RefCell<Option<String>>,
+    /// The IBAN (normalised) for which no BIC is filled in after a lookup.
+    without_bic: RefCell<Option<String>>,
     /// The IBAN the row holds, normalised, to tell another IBAN from the
     /// same one (e.g. set again by the app).
     current: RefCell<String>,
@@ -83,6 +85,7 @@ impl IbanRows {
             bic: plain_text::entry_row(&gettext("BIC (Optional)")),
             looked_up: RefCell::new(None),
             auto_bic: RefCell::new(None),
+            without_bic: RefCell::new(None),
             current: RefCell::new(sepa::normalize_iban(iban)),
             hooks,
         });
@@ -122,6 +125,12 @@ impl IbanRows {
     pub(crate) fn fill_bic(&self, bic: &str) {
         self.bic.set_text(bic);
         self.auto_bic.replace(Some(bic.to_owned()).filter(|bic| !bic.is_empty()));
+    }
+
+    /// Leaves the BIC row empty after looking up the bank of `iban`, e.g. of an
+    /// entry the bank lists without a BIC.
+    pub(crate) fn look_up_no_bic_for(&self, iban: &str) {
+        self.without_bic.replace(Some(sepa::normalize_iban(iban)).filter(|iban| !iban.is_empty()));
     }
 
     /// The IBAN row's text changed. If it is another IBAN, what was looked
@@ -193,7 +202,8 @@ impl IbanRows {
                     };
                     rows.bank.set_subtitle(&subtitle);
                     rows.bank.set_visible(!subtitle.is_empty());
-                    if let Some(bic) = bic_to_fill(&rows.bic.text(), bic.as_deref()) {
+                    let (iban, left_out) = (rows.current.borrow().clone(), rows.without_bic.borrow().clone());
+                    if let Some(bic) = bic_to_fill(&rows.bic.text(), bic.as_deref(), &iban, left_out.as_deref()) {
                         rows.fill_bic(&bic);
                     }
                 }

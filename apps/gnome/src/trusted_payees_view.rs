@@ -23,7 +23,7 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{Request, Response};
 use kontofux_core::{
-    OtherOrderKind, PaymentOrder, Timestamp, TrustedPayee, TrustedPayeeList, TrustedPayeeOrder, TrustedPayeeParts,
+    OtherOrderKind, PaymentOrder, Timestamp, TrustedPayee, TrustedPayeeOrder, TrustedPayeeParts, TrustedPayeeRefusal,
     MAX_ENTRY_NAME_LEN,
 };
 
@@ -40,7 +40,8 @@ use kontofux_app::held_orders::ListState;
 use kontofux_app::iban_text::IbanText;
 use kontofux_app::payment_dialog::PaymentFeature;
 use kontofux_app::trusted_payees::{
-    can_change, entry_line, entry_title, open_order_text, refusal_text, restriction_text, FormRow, TrustedPayeeForm,
+    can_change, current_list, entry_line, entry_title, open_order_text, refusal_text, restriction_text, FormRow,
+    TrustedPayeeForm,
 };
 
 /// Opens the trusted recipients of the bank connection `connection_id`.
@@ -95,6 +96,14 @@ fn texts() -> ViewTexts {
         not_listed: gettext("Your bank doesn't list trusted recipients for this login."),
         fetch_failed: gettext("Could Not Fetch the Trusted Recipients"),
     }
+}
+
+fn not_added() -> String {
+    gettext("Recipient Not Trusted")
+}
+
+fn not_changed() -> String {
+    gettext("Trusted Recipient Not Changed")
 }
 
 struct View {
@@ -172,6 +181,12 @@ impl View {
     /// Opens the form to change `entry` or for a new one, if the backend
     /// offers it.
     fn edit(self: &Rc<Self>, entry: Option<TrustedPayee>) {
+        // Said before the form is filled in rather than after.
+        if current_list(&self.entries.borrow()).is_none() {
+            let heading = if entry.is_some() { not_changed() } else { not_added() };
+            alert(&self.base.dialog, &heading, &refusal_text(TrustedPayeeRefusal::NoList));
+            return;
+        }
         let view = Rc::clone(self);
         glib::spawn_future_local(async move {
             let Some(busy) = view.base.begin_busy() else { return };
@@ -206,16 +221,13 @@ impl View {
 
     async fn review(self: &Rc<Self>, order: TrustedPayeeOrder) {
         let heading = match order {
-            TrustedPayeeOrder::Add(_) => gettext("Recipient Not Trusted"),
-            TrustedPayeeOrder::Change { .. } => gettext("Trusted Recipient Not Changed"),
+            TrustedPayeeOrder::Add(_) => not_added(),
+            TrustedPayeeOrder::Change { .. } => not_changed(),
             TrustedPayeeOrder::Remove(_) => gettext("Trusted Recipient Not Removed"),
         };
         let made = {
             let state = self.entries.borrow();
-            // A list read before the last order names nothing any more.
-            let entries = if state.is_current() { state.orders() } else { &[] };
-            let list = TrustedPayeeList { entries, complete: state.is_complete() };
-            PaymentOrder::for_trusted_payee(self.connection_id, &order, list, Timestamp::now())
+            PaymentOrder::for_trusted_payee(self.connection_id, &order, current_list(&state), Timestamp::now())
         };
         match made {
             Ok(order) => self.base.review(order, &heading).await,
@@ -247,6 +259,9 @@ impl Form {
         let account = IbanRows::new(app, &values.iban, "", IbanHooks::default());
         // The account's own: it goes with the IBAN.
         account.fill_bic(&values.bic);
+        // The bank's to say, and the user's to change: looking it up is no
+        // change of an entry without one.
+        account.look_up_no_bic_for(&values.iban);
         if let Some((_, parts)) = changed {
             entry_name.set_sensitive(parts.entry_name);
             name.set_sensitive(parts.name);

@@ -87,6 +87,12 @@ fn is_plain(text: &str, max_len: usize) -> bool {
     !text.is_empty() && text.trim() == text && text.chars().count() <= max_len && !text.contains(char::is_control)
 }
 
+/// The IBAN names the account; a BIC is left out or added by the bank, and by
+/// Kontofux itself once it has looked it up.
+fn may_be_same_bic(own: &Option<String>, other: &Option<String>) -> bool {
+    own.as_ref().zip(other.as_ref()).is_none_or(|(own, other)| own == other)
+}
+
 impl TrustedPayee {
     /// Whether the entry can be named in an order as it is listed.
     pub fn is_usable(&self) -> bool {
@@ -102,7 +108,7 @@ impl TrustedPayee {
         self.entry_name.as_ref() == Some(&details.entry_name)
             && self.name.as_ref() == Some(&details.name)
             && self.iban.as_ref() == Some(&details.iban)
-            && self.bic.as_ref().zip(details.bic.as_ref()).is_none_or(|(listed, wanted)| listed == wanted)
+            && may_be_same_bic(&self.bic, &details.bic)
     }
 
     /// Which parts of the entry `details` change. Without a BIC they leave
@@ -179,11 +185,22 @@ impl TrustedPayeeOrder {
     }
 
     /// Whether the order makes the list say what `other` makes it say, whatever
-    /// the bank's ids.
+    /// the bank's ids, and with a BIC or without. Two removals do if they are
+    /// about the same account; without an IBAN, if the entries say the same.
     pub fn has_result_of(&self, other: &TrustedPayeeOrder) -> bool {
         match (self.details(), other.details()) {
-            (Some(own), Some(other)) => own == other,
-            (None, None) => self.entry().zip(other.entry()).is_some_and(|(own, other)| own.iban == other.iban),
+            (Some(own), Some(other)) => {
+                own.entry_name == other.entry_name
+                    && own.name == other.name
+                    && own.iban == other.iban
+                    && may_be_same_bic(&own.bic, &other.bic)
+            }
+            (None, None) => {
+                self.entry().zip(other.entry()).is_some_and(|(own, other)| match (&own.iban, &other.iban) {
+                    (None, None) => own == other,
+                    (own, other) => own == other,
+                })
+            }
             _ => false,
         }
     }
@@ -325,8 +342,41 @@ mod tests {
         assert!(add.has_result_of(&change) && change.has_result_of(&add));
         assert!(!add.has_result_of(&remove) && !remove.has_result_of(&add));
         assert!(remove.has_result_of(&TrustedPayeeOrder::Remove(TrustedPayee { id: "2".into(), ..entry() })));
-        let other = TrustedPayeeDetails { iban: OTHER_IBAN.into(), ..details() };
-        assert!(!add.has_result_of(&TrustedPayeeOrder::Add(other)));
+        for other in [
+            TrustedPayeeDetails { iban: OTHER_IBAN.into(), ..details() },
+            TrustedPayeeDetails { entry_name: "Wohnung".into(), ..details() },
+            TrustedPayeeDetails { name: "Max".into(), ..details() },
+        ] {
+            assert!(!add.has_result_of(&TrustedPayeeOrder::Add(other)));
+        }
+    }
+
+    /// The form adds the BIC once it is looked up: the same order with and
+    /// without it must not be sent twice.
+    #[test]
+    fn a_bic_tells_two_orders_apart_only_if_both_have_one() {
+        let add = |bic: Option<&str>| {
+            TrustedPayeeOrder::Add(TrustedPayeeDetails { bic: bic.map(str::to_owned), ..details() })
+        };
+        let (none, one, other) = (add(None), add(Some("BYLADEM1001")), add(Some("COBADEFFXXX")));
+        assert!(none.has_result_of(&one) && one.has_result_of(&none) && one.has_result_of(&one));
+        assert!(!one.has_result_of(&other));
+    }
+
+    /// Entries a bank lists by their id alone aren't one and the same.
+    #[test]
+    fn removals_without_an_iban_are_alike_only_for_the_same_entry() {
+        let bare = TrustedPayee { entry_name: None, name: None, iban: None, ..entry() };
+        let remove = TrustedPayeeOrder::Remove(bare.clone());
+        assert!(remove.has_result_of(&remove));
+        for other in [
+            TrustedPayee { id: "2".into(), ..bare.clone() },
+            TrustedPayee { name: Some("Max".into()), ..bare.clone() },
+            TrustedPayee { entry_name: Some("Miete".into()), ..bare },
+            entry(),
+        ] {
+            assert!(!remove.has_result_of(&TrustedPayeeOrder::Remove(other)));
+        }
     }
 
     #[test]

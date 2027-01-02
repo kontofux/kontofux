@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2027-01-02 11:15+0100\n"
+"POT-Creation-Date: 2027-01-02 11:26+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -144,10 +144,10 @@ msgstr "Währung"
 
 #: apps/gnome/resources/account-dialog.ui:176
 #: crates/kontofux-app/src/bank_prompts.rs:197
-#: crates/kontofux-app/src/debit_returns.rs:162 apps/gnome/src/iban_rows.rs:81
+#: crates/kontofux-app/src/debit_returns.rs:162 apps/gnome/src/iban_rows.rs:83
 #: apps/gnome/src/order_review.rs:203 apps/gnome/src/payment_orders_view.rs:386
 #: apps/gnome/src/transfers_dialog.rs:459
-#: crates/kontofux-app/src/trusted_payees.rs:230
+#: crates/kontofux-app/src/trusted_payees.rs:231
 msgid "IBAN"
 msgstr "IBAN"
 
@@ -155,8 +155,8 @@ msgstr "IBAN"
 #: apps/gnome/src/bank_connections.rs:296 apps/gnome/src/bank_setup.rs:1351
 #: crates/kontofux-app/src/debit_returns.rs:163
 #: apps/gnome/src/order_review.rs:207
-#: crates/kontofux-app/src/trusted_payees.rs:231
-#: crates/kontofux-app/src/trusted_payees.rs:249
+#: crates/kontofux-app/src/trusted_payees.rs:232
+#: crates/kontofux-app/src/trusted_payees.rs:250
 msgid "BIC"
 msgstr "BIC"
 
@@ -2854,8 +2854,8 @@ msgstr "Zahlungsempfänger"
 #: crates/kontofux-app/src/order_review.rs:30
 #: apps/gnome/src/payment_form.rs:172 apps/gnome/src/payment_form.rs:183
 #: crates/kontofux-app/src/transaction_details.rs:290
-#: crates/kontofux-app/src/trusted_payees.rs:229
-#: apps/gnome/src/trusted_payees_view.rs:245
+#: crates/kontofux-app/src/trusted_payees.rs:230
+#: apps/gnome/src/trusted_payees_view.rs:257
 msgid "Recipient"
 msgstr "Empfänger"
 
@@ -3871,7 +3871,7 @@ msgstr "Ihre Bank fragt eventuell nach Ihrer PIN und einer TAN."
 msgid "Connecting"
 msgstr "Verbinden"
 
-#: apps/gnome/src/bank_setup.rs:1344 apps/gnome/src/iban_rows.rs:82
+#: apps/gnome/src/bank_setup.rs:1344 apps/gnome/src/iban_rows.rs:84
 #: apps/gnome/src/order_review.rs:194
 #: crates/kontofux-app/src/payment_orders_view.rs:79
 msgid "Bank"
@@ -5289,7 +5289,7 @@ msgstr "Grund"
 
 #. Translators: what the bank charges the user for an order.
 #: crates/kontofux-app/src/debit_returns.rs:196
-#: crates/kontofux-app/src/trusted_payees.rs:240
+#: crates/kontofux-app/src/trusted_payees.rs:241
 msgid "Your Bank Charges"
 msgstr "Ihre Bank berechnet"
 
@@ -7664,7 +7664,7 @@ msgctxt "month abbreviation"
 msgid "?"
 msgstr "?"
 
-#: apps/gnome/src/iban_rows.rs:83
+#: apps/gnome/src/iban_rows.rs:85
 msgid "BIC (Optional)"
 msgstr "BIC (optional)"
 
@@ -8859,9 +8859,9 @@ msgstr "Gelöscht ab"
 #. Translators: the user's own name for an entry of the recipients a
 #. login trusts.
 #: crates/kontofux-app/src/order_review.rs:32
-#: crates/kontofux-app/src/trusted_payees.rs:228
-#: crates/kontofux-app/src/trusted_payees.rs:249
-#: apps/gnome/src/trusted_payees_view.rs:242
+#: crates/kontofux-app/src/trusted_payees.rs:229
+#: crates/kontofux-app/src/trusted_payees.rs:250
+#: apps/gnome/src/trusted_payees_view.rs:254
 msgid "Name of the Entry"
 msgstr "Name des Eintrags"
 
@@ -9805,7 +9805,7 @@ msgid "Order Not Sent"
 msgstr "Auftrag nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:326
-#: apps/gnome/src/trusted_payees_view.rs:209
+#: apps/gnome/src/trusted_payees_view.rs:102
 msgid "Recipient Not Trusted"
 msgstr "Empfänger nicht vertrauenswürdig"
 
@@ -9820,7 +9820,7 @@ msgstr ""
 "angenommen."
 
 #: crates/kontofux-app/src/payment_dialog.rs:333
-#: apps/gnome/src/trusted_payees_view.rs:210
+#: apps/gnome/src/trusted_payees_view.rs:106
 msgid "Trusted Recipient Not Changed"
 msgstr "Vertrauenswürdiger Empfänger nicht geändert"
 
@@ -9839,7 +9839,7 @@ msgid "Removal Not Sent"
 msgstr "Entfernen nicht gesendet"
 
 #: crates/kontofux-app/src/payment_dialog.rs:340
-#: apps/gnome/src/trusted_payees_view.rs:211
+#: apps/gnome/src/trusted_payees_view.rs:226
 msgid "Trusted Recipient Not Removed"
 msgstr "Vertrauenswürdiger Empfänger nicht entfernt"
 
@@ -10376,17 +10376,17 @@ msgstr "Sammelüberweisung in Echtzeit"
 #. Translators: a recipient the bank asks no TAN for
 #. ("Vertrauensempfänger").
 #: crates/kontofux-app/src/payment_orders_view.rs:50
-#: crates/kontofux-app/src/trusted_payees.rs:180
+#: crates/kontofux-app/src/trusted_payees.rs:181
 msgid "New trusted recipient"
 msgstr "Neuer vertrauenswürdiger Empfänger"
 
 #: crates/kontofux-app/src/payment_orders_view.rs:51
-#: crates/kontofux-app/src/trusted_payees.rs:181
+#: crates/kontofux-app/src/trusted_payees.rs:182
 msgid "Trusted recipient change"
 msgstr "Änderung eines vertrauenswürdigen Empfängers"
 
 #: crates/kontofux-app/src/payment_orders_view.rs:52
-#: crates/kontofux-app/src/trusted_payees.rs:182
+#: crates/kontofux-app/src/trusted_payees.rs:183
 msgid "Trusted recipient removal"
 msgstr "Entfernen eines vertrauenswürdigen Empfängers"
 
@@ -14676,15 +14676,15 @@ msgid "Account saved"
 msgstr "Konto gespeichert"
 
 #. Translators: a trusted recipient the bank names only by its own {id}.
-#: crates/kontofux-app/src/trusted_payees.rs:34
+#: crates/kontofux-app/src/trusted_payees.rs:35
 msgid "Entry {id}"
 msgstr "Eintrag {id}"
 
-#: crates/kontofux-app/src/trusted_payees.rs:44
+#: crates/kontofux-app/src/trusted_payees.rs:45
 msgid "Your bank doesn't say whom this entry is about."
 msgstr "Ihre Bank sagt nicht, um wen es bei diesem Eintrag geht."
 
-#: crates/kontofux-app/src/trusted_payees.rs:64
+#: crates/kontofux-app/src/trusted_payees.rs:65
 msgid ""
 "Your bank doesn't let you change everything about an entry. For anything "
 "else, remove it and add a new one."
@@ -14692,69 +14692,77 @@ msgstr ""
 "Ihre Bank lässt Sie nicht alles an einem Eintrag ändern. Für alles andere "
 "entfernen Sie ihn und legen einen neuen an."
 
-#: crates/kontofux-app/src/trusted_payees.rs:142
+#: crates/kontofux-app/src/trusted_payees.rs:143
 msgid "Your bank doesn't let you change this part of the entry."
 msgstr "Ihre Bank lässt Sie diesen Teil des Eintrags nicht ändern."
 
-#: crates/kontofux-app/src/trusted_payees.rs:147
+#: crates/kontofux-app/src/trusted_payees.rs:148
 msgid "You haven't changed anything."
 msgstr "Sie haben nichts geändert."
 
 #. Said above already; should the two ever differ, nothing is sent.
-#: crates/kontofux-app/src/trusted_payees.rs:149
-#: crates/kontofux-app/src/trusted_payees.rs:260
+#: crates/kontofux-app/src/trusted_payees.rs:150
+#: crates/kontofux-app/src/trusted_payees.rs:270
 msgid "The order is not valid."
 msgstr "Der Auftrag ist nicht gültig."
 
-#: crates/kontofux-app/src/trusted_payees.rs:163
+#: crates/kontofux-app/src/trusted_payees.rs:164
 msgid "Enter a name for the entry."
 msgstr "Geben Sie einen Namen für den Eintrag ein."
 
-#: crates/kontofux-app/src/trusted_payees.rs:168
+#: crates/kontofux-app/src/trusted_payees.rs:169
 msgid "The name of the entry may have at most {max} character."
 msgid_plural "The name of the entry may have at most {max} characters."
 msgstr[0] "Der Name des Eintrags darf höchstens {max} Zeichen lang sein."
 msgstr[1] "Der Name des Eintrags darf höchstens {max} Zeichen lang sein."
 
-#: crates/kontofux-app/src/trusted_payees.rs:174
+#: crates/kontofux-app/src/trusted_payees.rs:175
 msgid "The name of the entry contains an invisible character."
 msgstr "Der Name des Eintrags enthält ein unsichtbares Zeichen."
 
 #. Translators: what a trusted recipient's entry was called before a
 #. change.
-#: crates/kontofux-app/src/trusted_payees.rs:209
+#: crates/kontofux-app/src/trusted_payees.rs:210
 msgid "Name of the Entry Before"
 msgstr "Bisheriger Name des Eintrags"
 
-#: crates/kontofux-app/src/trusted_payees.rs:210
+#: crates/kontofux-app/src/trusted_payees.rs:211
 msgid "Recipient Before"
 msgstr "Bisheriger Empfänger"
 
-#: crates/kontofux-app/src/trusted_payees.rs:211
+#: crates/kontofux-app/src/trusted_payees.rs:212
 msgid "IBAN Before"
 msgstr "Bisherige IBAN"
 
-#: crates/kontofux-app/src/trusted_payees.rs:212
+#: crates/kontofux-app/src/trusted_payees.rs:213
 msgid "BIC Before"
 msgstr "Bisheriger BIC"
 
 #. Translators: the bank's own number of a trusted recipient's entry.
-#: crates/kontofux-app/src/trusted_payees.rs:217
+#: crates/kontofux-app/src/trusted_payees.rs:218
 msgid "Bank’s Entry ID"
 msgstr "Eintragsnummer der Bank"
 
-#: crates/kontofux-app/src/trusted_payees.rs:256
+#: crates/kontofux-app/src/trusted_payees.rs:263
 msgid "Your bank's list has the same entry already."
 msgstr "Die Liste Ihrer Bank hat bereits den gleichen Eintrag."
 
-#: crates/kontofux-app/src/trusted_payees.rs:258
+#: crates/kontofux-app/src/trusted_payees.rs:265
 msgid ""
 "Your bank's list may have changed, or has this entry twice. Fetch it again."
 msgstr ""
 "Die Liste Ihrer Bank hat sich vielleicht geändert oder enthält diesen "
 "Eintrag zweimal. Rufen Sie sie erneut ab."
 
-#: crates/kontofux-app/src/trusted_payees.rs:266
+#: crates/kontofux-app/src/trusted_payees.rs:268
+msgid ""
+"Fetch your bank's list first: Kontofux compares your order with what the "
+"list has now."
+msgstr ""
+"Rufen Sie zuerst die Liste Ihrer Bank ab: Kontofux vergleicht Ihren Auftrag "
+"mit dem aktuellen Stand der Liste."
+
+#: crates/kontofux-app/src/trusted_payees.rs:276
 msgid ""
 "It isn't known whether your bank has carried out an order of yours on this "
 "list. See Payment Orders."
@@ -14762,18 +14770,18 @@ msgstr ""
 "Es ist nicht bekannt, ob Ihre Bank einen Ihrer Aufträge zu dieser Liste "
 "ausgeführt hat. Siehe Zahlungsaufträge."
 
-#: apps/gnome/src/trusted_payees_view.rs:61
-#: apps/gnome/src/trusted_payees_view.rs:191
+#: apps/gnome/src/trusted_payees_view.rs:62
+#: apps/gnome/src/trusted_payees_view.rs:206
 msgid "New Trusted Recipient"
 msgstr "Neuer vertrauenswürdiger Empfänger"
 
 #. Translators: dialog title; {account} is the name of a bank
 #. connection, e.g. "Trusted Recipients – Sparkasse".
-#: apps/gnome/src/trusted_payees_view.rs:86
+#: apps/gnome/src/trusted_payees_view.rs:87
 msgid "Trusted Recipients – {account}"
 msgstr "Vertrauenswürdige Empfänger – {account}"
 
-#: apps/gnome/src/trusted_payees_view.rs:88
+#: apps/gnome/src/trusted_payees_view.rs:89
 msgid ""
 "Your bank may carry out transfers to recipients you trust without asking for "
 "a TAN. Fetching the list may ask for your PIN and a TAN."
@@ -14782,48 +14790,48 @@ msgstr ""
 "ausführen. Beim Abrufen der Liste werden Sie vielleicht nach Ihrer PIN und "
 "einer TAN gefragt."
 
-#: apps/gnome/src/trusted_payees_view.rs:90
+#: apps/gnome/src/trusted_payees_view.rs:91
 msgid "_Fetch Trusted Recipients"
 msgstr "Vertrauenswürdige Empfänger _abrufen"
 
-#: apps/gnome/src/trusted_payees_view.rs:91
+#: apps/gnome/src/trusted_payees_view.rs:92
 msgid "No Trusted Recipients"
 msgstr "Keine vertrauenswürdigen Empfänger"
 
-#: apps/gnome/src/trusted_payees_view.rs:92
+#: apps/gnome/src/trusted_payees_view.rs:93
 msgid "Your bank has no trusted recipients for this login."
 msgstr "Ihre Bank hat für diesen Zugang keine vertrauenswürdigen Empfänger."
 
-#: apps/gnome/src/trusted_payees_view.rs:93
+#: apps/gnome/src/trusted_payees_view.rs:94
 msgid "No Recipients Shown"
 msgstr "Keine Empfänger angezeigt"
 
-#: apps/gnome/src/trusted_payees_view.rs:94
+#: apps/gnome/src/trusted_payees_view.rs:95
 msgid "The list has no trusted recipients, but your bank may have some."
 msgstr ""
 "Die Liste hat keine vertrauenswürdigen Empfänger, aber Ihre Bank hat "
 "vielleicht welche."
 
-#: apps/gnome/src/trusted_payees_view.rs:95
+#: apps/gnome/src/trusted_payees_view.rs:96
 msgid "Your bank doesn't list trusted recipients for this login."
 msgstr ""
 "Ihre Bank führt für diesen Zugang keine Liste vertrauenswürdiger Empfänger."
 
-#: apps/gnome/src/trusted_payees_view.rs:96
+#: apps/gnome/src/trusted_payees_view.rs:97
 msgid "Could Not Fetch the Trusted Recipients"
 msgstr "Vertrauenswürdige Empfänger konnten nicht abgerufen werden"
 
 #. Translators: {entry} is the name of a trusted recipient's entry.
-#: apps/gnome/src/trusted_payees_view.rs:152
+#: apps/gnome/src/trusted_payees_view.rs:161
 msgid "Change {entry}"
 msgstr "{entry} ändern"
 
 #. Translators: {entry} is the name of a trusted recipient's entry.
-#: apps/gnome/src/trusted_payees_view.rs:163
+#: apps/gnome/src/trusted_payees_view.rs:172
 msgid "Remove {entry}"
 msgstr "{entry} entfernen"
 
-#: apps/gnome/src/trusted_payees_view.rs:191
+#: apps/gnome/src/trusted_payees_view.rs:206
 msgid "Change Trusted Recipient"
 msgstr "Vertrauenswürdigen Empfänger ändern"
 

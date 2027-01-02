@@ -1072,7 +1072,7 @@ impl Banking {
         let entries = offline_demo::trusted_payees();
         let removal = TrustedPayeeOrder::Remove(entries[0].clone());
         let list = TrustedPayeeList { entries: &entries, complete: true };
-        self.ready_to_send(PaymentOrder::for_trusted_payee(connection, &removal, list, Timestamp::now()).unwrap())
+        self.ready_to_send(PaymentOrder::for_trusted_payee(connection, &removal, Some(list), Timestamp::now()).unwrap())
     }
 
     /// Prepares, reviews and stores the validated `order`.
