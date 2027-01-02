@@ -398,7 +398,7 @@ pub fn skip_hint() -> String {
 }
 
 /// What a TAN or approval the bank wants before an order is for, while the order
-/// waits to be sent ([`crate::bank_service::shell::Question::before_order`]).
+/// waits to be sent (`before_order` of the bank service's `Question`).
 pub fn before_order_hint(before: BeforeOrder) -> String {
     match before {
         BeforeOrder::Login => gettext("This is only for logging in, which your bank wants confirmed before Kontofux sends your order. If your bank shows an order here, cancel."),
