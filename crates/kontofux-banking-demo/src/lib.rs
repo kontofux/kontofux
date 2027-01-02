@@ -54,7 +54,7 @@ use kontofux_banking::{
 use kontofux_model::offline_demo::{self, DemoAccount};
 use kontofux_model::{
     AccountServices, Availability, BackendId, BankExtras, BankService, Currency, Date, InstantStatus,
-    ListedStandingOrder, ListedTransfer, MoreServices, ReturnableDebit, TrustedPayeeParts,
+    ListedExemptionOrder, ListedStandingOrder, ListedTransfer, MoreServices, ReturnableDebit, TrustedPayeeParts,
 };
 
 /// What the capabilities call the backend.
@@ -229,6 +229,7 @@ impl BankBackend for DemoBackend {
                 standing_order_changes: true,
                 debit_returns: true,
                 trusted_payees: true,
+                exemption_orders: true,
             },
             tan_kinds: SupportedTanKinds { text: true, decoupled: true, ..SupportedTanKinds::default() },
         })
@@ -405,6 +406,17 @@ impl BankBackend for DemoBackend {
             changeable: Some(CHANGEABLE_PARTS),
         })
     }
+
+    fn list_exemption_orders(
+        &mut self,
+        op: &Operation,
+        connection: &ConnectionRef,
+    ) -> Result<HeldListing<ListedExemptionOrder>, BankError> {
+        serves(connection)?;
+        log_in(op)?;
+        orders::authorize_list(op)?;
+        Ok(HeldListing::all(offline_demo::exemption_orders(self.today)))
+    }
 }
 
 /// What of a trusted payee the demo bank lets a change touch: not the account,
@@ -455,10 +467,16 @@ fn login_report() -> LoginReport {
     };
     let accounts = offline_demo::ACCOUNTS.iter().map(account).collect();
     let mut services = MoreServices::default();
-    services.set(BankService::TrustedPayeeList, Offered, true);
-    for service in
-        [BankService::TrustedPayeeAddition, BankService::TrustedPayeeChange, BankService::TrustedPayeeRemoval]
-    {
+    for service in [
+        BankService::TrustedPayeeList,
+        BankService::TrustedPayeeAddition,
+        BankService::TrustedPayeeChange,
+        BankService::TrustedPayeeRemoval,
+        BankService::ExemptionOrderList,
+        BankService::ExemptionOrderCreation,
+        BankService::ExemptionOrderChange,
+        BankService::ExemptionOrderRemoval,
+    ] {
         services.set(service, Offered, true);
     }
     LoginReport { accounts, services, tracked_orders: Vec::new() }
@@ -676,6 +694,22 @@ pub(crate) mod tests {
         assert_eq!(payees.validate(), Ok(()));
         assert_eq!(payees.listing.orders, offline_demo::trusted_payees());
         assert_eq!(script.prompts().len(), 2);
+    }
+
+    #[test]
+    fn the_login_lists_exemption_orders_with_a_tan() {
+        for today in [today(), Date::new(2028, 2, 29).unwrap(), Date::new(2026, 1, 1).unwrap()] {
+            let script = ScriptedInteraction::new();
+            script.answer(pin());
+            script.answer(Answer::Secret(Secret::new("222222".into())));
+            let listing = DemoBackend::on(today).list_exemption_orders(&operation(&script), &connection()).unwrap();
+            assert_eq!(listing.validate(), Ok(()));
+            let [current, last_year, _] = listing.orders.as_slice() else { panic!("{listing:?}") };
+            assert!(listing.orders.iter().all(|order| order.held().is_some()));
+            assert!(current.is_latest_in(&listing.orders) && !last_year.is_latest_in(&listing.orders));
+            assert_eq!(kontofux_model::listed_times(&listing.orders, &current.held().unwrap()), 2);
+            assert_eq!(script.prompts().len(), 2);
+        }
     }
 
     #[test]

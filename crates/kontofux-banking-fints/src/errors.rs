@@ -36,6 +36,7 @@ impl From<Failure> for BankError {
             Failure::Stopped(error) => error,
             // Only where the caller goes on without the call: never seen.
             Failure::Skipped => BankError::new(BankErrorKind::Cancelled, "a TAN the user skipped"),
+            Failure::NotAsked => not_asked(),
         }
     }
 }
@@ -49,6 +50,11 @@ pub fn bank_error(error: &Error) -> BankError {
         Some(text) => mapped.with_bank_message(&text),
         None => mapped,
     }
+}
+
+/// For a TAN nobody was asked for ([`Failure::NotAsked`]).
+fn not_asked() -> BankError {
+    BankError::new(BankErrorKind::TanRefused, "the bank wanted another TAN after it refused one")
 }
 
 /// What became of an order whose submission failed with `failure`.
@@ -66,6 +72,7 @@ pub fn order_outcome(failure: &Failure) -> PaymentOutcome {
         Failure::Stopped(error) => return PaymentOutcome::NotSent(error.clone()),
         // Never for an order: the user is there to authorise it.
         Failure::Skipped => return PaymentOutcome::Cancelled,
+        Failure::NotAsked => return PaymentOutcome::NotSent(not_asked()),
     };
     if error.order_fate() != OrderFate::NotExecuted {
         return PaymentOutcome::Unknown;
@@ -101,7 +108,9 @@ fn problem(error: &Error) -> Option<RequestProblem> {
             let unlisted = matches!(field.problem(), FieldProblem::NotListed | FieldProblem::ListIncomplete);
             let order_field = match field.field() {
                 Field::PayeeIban | Field::PayeeBic if unlisted => return Some(RequestProblem::NotAnInternalRecipient),
-                Field::TrustedPayee if unlisted => return Some(RequestProblem::ListedEntryChanged),
+                Field::TrustedPayee | Field::ExemptionOrder if unlisted => {
+                    return Some(RequestProblem::ListedEntryChanged)
+                }
                 Field::EntryName => OrderField::EntryName,
                 Field::OrderingName => OrderField::OrderingName,
                 Field::PayeeName => OrderField::PayeeName,

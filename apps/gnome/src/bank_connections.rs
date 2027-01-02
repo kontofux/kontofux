@@ -9,8 +9,8 @@
 // connection, shows bank, login, TAN method and linked accounts, with the
 // actions "Change TAN Method", "Refresh Accounts" and "Remove Connection",
 // and the "Remember PIN" switch (turning it off forgets a stored PIN). Where
-// the bank has a list of recipients the login trusts, it opens from here
-// (`trusted_payees_view`).
+// the bank has a list of recipients the login trusts, or of its exemption
+// orders, it opens from here (`trusted_payees_view`, `exemption_orders_view`).
 //
 // An `AdwDialog` with an `AdwNavigationView` (list → details → forms).
 // Every change is stored in the database right away and saved; the
@@ -401,17 +401,27 @@ impl Connections {
             });
         }
 
-        if app.with_database(|database| database.lists_trusted_payees(id)) == Some(true) {
+        let lists = app.with_database(|db| (db.lists_trusted_payees(id), db.lists_exemption_orders(id)));
+        let (trusted_payees, exemption_orders) = lists.unwrap_or_default();
+        if trusted_payees || exemption_orders {
             let group = adw::PreferencesGroup::new();
-            let row = plain_text::button_row(&gettext("Trusted Reci_pients"));
-            row.set_use_underline(true);
-            group.add(&row);
+            let add = |title: &str, present: fn(&KontofuxWindow, u64)| {
+                let row = plain_text::button_row(title);
+                row.set_use_underline(true);
+                group.add(&row);
+                row.connect_activated(move |row| {
+                    if let Some(window) = row.root().and_downcast::<gtk::Window>().and_downcast::<KontofuxWindow>() {
+                        present(&window, id);
+                    }
+                });
+            };
+            if trusted_payees {
+                add(&gettext("Trusted Reci_pients"), crate::trusted_payees_view::present);
+            }
+            if exemption_orders {
+                add(&gettext("_Exemption Orders"), crate::exemption_orders_view::present);
+            }
             content.add(&group);
-            row.connect_activated(move |row| {
-                if let Some(window) = row.root().and_downcast::<gtk::Window>().and_downcast::<KontofuxWindow>() {
-                    crate::trusted_payees_view::present(&window, id);
-                }
-            });
         }
 
         let actions = adw::PreferencesGroup::new();

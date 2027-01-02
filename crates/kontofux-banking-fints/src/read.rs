@@ -96,6 +96,8 @@ fn fetch_in<C: Connector>(login: &mut LoginOperation<'_, C>, fetch: &FetchReques
     let mut accounts = fetch_all(login, fetch)?;
     let (mut held_orders, mut instant_orders, mut statements) = (Vec::new(), Vec::new(), Vec::new());
     if !fetch.held_orders.is_empty() || !fetch.instant_orders.is_empty() || !fetch.statements.is_empty() {
+        // All of it may wait for another sync.
+        login.end_after_refused_tan();
         // Listed already for the account data.
         let known = login.accounts()?;
         let mut lists = listed::Along::new(&fetch.held_orders);

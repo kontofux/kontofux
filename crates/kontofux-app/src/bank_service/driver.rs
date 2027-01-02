@@ -959,10 +959,10 @@ struct Active {
     /// The order it sends, as the app built the request: what the TAN,
     /// approval and payee dialogs restate.
     order: Option<OrderContext>,
-    /// The backend reads a list before it sends the order
-    /// ([`kontofux_banking::OrderRequest::is_compared_before_sending`]): only then does it count
-    /// that it says it is reading it.
-    compares_first: bool,
+    /// The list the backend reads before it sends the order
+    /// ([`kontofux_banking::OrderRequest::compared_list`]): only of this one
+    /// does it count that it says it is reading it.
+    compared_list: Option<Progress>,
     /// Where an operation that sends an order is ([`order_step`]); `None`
     /// before its first step.
     order_step: Cell<Option<Progress>>,
@@ -1087,8 +1087,13 @@ impl Active {
             session: RefCell::new(session),
             stop_silently: request.is_interruptible_without_asking(),
             sends_order: request.sends_order(),
-            order: OrderContext::of(request),
-            compares_first: matches!(request, Request::SubmitOrder { order, .. } if order.is_compared_before_sending()),
+            order: OrderContext::of(request, |id| {
+                service.app.with_database(|database| database.payment_order(id).cloned()).flatten()
+            }),
+            compared_list: match request {
+                Request::SubmitOrder { order, .. } => order.compared_list(),
+                _ => None,
+            },
             order_step: Cell::new(None),
             pin_context,
             plugin,
@@ -1231,7 +1236,7 @@ impl Active {
         if let Event::Progress(step) = event {
             let mut step = *step;
             if self.sends_order {
-                step = order_step(self.order_step.get(), step, self.compares_first);
+                step = order_step(self.order_step.get(), step, self.compared_list);
                 self.order_step.set(Some(step));
             }
             // A step the request doesn't have leaves the last one shown.

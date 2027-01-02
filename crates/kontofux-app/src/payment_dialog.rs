@@ -46,6 +46,8 @@ pub enum PaymentFeature {
     DebitReturns,
     /// Listing the recipients a login trusts, and changing that list.
     TrustedPayees,
+    /// Listing the exemption orders of a login, and changing them.
+    ExemptionOrders,
 }
 
 /// Why payments aren't offered, if they aren't.
@@ -59,11 +61,15 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
         PaymentFeature::ScheduledTransfers => capabilities.operations.dated_transfers,
         PaymentFeature::DebitReturns => capabilities.operations.debit_returns,
         PaymentFeature::TrustedPayees => capabilities.operations.trusted_payees,
+        PaymentFeature::ExemptionOrders => capabilities.operations.exemption_orders,
     };
     if offered {
         return None;
     }
-    let pays = !matches!(feature, PaymentFeature::DebitReturns | PaymentFeature::TrustedPayees);
+    let pays = !matches!(
+        feature,
+        PaymentFeature::DebitReturns | PaymentFeature::TrustedPayees | PaymentFeature::ExemptionOrders
+    );
     // What pays nobody needs no check of a name.
     Some(if !capabilities.verification_of_payee && pays {
         // Translators: {backend} is the name of the banking backend.
@@ -154,11 +160,18 @@ pub fn delivery_of(result: Result<Response, BankFailure>) -> (Delivery, Option<B
 }
 
 /// What was sent, for the result page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OrderSummary {
     pub amount: String,
     pub payee: String,
     pub subject: PaymentSubject,
+}
+
+// What the user pays, and tax data, is in no log.
+impl std::fmt::Debug for OrderSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrderSummary").field("subject", &self.subject).finish_non_exhaustive()
+    }
 }
 
 impl OrderSummary {
@@ -191,6 +204,9 @@ pub enum PaymentSubject {
     TrustedPayeeAddition,
     TrustedPayeeChange,
     TrustedPayeeRemoval,
+    ExemptionOrder,
+    ExemptionOrderChange,
+    ExemptionOrderDeletion,
     /// Any other order.
     Other,
 }
@@ -212,7 +228,10 @@ impl PaymentSubject {
                 Some(OtherOrderKind::TrustedPayeeAddition) => Self::TrustedPayeeAddition,
                 Some(OtherOrderKind::TrustedPayeeChange) => Self::TrustedPayeeChange,
                 Some(OtherOrderKind::TrustedPayeeRemoval) => Self::TrustedPayeeRemoval,
-                _ => Self::Other,
+                Some(OtherOrderKind::ExemptionOrderCreation) => Self::ExemptionOrder,
+                Some(OtherOrderKind::ExemptionOrderChange) => Self::ExemptionOrderChange,
+                Some(OtherOrderKind::ExemptionOrderRemoval) => Self::ExemptionOrderDeletion,
+                None => Self::Other,
             },
             PaymentOrderKind::CollectiveTransfer { .. } => Self::Other,
         }
@@ -235,6 +254,12 @@ struct SubjectTexts {
 fn trusted_unknown() -> String {
     gettext(
         "Kontofux can't tell whether your bank has carried out the order. Fetch the list of trusted recipients again to check before you send it again.",
+    )
+}
+
+fn exemption_unknown() -> String {
+    gettext(
+        "Kontofux can't tell whether your bank has carried out the order. Fetch the list of exemption orders again to check before you send it again.",
     )
 }
 
@@ -339,6 +364,27 @@ fn subject_texts(subject: PaymentSubject) -> SubjectTexts {
             gettext("Removal Not Sent"),
             gettext("Trusted Recipient Not Removed"),
             trusted_unknown(),
+        ),
+        PaymentSubject::ExemptionOrder => texts(
+            gettext("Exemption Order Submitted"),
+            gettext("Your bank accepted the exemption order of {amount} a year."),
+            gettext("Order Not Sent"),
+            gettext("Exemption Order Not Accepted"),
+            exemption_unknown(),
+        ),
+        PaymentSubject::ExemptionOrderChange => texts(
+            gettext("Exemption Order Changed"),
+            gettext("Your bank accepted the change of the exemption order to {amount} a year."),
+            gettext("Change Not Sent"),
+            gettext("Exemption Order Not Changed"),
+            exemption_unknown(),
+        ),
+        PaymentSubject::ExemptionOrderDeletion => texts(
+            gettext("Exemption Order Deleted"),
+            gettext("Your bank accepted the deletion of the exemption order of {amount} a year."),
+            gettext("Deletion Not Sent"),
+            gettext("Exemption Order Not Deleted"),
+            exemption_unknown(),
         ),
         PaymentSubject::Other => texts(
             gettext("Order Sent"),
@@ -1097,6 +1143,26 @@ mod tests {
             let (_, _, text) = result_texts(&summary_of(subject), &changed);
             assert!(text.contains("no longer has the entry") && text.contains("Nothing was changed"), "{text}");
         }
+    }
+
+    #[test]
+    fn an_exemption_orders_result_says_its_amount_and_what_to_do_in_doubt() {
+        let subjects = [
+            PaymentSubject::ExemptionOrder,
+            PaymentSubject::ExemptionOrderChange,
+            PaymentSubject::ExemptionOrderDeletion,
+        ];
+        for subject in subjects {
+            let accepted = recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted));
+            let (_, _, text) = result_texts(&summary_of(subject), &accepted);
+            assert!(text.contains("12,34") && !text.contains("Erika"), "{text}");
+            let unknown = recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown));
+            let (_, title, text) = result_texts(&summary_of(subject), &unknown);
+            assert_eq!(title, "Outcome Unknown");
+            assert!(text.contains("Fetch the list of exemption orders again"), "{text}");
+        }
+        let printed = format!("{:?}", summary_of(PaymentSubject::ExemptionOrder));
+        assert!(!printed.contains("12,34"), "{printed}");
     }
 
     #[test]

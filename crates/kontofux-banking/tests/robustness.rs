@@ -429,6 +429,41 @@ fn trusted_payee_change() -> OrderRequest {
     }
 }
 
+fn exemption_order() -> kontofux_model::ListedExemptionOrder {
+    kontofux_model::ListedExemptionOrder {
+        certificate: false,
+        id: Some("1".into()),
+        institution: Some("Fondsgesellschaft".into()),
+        bank_code: Some("70022200".into()),
+        place: kontofux_model::ExemptionPlace::OtherInstitution,
+        valid_from: DAY,
+        valid_to: None,
+        amount: Some(Money::from_minor(30_000, Currency::EUR)),
+        marital_status: Some(kontofux_model::MaritalStatus::MarriedJointly),
+        used: Some(Money::from_minor(1_200, Currency::EUR)),
+        remaining: Some(Money::from_minor(28_800, Currency::EUR)),
+        submitted: Some(DAY),
+        has_unread_entry: false,
+    }
+}
+
+fn exemption_change() -> OrderRequest {
+    OrderRequest::Exemption {
+        order_ref: 16,
+        order: kontofux_model::ExemptionChange::Change {
+            held: exemption_order().held().unwrap(),
+            details: kontofux_model::ExemptionDetails {
+                amount: Money::from_minor(20_000, Currency::EUR),
+                valid_from: DAY,
+                valid_to: Some(DAY),
+                marital_status: kontofux_model::MaritalStatus::MarriedJointly,
+                partner_consent: true,
+            },
+        },
+        listed_times: 1,
+    }
+}
+
 /// The orders on what the bank holds: changing a standing order, deleting
 /// a transfer on a later date.
 fn held_orders() -> [OrderRequest; 3] {
@@ -543,6 +578,8 @@ fn client_messages() -> Vec<ClientMessage> {
         request(12, Some(state()), Request::PrepareOrder { connection: connection(), order: held_orders()[2].clone() }),
         request(13, Some(state()), Request::ListTrustedPayees { connection: connection() }),
         request(14, Some(state()), Request::PrepareOrder { connection: connection(), order: trusted_payee_change() }),
+        request(15, Some(state()), Request::ListExemptionOrders { connection: connection() }),
+        request(16, Some(state()), Request::PrepareOrder { connection: connection(), order: exemption_change() }),
         request(
             4,
             Some(state()),
@@ -640,6 +677,10 @@ fn service_messages() -> Vec<ServiceMessage> {
         ServiceMessage::Event {
             request: RequestId(1),
             event: Event::Progress(kontofux_banking::Progress::TrustedPayees),
+        },
+        ServiceMessage::Event {
+            request: RequestId(1),
+            event: Event::Progress(kontofux_banking::Progress::ExemptionOrders),
         },
         prompt(
             1,
@@ -756,6 +797,7 @@ fn service_messages() -> Vec<ServiceMessage> {
             listing: HeldListing::all(vec![trusted_payee()]),
             changeable: Some(kontofux_model::TrustedPayeeParts { entry_name: true, name: false, account: false }),
         }))),
+        response(Ok(Response::ExemptionOrders(HeldListing::all(vec![exemption_order()])))),
         response(Err(BankError::invalid_request(kontofux_banking::RequestProblem::ListedEntryChanged, "changed"))),
         ServiceMessage::HeldOrders {
             request: RequestId(1),

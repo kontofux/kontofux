@@ -155,6 +155,9 @@ impl Keeper<'_> {
         let (account_id, kind) = (plan.account_id, items(Vec::new()).kind());
         let wanted_tan = match &list {
             SyncHeldOrders::Read(_) if !plan.fetch.ask_for_tan => Some(false),
+            // A refusal that only follows a skipped TAN says nothing of its own
+            // list.
+            SyncHeldOrders::NeedsTan | SyncHeldOrders::Skipped => Some(true),
             SyncHeldOrders::Ended(error) if error.kind == BankErrorKind::TanRefused => Some(true),
             _ => None,
         };

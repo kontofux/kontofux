@@ -32,13 +32,17 @@
 //!   and is recorded in the order's history, whose last entry is the
 //!   order's state.
 
+mod exemption;
 mod instant;
+mod login_orders;
 mod returned;
 mod trusted;
 pub(crate) use returned::may_give_back;
 
+pub use exemption::ExemptionList;
 pub use instant::InstantReport;
-pub use trusted::{TrustedPayeeList, TrustedPayeeRefusal};
+pub use login_orders::{LoginOrder, LoginOrderRefusal};
+pub use trusted::TrustedPayeeList;
 
 use serde::{Deserialize, Serialize};
 
@@ -118,8 +122,9 @@ pub enum PaymentProblem {
     DateRequired,
     /// Suspensions and deletions of orders the bank holds aren't entered
     /// ([`PaymentOrder::for_held_order`] makes them), nor are returns of
-    /// direct debits ([`PaymentOrder::for_returned_debit`]) or changes of the
-    /// trusted payees ([`PaymentOrder::for_trusted_payee`]).
+    /// direct debits ([`PaymentOrder::for_returned_debit`]), changes of the
+    /// trusted payees ([`PaymentOrder::for_trusted_payee`]) or orders on
+    /// exemption orders ([`PaymentOrder::for_exemption`]).
     NotEntered,
 }
 
@@ -141,7 +146,7 @@ pub enum PaymentOrderError {
     /// ([`Database::earlier_return`]).
     AlreadyReturned,
     /// Another order comes to the same, and nobody knows whether it was
-    /// carried out ([`Database::open_trusted_payee_order`]).
+    /// carried out ([`Database::open_login_order`]).
     SameOrderOpen,
     InvalidTransition {
         from: PaymentOrderState,
@@ -230,7 +235,7 @@ pub fn generate_end_to_end_reference() -> String {
 /// Made only by [`PaymentOrder::validate_draft`] or read from the database;
 /// its content can't change afterwards (see the module documentation).
 /// Part of the on-disk format: the fields are encoded in this order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StoredPaymentOrder")]
 pub struct PaymentOrder {
     id: u64,
@@ -254,6 +259,16 @@ pub struct PaymentOrder {
     history: Vec<PaymentOrderEvent>,
     /// What else the bank said about the order (its identification, …).
     extras: BankExtras,
+}
+
+impl std::fmt::Debug for PaymentOrder {
+    /// Never whom the user pays and what, nor their tax data.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaymentOrder")
+            .field("id", &self.id)
+            .field("account_id", &self.account_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// [`PaymentOrder`] as decoded, before its invariants are checked.
@@ -977,7 +992,7 @@ impl Database {
         if self.is_returned_again(&order) {
             return Err(PaymentOrderError::AlreadyReturned);
         }
-        if self.open_trusted_payee_order(&order).is_some() {
+        if self.open_login_order(&order).is_some() {
             return Err(PaymentOrderError::SameOrderOpen);
         }
         order.transition(PaymentOrderState::Sending, at)?;

@@ -18,7 +18,9 @@
 //! sending. The `Debug` output of requests and responses contains account
 //! data: don't log it.
 
-use kontofux_model::{BackendId, BackendState, ConnectionKind, ListedStandingOrder, ListedTransfer, ReturnableDebit};
+use kontofux_model::{
+    BackendId, BackendState, ConnectionKind, ListedExemptionOrder, ListedStandingOrder, ListedTransfer, ReturnableDebit,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
@@ -39,7 +41,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 53;
+pub const PROTOCOL_VERSION: u32 = 54;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -298,6 +300,11 @@ pub enum Request {
     ListTrustedPayees {
         connection: ConnectionRef,
     },
+    /// The exemption orders the bank holds for the login, of all years it
+    /// lists. May prompt for PIN and TAN.
+    ListExemptionOrders {
+        connection: ConnectionRef,
+    },
 }
 
 impl Request {
@@ -387,7 +394,8 @@ impl Request {
             | Request::ListStandingOrders { .. }
             | Request::ListScheduledTransfers { .. }
             | Request::ListReturnableDebits { .. }
-            | Request::ListTrustedPayees { .. } => true,
+            | Request::ListTrustedPayees { .. }
+            | Request::ListExemptionOrders { .. } => true,
         }
     }
 
@@ -403,7 +411,8 @@ impl Request {
 
     /// Whether this request sends an order the bank may execute (a
     /// payment, a standing order, a change of an order the bank holds, the
-    /// return of a direct debit, a change of the trusted payees).
+    /// return of a direct debit, a change of the trusted payees, an exemption
+    /// order).
     /// Stopping it half-way leaves its outcome unknown, so the UI warns
     /// about exactly that before cancelling.
     pub fn sends_order(&self) -> bool {
@@ -498,6 +507,7 @@ impl Request {
             Request::ListScheduledTransfers { .. } => K::ScheduledTransfers,
             Request::ListReturnableDebits { .. } => K::ReturnableDebits,
             Request::ListTrustedPayees { .. } => K::TrustedPayees,
+            Request::ListExemptionOrders { .. } => K::ExemptionOrders,
         };
         ExpectedResponse { kind, order_ref: None, protocol: self.connection_kind().map(ConnectionProtocol::of) }
     }
@@ -528,7 +538,8 @@ impl Request {
             | Request::ListStandingOrders { connection, .. }
             | Request::ListScheduledTransfers { connection, .. }
             | Request::ListReturnableDebits { connection, .. }
-            | Request::ListTrustedPayees { connection } => Some(connection),
+            | Request::ListTrustedPayees { connection }
+            | Request::ListExemptionOrders { connection } => Some(connection),
         }
     }
 }
@@ -550,6 +561,7 @@ pub enum Response {
     ScheduledTransfers(HeldListing<ListedTransfer>),
     ReturnableDebits(HeldListing<ReturnableDebit>),
     TrustedPayees(TrustedPayees),
+    ExemptionOrders(HeldListing<ListedExemptionOrder>),
 }
 
 /// What answers a request: the [`Response`] variant, for a submitted order
@@ -606,6 +618,7 @@ enum ResponseKind {
     ScheduledTransfers,
     ReturnableDebits,
     TrustedPayees,
+    ExemptionOrders,
 }
 
 impl ExpectedResponse {
@@ -629,7 +642,8 @@ impl ExpectedResponse {
             | (K::StandingOrders, Response::StandingOrders(_))
             | (K::ScheduledTransfers, Response::ScheduledTransfers(_))
             | (K::ReturnableDebits, Response::ReturnableDebits(_))
-            | (K::TrustedPayees, Response::TrustedPayees(_)) => true,
+            | (K::TrustedPayees, Response::TrustedPayees(_))
+            | (K::ExemptionOrders, Response::ExemptionOrders(_)) => true,
             _ => false,
         }
     }
@@ -897,7 +911,9 @@ impl Validate for Request {
                 connection.validate()?;
                 account.validate()
             }
-            Request::ListTrustedPayees { connection } => connection.validate(),
+            Request::ListTrustedPayees { connection } | Request::ListExemptionOrders { connection } => {
+                connection.validate()
+            }
             Request::PrepareOrder { connection, order } => {
                 connection.validate()?;
                 order.validate()
@@ -925,6 +941,7 @@ impl Validate for Response {
             Response::ScheduledTransfers(listing) => listing.validate(),
             Response::ReturnableDebits(listing) => listing.validate(),
             Response::TrustedPayees(payees) => payees.validate(),
+            Response::ExemptionOrders(listing) => listing.validate(),
         }
     }
 }
@@ -1457,6 +1474,7 @@ mod tests {
             Request::ListScheduledTransfers { connection: connection(), account: account.clone() },
             Request::ListReturnableDebits { connection: connection(), account },
             Request::ListTrustedPayees { connection: connection() },
+            Request::ListExemptionOrders { connection: connection() },
         ];
         for request in online {
             assert!(request.contacts_bank(), "{request:?}");
@@ -1474,6 +1492,7 @@ mod tests {
             Request::ListScheduledTransfers { connection: connection.clone(), account: account.clone() },
             Request::ListReturnableDebits { connection: connection.clone(), account },
             Request::ListTrustedPayees { connection: connection.clone() },
+            Request::ListExemptionOrders { connection: connection.clone() },
         ] {
             assert!(!listing.sends_order() && !listing.may_checkpoint(), "{listing:?}");
             assert!(listing.may_prompt(), "listing may need a TAN");

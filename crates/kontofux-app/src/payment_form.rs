@@ -205,7 +205,7 @@ pub struct FormProblems {
 }
 
 /// Why an amount didn't parse, with an example in the user's format.
-fn amount_problem_text(error: ParseMoneyError, format: NumberFormat) -> String {
+pub(crate) fn amount_problem_text(error: ParseMoneyError, format: NumberFormat) -> String {
     let not_a_number = gettext("Enter the amount as a number, for example {example}.");
     amount_error_message(error, &not_a_number, format, Currency::EUR)
 }

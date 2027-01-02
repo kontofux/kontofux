@@ -37,6 +37,12 @@
 //! library keeps the dialog open for the next call. A call that can't bring a
 //! challenge ([`Session::run_without_tan`]: where instant transfers stand, and
 //! the other lists of held orders, asked along with a sync) needs none of this.
+//!
+//! After a refused TAN or approval nobody is asked for another one in the
+//! operation ([`Asking::Never`]): a TAN generator out of step would only give
+//! more wrong ones, and some banks lock the TAN method after a few. A challenge
+//! that comes all the same is cancelled, and the call fails with
+//! [`Failure::NotAsked`].
 
 mod decoupled;
 mod payee;
@@ -84,6 +90,10 @@ pub enum Failure {
     /// they may skip ([`Asking::Skippable`]). The challenge was cancelled:
     /// nothing was sent for it, and the dialog stays open.
     Skipped,
+    /// The bank wanted a TAN or an approval after one was refused
+    /// ([`Asking::Never`]). The challenge was cancelled: nobody was asked,
+    /// nothing was sent for it, and the dialog stays open.
+    NotAsked,
 }
 
 /// Whether the user may skip what a call to the bank asks of them.
@@ -95,6 +105,9 @@ pub enum Asking {
     /// The user may go on without the call: its TAN and approval prompts
     /// can be skipped ([`kontofux_banking::Answer::Skip`]).
     Skippable,
+    /// The bank refused a TAN or an approval in this operation: nobody is asked
+    /// for another one.
+    Never,
 }
 
 impl From<BankError> for Failure {
@@ -134,13 +147,21 @@ pub struct Session<'a, 'p, T, S> {
     pub pins: &'a mut Pins<'p>,
     pub op: &'p Operation,
     pub payee: &'a mut PayeeNote,
-    pub asking: Asking,
+    /// [`Asking::Never`] once the bank refused a TAN or an approval.
+    pub asking: &'a mut Asking,
 }
 
 impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
-    /// The session of `bank` in `op`, in which the user may be asked.
-    pub fn new(bank: &'a mut Bank<T, S>, pins: &'a mut Pins<'p>, op: &'p Operation, payee: &'a mut PayeeNote) -> Self {
-        Self { bank, pins, op, payee, asking: Asking::Required }
+    /// The session of `bank` in `op`, in which the user may be asked as
+    /// `asking` says.
+    pub fn new(
+        bank: &'a mut Bank<T, S>,
+        pins: &'a mut Pins<'p>,
+        op: &'p Operation,
+        payee: &'a mut PayeeNote,
+        asking: &'a mut Asking,
+    ) -> Self {
+        Self { bank, pins, op, payee, asking }
     }
 
     /// Runs `call` with the login's credentials (asked now, if they weren't
@@ -192,6 +213,21 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
             // The answer never reached the bank: nothing is lost.
             self.op.emit(Event::AnswerNotDelivered);
         }
+        let cancel = match challenge {
+            Challenge::Tan(challenge) if *self.asking == Asking::Never => challenge.cancel(),
+            Challenge::Decoupled(challenge) if *self.asking == Asking::Never => challenge.cancel(),
+            challenge => return self.ask(challenge),
+        };
+        log::info!("the bank wants a TAN after it refused one; nobody is asked for it");
+        match self.resume(cancel)? {
+            Err(Error::Cancelled) => Err(Failure::NotAsked),
+            other => Ok(other),
+        }
+    }
+
+    /// Asks the user what `challenge` is for and resumes the call with the
+    /// answer.
+    fn ask<O: Request + Call>(&mut self, challenge: Challenge<O>) -> Result<Stepped<O::Value, O>, Failure> {
         match challenge {
             Challenge::Tan(challenge) => tan::answer(self, challenge),
             Challenge::Decoupled(challenge) => decoupled::approve(self, challenge),
@@ -205,7 +241,7 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
 
     /// Whether the user may skip the prompts of this call.
     fn skippable(&self) -> bool {
-        self.asking == Asking::Skippable
+        *self.asking == Asking::Skippable
     }
 
     /// Gives up the challenge `cancel` resumes; `user_cancelled` if the user
@@ -234,6 +270,9 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
         let credentials = self.pins.credentials()?;
         let step = self.bank.resume(credentials, resume);
         self.pins.note(&step);
+        if matches!(step, Err(Error::WrongTan(_))) {
+            *self.asking = Asking::Never;
+        }
         Ok(step)
     }
 

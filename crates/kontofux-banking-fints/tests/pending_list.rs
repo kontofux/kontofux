@@ -361,6 +361,43 @@ fn a_failed_second_login_leaves_what_was_read() {
     }
 }
 
+/// A new login that wants a TAN after the bank refused one is given up: the bank
+/// refused no login, and the list isn't blamed for more than the lost dialog.
+#[test]
+fn a_second_login_given_up_after_a_refused_tan_was_not_refused() {
+    for (lost, failure) in [
+        (Fault::ConnectionLost(Delivery::Unknown), PendingListFailure::ConnectionLost),
+        (Fault::Refused(ReturnCode::new(9800).unwrap()), PendingListFailure::DialogEnded),
+    ] {
+        let scenario = bank().login_sca(Sca::Required).sca(Request::Balance, Sca::Required);
+        let mut app = App::new(scenario.fault(At::Transaction(VMK), lost));
+        let balance = AccountFetch { balances: true, transactions: None, ..transactions_of(fixtures::IBAN) };
+        let [first, second] = IBANS.map(transactions_of);
+        let request = FetchRequest {
+            held_orders: vec![],
+            instant_orders: vec![],
+            accounts: vec![balance, first, second],
+            movements_without_tan: true,
+            statements: Vec::new(),
+        };
+        let dialogs = app.mock.ledger().dialogs_opened();
+
+        let fetched = app.run(
+            |script| answers(script, &[fixtures::PIN, fixtures::TAN, "000000"]),
+            |backend, op| backend.fetch_account_data(op, &connection(), &request),
+        );
+
+        let outcomes: Vec<_> = fetched.unwrap().accounts.into_iter().map(|account| account.outcome).collect();
+        let [refused, read, unread] = &outcomes[..] else { panic!("{outcomes:?}") };
+        assert_eq!(refused.as_ref().unwrap_err().kind, BankErrorKind::TanRefused);
+        let read = read.as_ref().unwrap();
+        assert_eq!((counts(read), read.pending_list_failure), ((3, 0), Some(failure)));
+        assert_eq!(unread.as_ref().unwrap_err().kind, BankErrorKind::TanRefused);
+        assert_eq!(app.script.prompts().len(), 3, "the PIN, the first login's TAN and the refused one");
+        assert!(app.mock.ledger().dialogs_opened() > dialogs, "{failure:?}");
+    }
+}
+
 fn only(iban: &str) -> MockAccount {
     MockAccount::new(fixtures::iban(iban), fixtures::HOLDER)
 }

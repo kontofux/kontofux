@@ -426,32 +426,32 @@ fn a_sync_asks_for_a_skipped_list_again_on_the_next_day() {
 }
 
 /// Not every bank announces a TAN: what one wanted is known until a list comes
-/// that nobody could be asked a TAN for.
+/// that nobody could be asked a TAN for. An attempt alone says nothing: a list
+/// may be refused only because another one's TAN was skipped.
 #[test]
 fn a_bank_that_wanted_a_tan_is_remembered_until_it_wants_none() {
     let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
     for (kind, other) in [(kinds[0], kinds[1]), (kinds[1], kinds[0])] {
-        for outcome in [HeldOutcome::NeedsTan, HeldOutcome::Declined] {
-            let Setup { mut db, giro, .. } = setup();
-            let needs = |db: &Database| [kind, other].map(|kind| db.held_orders_need_tan(giro, kind));
-            let attempt = HeldAttempt { day: day(1), outcome };
-            db.record_held_attempt(giro, FIRST + 1, kind, attempt);
-            assert_eq!(needs(&db), [false, false], "another connection");
-            db.record_held_attempt(giro, FIRST, kind, attempt);
-            assert_eq!(needs(&db), [true, false]);
-            db.record_held_attempt(giro, FIRST, other, HeldAttempt { outcome: HeldOutcome::Failed, ..attempt });
-            db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
-            db.set_held_fetching(giro, HeldFetching::Always);
-            assert_eq!(needs(&db), [true, false], "{kind:?}: a list that came may have cost a TAN");
-
-            db.note_held_orders_want_tan(giro, FIRST, other, true);
-            db.note_held_orders_want_tan(giro, FIRST, kind, false);
-            assert_eq!(needs(&db), [false, true]);
-            db.note_held_orders_want_tan(giro, FIRST, other, false);
-            let extras = &db.account_link(giro).unwrap().extras;
-            assert_eq!(extras.get(keys::HELD_ORDERS_WANT_TAN), None);
-            assert_eq!(db.held_fetching(giro), HeldFetching::Always, "the choice stays");
+        let Setup { mut db, giro, .. } = setup();
+        let needs = |db: &Database| [kind, other].map(|kind| db.held_orders_need_tan(giro, kind));
+        db.note_held_orders_want_tan(giro, FIRST + 1, kind, true);
+        assert_eq!(needs(&db), [false, false], "another connection");
+        db.note_held_orders_want_tan(giro, FIRST, kind, true);
+        for outcome in [HeldOutcome::Declined, HeldOutcome::NeedsTan, HeldOutcome::Failed] {
+            db.record_held_attempt(giro, FIRST, other, HeldAttempt { day: day(1), outcome });
         }
+        assert_eq!(needs(&db), [true, false]);
+        db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+        db.set_held_fetching(giro, HeldFetching::Always);
+        assert_eq!(needs(&db), [true, false], "{kind:?}: a list that came may have cost a TAN");
+
+        db.note_held_orders_want_tan(giro, FIRST, other, true);
+        db.note_held_orders_want_tan(giro, FIRST, kind, false);
+        assert_eq!(needs(&db), [false, true]);
+        db.note_held_orders_want_tan(giro, FIRST, other, false);
+        let extras = &db.account_link(giro).unwrap().extras;
+        assert_eq!(extras.get(keys::HELD_ORDERS_WANT_TAN), None);
+        assert_eq!(db.held_fetching(giro), HeldFetching::Always, "the choice stays");
     }
 }
 

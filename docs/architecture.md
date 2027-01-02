@@ -488,7 +488,7 @@ link. An unknown number counts as no choice, which asks nobody for a TAN.
 
 Not every bank announces that it wants a TAN for a list. What one wanted is kept
 with the link, too (`HELD_ORDERS_WANT_TAN`, `held_orders_need_tan`): set when a
-list wasn't read for want of a TAN, or its TAN was skipped or refused, and
+list wasn't read for want of a TAN, or its own TAN was skipped or refused, and
 cleared when a sync read the list where nobody could be asked for one. A list
 read where a TAN may have been asked for changes nothing. Plugin connections have
 neither lists nor a choice.
@@ -533,7 +533,8 @@ a title:
   for one that doesn't pay. Such an order is given to a login: it has a
   connection, and account 0 (none) unless the bank asks for one. It stays, as
   the record of what was ordered, when its account or connection is removed.
-  The orders on trusted payees are sent; see "Payments", "Trusted payees".
+  The orders on trusted payees and on exemption orders are sent; see
+  "Payments", "Trusted payees" and "Exemption orders".
 
 ### Securities accounts
 
@@ -1072,7 +1073,8 @@ count on today), then:
   excluded categories (card statements) left out, and a payment both copies of
   an account kept twice have (same day, amount and payee; what is left then
   by the name alone, as one copy may know the payee by IBAN and the other only
-  by name, and at last without it) taken once; what else that copy has of the payee gets the name the
+  by name, and at last without it) taken once; what else that copy has of the
+  payee gets the name the
   other one gives it, if they agree on one (`without_copies`). What the user
   marked or decided stays stored under the payee's name of then and applies to
   the payments under the other one, too (`Copies::other_names`). Grouped by payee (creditor
@@ -1108,7 +1110,8 @@ count on today), then:
   than 2 % of what it was when marked; varying ones by more than 15 % or two
   units) or not paid when the user expects the next payment, also if detection
   put the odd one into that series, whose amounts seem to vary by it, unless a
-  mandate makes all of them one contract's. In doubt both count. They learn: the user's amount counts until a payment
+  mandate makes all of them one contract's. In doubt both count. They learn: the
+  user's amount counts until a payment
   comes after the one marked (`transaction`), then the latest one within 15 % or
   two units of that or of the amount learned so far; one further away is learned
   only once detection expects it, too (varying: the median of the up to three
@@ -1132,7 +1135,8 @@ count on today), then:
   that day isn't taken: the detected series, or the mark that was continued and
   stays stored beneath, goes on with it, so in doubt the forecast counts a
   payment too many rather than one too few. The next date counts from the last
-  payment to the payee of now, not from such an extra one. Each payment is in one series only:
+  payment to the payee of now, not from such an extra one. Each payment is in
+  one series only:
   a mark that continues another is made before it, and where several marks could
   take the payments of one payee, they are shared out one to one per cycle, by
   the smallest total difference from the learned amounts
@@ -1246,7 +1250,8 @@ count on today), then:
     and are marked (`Certainty::SuspensionUnclear`).
 - **Credit card bills** (`reports/card_bills.rs`, made for each outlook): a
   card with both days in `Account.card_payment` (of a card kept twice: on any
-  copy, and what is owed is that of the copy read last, `cards_once`) that is paid in full from a
+  copy, and what is owed is that of the copy read last, `cards_once`) that is
+  paid in full from a
   checking account in its currency has its bills foreseen
   (`ExpectedSource::CardBill`), if that account is in the selection. A bill is
   what is owed at the end of its statement day: until then what is owed on the
@@ -1285,7 +1290,8 @@ count on today), then:
     the card, a text that can only mean it, and one that could mean several
     cards where `share_bills` finds this one: about the amount of its purchases
     first, also one paid again, then the nearest in time and in amount; only
-    about the amount if one of the cards isn't foreseen; the bill of a day is paid once, and again if
+    about the amount if one of the cards isn't foreseen; the bill of a day is
+    paid once, and again if
     that came back) are neither a recurring payment nor everyday
     spending of the forecast then. A card with a bill foreseen or paid lately leaves the money at
     hand, with its purchases; any other counts with its balance, so that no debt
@@ -2765,7 +2771,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (53). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (54). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -3386,9 +3392,12 @@ on its own (`sync::apply` → `Database::apply_sync_batch`), then saves. One
 failing account (the bank refusing it, a service it doesn't offer, an
 unreadable document, a wrong TAN) doesn't stop the others; a failure of the
 whole dialog gives every account not read yet that failure (the ones read
-keep their data); a refused TAN or approval for something the user may skip (a
-list of held orders, statements; `BankErrorKind::TanRefused`) leaves everything
-after it untried, so that a TAN generator out of step can't lock the TAN method;
+keep their data); after a refused TAN or approval (`BankErrorKind::TanRefused`)
+nobody is asked for another one in the same operation (`Asking::Never` in the
+FinTS adapter), so that a TAN generator out of step can't lock the TAN method:
+the accounts after it are read if the bank wants none for them, else they fail
+with it, and the lists, the questions about instant transfers and the statements
+are left untried, which is no attempt. A fetch of statements by hand ends there;
 a cancel stops the run but keeps what was already fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
@@ -3688,7 +3697,8 @@ vanished meanwhile):
   (`may_be_there_twice`): one marked as a possible duplicate, or near one of its
   amount that another source or another import brought (also one known to be an
   entry already). Else a payment of the bank would be left out for the duplicate
-  of another one, and lost once the user deletes that. An entry isn't paired if a booking near it is left over though
+  of another one, and lost once the user deletes that. An entry isn't paired if
+  a booking near it is left over though
   the days around it were read (the bank has fewer than the account, and which
   one it lacks isn't clear; also one of another payee), or if more than 64 are
   near it. Any other entry with such a booking near it is stored and
@@ -3723,7 +3733,8 @@ vanished meanwhile):
   day are paired); where two files follow each other, equal payments every day
   or two are marked within six days of the turn, as nothing says that the last
   ones of one file aren't the first ones of the other; two old files imported
-  before Kontofux recorded imports count as one; a payment only the file has and another one only the bank has, of
+  before Kontofux recorded imports count as one; a payment only the file has and
+  another one only the bank has, of
   one amount and day, at least one without a name, are taken for one; an
   account set up again through another service has the bookings of the days
   both reported twice and marked where the texts differ.
@@ -3749,10 +3760,12 @@ vanished meanwhile):
   payment they name the total, at the total the number of payments, and say to
   keep the one or all of the others. Once some of the payments are gone, only
   the total has all of the money: then they say to keep that, by the total the
-  bank names for the payments (`BATCH_TOTAL`), else with an "if". Deleting one of two is only advised while a
+  bank names for the payments (`BATCH_TOTAL`), else with an "if". Deleting one
+  of two is only advised while a
   booking that looks the same is there: otherwise it would lose the money. One
   that stands for another booking of the same connection (`ALSO_REPORTED_AS`)
-  doesn't count: the bank has reported both, and they say to keep both. Known limits: in an import such an entry is marked but has
+  doesn't count: the bank has reported both, and they say to keep both. Known
+  limits: in an import such an entry is marked but has
   no switch among the possible duplicates; a bank that names another number of
   payments than it lists, one that repeats the booking's reference for every
   payment and names no batch (the repeated reference isn't kept), or two runs of
@@ -4230,7 +4243,8 @@ weeks, the payments of a booking whose total was deleted, and the total of one
 whose payments were, all or some of them. The last only if Kontofux numbered
 those by the booking's reference (`reference#2`); a deleted payment with a
 reference of its own, or of a booking without one, names no booking any more
-(known limit: then the total goes with its import). The removed ones are not remembered as deleted, so the file can
+(known limit: then the total goes with its import). The removed ones are not
+remembered as deleted, so the file can
 be imported again; their links (a payment order's match, a depot entry's
 automatic link) go as with a deletion. The record goes when nothing of the
 import is left; its counts stay what the import did. What the import
@@ -4367,8 +4381,9 @@ instant_transfers, dated_transfers, standing_orders,
 standing_order_changes}`; `Capabilities` validation refuses payment
 operations without VoP), and per account where the bank's `AccountServices`
 don't say `NotOffered` (`BankDecides` and not yet reported are offered). Returning a direct debit
-(`SupportedOperations::debit_returns`) and changing the trusted payees
-(`SupportedOperations::trusted_payees`) pay nobody: they need no VoP, but the
+(`SupportedOperations::debit_returns`), changing the trusted payees
+(`SupportedOperations::trusted_payees`) and the exemption orders
+(`SupportedOperations::exemption_orders`) pay nobody: they need no VoP, but the
 bank must have reported them.
 Without VoP the UI explains why (`payment_dialog::unavailable_reason`).
 
@@ -4552,7 +4567,7 @@ prepared order's summary and the review.
 
 A change or removal carries the entry by its values as listed, no reference:
 preparing stays offline in its own helper run. Sending logs in and reads the list
-in the same dialog (`OrderRequest::is_compared_before_sending`). Unless
+in the same dialog (`OrderRequest::compared_list`). Unless
 exactly one entry has the id, and it is equal in every field, nothing is sent
 (`NotSent`, `RequestProblem::ListedEntryChanged`); nor if the list can't be read, the
 entry isn't in the part that could be read, or its TAN isn't given. In a list the
@@ -4562,10 +4577,10 @@ nothing at the bank. The bank may so ask twice, and the TAN dialog says each tim
 what it is for (`Question::before_order`, see "Sending" below).
 
 Where it is offered: `Database::lists_trusted_payees` and
-`takes_trusted_payee_order`, by the login's last report (nothing reported means
-no); `payments::check_trusted_payee` checks it again when it prepares and when it
+`takes_login_order`, by the login's last report (nothing reported means
+no); `payments::check_login_order` checks it again when it prepares and when it
 stores and sends. `PaymentOrder::for_trusted_payee` makes the order from the list
-just fetched only, also an addition (`TrustedPayeeRefusal::NoList`): the entry to
+just fetched only, also an addition (`LoginOrderRefusal::NoList`): the entry to
 change or remove must be in it exactly once, and no other entry may say already
 what is wanted. `add_payment_order` refuses one that comes to the same as another
 of the same login that may have reached the bank and whose outcome isn't known
@@ -4585,6 +4600,54 @@ came to the same. A list that looks as before
 proves nothing. The view is `trusted_payees_view.rs`, opened from the connection's
 page, in the frame of the held orders' views; its texts, rows and form
 `kontofux_app::trusted_payees`.
+
+**Exemption orders** (`OrderRequest::Exemption { order_ref, order,
+listed_times }`, `HKFRA`, `HKFRN`, `HKFRL`; the list is `HKFRD`): "Exemption
+Orders" ("Freistellungsaufträge"). They belong to a login as the trusted payees
+do, and what both have in common is one code: `payments/login_orders.rs` of
+`kontofux-core` (`LoginOrder`, `open_login_order`, `settle_login_orders`) and
+`payments::check_login_order`. `ListExemptionOrders` answers with a
+`HeldListing<ListedExemptionOrder>`: id, institution, period, amount, marital
+status, what was used and is left, the day it was submitted, each as far as the
+bank says it. `ExemptionChange::{Create, Change, Delete}` is the same type in the
+request, the prepared order's summary and the review. All of it is tax data: no
+type of it prints any in `Debug`, nor does `PaymentOrder` or `OrderSummary`.
+
+- What can be ordered: `ListedExemptionOrder::held` is `None` for a certificate
+  of the tax office, an entry without id or amount, one where the bank doesn't
+  say at which institution it is (`ExemptionPlace::Unclear`), as an order on it
+  could go to the wrong one, and every entry of an order of which the adapter left
+  another entry out (`has_unread_entry`): the bank would change that one, too. A new order goes to the login's bank, a change or
+  deletion to the institution the entry names. If that is another one than the
+  login's bank, the order keeps it (`PaymentOrder::exemption_elsewhere`), and the
+  review, the dialogs that authorise it and Payment Orders say so.
+- A bank lists an order once for each year it holds and changes or deletes all of
+  these entries by its id. The view has buttons only for the latest
+  (`is_latest_in`), the order says how many the user saw (`listed_times`), and
+  the review says that all go together.
+- Right before a change or deletion the adapter reads the list again in the same
+  dialog: one entry must say the same in every field but what was used and is
+  left (`ListedExemptionOrder::is_still`), and as many entries as the user saw
+  must have its id at its institution; else nothing is sent (`NotSent`,
+  `RequestProblem::ListedEntryChanged`).
+- The partner's consent is what the user stated with a switch that is off at
+  first and off again whenever the marital status is changed. Nothing derives
+  it: `ExemptionDetails::check`, `Validate` and the library refuse a joint order
+  without it.
+- No legal limit is known to the code or named in a text, as it changes with the
+  law. An amount below what was used is the bank's to refuse.
+- An unknown outcome is settled only by a list fetched later
+  (`Database::confirm_exemption_orders`), and only if no other order came to the
+  same: a new or changed order by an entry that says what it declared, if the
+  complete list before had none (`keys::EXEMPTION_WAS_NOT_LISTED`), a change only
+  if the former entry is gone from a complete list, too; a deletion by a complete
+  list in which nothing may be the order.
+- The stored order has everything in `OtherOrder::details` (keys 264–276), also
+  what a changed or deleted one said before, and is listed in Payment Orders and
+  kept in backups like every order.
+
+The view is `exemption_orders_view.rs`; its texts, rows and forms are in
+`kontofux_app::exemption_orders`.
 
 The GUI: transfer dialog with an optional execution date, instant and internal
 transfers where offered (`payment_dialog::InternalOffer` proposes the last for
@@ -4783,11 +4846,12 @@ bank's rules, unsettled orders, stale, cancelled, other).
    order, otherwise `Unknown`. The TAN, approval and payee dialogs restate
    the order from the request the app sent (`kontofux_app::bank_prompts::OrderContext`),
    not from the helper. A bank may want a TAN before it, for the login or for
-   the list a trusted payee is compared with: the backend says where it is
-   (`Progress::{LoggingIn, TrustedPayees, Order}`), and until the order's turn
+   the list an order on a trusted payee or an exemption order is compared with:
+   the backend says where it is (`Progress::{LoggingIn, TrustedPayees,
+   ExemptionOrders, Order}`), and until the order's turn
    the dialog restates no order but says what the TAN is for
    (`Question::before_order`, `BeforeOrder`). The app believes the steps only in
-   that order, and the list only of a request it knows to be compared
+   that order, and only the list it knows the request to be compared with
    (`bank_progress::order_step`): everything else counts as the order's turn,
    which is never taken back. The payee check always restates the order. While it runs, the progress dialog's "Cancel" (and
    closing the window) warns that the bank may already have the order.

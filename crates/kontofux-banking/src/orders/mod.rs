@@ -28,6 +28,8 @@
 //! everything the bank listed about it; right before such an order is sent,
 //! the backend reads the list again, and sends it only if the entry is still
 //! there unchanged ([`RequestProblem::ListedEntryChanged`](crate::RequestProblem)).
+//! An exemption order ([`crate::Request::ListExemptionOrders`]) is one of the
+//! login, too, and a change or deletion is held to the list in the same way.
 //!
 //! The app can't read the prepared order's `recipe` (the backend's own
 //! bytes), so both sides hold it to the request with one rule,
@@ -39,12 +41,13 @@ mod describe;
 mod validation;
 
 use kontofux_model::{
-    BankExtras, Date, DebitDetails, HeldPayment, HeldStandingOrder, HeldTransfer, Money, PayeeVerification,
-    ReturnReason, StandingOrderSchedule, StandingOrderSuspension, TrustedPayeeOrder,
+    BankExtras, Date, DebitDetails, ExemptionChange, HeldPayment, HeldStandingOrder, HeldTransfer, Money,
+    PayeeVerification, ReturnReason, StandingOrderSchedule, StandingOrderSuspension, TrustedPayeeOrder,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
+use crate::prompt::Progress;
 use crate::types::AccountRef;
 
 /// The most orders a backend may report it keeps track of for one login.
@@ -171,6 +174,15 @@ pub enum OrderRequest {
         order_ref: u64,
         order: TrustedPayeeOrder,
     },
+    /// Submits, changes or deletes an exemption order.
+    Exemption {
+        order_ref: u64,
+        order: ExemptionChange,
+        /// How many entries of the bank's list were the order it changes or
+        /// deletes when the user reviewed it: as many go with it. 0 for a new
+        /// one.
+        listed_times: u32,
+    },
 }
 
 impl OrderRequest {
@@ -183,7 +195,8 @@ impl OrderRequest {
             | Self::DeleteStandingOrder { order_ref, .. }
             | Self::DeleteScheduled { order_ref, .. }
             | Self::ReturnDebit { order_ref, .. }
-            | Self::TrustedPayee { order_ref, .. } => *order_ref,
+            | Self::TrustedPayee { order_ref, .. }
+            | Self::Exemption { order_ref, .. } => *order_ref,
         }
     }
 
@@ -196,15 +209,27 @@ impl OrderRequest {
             | Self::DeleteStandingOrder { account, .. }
             | Self::DeleteScheduled { account, .. }
             | Self::ReturnDebit { account, .. } => account,
-            Self::TrustedPayee { .. } => return None,
+            Self::TrustedPayee { .. } | Self::Exemption { .. } => return None,
         })
     }
 
-    /// Whether the backend reads what the bank lists before it sends the
-    /// order, to see that the entry it names is unchanged. The bank may want a
-    /// TAN for that alone, before the order's ([`crate::Progress::TrustedPayees`]).
-    pub fn is_compared_before_sending(&self) -> bool {
-        matches!(self, Self::TrustedPayee { order, .. } if order.entry().is_some())
+    /// The list of the bank the backend reads before it sends the order, to see
+    /// that the entry it names is unchanged, as the step it reports for it;
+    /// `None` if it reads none. The bank may want a TAN for the list alone,
+    /// before the order's.
+    pub fn compared_list(&self) -> Option<Progress> {
+        match self {
+            Self::TrustedPayee { order, .. } => order.entry().map(|_| Progress::TrustedPayees),
+            Self::Exemption { order, .. } => order.held().map(|_| Progress::ExemptionOrders),
+            Self::Transfer(_)
+            | Self::StandingOrder(_)
+            | Self::ChangeStandingOrder { .. }
+            | Self::SuspendStandingOrder { .. }
+            | Self::DeleteStandingOrder { .. }
+            | Self::ChangeScheduled { .. }
+            | Self::DeleteScheduled { .. }
+            | Self::ReturnDebit { .. } => None,
+        }
     }
 
     /// What the order does, as a prepared order of it says
@@ -228,6 +253,7 @@ impl OrderRequest {
                 OrderKind::ReturnDebit { details: details.clone(), reason: *reason }
             }
             Self::TrustedPayee { order, .. } => OrderKind::TrustedPayee(Box::new(order.clone())),
+            Self::Exemption { order, .. } => OrderKind::Exemption(Box::new(order.clone())),
         }
     }
 }
@@ -260,6 +286,8 @@ pub enum OrderKind {
     },
     /// Changes the payees the login trusts.
     TrustedPayee(Box<TrustedPayeeOrder>),
+    /// Submits, changes or deletes an exemption order.
+    Exemption(Box<ExemptionChange>),
 }
 
 impl OrderKind {
@@ -267,7 +295,8 @@ impl OrderKind {
     /// new or changed standing order or transfer on a later date): its
     /// texts may be sent other than written. A suspension, a deletion or the
     /// return of a direct debit only names what the bank holds, and an entry
-    /// of the trusted payees says what the user wrote or nothing is sent.
+    /// of the trusted payees or an exemption order says what the user wrote or
+    /// nothing is sent.
     pub fn sends_payment(&self) -> bool {
         !matches!(
             self,
@@ -276,6 +305,7 @@ impl OrderKind {
                 | Self::DeleteScheduled
                 | Self::ReturnDebit { .. }
                 | Self::TrustedPayee(_)
+                | Self::Exemption(_)
         )
     }
 }
@@ -305,8 +335,9 @@ pub struct FieldConversion {
 /// What a prepared order will send: for a suspension or deletion, the
 /// order the bank holds that it names; for the return of a direct debit, the
 /// debit, with its creditor as payee; for an order on the trusted payees, the
-/// payee trusted from then on or no longer, with an amount of zero.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// payee trusted from then on or no longer, with an amount of zero; for an
+/// exemption order, no payee and the amount exempted from then on or no longer.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderSummary {
     pub kind: OrderKind,
     /// The IBAN of the account the money leaves, if the backend knows it;
@@ -328,6 +359,13 @@ pub struct OrderSummary {
     /// What the bank charges for the order, where it says so beforehand.
     /// `None` doesn't mean that it is free.
     pub price: Option<Money>,
+}
+
+impl std::fmt::Debug for OrderSummary {
+    /// Without payee, texts and amounts: what the user pays, and tax data.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrderSummary").field("kind", &self.kind).finish_non_exhaustive()
+    }
 }
 
 /// An order the backend checked and wrote, ready to be reviewed and then

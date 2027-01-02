@@ -20,6 +20,7 @@ use crate::account::AccountType;
 use crate::connection::{ConnectionKind, FinTsPinTan, FinTsTanMethod};
 use crate::date::Date;
 use crate::debits::{DebitDetails, ReturnableDebit};
+use crate::exemption::{ExemptionPlace, ListedExemptionOrder, MaritalStatus};
 use crate::money::{Currency, Money};
 use crate::payment::{HeldPayment, StandingOrderPeriod, StandingOrderSchedule};
 use crate::trusted::TrustedPayee;
@@ -146,6 +147,50 @@ pub fn trusted_payees() -> [TrustedPayee; 2] {
         },
         TrustedPayee { id: "2".into(), entry_name: None, name: None, iban: None, bic: None },
     ]
+}
+
+/// The exemption orders the demo bank lists: one for last year and, without an
+/// end, from this year on, and one at a fund company, whose marital status it
+/// doesn't say. Amounts nobody takes for a legal limit.
+pub fn exemption_orders(today: Date) -> Vec<ListedExemptionOrder> {
+    let new_year = |year: i32| Date::new(year, 1, 1).unwrap_or(today);
+    let this_year = new_year(today.year());
+    let euros = |minor| Some(Money::from_minor(minor, Currency::EUR));
+    let current = ListedExemptionOrder {
+        certificate: false,
+        id: Some("1".into()),
+        institution: Some(CONNECTION_NAME.into()),
+        bank_code: Some(BANK_CODE.into()),
+        place: ExemptionPlace::LoginBank,
+        valid_from: this_year,
+        valid_to: None,
+        amount: euros(40_000),
+        marital_status: Some(MaritalStatus::Single),
+        used: euros(12_345),
+        remaining: euros(27_655),
+        submitted: Some(new_year(today.year() - 1)),
+        has_unread_entry: false,
+    };
+    let last_year = ListedExemptionOrder {
+        valid_from: new_year(today.year() - 1),
+        valid_to: Some(this_year.add_days(-1)),
+        used: euros(40_000),
+        remaining: euros(0),
+        ..current.clone()
+    };
+    let of_funds = ListedExemptionOrder {
+        id: Some("7".into()),
+        institution: Some("Demo Fonds".into()),
+        bank_code: Some("87654321".into()),
+        place: ExemptionPlace::OtherInstitution,
+        amount: euros(15_000),
+        marital_status: None,
+        used: None,
+        remaining: None,
+        submitted: None,
+        ..current.clone()
+    };
+    vec![current, last_year, of_funds]
 }
 
 /// The direct debits the demo bank lists for the first account, newest first:

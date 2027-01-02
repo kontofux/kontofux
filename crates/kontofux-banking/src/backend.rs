@@ -7,7 +7,7 @@
 
 //! The interface every banking backend implements.
 
-use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer, ReturnableDebit};
+use kontofux_model::{BackendId, ListedExemptionOrder, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 
 use crate::error::BankError;
 use crate::held::{HeldListing, TrustedPayees};
@@ -166,6 +166,16 @@ pub trait BankBackend {
     ) -> Result<TrustedPayees, BankError> {
         Err(BankError::unsupported("trusted payees"))
     }
+
+    /// The exemption orders the bank holds for the login, of all years it
+    /// lists. Submitting, changing and deleting one are orders.
+    fn list_exemption_orders(
+        &mut self,
+        _op: &Operation,
+        _connection: &ConnectionRef,
+    ) -> Result<HeldListing<ListedExemptionOrder>, BankError> {
+        Err(BankError::unsupported("exemption orders"))
+    }
 }
 
 /// Runs `request` on `backend`.
@@ -239,6 +249,9 @@ pub(crate) fn dispatch<B: BankBackend + ?Sized>(
         }
         Request::ListTrustedPayees { connection } => {
             backend.list_trusted_payees(op, connection).map(Response::TrustedPayees)
+        }
+        Request::ListExemptionOrders { connection } => {
+            backend.list_exemption_orders(op, connection).map(Response::ExemptionOrders)
         }
     }
 }

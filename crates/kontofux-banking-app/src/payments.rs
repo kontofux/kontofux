@@ -15,8 +15,9 @@
 //!
 //! 1. [`PaymentOrder::validate_draft`] checks what the user entered (a
 //!    suspension or deletion is made by [`PaymentOrder::for_held_order`]
-//!    from the order the bank listed, an order on the payees the login trusts
-//!    by [`PaymentOrder::for_trusted_payee`]); [`prepare_request`] reserves the
+//!    from the order the bank listed, an order on a list of the login by
+//!    [`PaymentOrder::for_trusted_payee`] or [`PaymentOrder::for_exemption`]);
+//!    [`prepare_request`] reserves the
 //!    order's id (the backend names the order by it in its record) and asks
 //!    the backend to prepare it: the backend checks it against the bank's
 //!    rules (lead days, what a change may touch) and writes it as it would
@@ -42,7 +43,7 @@
 //! the user's.
 
 use kontofux_core::{
-    recipients, BankExtras, Database, NotSentReason, PaymentOrder, PaymentOrderError, PaymentOrderKind,
+    recipients, BankExtras, Database, LoginOrder, NotSentReason, PaymentOrder, PaymentOrderError, PaymentOrderKind,
     PaymentOrderState, PaymentOutcome as OrderOutcome, Timestamp,
 };
 
@@ -141,10 +142,12 @@ pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<Ord
             let (payment, details, reason) = order.debit_to_return().ok_or(BeginError::Unsupported)?;
             OrderRequest::ReturnDebit { order_ref, account, payment, details, reason }
         }
-        PaymentOrderKind::Other(_) => {
-            let order = order.trusted_payee_order().ok_or(BeginError::Unsupported)?;
-            OrderRequest::TrustedPayee { order_ref, order }
-        }
+        PaymentOrderKind::Other(_) => match order.login_order().ok_or(BeginError::Unsupported)? {
+            LoginOrder::TrustedPayee(order) => OrderRequest::TrustedPayee { order_ref, order },
+            LoginOrder::Exemption(change) => {
+                OrderRequest::Exemption { order_ref, order: change, listed_times: order.exemption_listed_times() }
+            }
+        },
         // Never sent as something else, e.g. as a transfer.
         PaymentOrderKind::CollectiveTransfer { .. } => return Err(BeginError::Unsupported),
     })
@@ -209,9 +212,9 @@ pub enum BeginError {
     /// The bank doesn't let the user return direct debits of the account (any
     /// more).
     ReturnsNotOffered,
-    /// The bank doesn't take this order on the trusted payees from the login
+    /// The bank doesn't take this order on one of its lists from the login
     /// (any more).
-    TrustedPayeesNotOffered,
+    LoginOrderNotOffered,
 }
 
 /// Whether an internal transfer may go to its payee
@@ -237,21 +240,20 @@ fn check_return(database: &Database, order: &PaymentOrder) -> Result<(), BeginEr
     Ok(())
 }
 
-/// Whether an order on the trusted payees may be given: the bank takes it from
+/// Whether an order on a list of the login may be given: the bank takes it from
 /// the login, and no other that comes to the same may have been carried out.
 /// Any other order may.
-fn check_trusted_payee(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
+fn check_login_order(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
     let PaymentOrderKind::Other(other) = order.kind() else { return Ok(()) };
-    if order.trusted_payee_order().is_none() {
+    if order.login_order().is_none() {
         // Refused as unsupported.
         return Ok(());
     }
-    let takes =
-        |connection_id| other.kind().is_some_and(|kind| database.takes_trusted_payee_order(connection_id, kind));
+    let takes = |connection_id| other.kind().is_some_and(|kind| database.takes_login_order(connection_id, kind));
     if !other.connection_id.is_some_and(takes) {
-        return Err(BeginError::TrustedPayeesNotOffered);
+        return Err(BeginError::LoginOrderNotOffered);
     }
-    if database.open_trusted_payee_order(order).is_some() {
+    if database.open_login_order(order).is_some() {
         return Err(BeginError::Order(PaymentOrderError::SameOrderOpen));
     }
     Ok(())
@@ -261,7 +263,7 @@ fn check_trusted_payee(database: &Database, order: &PaymentOrder) -> Result<(), 
 fn check_allowed(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
     check_internal(database, order)?;
     check_return(database, order)?;
-    check_trusted_payee(database, order)
+    check_login_order(database, order)
 }
 
 /// Reserves `order`'s id and returns the request that prepares the

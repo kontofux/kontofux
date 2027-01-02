@@ -13,7 +13,7 @@
 use kontofux_banking_app::orders::UnrecognisedOrder;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    BankExtras, Database, InstantStatus, NotSentReason, OtherOrderKind, PaymentOrder, PaymentOrderKind,
+    BankExtras, Database, InstantStatus, LoginOrder, NotSentReason, OtherOrderKind, PaymentOrder, PaymentOrderKind,
     PaymentOrderState, Settings, TrackedStatus,
 };
 
@@ -21,6 +21,7 @@ use crate::bank_details::plain_row as plain_row_of;
 use crate::dates::format_timestamp;
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::payment_dialog::similar_order_line;
 use crate::payment_form::format_amount;
 
 /// What kind of payment order `kind` is, e.g. "Instant transfer".
@@ -90,16 +91,41 @@ pub fn order_line(settings: Settings, order: &PaymentOrder) -> String {
         .replace("{date}", &format_timestamp(order.created_at()))
 }
 
+/// An order the user has to check, in one line with others.
+pub fn unsettled_line(settings: Settings, order: &PaymentOrder) -> String {
+    if !order.is_for_login() {
+        return similar_order_line(&format_amount(settings, order.amount()), order);
+    }
+    // Names nobody and no amount as if it were paid.
+    match order.payee_name() {
+        "" => order_line(settings, order),
+        // Translators: {payee} is a recipient, {order} says what kind of order
+        // on them it is, its state and when it was made.
+        name => gettext("{payee}: {order}").replace("{payee}", name).replace("{order}", &order_line(settings, order)),
+    }
+}
+
 /// What the user does about an order whose outcome is unknown: a title and a
 /// text.
 pub fn unknown_texts(order: &PaymentOrder) -> (String, String) {
-    if order.trusted_payee_order().is_some() {
-        return (
-            gettext("Check Your Bank's List"),
-            gettext(
-                "Kontofux couldn't tell whether the bank has carried out this order. Fetch your bank's list of trusted recipients, then record what you found. Don't send the order again before.",
-            ),
-        );
+    match order.login_order() {
+        Some(LoginOrder::TrustedPayee(_)) => {
+            return (
+                gettext("Check Your Bank's List"),
+                gettext(
+                    "Kontofux couldn't tell whether the bank has carried out this order. Fetch your bank's list of trusted recipients, then record what you found. Don't send the order again before.",
+                ),
+            );
+        }
+        Some(LoginOrder::Exemption(_)) => {
+            return (
+                gettext("Check Your Bank's List"),
+                gettext(
+                    "Kontofux couldn't tell whether the bank has carried out this order. Fetch your bank's list of exemption orders, then record what you found. Don't send the order again before.",
+                ),
+            );
+        }
+        None => {}
     }
     (
         gettext("Check Your Account"),
@@ -311,12 +337,34 @@ mod tests {
         assert!(line.starts_with("Trusted recipient removal · Checked · "), "{line}");
         assert_eq!(Some(order_title(&removal(0))), entries[0].name);
         assert_eq!(order_title(&removal(1)), "Trusted recipient removal");
+        let name = entries[0].name.as_deref().unwrap();
+        let line = unsettled_line(Settings::default(), &removal(0));
+        assert!(line.starts_with(&format!("{name}: Trusted recipient removal · Checked · ")), "{line}");
+        assert_eq!(unsettled_line(Settings::default(), &removal(1)), order_line(Settings::default(), &removal(1)));
         assert!(unknown_texts(&removal(0)).1.contains("list of trusted recipients"));
 
         let transfer = order_of(PaymentOrderKind::Transfer, 1);
         let line = order_line(Settings::default(), &transfer);
         assert!(line.contains("123") && !line.contains("Transfer"), "{line}");
+        let line = unsettled_line(Settings::default(), &transfer);
+        assert!(line.contains("123") && line.contains(" to Erika Mustermann on "), "{line}");
         assert!(unknown_texts(&transfer).1.contains("Check your account"));
+    }
+
+    /// The amount of an exemption order isn't paid: the line doesn't look as
+    /// if it were.
+    #[test]
+    fn an_exemption_order_says_what_it_is() {
+        use kontofux_core::{offline_demo, ExemptionChange, ExemptionList};
+        let entries = offline_demo::exemption_orders(kontofux_core::Date::new(2027, 1, 2).unwrap());
+        let deletion = ExemptionChange::Delete { held: entries[0].held().unwrap(), partner_consent: false };
+        let list = Some(ExemptionList { entries: &entries, complete: true });
+        let order = PaymentOrder::for_exemption(1, &deletion, list, Timestamp(1_798_880_400)).unwrap();
+        let line = order_line(Settings::default(), &order);
+        assert!(line.starts_with("Exemption order deletion · Checked · "), "{line}");
+        assert_eq!(order_title(&order), "Exemption order deletion");
+        assert_eq!(unsettled_line(Settings::default(), &order), line, "no amount, as if it were paid");
+        assert!(unknown_texts(&order).1.contains("list of exemption orders"));
     }
 
     /// An order of the history, of `kind` for `account_id`.

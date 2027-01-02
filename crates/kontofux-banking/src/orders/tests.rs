@@ -6,8 +6,8 @@
  */
 
 use kontofux_model::{
-    Currency, DebitDetails, HeldPayment, HeldStandingOrder, HeldTransfer, ReturnReason, StandingOrderPeriod,
-    StandingOrderSchedule, TrustedPayee, TrustedPayeeDetails,
+    Currency, DebitDetails, ExemptionDetails, HeldExemptionOrder, HeldPayment, HeldStandingOrder, HeldTransfer,
+    MaritalStatus, ReturnReason, StandingOrderPeriod, StandingOrderSchedule, TrustedPayee, TrustedPayeeDetails,
 };
 
 use super::*;
@@ -143,6 +143,9 @@ fn prepared_as_written(order: &OrderRequest) -> PreparedOrder {
                 }
                 (None, None) => unreachable!(),
             }
+        }
+        OrderRequest::Exemption { order, .. } => {
+            (String::new(), String::new(), None, order.amount(), String::new(), None)
         }
     };
     let account = order.account();
@@ -302,9 +305,147 @@ fn an_order_on_a_trusted_payee_is_valid_and_pays_nothing() {
 
 #[test]
 fn only_an_order_on_a_listed_entry_is_compared_before_it_is_sent() {
-    let compared: Vec<bool> = trusted_orders().iter().map(OrderRequest::is_compared_before_sending).collect();
-    assert_eq!(compared, [false, true, true]);
-    assert!(!OrderRequest::Transfer(payment(1)).is_compared_before_sending());
+    for (orders, list) in [(trusted_orders(), Progress::TrustedPayees), (exemptions(), Progress::ExemptionOrders)] {
+        let compared: Vec<Option<Progress>> = orders.iter().map(OrderRequest::compared_list).collect();
+        assert_eq!(compared, [None, Some(list), Some(list)]);
+    }
+    assert_eq!(OrderRequest::Transfer(payment(1)).compared_list(), None);
+}
+
+fn held_exemption() -> HeldExemptionOrder {
+    HeldExemptionOrder {
+        id: "1".into(),
+        bank_code: Some("70022200".into()),
+        valid_from: Date::new(2026, 1, 1).unwrap(),
+        valid_to: None,
+        amount: Money::from_minor(30_000, Currency::EUR),
+        marital_status: Some(MaritalStatus::MarriedJointly),
+        submitted: Date::new(2025, 12, 3),
+    }
+}
+
+fn declared() -> ExemptionDetails {
+    ExemptionDetails {
+        amount: Money::from_minor(20_000, Currency::EUR),
+        valid_from: Date::new(2026, 1, 1).unwrap(),
+        valid_to: Date::new(2026, 12, 31),
+        marital_status: MaritalStatus::MarriedJointly,
+        partner_consent: true,
+    }
+}
+
+fn exempting(order: ExemptionChange) -> OrderRequest {
+    let listed_times = if order.held().is_some() { 2 } else { 0 };
+    OrderRequest::Exemption { order_ref: 8, order, listed_times }
+}
+
+fn exemptions() -> [OrderRequest; 3] {
+    [
+        exempting(ExemptionChange::Create(declared())),
+        exempting(ExemptionChange::Change { held: held_exemption(), details: declared() }),
+        exempting(ExemptionChange::Delete { held: held_exemption(), partner_consent: true }),
+    ]
+}
+
+/// What the user declared and every word about the order at the bank is what
+/// goes, the partner's agreement above all.
+#[test]
+fn a_prepared_exemption_order_keeps_every_field() {
+    fn order_of(summary: &mut OrderSummary) -> &mut ExemptionChange {
+        let OrderKind::Exemption(order) = &mut summary.kind else { unreachable!() };
+        order
+    }
+    fn held_of(summary: &mut OrderSummary) -> &mut HeldExemptionOrder {
+        let (ExemptionChange::Change { held, .. } | ExemptionChange::Delete { held, .. }) = order_of(summary) else {
+            unreachable!()
+        };
+        held
+    }
+    fn details_of(summary: &mut OrderSummary) -> &mut ExemptionDetails {
+        let (ExemptionChange::Change { details, .. } | ExemptionChange::Create(details)) = order_of(summary) else {
+            unreachable!()
+        };
+        details
+    }
+    let of_held: [fn(&mut OrderSummary); 7] = [
+        |summary| held_of(summary).id = "2".into(),
+        |summary| held_of(summary).bank_code = None,
+        |summary| held_of(summary).valid_from = Date::new(2026, 1, 2).unwrap(),
+        |summary| held_of(summary).valid_to = Date::new(2026, 12, 31),
+        |summary| held_of(summary).amount = Money::from_minor(1, Currency::EUR),
+        |summary| held_of(summary).marital_status = None,
+        |summary| held_of(summary).submitted = None,
+    ];
+    let of_details: [fn(&mut OrderSummary); 5] = [
+        |summary| details_of(summary).amount = Money::from_minor(1, Currency::EUR),
+        |summary| details_of(summary).valid_from = Date::new(2026, 1, 2).unwrap(),
+        |summary| details_of(summary).valid_to = None,
+        |summary| details_of(summary).marital_status = MaritalStatus::Widowed,
+        |summary| details_of(summary).partner_consent = false,
+    ];
+    let consent: [fn(&mut OrderSummary); 1] = [|summary| {
+        let ExemptionChange::Delete { partner_consent, .. } = order_of(summary) else { unreachable!() };
+        *partner_consent = false;
+    }];
+    let shown: [fn(&mut OrderSummary); 7] = [
+        |summary| summary.amount = Money::from_minor(1, Currency::EUR),
+        |summary| summary.payee_name.push('x'),
+        |summary| summary.payee_iban.push('x'),
+        |summary| summary.payee_bic = Some("DEUTDEFFXXX".into()),
+        |summary| summary.purpose.push('x'),
+        |summary| summary.account_iban = Some("DE02120300000000202051".into()),
+        |summary| summary.end_to_end_reference = Some("E2E".into()),
+    ];
+    for order in exemptions() {
+        let prepared = prepared_as_written(&order);
+        assert_eq!(prepared.check_describes(&order), Ok(()));
+        let OrderRequest::Exemption { order: what, .. } = &order else { unreachable!() };
+        let changes = [
+            shown.as_slice(),
+            if what.held().is_some() { &of_held } else { &[] },
+            if what.details().is_some() { &of_details } else { &consent },
+        ];
+        for change in changes.into_iter().flatten() {
+            let mut other = prepared.clone();
+            change(&mut other.summary);
+            assert!(other.check_describes(&order).is_err(), "{other:?}");
+        }
+        for other in exemptions().iter().filter(|other| **other != order) {
+            assert!(prepared.check_describes(other).is_err());
+        }
+        for shown in [format!("{order:?}"), format!("{prepared:?}")] {
+            assert!(!shown.contains("200") && !shown.contains("300") && !shown.contains("Married"), "{shown}");
+        }
+    }
+}
+
+/// Exempting nothing is an order, too; a negative amount, a missing agreement
+/// or an order the bank didn't list isn't.
+#[test]
+fn an_exemption_order_is_checked_by_the_service_too() {
+    let nothing = ExemptionDetails { amount: Money::zero(Currency::EUR), ..declared() };
+    let nothing = exempting(ExemptionChange::Create(nothing));
+    assert!(nothing.validate().is_ok() && prepared_as_written(&nothing).validate().is_ok());
+    for invalid in [
+        ExemptionChange::Create(ExemptionDetails { amount: Money::from_minor(-1, Currency::EUR), ..declared() }),
+        ExemptionChange::Create(ExemptionDetails { partner_consent: false, ..declared() }),
+        ExemptionChange::Delete { held: held_exemption(), partner_consent: false },
+        ExemptionChange::Delete {
+            held: HeldExemptionOrder { marital_status: None, ..held_exemption() },
+            partner_consent: false,
+        },
+    ] {
+        let order = exempting(invalid);
+        assert!(order.validate().is_err());
+        assert!(prepared_as_written(&order).validate().is_err());
+    }
+    let delete = ExemptionChange::Delete { held: held_exemption(), partner_consent: true };
+    for (order, listed_times) in [(ExemptionChange::Create(declared()), 1), (delete, 0)] {
+        assert!(OrderRequest::Exemption { order_ref: 8, order, listed_times }.validate().is_err());
+    }
+    let mut other_amount = prepared_as_written(&exemptions()[0]);
+    other_amount.summary.amount = Money::from_minor(1, Currency::EUR);
+    assert!(other_amount.validate().is_err());
 }
 
 fn every_kind() -> Vec<OrderRequest> {
@@ -345,6 +486,7 @@ fn every_kind() -> Vec<OrderRequest> {
     ]
     .into_iter()
     .chain(trusted_orders())
+    .chain(exemptions())
     .collect()
 }
 

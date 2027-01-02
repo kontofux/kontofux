@@ -133,6 +133,19 @@ const KONTOFUX_ONLY: &[&str] = &[
     "trusted-former-iban",
     "trusted-former-bic",
     "trusted-was-not-listed",
+    "exemption-valid-from",
+    "exemption-valid-to",
+    "exemption-marital-status",
+    "exemption-partner-consent",
+    "exemption-bank-code",
+    "exemption-submitted",
+    "exemption-listed-times",
+    "exemption-former-amount",
+    "exemption-former-valid-from",
+    "exemption-former-valid-to",
+    "exemption-former-marital-status",
+    "exemption-was-not-listed",
+    "exemption-elsewhere",
 ];
 
 /// Whether `c` is invisible formatting the plugin host refuses in a text

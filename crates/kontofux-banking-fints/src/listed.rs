@@ -23,7 +23,8 @@
 //!
 //! The user asks for one list ([`standing_orders`],
 //! [`scheduled_transfers`], and of the direct debits that can be returned
-//! [`returnable_debits`]; of the payees the login trusts [`trusted_payees`]).
+//! [`returnable_debits`]; of the payees the login trusts [`trusted_payees`],
+//! of its exemption orders [`exemption_orders`]).
 //! A sync brings those of several accounts along
 //! ([`Along`]), in its dialog and after all account data, and whatever goes
 //! wrong with one is only its own result. They cause a TAN or an approval only
@@ -46,17 +47,18 @@ use kontofux_banking::{
 };
 use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
 use kontofux_fints_banking::{
-    Account, Error, Gap, Listed, NotOffered, Payment, Period, Reply, TrustedPayee as BankPayee,
+    Account, Error, ExemptionOrder as BankExemption, Gap, Listed, NotOffered, Payment, Period, Reply,
+    TrustedPayee as BankPayee,
 };
 use kontofux_model::{
-    Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer, ReturnableDebit,
-    StandingOrderSuspension, TrustedPayee, TrustedPayeeParts,
+    Availability, BankExtras, HeldPayment, ListedExemptionOrder, ListedStandingOrder, ListedSuspension, ListedTransfer,
+    ReturnableDebit, StandingOrderSuspension, TrustedPayee, TrustedPayeeParts,
 };
 
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::{LoginOperation, Turn};
-use crate::orders::{any_account, listed_debit, listed_payee, listed_schedule};
+use crate::orders::{any_account, listed_debit, listed_exemptions, listed_payee, listed_schedule, own_bank};
 use crate::services::{self, HeldList};
 use crate::store::Checkpoints;
 use crate::{held_ref, identity, mapping};
@@ -146,6 +148,44 @@ pub(crate) fn trusted_entries<C: Connector>(
 ) -> Result<Vec<BankPayee>, Failure> {
     let listed = login.session().run(|bank, credentials| bank.trusted_payees(credentials, account));
     Ok(read(listed, |entry: &BankPayee| Some(entry.clone()))?.orders)
+}
+
+/// The exemption orders the bank holds for the login, of all years it lists.
+///
+/// # Errors
+///
+/// As [`standing_orders`].
+pub fn exemption_orders<C: Connector>(
+    connector: &C,
+    op: &Operation,
+    connection: &ConnectionRef,
+) -> Result<HeldListing<ListedExemptionOrder>, BankError> {
+    let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
+    let read = exemption_orders_in(&mut login);
+    login.finish();
+    read
+}
+
+fn exemption_orders_in<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+) -> Result<HeldListing<ListedExemptionOrder>, BankError> {
+    login.log_in()?;
+    login.accounts()?;
+    let listed = login.session().run(|bank, credentials| bank.exemption_orders(credentials, &[]));
+    let own = own_bank(login);
+    let Read { orders, cut_short, unreadable } = read(listed, |entry: &BankExemption| Some(entry.clone()))?;
+    let entries = listed_exemptions(&orders, &own, MAX_HELD_ORDERS);
+    let left_out = u32::try_from(orders.len() - entries.len()).unwrap_or(u32::MAX);
+    Ok(HeldListing { orders: entries, cut_short, left_out: unreadable.saturating_add(left_out) })
+}
+
+/// The exemption orders as the library has them, as far as they could be read,
+/// in the open dialog of `login`.
+pub(crate) fn exemption_entries<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+) -> Result<Vec<BankExemption>, Failure> {
+    let listed = login.session().run(|bank, credentials| bank.exemption_orders(credentials, &[]));
+    Ok(read(listed, |entry: &BankExemption| Some(entry.clone()))?.orders)
 }
 
 /// Lists with `read` what the bank holds for `wanted`, in one operation;

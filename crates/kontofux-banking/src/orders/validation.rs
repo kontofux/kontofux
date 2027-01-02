@@ -11,7 +11,7 @@
 
 use kontofux_model::extras::Scope;
 use kontofux_model::{
-    sepa, Currency, HeldStandingOrder, HeldTransfer, Money, StandingOrderSuspension, TrustedPayeeOrder,
+    sepa, Currency, ExemptionChange, HeldStandingOrder, HeldTransfer, Money, StandingOrderSuspension, TrustedPayeeOrder,
 };
 
 use super::{
@@ -70,6 +70,12 @@ impl Validate for TrustedPayeeOrder {
     }
 }
 
+impl Validate for ExemptionChange {
+    fn validate(&self) -> validate::Result {
+        ensure(self.is_valid(), "exemption_order", "can't be named or declared")
+    }
+}
+
 impl Validate for OrderRequest {
     fn validate(&self) -> validate::Result {
         match self {
@@ -107,6 +113,10 @@ impl Validate for OrderRequest {
                 ensure(!details.is_business_to_business(), "debit.transaction_code", "not returnable")
             }
             Self::TrustedPayee { order, .. } => order.validate(),
+            Self::Exemption { order, listed_times, .. } => {
+                order.validate()?;
+                ensure((*listed_times > 0) == order.held().is_some(), "exemption_order.listed_times", "doesn't fit")
+            }
         }
     }
 }
@@ -129,6 +139,9 @@ impl Validate for OrderSummary {
             OrderKind::TrustedPayee(_) => {
                 ensure(self.amount == Money::zero(Currency::EUR), "summary.amount", "for an order that pays nothing")?;
             }
+            OrderKind::Exemption(order) => {
+                ensure(self.amount == order.amount(), "summary.amount", "not the one exempted")?;
+            }
             _ => positive("summary.amount", &self.amount)?,
         }
         validate::short("summary.purpose", &self.purpose)?;
@@ -142,6 +155,7 @@ impl Validate for OrderSummary {
             OrderKind::SuspendStandingOrder(skipped) => suspension(skipped),
             OrderKind::ReturnDebit { details, .. } => details.validate(),
             OrderKind::TrustedPayee(order) => order.validate(),
+            OrderKind::Exemption(order) => order.validate(),
             _ => Ok(()),
         }
     }

@@ -43,6 +43,7 @@ mod connection;
 pub mod date;
 mod debits;
 pub mod exact_bytes;
+mod exemption;
 pub mod extras;
 pub mod fints;
 mod held;
@@ -63,6 +64,10 @@ pub use booking::{BookingStatus, PendingListFailure, PendingReport};
 pub use connection::{BackendId, BackendIdError, BackendState, ConnectionKind, FinTsPinTan, FinTsTanMethod};
 pub use date::{Date, InvalidDate, Timestamp};
 pub use debits::{DebitDetails, NotReturnable, ReturnReason, ReturnableDebit};
+pub use exemption::{
+    listed_times, ExemptionChange, ExemptionDetails, ExemptionPlace, ExemptionProblem, HeldExemptionOrder,
+    ListedExemptionOrder, MaritalStatus,
+};
 pub use extras::BankExtras;
 pub use held::{ListedStandingOrder, ListedSuspension, ListedTransfer};
 pub use import_profile::ImportProfile;

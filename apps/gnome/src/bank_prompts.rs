@@ -52,8 +52,8 @@
 // the helper says), so the user can compare it with the TAN device or
 // banking app, and the name they entered with the account holder's.
 //
-// Before a trusted recipient is changed or removed the bank may want a TAN
-// just for its list. That question restates no order and says what it is for.
+// Before a trusted recipient or an exemption order is changed or removed the
+// bank may want a TAN just for its list. That question restates no order and says what it is for.
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -104,7 +104,7 @@ fn authorising_section(parent: &gtk::Widget, order: &OrderContext) -> gtk::Box {
     heading.add_css_class("caption-heading");
     heading.set_xalign(0.0);
     section.append(&heading);
-    section.append(&detail_list(&order_rows(order, &amount_text(parent, order.amount()), None)));
+    section.append(&detail_list(&order_rows(order, &|amount| amount_text(parent, amount), None)));
     let hint = text_label(&gettext(
         "Compare this with what your TAN device or banking app shows. If anything differs, cancel.",
     ));
@@ -113,9 +113,8 @@ fn authorising_section(parent: &gtk::Widget, order: &OrderContext) -> gtk::Box {
     section
 }
 
-/// An amount in the user's number format (with the currency); empty for none.
-fn amount_text(parent: &gtk::Widget, amount: Option<Money>) -> String {
-    let Some(amount) = amount else { return String::new() };
+/// An amount in the user's number format (with the currency).
+fn amount_text(parent: &gtk::Widget, amount: Money) -> String {
     match application_of(parent) {
         Some(app) => kontofux_app::payment_form::format_amount(app.settings(), amount),
         None => format!("{} {}", amount.to_plain_string(), amount.currency().as_str()),
@@ -585,7 +584,7 @@ async fn ask_payee(
     if let Some(order) = order {
         // The name the user entered next to the account holder's, with the
         // payment it is about.
-        let mut rows = order_rows(order, &amount_text(parent, order.amount()), Some(&gettext("You Entered")));
+        let mut rows = order_rows(order, &|amount| amount_text(parent, amount), Some(&gettext("You Entered")));
         if let Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) = result {
             rows.insert(2, (gettext("Account Holder at the Bank"), name.clone()));
         }

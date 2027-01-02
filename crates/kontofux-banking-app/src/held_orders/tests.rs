@@ -453,6 +453,9 @@ fn a_skip_hides_no_unreadable_list() {
         answer_in_turn(&mut db, &plans, [SyncHeldOrders::Skipped, unread], TODAY);
         let became = attempt(&db, accounts[0], HeldKind::ScheduledTransfers);
         assert_eq!(became, Some(HeldAttempt { day: TODAY, outcome }), "{kind:?}");
+        let wants = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers]
+            .map(|kind| db.held_orders_need_tan(accounts[0], kind));
+        assert_eq!(wants, [true, false], "the bank wanted a TAN for the skipped one only");
     }
 }
 

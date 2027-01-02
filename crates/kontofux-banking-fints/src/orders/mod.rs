@@ -14,7 +14,7 @@
 //! suspending or deleting a standing order, changing or deleting a
 //! transfer on a later date, the held order named as the bank listed it; and
 //! the return of a direct debit (`returned`), and the orders on the payees the
-//! login trusts (`trusted`).
+//! login trusts (`trusted`) and on its exemption orders (`exemption`).
 //! The bank's rules are applied before the review: lead days, the rhythms
 //! and days it allows, what a change of a standing order may touch.
 //!
@@ -40,10 +40,12 @@
 //! another, or none without a TAN, nothing is sent, and the user decides
 //! about a normal transfer.
 //!
-//! Before a trusted payee is changed or removed, the bank's list is read again
-//! in the same dialog and compared with what the user saw (`trusted`).
+//! Before a trusted payee or an exemption order is changed or removed, the
+//! bank's list is read again in the same dialog and compared with what the user
+//! saw (`trusted`, `exemption`).
 
 mod convert;
+mod exemption;
 mod held;
 pub mod instant;
 mod returned;
@@ -55,13 +57,14 @@ use kontofux_banking::{
     OrderSummary, PaymentKind, PaymentOutcome, PreparedOrder, Progress, RequestProblem,
 };
 use kontofux_fints_banking::ops::{
-    AddTrustedPayee, ChangeTrustedPayee, CreateStandingOrder, CreditTransfer, DeleteScheduledTransfer,
-    DeleteStandingOrder, InternalTransfer, ModifyScheduledTransfer, ModifyStandingOrder, Operation as Call,
-    RemoveTrustedPayee, ReturnDirectDebit, ScheduledTransfer, SuspendStandingOrder,
+    AddTrustedPayee, ChangeExemptionOrder, ChangeTrustedPayee, CreateExemptionOrder, CreateStandingOrder,
+    CreditTransfer, DeleteExemptionOrder, DeleteScheduledTransfer, DeleteStandingOrder, InternalTransfer,
+    ModifyScheduledTransfer, ModifyStandingOrder, Operation as Call, RemoveTrustedPayee, ReturnDirectDebit,
+    ScheduledTransfer, SuspendStandingOrder,
 };
 use kontofux_fints_banking::{Field, OrderId, OrderKind as BankKind, OrderReceipt, Request, Speed};
 use kontofux_model::extras::keys;
-use kontofux_model::{BankExtras, HeldPayment, Money, TrackedStatus, TrustedPayeeOrder};
+use kontofux_model::{BankExtras, ExemptionChange, HeldPayment, Money, TrackedStatus, TrustedPayeeOrder};
 
 use crate::access::Connector;
 use crate::challenge::{CheckedPayment, Failure};
@@ -74,6 +77,7 @@ use crate::{held_ref, identity};
 
 pub use convert::{bank_schedule, invalid, listed_schedule, ListedSchedule};
 use convert::{order_ref, transfer_of, Payee};
+pub use exemption::{listed_exemptions, own_bank};
 pub use returned::listed_debit;
 pub use trusted::{any_account, listed_payee};
 
@@ -121,11 +125,22 @@ fn prepare_for_login<C: Connector>(
     login: &mut LoginOperation<'_, C>,
     order: &OrderRequest,
 ) -> Result<PreparedOrder, BankError> {
-    let OrderRequest::TrustedPayee { order_ref, order } = order else { return Err(invalid("the account")) };
     match order {
-        TrustedPayeeOrder::Add(details) => neutral(&trusted::add(login, details, *order_ref)?),
-        TrustedPayeeOrder::Change { entry, details } => neutral(&trusted::change(login, entry, details, *order_ref)?),
-        TrustedPayeeOrder::Remove(entry) => neutral(&trusted::remove(login, entry, *order_ref)?),
+        OrderRequest::TrustedPayee { order_ref: reference, order } => match order {
+            TrustedPayeeOrder::Add(details) => neutral(&trusted::add(login, details, *reference)?),
+            TrustedPayeeOrder::Change { entry, details } => {
+                neutral(&trusted::change(login, entry, details, *reference)?)
+            }
+            TrustedPayeeOrder::Remove(entry) => neutral(&trusted::remove(login, entry, *reference)?),
+        },
+        OrderRequest::Exemption { order_ref: reference, order, .. } => match order {
+            ExemptionChange::Create(details) => neutral(&exemption::create(login, details, *reference)?),
+            ExemptionChange::Change { held, details } => neutral(&exemption::change(login, held, details, *reference)?),
+            ExemptionChange::Delete { held, partner_consent } => {
+                neutral(&exemption::delete(login, held, *partner_consent, *reference)?)
+            }
+        },
+        _ => Err(invalid("the account")),
     }
 }
 
@@ -180,7 +195,7 @@ fn prepare_for_account<C: Connector>(
         OrderRequest::ReturnDebit { order_ref, payment, details, reason, .. } => {
             neutral(&returned::return_debit(login, &account, (payment, details), *reason, *order_ref)?)
         }
-        OrderRequest::TrustedPayee { .. } => prepare_for_login(login, order),
+        OrderRequest::TrustedPayee { .. } | OrderRequest::Exemption { .. } => prepare_for_login(login, order),
     }
 }
 
@@ -222,6 +237,9 @@ enum Reviewed {
     AddTrusted(BankPrepared<AddTrustedPayee>),
     ChangeTrusted(BankPrepared<ChangeTrustedPayee>),
     RemoveTrusted(BankPrepared<RemoveTrustedPayee>),
+    CreateExemption(BankPrepared<CreateExemptionOrder>),
+    ChangeExemption(BankPrepared<ChangeExemptionOrder>),
+    DeleteExemption(BankPrepared<DeleteExemptionOrder>),
 }
 
 impl Reviewed {
@@ -247,6 +265,11 @@ impl Reviewed {
                 TrustedPayeeOrder::Change { .. } => Self::ChangeTrusted(read_as(order, prepared)?),
                 TrustedPayeeOrder::Remove(_) => Self::RemoveTrusted(read_as(order, prepared)?),
             },
+            OrderRequest::Exemption { order: on, .. } => match on {
+                ExemptionChange::Create(_) => Self::CreateExemption(read_as(order, prepared)?),
+                ExemptionChange::Change { .. } => Self::ChangeExemption(read_as(order, prepared)?),
+                ExemptionChange::Delete { .. } => Self::DeleteExemption(read_as(order, prepared)?),
+            },
         })
     }
 }
@@ -268,6 +291,7 @@ fn read_as<O: Prepared>(order: &OrderRequest, prepared: &PreparedOrder) -> Resul
     let held = match order {
         OrderRequest::ReturnDebit { details, .. } => details.bank_id.clone(),
         OrderRequest::TrustedPayee { order, .. } => order.entry().map(|entry| entry.id.clone()),
+        OrderRequest::Exemption { order, .. } => order.held().map(|held| held.id.clone()),
         order => held_backend_ref(order)
             .map(|reference| held_ref::order_id(reference).ok_or_else(|| mismatch("the held order")))
             .transpose()?,
@@ -290,7 +314,8 @@ fn held_backend_ref(order: &OrderRequest) -> Option<&str> {
         OrderRequest::Transfer(_)
         | OrderRequest::StandingOrder(_)
         | OrderRequest::ReturnDebit { .. }
-        | OrderRequest::TrustedPayee { .. } => None,
+        | OrderRequest::TrustedPayee { .. }
+        | OrderRequest::Exemption { .. } => None,
     }
 }
 
@@ -312,11 +337,16 @@ fn send<C: Connector>(
         // Nothing of the order left: the login's failure says why.
         return result(order_ref, order_outcome(&failure));
     }
-    if let OrderRequest::TrustedPayee { order, .. } = order {
-        if let Some(Err(outcome)) = order.entry().map(|entry| trusted::check_entry(login, entry)) {
-            // Nothing of the order left here either.
-            return result(order_ref, outcome);
+    let compared = match order {
+        OrderRequest::TrustedPayee { order, .. } => order.entry().map(|entry| trusted::check_entry(login, entry)),
+        OrderRequest::Exemption { order, listed_times, .. } => {
+            order.held().map(|held| exemption::check_order(login, held, *listed_times))
         }
+        _ => None,
+    };
+    if let Some(Err(outcome)) = compared {
+        // Nothing of the order left here either.
+        return result(order_ref, outcome);
     }
     login.op().emit(Event::Progress(Progress::Order));
     login.checks_payee_of(CheckedPayment {
@@ -338,6 +368,9 @@ fn send<C: Connector>(
         Reviewed::AddTrusted(prepared) => submit_order(login, prepared),
         Reviewed::ChangeTrusted(prepared) => submit_order(login, prepared),
         Reviewed::RemoveTrusted(prepared) => submit_order(login, prepared),
+        Reviewed::CreateExemption(prepared) => submit_order(login, prepared),
+        Reviewed::ChangeExemption(prepared) => submit_order(login, prepared),
+        Reviewed::DeleteExemption(prepared) => submit_order(login, prepared),
     };
     let outcome = match &submitted {
         Ok(_) => PaymentOutcome::Accepted,
@@ -601,6 +634,50 @@ impl Prepared for RemoveTrustedPayee {
 
     fn payment(prepared: &BankPrepared<Self>) -> Option<HeldPayment> {
         trusted::shown_order(prepared.summary()).map(trusted::payee_of)
+    }
+}
+
+impl Prepared for CreateExemptionOrder {
+    const OF_LOGIN: bool = true;
+
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        exemption::shown_order(prepared.summary()).map(|order| OrderKind::Exemption(order.into()))
+    }
+
+    fn payment(prepared: &BankPrepared<Self>) -> Option<HeldPayment> {
+        exemption::shown_order(prepared.summary()).as_ref().map(exemption::amount_only)
+    }
+}
+
+impl Prepared for ChangeExemptionOrder {
+    const OF_LOGIN: bool = true;
+
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        exemption::shown_order(prepared.summary()).map(|order| OrderKind::Exemption(order.into()))
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.order().id()
+    }
+
+    fn payment(prepared: &BankPrepared<Self>) -> Option<HeldPayment> {
+        exemption::shown_order(prepared.summary()).as_ref().map(exemption::amount_only)
+    }
+}
+
+impl Prepared for DeleteExemptionOrder {
+    const OF_LOGIN: bool = true;
+
+    fn kind(prepared: &BankPrepared<Self>) -> Option<OrderKind> {
+        exemption::shown_order(prepared.summary()).map(|order| OrderKind::Exemption(order.into()))
+    }
+
+    fn held_id(order: &Self) -> Option<&OrderId> {
+        order.order().id()
+    }
+
+    fn payment(prepared: &BankPrepared<Self>) -> Option<HeldPayment> {
+        exemption::shown_order(prepared.summary()).as_ref().map(exemption::amount_only)
     }
 }
 

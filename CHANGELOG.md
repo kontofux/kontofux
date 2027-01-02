@@ -47,6 +47,11 @@ A release's section is also its release notes on GitHub.
   fetch the list, add a recipient, change or remove one. You see every detail
   before anything is sent. Before a change or removal Kontofux reads the list
   again, and sends nothing if the entry isn't exactly as you saw it.
+- **Exemption orders** ("Freistellungsaufträge"). Where your bank offers it, a
+  bank connection has **Exemption Orders**: see what you have exempted from tax
+  and how much of it is used, submit a new order, change or delete one. A joint
+  order needs you to say that your partner agrees. Before a change or deletion
+  Kontofux reads the list again, as for trusted recipients.
 - **Did the instant transfer arrive?** If your bank had no final answer right
   after sending, Kontofux asks again with each synchronization, for two weeks
   and never with a TAN. A transfer that failed after all is told after the
@@ -91,9 +96,9 @@ A release's section is also its release notes on GitHub.
   **Automatic Fetching…** you choose for each account whether its lists come
   with each synchronization if no TAN is needed, also if your bank asks for
   one for each list (which you can skip), or only when you fetch them.
-- After a wrong TAN or a refused approval for a list or a statement, a
-  synchronization asks for no further one. Before, it went on with the next
-  account, which could lock your TAN method.
+- After a wrong TAN or a refused approval, a synchronization, **Fetch Older
+  Transactions…** and **Fetch New** statements ask for no further one. Before,
+  they went on with the next account, which could lock your TAN method.
 - If your bank wants a TAN for logging in before it takes an order, the dialog
   says so. Before, it showed the order, as if the TAN were for that.
 - If you import a file first and synchronize the account later, equal amounts
