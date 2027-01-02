@@ -889,8 +889,9 @@ fn shape(payments: &[&Occurrence], cadences: &[Cadence], all: bool) -> Option<Sh
 /// amount alone that differs from the fixed earlier ones, but within 15 %
 /// or two currency units (not a one-off purchase), is taken as a price
 /// change too, so the series doesn't drop out (or expect the old amount
-/// again) for a cadence; for `one_contract` also one of half to double the
-/// earlier ones.
+/// again) for a cadence; for `one_contract` also a higher one, up to double the
+/// earlier ones: a much lower one is rather a single one, and expecting too
+/// little is the worse mistake.
 fn amount_kind(
     amounts: &[i128],
     may_vary: bool,
@@ -916,7 +917,8 @@ fn amount_kind(
     let before = median(&mut earlier.to_vec())?;
     let changed_once = run == 1 && earlier.len() >= 2 && is_fixed(earlier);
     let new_amount = AmountChange { from: before, to: last, first: amounts.len() - 1 };
-    if one_contract && changed_once && new_price.is_some() && is_half_to_double(last, before) {
+    let dearer = last > before && is_half_to_double(last, before);
+    if one_contract && changed_once && new_price.is_some() && dearer {
         Some((AmountKind::Fixed, Some(new_amount)))
     } else if may_vary && is_moderately_variable(amounts) {
         Some((AmountKind::Variable, None))

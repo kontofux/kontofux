@@ -303,3 +303,20 @@ fn yes_still_expects_a_payment_that_is_late() {
         assert_eq!(detected.due(today, today.add_days(40)).next(), Some(next), "on {day} December");
     }
 }
+
+/// 2,000 € of a partner each month, then twice as much from another account: a
+/// 13th salary, and not what comes every month from then on.
+#[test]
+fn more_income_than_usual_is_not_suggested() {
+    for (minor, fits) in [(50_000, true), (40_000, true), (50_001, false), (100_000, false)] {
+        let income = |minor: i64, day| by_iban("Erika Mustermann", TELEKOM_IBAN, -minor, day);
+        let other = by_iban("Erika Mustermann", OTHER_IBAN, minor, nov(11));
+        let mut database = rented_from(&income);
+        for offset in 0..7 {
+            let day = monthly((2026, 5), offset, 1);
+            push(&mut database, Transaction { purpose: "Gehalt".to_string(), ..tx("Musterfirma AG", 300_000, day) });
+        }
+        let found = suggested(&with(database, &[other]), nov(12));
+        assert_eq!(!found.is_empty(), fits, "{minor}");
+    }
+}

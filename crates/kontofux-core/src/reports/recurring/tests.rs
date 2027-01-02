@@ -614,10 +614,11 @@ fn a_mandates_new_amount_is_expected_at_once() {
     assert_eq!(dearer.price_change, Some(change));
     // Two payments before are enough, one isn't.
     assert_eq!(paid(true, &[-8_000, -8_000, -12_000]).expected_amount, eur(12_000));
-    // From half to double.
-    for (minor, expected) in [(-4_000, 4_000), (-3_999, 8_000), (-16_000, 16_000), (-16_001, 8_000)] {
+    // Up to double; a lower one only once it came twice.
+    for (minor, expected) in [(-4_000, 8_000), (-6_000, 8_000), (-16_000, 16_000), (-16_001, 8_000)] {
         assert_eq!(paid(true, &then(&[minor])).expected_amount, eur(expected), "{minor}");
     }
+    assert_eq!(paid(true, &then(&[-5_000, -5_000])).expected_amount, eur(5_000));
     // A single one after all, and amounts that varied before.
     assert_eq!(paid(true, &then(&[-12_000, -8_000])).expected_amount, eur(8_000));
     assert_eq!(paid(true, &[-8_000, -10_000, -9_000, -12_000]).expected_amount, eur(10_000));

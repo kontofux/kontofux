@@ -75,9 +75,9 @@ A release's section is also its release notes on GitHub.
   expected; a single payment of quite another amount changes nothing. For
   recurring payments you marked earlier, the expected amount, and with it the
   forecast, may therefore change after the update.
-- The new amount of a direct debit is expected at once, no longer only after it
-  came twice, if its mandate has no other payments, it came on time and it is
-  between half and double the old one.
+- The new, higher amount of a direct debit is expected at once, no longer only
+  after it came twice, if its mandate has no other payments, it came on time and
+  it is at most double the old one.
 - **Standing Orders** and **Scheduled Transfers** show the last list of your
   bank at once, with its date, also without a connection. A synchronization
   brings new lists along where your bank offers them without a TAN; a list

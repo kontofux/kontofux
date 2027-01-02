@@ -91,9 +91,13 @@ impl<'a> Missing<'a> {
     fn may_be(&self, tx: &Transaction) -> bool {
         let series = &self.detected.series;
         let (amount, expected) = (i128::from(tx.amount.minor()), i128::from(series.expected_amount.minor()));
+        // More income than usual may be a single payment (a 13th salary), and
+        // counting on it every month would be the worse mistake.
+        let more_income = amount > 0 && amount > expected;
         (self.from..=self.to).contains(&tx.booking_date)
             && tx.amount.currency() == self.detected.currency()
             && (amount > 0) == (series.key.direction == Direction::In)
+            && !more_income
             && is_half_to_double(amount.abs(), expected)
             && self.payee.may_be(&Payee::of(tx))
     }
