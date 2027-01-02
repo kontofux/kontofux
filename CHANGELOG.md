@@ -254,6 +254,8 @@ A release's section is also its release notes on GitHub.
   delete the transaction they were recognised as, or remove the connection
   and set it up again. Copies that are there already stay: delete the one
   you don't want.
+- If a file or **Edit Account** replaces the balance, Kontofux no longer
+  takes it for the one your bank dated on a later day.
 - After **Allow Deleted Transactions Again…**, the next synchronization
   reads the last 90 days again. Before, it read only the last days, and
   older deleted transactions stayed away without a word.

@@ -811,7 +811,9 @@ with the stated balances (`choose`). Right is
 - else, without such entries made by hand, the one with the bookings dated
   ahead if the bank dates its own balance (`BALANCE_AT`, not cut to the day of
   the sync) on or after the last of them. An earlier date doesn't say that they
-  aren't in it: some banks date the balance today and include them.
+  aren't in it: some banks date the balance today and include them. A balance
+  from a file or typed in **Edit Account** takes a later such date away
+  (`Account::replace_balance`): it says nothing about the new one.
 
 If nothing tells, the past isn't known until the next balance comes. Without a bank link only a new file replaces the balance, so entries
 made after its newest booking are in it.

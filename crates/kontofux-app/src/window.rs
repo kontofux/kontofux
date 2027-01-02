@@ -95,9 +95,10 @@ fn deletion_text(name: &str, deletion: &kontofux_core::AccountDeletion) -> Strin
         .replace("{list}", &list)
 }
 
-/// Copies every field on `draft` beyond name/type/balance/group (which
+/// Copies every field on `draft` beyond name/type/group (which
 /// `add_account`/`move_account_to_group` already handle) onto the account
-/// with `id`. Shared by both the create and edit flows: a freshly created
+/// with `id`; with `keeps_value` not its balances, which come from its
+/// holdings then. Shared by both the create and edit flows: a freshly created
 /// account starts with these all `None`/default, so overwriting them
 /// unconditionally is correct in both cases.
 pub fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, draft: &AccountDraft, keeps_value: bool) {
@@ -107,6 +108,9 @@ pub fn apply_account_draft_extras(db: &mut kontofux_core::Database, id: u64, dra
     if !keeps_value {
         account.available_balance =
             draft.available_balance.filter(|_| account.account_type != kontofux_core::AccountType::Depot);
+        if account.balance != draft.balance {
+            account.replace_balance(draft.balance, draft.balance_date);
+        }
         account.balance_date = draft.balance_date;
     }
     account.owner = draft.owner.clone();
@@ -224,6 +228,56 @@ mod tests {
     use crate::statement_export::ExportFailure;
     use kontofux_core::{AccountDeletion, Money};
 
+    fn draft_of(
+        account_type: kontofux_core::AccountType,
+        balance: Money,
+        balance_date: Option<kontofux_core::Date>,
+    ) -> AccountDraft {
+        AccountDraft {
+            name: "Visa".to_string(),
+            account_type,
+            group: "Bank".to_string(),
+            balance,
+            available_balance: None,
+            owner: None,
+            iban: None,
+            bic: None,
+            account_number: None,
+            bank_code: None,
+            comment: None,
+            balance_date,
+            reference_account: None,
+            card_payment: None,
+        }
+    }
+
+    /// A typed balance isn't the one the bank dated on a later day; a typed
+    /// name or day alone leaves it the bank's.
+    #[test]
+    fn a_changed_balance_drops_the_later_day_the_bank_gave_the_old_one() {
+        use kontofux_core::{extras::keys, extras::Moment, AccountType, BankExtras, Currency, Database};
+        let day = |day| kontofux_core::Date::new(2026, 12, day).unwrap();
+        let eur = |minor| Money::from_minor(minor, Currency::EUR);
+        let after = |balance, balance_date, keeps_value| {
+            let mut database = Database::empty();
+            let id = database.add_account("Bank", "Giro".to_string(), AccountType::Checking, eur(100));
+            let account = database.account_mut(id).unwrap();
+            account.balance_date = Some(day(26));
+            account.extras =
+                BankExtras::builder().put(keys::BALANCE_AT, Moment { date: day(28), time: None }).clone().build();
+            let draft = draft_of(AccountType::Checking, eur(balance), balance_date);
+            apply_account_draft_extras(&mut database, id, &draft, keeps_value);
+            let account = database.account(id).unwrap();
+            (account.balance, account.balance_date, account.extras.get(keys::BALANCE_AT).map(|at| at.date))
+        };
+        assert_eq!(after(200, Some(day(26)), false), (eur(200), Some(day(26)), None));
+        assert_eq!(after(200, None, false), (eur(200), None, None));
+        assert_eq!(after(200, Some(day(28)), false), (eur(200), Some(day(28)), Some(day(28))));
+        assert_eq!(after(100, Some(day(26)), false), (eur(100), Some(day(26)), Some(day(28))));
+        assert_eq!(after(100, Some(day(27)), false), (eur(100), Some(day(27)), Some(day(28))));
+        assert_eq!(after(200, Some(day(27)), true), (eur(100), Some(day(26)), Some(day(28))), "its holdings' value");
+    }
+
     #[test]
     fn only_a_credit_card_keeps_how_its_bill_is_paid() {
         use kontofux_core::{AccountType, CardPayment, Currency, Database, Repayment};
@@ -233,20 +287,9 @@ mod tests {
         let card = database.add_account("Bank", "Visa".to_string(), AccountType::CreditCard, zero);
         let payment = CardPayment { statement_day: 21, debit_day: Some(2), repayment: Repayment::InFull };
         let draft = |account_type, card_payment| AccountDraft {
-            name: "Visa".to_string(),
-            account_type,
-            group: "Bank".to_string(),
-            balance: zero,
-            available_balance: None,
-            owner: None,
-            iban: None,
-            bic: None,
-            account_number: None,
-            bank_code: None,
-            comment: None,
-            balance_date: None,
             reference_account: Some(giro),
             card_payment,
+            ..draft_of(account_type, zero, None)
         };
         let paid = draft(AccountType::CreditCard, Some(payment));
         apply_reference_account(&mut database, card, &paid);

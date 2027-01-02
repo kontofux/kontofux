@@ -348,8 +348,7 @@ impl Database {
                 (None, _) => true,
             };
             if let Some(balance) = statement.closing_balance.filter(|b| b.currency() == currency && current) {
-                account.balance = balance;
-                account.balance_date = new_date.or(known_date);
+                account.replace_balance(balance, new_date.or(known_date));
                 balance_updated = true;
             }
             if let Some(available) = statement.closing_available_balance.filter(|b| b.currency() == currency && current)
@@ -484,6 +483,36 @@ mod tests {
         let account = db.account(id).unwrap();
         assert_eq!((account.balance, account.balance_date), (eur(334_901), Some(day(5, 31))));
         assert_eq!(account.available_balance, Some(eur(320_000)));
+    }
+
+    /// The day on which the bank dated the balance a file replaces, if it is
+    /// later than the file's, would say that the file's has bookings up to
+    /// then.
+    #[test]
+    fn a_later_day_of_the_bank_s_own_balance_goes_with_it() {
+        use crate::extras::{keys, Moment};
+        use crate::BankExtras;
+        // The bank's balance, its day, the day the bank dated it itself and
+        // the file's closing day; the day the bank dated it afterwards.
+        let after = |balance, known: Option<Date>, dated: Date, closing: Option<Date>| {
+            let (mut db, id) = database_with_account();
+            let account = db.account_mut(id).unwrap();
+            (account.balance, account.balance_date) = (eur(balance), known);
+            let at = Moment { date: dated, time: None };
+            account.extras = BankExtras::builder().put(keys::BALANCE_AT, at).clone().build();
+            import(&mut db, id, &closing_on(closing));
+            db.account(id).unwrap().extras.get(keys::BALANCE_AT).map(|at| at.date)
+        };
+        let (last, next) = (day(5, 31), day(6, 1));
+        assert_eq!(after(1, Some(day(5, 29)), next, Some(last)), None);
+        assert_eq!(after(334_901, Some(day(5, 29)), next, Some(last)), None, "another day's balance");
+        assert_eq!(after(1, Some(last), next, Some(last)), None, "another balance of the day");
+        assert_eq!(after(1, None, next, None), None, "nothing says it is no older one");
+        assert_eq!(after(1, Some(day(5, 29)), last, Some(last)), Some(last));
+        assert_eq!(after(1, Some(day(5, 29)), day(5, 29), Some(last)), Some(day(5, 29)));
+        // The same one, and an older one that replaces nothing.
+        assert_eq!(after(334_901, Some(last), next, Some(last)), Some(next));
+        assert_eq!(after(1, Some(next), day(6, 2), Some(last)), Some(day(6, 2)));
     }
 
     #[test]

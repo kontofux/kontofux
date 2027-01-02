@@ -50,7 +50,7 @@ pub use kontofux_model::{
 };
 
 use crate::crypto::BlobKey;
-use crate::extras::{keys, TimeOfDay};
+use crate::extras::{keys, Moment, TimeOfDay};
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
 use crate::login_pin::PinStorage;
 use crate::{BankExtras, BookingStatus, Currency, Money, StatementFetch};
@@ -176,6 +176,21 @@ impl Account {
     /// The account's currency, i.e. that of its balance.
     pub fn currency(&self) -> Currency {
         self.balance.currency()
+    }
+
+    /// Replaces the balance and its day by ones that don't come from its bank
+    /// connection (a file's, or what the user typed). The day on which the
+    /// bank dated its own balance ([`keys::BALANCE_AT`]) goes if it is later:
+    /// it would say that the new balance has bookings up to that day.
+    pub fn replace_balance(&mut self, balance: Money, day: Option<Date>) {
+        let replaced = (self.balance, self.balance_date) != (balance, day);
+        (self.balance, self.balance_date) = (balance, day);
+        let later = |at: Moment| day.is_none_or(|day| at.date > day);
+        if replaced && self.extras.get(keys::BALANCE_AT).is_some_and(later) {
+            let mut extras = self.extras.edit();
+            extras.remove(keys::BALANCE_AT.number());
+            self.extras = extras.build();
+        }
     }
 
     /// The id of its reference account as stored (see

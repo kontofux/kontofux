@@ -1336,9 +1336,6 @@ impl KontofuxWindow {
                     && db.account(id).is_some_and(|account| account.currency() != draft.balance.currency()));
             if let Some(account) = db.account_mut(id) {
                 account.name = draft.name.clone();
-                if !keeps_value {
-                    account.balance = draft.balance;
-                }
             }
             apply_account_draft_extras(db, id, draft, keeps_value);
             apply_reference_account(db, id, draft);
