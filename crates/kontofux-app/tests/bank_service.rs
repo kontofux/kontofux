@@ -63,9 +63,9 @@ use kontofux_banking_demo::DemoBackend;
 use kontofux_core::extras::keys;
 use kontofux_core::{
     generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, BankService as Offer, Currency,
-    Database, Date, HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus, ListedTransfer,
-    LoginSecret, Money, MoreServices, PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules,
-    PinChange, StatementOutcome, StatementSchedule, Timestamp, TrustedPayeeList, TrustedPayeeOrder,
+    Database, Date, HeldAttempt, HeldFetching, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus,
+    ListedTransfer, LoginSecret, Money, MoreServices, PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState,
+    PaymentRules, PinChange, StatementOutcome, StatementSchedule, Timestamp, TrustedPayeeList, TrustedPayeeOrder,
 };
 use kontofux_platform::helper::{Input, Output};
 
@@ -2007,7 +2007,7 @@ fn a_tan_for_a_list_is_asked_for_only_where_the_user_chose_that_and_may_be_skipp
     assert!(both(&plan) > 0);
     let account =
         plan.held_orders.iter().find(|p| p.fetch.standing_orders && p.fetch.scheduled_transfers).unwrap().account_id;
-    banking.fixture.app.set_held_fetching(account, true);
+    banking.fixture.app.set_held_fetching(account, HeldFetching::Always);
 
     let report = banking.start_sync(banking.sync_plan());
     banking.shell.answers([Scripted::Skips, Scripted::Types(TAN, false)]);
@@ -2032,7 +2032,7 @@ fn a_tan_for_a_list_is_asked_for_only_where_the_user_chose_that_and_may_be_skipp
     assert!(!planned_on(banking.today).fetch.standing_orders, "not today");
     let tomorrow = planned_on(banking.today.add_days(1)).fetch;
     assert!(tomorrow.standing_orders && tomorrow.ask_for_tan);
-    banking.fixture.app.set_held_fetching(account, false);
+    banking.fixture.app.set_held_fetching(account, HeldFetching::ByHand);
     let plan = banking.sync_plan_on(banking.today.add_days(1));
     assert!(plan.held_orders.iter().all(|planned| planned.account_id != account), "only by hand");
 }
@@ -2044,7 +2044,7 @@ fn cancelling_at_a_list_s_tan_cancels_the_synchronization_and_keeps_the_account_
     let banking = Banking::new("held-orders-tan-cancel", full_sandbox());
     let accounts = banking.fetch_statements_daily();
     banking.bank().lists_want_tan = true;
-    banking.fixture.app.set_held_fetching(accounts[0], true);
+    banking.fixture.app.set_held_fetching(accounts[0], HeldFetching::Always);
     let attempts = || {
         let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
         banking.read(|db| kinds.map(|kind| db.held_orders_attempt(accounts[0], kind)))
@@ -2072,7 +2072,7 @@ fn a_tan_skipped_for_a_list_makes_no_failure_of_the_statements() {
     ] {
         let banking = Banking::new("held-orders-skipped", full_sandbox());
         let accounts = banking.fetch_statements_daily();
-        banking.fixture.app.set_held_fetching(accounts[0], true);
+        banking.fixture.app.set_held_fetching(accounts[0], HeldFetching::Always);
         {
             let mut bank = banking.bank();
             bank.lists_want_tan = true;

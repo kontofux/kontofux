@@ -187,6 +187,30 @@ fn a_skipped_tan_pauses_nothing() {
     assert_eq!(plan_on(&db, account, TODAY.add_days(1)), Some(plans[0].clone()));
 }
 
+/// Not every bank announces that it wants a TAN for a list.
+#[test]
+fn a_sync_learns_whether_a_list_needs_a_tan() {
+    let (mut db, plan) = planned_account();
+    let account = plan.account_id;
+    let needs = |db: &Database| db.held_orders_need_tan(account, HeldKind::StandingOrders);
+    let asking =
+        PlannedHeldOrders { fetch: HeldOrdersFetch { ask_for_tan: true, ..plan.fetch.clone() }, ..plan.clone() };
+    let mut became = |plan: &PlannedHeldOrders, list| {
+        let results = vec![result(plan, list, read(vec![]))];
+        apply(&mut db, FIRST, std::slice::from_ref(plan), results, TODAY, AT);
+        needs(&db)
+    };
+    let refused = || SyncHeldOrders::Ended(BankError::new(BankErrorKind::TanRefused, "x"));
+    let lost = SyncHeldOrders::Ended(BankError::new(BankErrorKind::Network, "x"));
+    assert!(!became(&asking, lost));
+    for asks in [refused(), SyncHeldOrders::Skipped] {
+        assert!(became(&asking, asks.clone()), "{asks:?}");
+        assert!(became(&asking, read(vec![])), "perhaps after a TAN");
+        assert!(!became(&plan, read(vec![])), "without one");
+    }
+    assert!(became(&plan, SyncHeldOrders::NeedsTan));
+}
+
 /// Whatever keeps a list from being read, the one kept stays, and the
 /// attempt decides when a sync asks again.
 #[test]
@@ -412,6 +436,23 @@ fn a_skip_hides_no_list_that_ends_the_rest() {
             ended
         });
         assert_eq!(days.collect::<Vec<_>>(), [0, 1, 2], "the days without statements, {kind:?}");
+    }
+}
+
+/// Only a refusal may come of the skipped TAN that is still open. An answer
+/// nobody can read is the bank's own.
+#[test]
+fn a_skip_hides_no_unreadable_list() {
+    for (kind, outcome) in
+        [(BankErrorKind::Rejected, HeldOutcome::Declined), (BankErrorKind::Backend, HeldOutcome::Failed)]
+    {
+        let (mut db, accounts) = two_accounts();
+        db.set_held_fetching(accounts[0], HeldFetching::Always);
+        let plans = plans_on(&db, &accounts[..1], TODAY);
+        let unread = SyncHeldOrders::Failed(BankError::new(kind, "x"));
+        answer_in_turn(&mut db, &plans, [SyncHeldOrders::Skipped, unread], TODAY);
+        let became = attempt(&db, accounts[0], HeldKind::ScheduledTransfers);
+        assert_eq!(became, Some(HeldAttempt { day: TODAY, outcome }), "{kind:?}");
     }
 }
 

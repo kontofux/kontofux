@@ -425,6 +425,36 @@ fn a_sync_asks_for_a_skipped_list_again_on_the_next_day() {
     assert_eq!(db.held_orders_attempt(giro, kind).1, 0, "no failed day");
 }
 
+/// Not every bank announces a TAN: what one wanted is known until a list comes
+/// that nobody could be asked a TAN for.
+#[test]
+fn a_bank_that_wanted_a_tan_is_remembered_until_it_wants_none() {
+    let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
+    for (kind, other) in [(kinds[0], kinds[1]), (kinds[1], kinds[0])] {
+        for outcome in [HeldOutcome::NeedsTan, HeldOutcome::Declined] {
+            let Setup { mut db, giro, .. } = setup();
+            let needs = |db: &Database| [kind, other].map(|kind| db.held_orders_need_tan(giro, kind));
+            let attempt = HeldAttempt { day: day(1), outcome };
+            db.record_held_attempt(giro, FIRST + 1, kind, attempt);
+            assert_eq!(needs(&db), [false, false], "another connection");
+            db.record_held_attempt(giro, FIRST, kind, attempt);
+            assert_eq!(needs(&db), [true, false]);
+            db.record_held_attempt(giro, FIRST, other, HeldAttempt { outcome: HeldOutcome::Failed, ..attempt });
+            db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+            db.set_held_fetching(giro, HeldFetching::Always);
+            assert_eq!(needs(&db), [true, false], "{kind:?}: a list that came may have cost a TAN");
+
+            db.note_held_orders_want_tan(giro, FIRST, other, true);
+            db.note_held_orders_want_tan(giro, FIRST, kind, false);
+            assert_eq!(needs(&db), [false, true]);
+            db.note_held_orders_want_tan(giro, FIRST, other, false);
+            let extras = &db.account_link(giro).unwrap().extras;
+            assert_eq!(extras.get(keys::HELD_ORDERS_WANT_TAN), None);
+            assert_eq!(db.held_fetching(giro), HeldFetching::Always, "the choice stays");
+        }
+    }
+}
+
 #[test]
 fn the_user_chooses_when_the_lists_are_fetched() {
     let Setup { mut db, giro, second, .. } = setup();

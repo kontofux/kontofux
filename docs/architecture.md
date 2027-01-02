@@ -478,12 +478,20 @@ with Kontofux, or 15 days have passed. Nothing marks it: its execution date
 tells it. One of a later day is gone.
 
 When an account's lists are fetched is the user's choice, one for both
-(`HeldFetching`): with each sync, also if the bank wants a TAN (`Always`), or
-only by hand (`ByHand`). Without a choice (`WithoutTan`) a sync brings along what
-the bank gives without a TAN. It is kept in `AccountLink.extras`
+(`HeldFetching`): with each sync what the bank gives without a TAN
+(`WithoutTan`, also if nobody chose), with each sync, also if the bank wants a
+TAN (`Always`; one per list, for some banks one per page), or only by hand
+(`ByHand`). It is kept in `AccountLink.extras`
 (`HELD_ORDERS_FETCHING`), a key only the app writes: no helper message may hold
 it, a login's report changes only the link's services, and the key goes with the
 link. An unknown number counts as no choice, which asks nobody for a TAN.
+
+Not every bank announces that it wants a TAN for a list. What one wanted is kept
+with the link, too (`HELD_ORDERS_WANT_TAN`, `held_orders_need_tan`): set when a
+list wasn't read for want of a TAN, or its TAN was skipped or refused, and
+cleared when a sync read the list where nobody could be asked for one. A list
+read where a TAN may have been asked for changes nothing. Plugin connections have
+neither lists nor a choice.
 
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),

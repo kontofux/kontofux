@@ -1497,13 +1497,20 @@ list with the button at the top left. A synchronization brings new lists along
 where your bank offers them without a TAN, unless you choose otherwise.
 
 **Automatic Fetching…** in either list is the choice for both lists of the
-account. Switched on, they are fetched with each synchronization. If your bank
-asks for a TAN (or an approval) for a list, the synchronization window then asks
-for it after your transactions have been fetched, naming the list, and offers
-**Skip**: the synchronization goes on without the list and asks again on the
-next day you synchronize. Switched off, the lists are fetched only when you do
-it yourself. Until you choose, a list your bank wants a TAN for is left out of
-synchronizations. The list says which of these applies.
+account:
+
+- **If No TAN Is Needed** (until you choose): with each synchronization, which
+  leaves out a list your bank asks for a TAN for.
+- **With Each Synchronization**: also if your bank asks for a TAN (or an
+  approval). The synchronization window then asks for it after your transactions
+  have been fetched, naming the list. Banks ask **for each list on its own**, so
+  it may be two TANs for one account, and some ask again for each further page
+  of a long list. Each time you can choose **Skip**: the synchronization goes on
+  without that list and asks again on the next day you synchronize.
+- **Only by Hand**: when you fetch a list yourself.
+
+The list says which of these applies, and the dialog for which lists your bank
+asks for a TAN, as far as it said so or asked for one before.
 
 If a TAN is wrong or too late, or you refuse the approval in your bank's app, the
 synchronization asks for no further one: the other lists and the statements due

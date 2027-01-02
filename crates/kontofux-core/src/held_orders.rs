@@ -23,7 +23,8 @@
 //! list itself is never changed by guess.
 //!
 //! When the lists are fetched is the user's choice for the account
-//! ([`HeldFetching`]), kept with its link to the bank.
+//! ([`HeldFetching`]), kept with its link to the bank. So is for which the bank
+//! wanted a TAN ([`Database::held_orders_need_tan`]).
 //!
 //! A list belongs to the link between an account and its bank: it goes with
 //! that link (`Database::end_links`), whichever way that ends. A backup's
@@ -39,7 +40,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::extras::keys;
 use crate::reports::awaited_transfers;
-use crate::{BankService, Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
+use crate::{AccountLink, BankService, Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
 
 /// The most orders kept of one list; the bank's others are counted.
 pub const MAX_HELD_ORDERS: usize = 1_000;
@@ -197,6 +198,22 @@ impl HeldFetching {
             Self::ByHand => Some(2),
         }
     }
+}
+
+impl HeldKind {
+    /// In [`keys::HELD_ORDERS_WANT_TAN`].
+    fn bit(self) -> i64 {
+        match self {
+            Self::StandingOrders => 1,
+            Self::ScheduledTransfers => 2,
+        }
+    }
+}
+
+/// The lists the bank behind `link` turned out to want a TAN for, as
+/// [`keys::HELD_ORDERS_WANT_TAN`] has them.
+fn lists_wanting_a_tan(link: &AccountLink) -> i64 {
+    link.extras.get(keys::HELD_ORDERS_WANT_TAN).unwrap_or(0)
 }
 
 /// What Kontofux knows about the orders of one kind an account's bank holds.
@@ -453,23 +470,46 @@ impl Database {
         true
     }
 
-    /// Whether the account's bank wants a TAN for the list: it said so, or
-    /// wanted one the last time.
+    /// Whether the account's bank wants a TAN for the list: it announces one,
+    /// or wanted one the last time anything showed it
+    /// ([`Self::note_held_orders_want_tan`]).
     pub fn held_orders_need_tan(&self, account_id: u64, kind: HeldKind) -> bool {
         let service = match kind {
             HeldKind::StandingOrders => BankService::StandingOrderList,
             HeldKind::ScheduledTransfers => BankService::ScheduledTransferList,
         };
-        let services = self.account_link(account_id).and_then(|link| link.services);
-        let (last, _) = self.held_orders_attempt(account_id, kind);
-        services.is_some_and(|services| services.more.needs_tan(service))
-            || last.is_some_and(|last| matches!(last.outcome, HeldOutcome::NeedsTan | HeldOutcome::Declined))
+        self.account_link(account_id).is_some_and(|link| {
+            link.services.is_some_and(|services| services.more.needs_tan(service))
+                || lists_wanting_a_tan(link) & kind.bit() != 0
+        })
+    }
+
+    /// Takes note whether the bank behind `connection_id` wants a TAN for the
+    /// account's list, as reading it showed: it asked for one, or gave the list
+    /// where nobody could be asked. A list read after a TAN may have been asked
+    /// for shows nothing. Nothing for an account that isn't linked to that
+    /// connection (any more).
+    pub fn note_held_orders_want_tan(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, wants: bool) {
+        let links = self.account_links.iter_mut();
+        let mut links = links.filter(|link| link.connection_id == connection_id);
+        let Some(link) = links.find(|link| link.account_id == account_id) else { return };
+        let before = lists_wanting_a_tan(link);
+        let now = if wants { before | kind.bit() } else { before & !kind.bit() };
+        if now != before {
+            let mut extras = link.extras.edit();
+            extras.remove(keys::HELD_ORDERS_WANT_TAN.number());
+            extras.put(keys::HELD_ORDERS_WANT_TAN, (now != 0).then_some(now));
+            link.extras = extras.build();
+        }
     }
 
     /// Keeps that a list was to be read through `connection_id` and wasn't;
     /// the last list stays. Nothing for an account that isn't linked to that
     /// connection (any more).
     pub fn record_held_attempt(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, attempt: HeldAttempt) {
+        if matches!(attempt.outcome, HeldOutcome::NeedsTan | HeldOutcome::Declined) {
+            self.note_held_orders_want_tan(account_id, connection_id, kind, true);
+        }
         let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else { return };
         held.record(attempt);
     }

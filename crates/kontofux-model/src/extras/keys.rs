@@ -770,4 +770,10 @@ keys! {
     /// entry that says the same before, so one that does afterwards shows that
     /// the order was carried out.
     TRUSTED_WAS_NOT_LISTED = 262: Flag in [];
+    /// Of an account's link to its bank: for which lists of held orders the
+    /// bank turned out to want a TAN, whether it announces that or not: 1 for
+    /// standing orders, 2 for scheduled transfers, 3 for both
+    /// (`held_orders.rs` of `kontofux-core`, which writes and reads it). Added
+    /// by the app only.
+    HELD_ORDERS_WANT_TAN = 263: Number in [];
 }

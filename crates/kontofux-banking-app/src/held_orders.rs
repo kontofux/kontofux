@@ -103,8 +103,8 @@ pub fn apply(
             not_brought.tan_refused = Some(account_id);
         }
         let became = [
-            standing_orders.and_then(|list| keeper.keep(account_id, list, HeldItems::StandingOrders)),
-            scheduled_transfers.and_then(|list| keeper.keep(account_id, list, HeldItems::ScheduledTransfers)),
+            standing_orders.and_then(|list| keeper.keep(plan, list, HeldItems::StandingOrders)),
+            scheduled_transfers.and_then(|list| keeper.keep(plan, list, HeldItems::ScheduledTransfers)),
         ];
         if became.contains(&Some(HeldOutcome::Failed)) {
             not_brought.failed.push(account_id);
@@ -144,14 +144,23 @@ struct Keeper<'a> {
 }
 
 impl Keeper<'_> {
-    /// Keeps what became of a `list` of the account; how the attempt counts,
-    /// if it does.
+    /// Keeps what became of a `list` of the account `plan` is for; how the
+    /// attempt counts, if it does.
     fn keep<T>(
         &mut self,
-        account_id: u64,
+        plan: &PlannedHeldOrders,
         list: SyncHeldOrders<T>,
         items: fn(Vec<T>) -> HeldItems,
     ) -> Option<HeldOutcome> {
+        let (account_id, kind) = (plan.account_id, items(Vec::new()).kind());
+        let wanted_tan = match &list {
+            SyncHeldOrders::Read(_) if !plan.fetch.ask_for_tan => Some(false),
+            SyncHeldOrders::Ended(error) if error.kind == BankErrorKind::TanRefused => Some(true),
+            _ => None,
+        };
+        if let Some(wanted) = wanted_tan {
+            self.database.note_held_orders_want_tan(account_id, self.connection_id, kind, wanted);
+        }
         let outcome = match list {
             SyncHeldOrders::Read(listing) => {
                 let read = ReadHeldOrders {
@@ -191,7 +200,6 @@ impl Keeper<'_> {
             SyncHeldOrders::NotTried => return None,
         };
         self.one_skipped |= outcome == HeldOutcome::Declined;
-        let kind = items(Vec::new()).kind();
         let attempt = HeldAttempt { day: self.today, outcome };
         self.database.record_held_attempt(account_id, self.connection_id, kind, attempt);
         Some(outcome)

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: kontofux\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2027-01-02 11:12+0100\n"
+"POT-Creation-Date: 2027-01-02 11:15+0100\n"
 "PO-Revision-Date: 2026-12-19 21:00+0100\n"
 "Last-Translator: Niklas Hoffmann "
 "<11975471+NHoff95@users.noreply.github.com>\n"
@@ -7242,42 +7242,61 @@ msgid_plural "{n} payments still due."
 msgstr[0] "{n} Zahlung noch fällig."
 msgstr[1] "{n} Zahlungen noch fällig."
 
-#: crates/kontofux-app/src/held_fetching.rs:72
+#: crates/kontofux-app/src/held_fetching.rs:42
+msgid "If No TAN Is Needed"
+msgstr "Wenn keine TAN nötig ist"
+
+#: crates/kontofux-app/src/held_fetching.rs:43
+msgid ""
+"With each synchronization, without the lists your bank asks for a TAN for"
+msgstr ""
+"Bei jeder Synchronisierung, ohne die Listen, für die Ihre Bank eine TAN "
+"verlangt"
+
+#: crates/kontofux-app/src/held_fetching.rs:46
+msgid "With Each Synchronization"
+msgstr "Bei jeder Synchronisierung"
+
+#: crates/kontofux-app/src/held_fetching.rs:47
+msgid ""
+"If your bank asks for a TAN, it is one for each list, and perhaps more for a "
+"long list. You can skip each of them."
+msgstr ""
+"Falls Ihre Bank eine TAN verlangt, ist es eine je Liste, bei einer langen "
+"Liste vielleicht mehrere. Sie können jede überspringen."
+
+#: crates/kontofux-app/src/held_fetching.rs:49
+msgid "Only by Hand"
+msgstr "Nur von Hand"
+
+#: crates/kontofux-app/src/held_fetching.rs:49
+msgid "When you fetch a list yourself"
+msgstr "Wenn Sie eine Liste selbst abrufen"
+
+#: crates/kontofux-app/src/held_fetching.rs:99
 msgid ""
 "Your bank lists no standing orders or scheduled transfers for this account."
 msgstr ""
 "Ihre Bank listet für dieses Konto keine Daueraufträge oder "
 "Terminüberweisungen auf."
 
-#: crates/kontofux-app/src/held_fetching.rs:80
-msgid "Only standing orders: your bank asks for a TAN for scheduled transfers."
-msgstr ""
-"Nur Daueraufträge: Für Terminüberweisungen verlangt Ihre Bank eine TAN."
+#: crates/kontofux-app/src/held_fetching.rs:100
+msgid "Your bank asks for a TAN for each of these lists."
+msgstr "Ihre Bank verlangt für jede dieser Listen eine TAN."
 
-#: crates/kontofux-app/src/held_fetching.rs:83
-msgid "Only scheduled transfers: your bank asks for a TAN for standing orders."
-msgstr ""
-"Nur Terminüberweisungen: Für Daueraufträge verlangt Ihre Bank eine TAN."
+#: crates/kontofux-app/src/held_fetching.rs:101
+msgid "Your bank asks for a TAN for standing orders."
+msgstr "Ihre Bank verlangt für Daueraufträge eine TAN."
 
-#: crates/kontofux-app/src/held_fetching.rs:86
-msgid "With each synchronization"
-msgstr "Bei jeder Synchronisierung"
+#: crates/kontofux-app/src/held_fetching.rs:102
+msgid "Your bank asks for a TAN for scheduled transfers."
+msgstr "Ihre Bank verlangt für Terminüberweisungen eine TAN."
 
-#: crates/kontofux-app/src/held_fetching.rs:86
-#: crates/kontofux-app/src/statement_schedule.rs:155
-msgid "Only when you fetch them"
-msgstr "Nur wenn Sie sie abrufen"
-
-#: crates/kontofux-app/src/held_fetching.rs:88
-#: crates/kontofux-app/src/statement_schedule.rs:140
-msgid "Your bank asks for a TAN each time."
-msgstr "Ihre Bank verlangt jedes Mal eine TAN."
-
-#: crates/kontofux-app/src/held_fetching.rs:106
+#: crates/kontofux-app/src/held_fetching.rs:118
 msgid "This list is not fetched automatically."
 msgstr "Diese Liste wird nicht automatisch abgerufen."
 
-#: crates/kontofux-app/src/held_fetching.rs:107
+#: crates/kontofux-app/src/held_fetching.rs:119
 msgid ""
 "Your bank asks for a TAN for this list, so a synchronization leaves it out."
 msgstr ""
@@ -7285,7 +7304,7 @@ msgstr ""
 "Synchronisierung sie aus."
 
 #. Translators: {date} is a day.
-#: crates/kontofux-app/src/held_fetching.rs:117
+#: crates/kontofux-app/src/held_fetching.rs:129
 msgid ""
 "You skipped the TAN for this list: a synchronization asks again from {date}."
 msgstr ""
@@ -7293,41 +7312,34 @@ msgstr ""
 "Synchronisierung erneut."
 
 #. Translators: {date} is a day.
-#: crates/kontofux-app/src/held_fetching.rs:119
+#: crates/kontofux-app/src/held_fetching.rs:131
 msgid "Fetching this list failed: a synchronization tries again from {date}."
 msgstr ""
 "Der Abruf dieser Liste ist fehlgeschlagen: Ab dem {date} versucht es eine "
 "Synchronisierung erneut."
 
-#: crates/kontofux-app/src/held_fetching.rs:124
+#: crates/kontofux-app/src/held_fetching.rs:136
 msgid "This list is fetched with each synchronization, which asks for a TAN."
 msgstr ""
 "Diese Liste wird bei jeder Synchronisierung abgerufen, die dafür eine TAN "
 "verlangt."
 
-#: crates/kontofux-app/src/held_fetching.rs:125
+#: crates/kontofux-app/src/held_fetching.rs:137
 msgid "This list is fetched with each synchronization."
 msgstr "Diese Liste wird bei jeder Synchronisierung abgerufen."
 
-#: apps/gnome/src/held_fetching_dialog.rs:41
+#: apps/gnome/src/held_fetching_dialog.rs:37
 msgid ""
-"The lists of your standing orders and scheduled transfers are fetched "
-"together with your transactions when you synchronize. If your bank asks for "
-"a TAN for a list, you can skip it. You can always fetch a list by hand."
+"When your standing orders and scheduled transfers are fetched from your "
+"bank. This applies to both lists of the account."
 msgstr ""
-"Die Listen Ihrer Daueraufträge und Terminüberweisungen werden beim "
-"Synchronisieren zusammen mit Ihren Transaktionen abgerufen. Wenn Ihre Bank "
-"für eine Liste eine TAN verlangt, können Sie sie überspringen. Von Hand "
-"können Sie eine Liste immer abrufen."
+"Wann Ihre Daueraufträge und Terminüberweisungen von Ihrer Bank abgerufen "
+"werden. Das gilt für beide Listen des Kontos."
 
-#: apps/gnome/src/held_fetching_dialog.rs:49
+#: apps/gnome/src/held_fetching_dialog.rs:48
 #: apps/gnome/src/statement_schedule_dialog.rs:68
 msgid "Automatic Fetching"
 msgstr "Automatischer Abruf"
-
-#: apps/gnome/src/held_fetching_dialog.rs:53
-msgid "Fetch Automatically"
-msgstr "Automatisch abrufen"
 
 #: crates/kontofux-app/src/held_orders.rs:38
 msgid "Your bank may hold more orders than shown here."
@@ -13796,11 +13808,19 @@ msgstr "Täglich"
 msgid "Every Few Days"
 msgstr "Alle paar Tage"
 
+#: crates/kontofux-app/src/statement_schedule.rs:140
+msgid "Your bank asks for a TAN each time."
+msgstr "Ihre Bank verlangt jedes Mal eine TAN."
+
 #: crates/kontofux-app/src/statement_schedule.rs:151
 #: crates/kontofux-app/src/statements_view.rs:317
 msgid "Your bank offers no electronic statements for this account."
 msgstr ""
 "Ihre Bank bietet für dieses Konto keine elektronischen Kontoauszüge an."
+
+#: crates/kontofux-app/src/statement_schedule.rs:155
+msgid "Only when you fetch them"
+msgstr "Nur wenn Sie sie abrufen"
 
 #. Translators: {schedule} is e.g. "Every Monday".
 #: crates/kontofux-app/src/statement_schedule.rs:161

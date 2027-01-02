@@ -82,8 +82,8 @@ A release's section is also its release notes on GitHub.
   that fails or comes only in part never replaces a complete one. An order
   is changed or deleted only after the list was fetched again. With
   **Automatic Fetching…** you choose for each account whether its lists come
-  with each synchronization, also if your bank asks for a TAN (which you can
-  skip), or only when you fetch them.
+  with each synchronization if no TAN is needed, also if your bank asks for
+  one for each list (which you can skip), or only when you fetch them.
 - After a wrong TAN or a refused approval for a list or a statement, a
   synchronization asks for no further one. Before, it went on with the next
   account, which could lock your TAN method.
