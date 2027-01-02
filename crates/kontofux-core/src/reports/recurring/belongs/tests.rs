@@ -508,6 +508,47 @@ fn a_mark_that_is_due_comes_first_even_if_the_other_has_the_same_amount() {
 }
 
 #[test]
+fn marks_that_learned_the_same_amount_keep_their_days() {
+    for order in [[1, 2], [2, 1]] {
+        let mut database = database();
+        contracts(&mut database, 7, &[&[(3, -50_000), (20, -60_000)]]);
+        for id in order {
+            mark_on(&mut database, &[id], Cadence::Monthly, date(2026, 7, 21));
+        }
+        // Both cost 570 € from August on.
+        let cycle: &[(u32, i64)] = &[(3, -57_000), (20, -57_000)];
+        contracts(&mut database, 8, &[cycle, cycle, cycle]);
+        for day in [date(2026, 10, 21), date(2026, 11, 2)] {
+            assert_eq!(with(&database, 1, day).transactions, [1, 3, 5, 7], "{order:?}");
+            assert_eq!(with(&database, 2, day).transactions, [2, 4, 6, 8], "{order:?}");
+            assert_eq!(due(&database, day)[..2], [(date(2026, 11, 3), 57_000), (date(2026, 11, 20), 57_000)]);
+            assert_each_in_one(&database, day);
+        }
+    }
+}
+
+#[test]
+fn a_payment_in_between_takes_no_other_contracts_payment() {
+    // 500 €, then 560 € on the 1st, 600 € on the 8th, and 560 € once more in
+    // November.
+    for order in [[1, 2], [2, 1]] {
+        let mut database = database();
+        contracts(&mut database, 9, &[&[(1, -50_000), (8, -60_000)]]);
+        for id in order {
+            mark_on(&mut database, &[id], Cadence::Monthly, date(2026, 9, 9));
+        }
+        let usual: &[(u32, i64)] = &[(1, -56_000), (8, -60_000)];
+        let more: &[(u32, i64)] = &[(1, -56_000), (8, -60_000), (20, -56_000)];
+        contracts(&mut database, 10, &[usual, more, &[(1, -56_000)]]);
+        let day = date(2026, 12, 2);
+        assert!(due(&database, day).contains(&(date(2026, 12, 8), 60_000)), "{order:?}: {:?}", due(&database, day));
+        assert_eq!(with(&database, 1, day).transactions, [1, 3, 5, 7, 8], "{order:?}");
+        assert_eq!(with(&database, 2, day).transactions, [2, 4, 6], "{order:?}");
+        assert_each_in_one(&database, day);
+    }
+}
+
+#[test]
 fn a_payment_after_a_late_one_goes_to_the_mark_with_its_amount() {
     // 600 € on the 3rd, marked first, and 500 €, later 560 €, on the 1st.
     let mut database = database();

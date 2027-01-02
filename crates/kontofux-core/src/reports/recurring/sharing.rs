@@ -42,7 +42,7 @@ struct Sharer<'a> {
     stops: Option<Date>,
     /// The amount it has learned so far.
     amount: i128,
-    /// The day of its latest payment so far.
+    /// The day of its latest payment so far, without any in between.
     last: Option<Date>,
 }
 
@@ -56,26 +56,40 @@ impl Sharer<'_> {
         (runs && self.mark.is_to_its_payee(o) && about).then(|| (magnitude(o) - self.amount).abs())
     }
 
+    /// Whether `o` comes long enough after its latest payment (and before the
+    /// one it was marked on) to be the one of another cycle.
+    fn is_in_time(&self, o: &Occurrence) -> bool {
+        let enough = |from: Date, to: Date| from.days_until(to) * 4 >= self.mark.marked.cadence.days() * 3;
+        self.last.is_none_or(|last| enough(last, o.date))
+            && self.mark.anchor.is_none_or(|anchor| o.date > anchor.date || enough(o.date, anchor.date))
+    }
+
     /// What it costs to take `o` for its next payment; `None` if it can't be
     /// that one. One that isn't due yet comes after all that are. After a late
-    /// payment, the next one of the same amount may come early.
+    /// payment, the next one of the same amount may come early; a mark of that
+    /// amount it is in time for comes first.
     fn cost(&self, o: &Occurrence) -> Option<i128> {
         let cadence = self.mark.marked.cadence;
-        let enough = |from: Date, to: Date| from.days_until(to) * 4 >= cadence.days() * 3;
-        let in_time = self.last.is_none_or(|last| enough(last, o.date))
-            && self.mark.anchor.is_none_or(|anchor| o.date > anchor.date || enough(o.date, anchor.date));
         let early = cadence.grace_days().min(MAX_LATE_DAYS);
         let is_due = self.last.is_none_or(|last| last.days_until(o.date) >= cadence.days() - early);
-        let apart = self.apart(o).filter(|&apart| in_time || apart == 0)?;
+        let apart = self.apart(o)?;
+        let apart = match (self.is_in_time(o), apart) {
+            (true, apart) => apart,
+            (false, 0) => 1,
+            (false, _) => return None,
+        };
         Some(if is_due { apart } else { apart + NOT_DUE })
     }
 
     fn take(&mut self, o: &Occurrence) {
+        // One more in between doesn't move the day it is paid on.
+        if self.is_in_time(o) {
+            self.last = Some(o.date);
+        }
         // Before the payment it was marked on, the user's amount counts.
         if self.mark.anchor.is_none_or(|anchor| o.date > anchor.date) {
             self.amount = magnitude(o);
         }
-        self.last = Some(o.date);
     }
 }
 
