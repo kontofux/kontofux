@@ -43,6 +43,11 @@ fn second_batch(account_id: u64, from: Date, to: Date, entries: Vec<Transaction>
     batch
 }
 
+/// A batch of `connection` reporting `entries` for the 1st to `to`.
+fn batch_of(connection: u64, account_id: u64, to: Date, entries: Vec<Transaction>) -> SyncBatch {
+    SyncBatch { connection_id: connection, ..second_batch(account_id, day(1), to, entries) }
+}
+
 fn in_june(day: u32) -> Date {
     Date::new(2026, 6, day).unwrap()
 }
@@ -1024,13 +1029,13 @@ fn in_file(account_id: u64, id: u64, format: crate::ImportFormat, tx: Transactio
     tx
 }
 
-/// Without a switch, only the bookings of files are compared: not those of
-/// an earlier connection, nor what the user entered, and never where the
-/// account has none from a file.
+/// Without a switch, the bookings of files and of earlier connections are
+/// compared, and nothing is left out for one of the latter; not what the user
+/// entered or what is only announced.
 #[test]
-fn an_ordinary_sync_compares_only_with_bookings_from_files() {
+fn an_ordinary_sync_compares_with_bookings_from_files_and_earlier_connections() {
     let csv = crate::ImportFormat::Csv;
-    for (from_file, expected) in [(true, (1, 0, 2)), (false, (0, 0, 3))] {
+    for (from_file, expected) in [(true, (1, 1, 2)), (false, (0, 1, 3))] {
         let (mut db, account) = setup();
         let earlier = TransactionSource::BankSync { connection_id: 9 };
         let mut elsewhere = in_file(account, 901, csv, booked("Bakery", -350, day(15), None));
@@ -1056,10 +1061,99 @@ fn an_ordinary_sync_compares_only_with_bookings_from_files() {
 
         let did = (summary.matched_elsewhere.count, summary.possible_duplicates, summary.new_transactions);
         assert_eq!(did, expected, "from a file: {from_file}");
-        assert_eq!(marked(&db, "BAKERY 12"), [false]);
+        assert_eq!(marked(&db, "BAKERY 12"), [true]);
         let noted = |tx: &Transaction| tx.extras.text(keys::ALSO_REPORTED_AS).is_some();
         assert_eq!(db.transactions.iter().filter(|tx| noted(tx)).count(), usize::from(from_file));
     }
+}
+
+/// The bank is set up again through another service, which has other texts:
+/// nothing stored proves that it is the same account, so what may be there
+/// twice is marked, however well it fits. What is recognised stays away, and
+/// what has nothing near it is new.
+#[test]
+fn bookings_of_a_removed_connection_mark_those_of_the_next_one() {
+    let rent = Transaction { purpose: "Miete Mai Wohnung 3 links".into(), ..booked("Landlord", -80_000, day(4), None) };
+    let (mut db, account) = setup();
+    let first = vec![
+        booked("Card Shop", -700, day(12), Some("A1")),
+        booked("Bakery", -290, day(14), Some("A2")),
+        booked("Bakery", -290, day(15), Some("A3")),
+        rent.clone(),
+    ];
+    db.apply_sync_batch(batch_of(CONNECTION, account, day(20), first)).unwrap();
+    let kind = db.bank_connection(CONNECTION).unwrap().kind.clone();
+    db.remove_bank_connection(CONNECTION).unwrap();
+    let again = db.add_bank_connection("Aggregator".into(), kind, BackendId::new("fake").unwrap(), None);
+    assert_ne!(again, CONNECTION);
+    let remote = BankAccount { backend_ref: Some("x".into()), currency: Some(Currency::EUR), ..Default::default() };
+    db.link_bank_accounts(again, &[(remote, LinkDecision::Link(account))]).unwrap();
+    let theirs = vec![
+        booked("CARD SHOP 12", -700, day(12), Some("B1")),
+        booked("BAKERY 12", -290, day(14), Some("B2")),
+        booked("BAKERY 12", -290, day(15), Some("B3")),
+        Transaction { counterparty: "LANDLORD".into(), ..rent },
+        booked("CINEMA", -900, day(16), Some("B4")),
+        pending("CARD SHOP 2", -700, day(14)),
+    ];
+
+    let summary = db.apply_sync_batch(batch_of(again, account, day(21), theirs.clone())).unwrap();
+
+    assert_eq!((summary.matched_elsewhere.count, summary.duplicates, summary.new_transactions), (0, 1, 5));
+    assert_eq!(summary.possible_duplicates, 4);
+    assert_eq!(marked(&db, "CARD SHOP 12"), [true]);
+    assert_eq!(marked(&db, "BAKERY 12"), [true, true]);
+    assert_eq!(marked(&db, "CARD SHOP 2"), [true]);
+    assert_eq!((marked(&db, "CINEMA"), marked(&db, "Card Shop")), (vec![false], vec![false]));
+    let stored = of_account(&db, account).len();
+    let summary = db.apply_sync_batch(batch_of(again, account, day(22), theirs)).unwrap();
+    assert_eq!((summary.new_transactions, summary.possible_duplicates), (0, 0));
+    assert_eq!(of_account(&db, account).len(), stored);
+}
+
+/// What the connection itself brought is never compared: a payment of the same
+/// amount the next day is new, also where the earlier one isn't read again.
+#[test]
+fn a_connection_s_own_bookings_mark_nothing() {
+    for earlier in [None, Some(booked("Cinema", -900, day(3), None))] {
+        let (mut db, account) = setup();
+        if let Some(earlier) = earlier {
+            let mut earlier = in_file(account, 901, crate::ImportFormat::Csv, earlier);
+            earlier.provenance.source = TransactionSource::BankSync { connection_id: 9 };
+            db.transactions.push(earlier);
+        }
+        let first = vec![booked("Bakery", -290, day(15), Some("B1"))];
+        db.apply_sync_batch(batch_of(CONNECTION, account, day(15), first)).unwrap();
+        let next = second_batch(account, day(16), day(17), vec![booked("Bakery", -290, day(16), Some("B2"))]);
+        let summary = db.apply_sync_batch(SyncBatch { connection_id: CONNECTION, ..next }).unwrap();
+        assert_eq!((summary.new_transactions, summary.possible_duplicates), (1, 0));
+    }
+}
+
+/// A file's booking is no longer the only one an entry may be beside an
+/// earlier connection's.
+#[test]
+fn beside_an_earlier_connection_s_booking_that_of_a_file_only_marks() {
+    let (mut db, account) = setup();
+    db.transactions.push(in_file(account, 901, crate::ImportFormat::Csv, booked("Card Shop", -700, day(15), None)));
+    let mut elsewhere = in_file(account, 902, crate::ImportFormat::Csv, booked("Card Shop", -700, day(15), None));
+    elsewhere.provenance.source = TransactionSource::BankSync { connection_id: 9 };
+    db.transactions.push(elsewhere);
+    let entries = vec![booked("CARD SHOP 12", -700, day(15), Some("B1"))];
+    let summary = db.apply_sync_batch(batch_of(CONNECTION, account, day(25), entries)).unwrap();
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (0, 1));
+}
+
+/// After a switch the earlier connection's bookings were compared for the days
+/// both may have; later ones are new.
+#[test]
+fn after_the_overlap_of_a_switch_the_earlier_source_is_compared_no_more() {
+    let (mut db, account) = switched(vec![booked("Kiosk", -350, day(20), None)]);
+    db.apply_sync_batch(second_batch(account, day(5), day(31), Vec::new())).unwrap();
+    assert!(!db.in_source_overlap(db.account_link(account).unwrap()));
+    let entries = vec![booked("KIOSK", -350, day(22), Some("B1"))];
+    let summary = db.apply_sync_batch(second_batch(account, day(5), in_june(2), entries)).unwrap();
+    assert_eq!((summary.new_transactions, summary.possible_duplicates), (1, 0));
 }
 
 /// The days after a switch have their own rule, also with files about: an

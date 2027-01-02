@@ -1446,7 +1446,9 @@ to the same shop every day or two, as at a bakery, are counted: as many as the
 file has are left out, and if your bank has more, the others are added and
 marked. So are all others that look like one of the file: those of the first
 and last three days your bank sends, for example, and equal amounts every day
-or two if the file names no shop. The synchronization's summary says how many were left out and names up
+or two if the file names no shop. If you removed a bank connection and set the
+account up again, transactions that look like one from the earlier connection
+are added and marked, too. The synchronization's summary says how many were left out and names up
 to three, first those where one of the two names no person or shop (worth a
 look: only the amount and the day are the same). The details of a transaction
 show under **Also Reported by Your Bank** which one was left out for it.

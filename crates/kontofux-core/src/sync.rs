@@ -96,7 +96,9 @@
 //   entries come.
 // - The same goes for every other sync of an account with bookings from
 //   statement files, with those bookings: a file came first, the bank
-//   second. An account without any is synced by the rules above alone.
+//   second. Where the account was linked anew instead of switched, those of
+//   its earlier connections are compared, too, but only mark. An account
+//   without any is synced by the rules above alone.
 
 mod also_reported;
 mod complete;
@@ -461,7 +463,8 @@ impl Database {
         let keeps_from = self.keeps_bookings_from(link);
         let reads_from = self.reads_bookings_from(link);
         let overlap_start = link.source_start.filter(|_| self.in_source_overlap(link));
-        let first_after_switch = link.source_start.is_some() && link.synced_through.is_none();
+        let switched = link.source_start.is_some();
+        let first_after_switch = switched && link.synced_through.is_none();
         if transactions.as_ref().is_some_and(|t| t.to < t.from)
             || security_movements.as_ref().is_some_and(|m| m.to < m.from)
         {
@@ -559,11 +562,13 @@ impl Database {
                 }
                 left_out = out.iter().filter(|tx| tx.status.is_booked()).map(BookingKey::of).collect();
             }
-            let days = match overlap_start {
-                Some(start) => Some((start.add_days(-crate::SOURCE_OVERLAP_DAYS), start, Others::EarlierSource)),
-                None => self.has_file_bookings(account_id).then_some((Date::MIN, Date::MIN, Others::Files)),
+            let (first, start, others) = match overlap_start {
+                Some(start) => (start.add_days(-crate::SOURCE_OVERLAP_DAYS), start, Others::EarlierSource),
+                // After a switch the days of the earlier connection are over.
+                None if switched => (Date::MIN, Date::MIN, Others::Files),
+                None => (Date::MIN, Date::MIN, Others::FilesAndConnections),
             };
-            let overlap = days.map(|(first, start, others)| Overlap {
+            let overlap = Overlap {
                 from: first,
                 start,
                 source,
@@ -571,7 +576,7 @@ impl Database {
                 range: (complete && !unreadable).then_some((from, to)),
                 left_out,
                 others,
-            });
+            };
             for entry in &mut entries {
                 entry.provenance.source = source;
                 entry.provenance.import_batch = None;
@@ -580,7 +585,12 @@ impl Database {
                 entry.comment = None;
                 entry.checkmark = false;
             }
-            let merge = overlap.map_or(Merge::Sync, Merge::SourceOverlap);
+            // An account with nothing to compare is synced as if this didn't
+            // exist.
+            let merge = match self.has_bookings_to_compare(account_id, &overlap) {
+                true => Merge::SourceOverlap(overlap),
+                false => Merge::Sync,
+            };
             let outcome = self.merge_transactions(account_id, entries, Some(&replaces), merge);
             summary.new_transactions = outcome.inserted - outcome.successors;
             summary.possible_duplicates = outcome.flagged;
@@ -643,14 +653,11 @@ impl Database {
         Ok(summary)
     }
 
-    /// Whether a statement file brought a booked transaction into the
-    /// account.
-    fn has_file_bookings(&self, account_id: u64) -> bool {
-        self.transactions.iter().any(|tx| {
-            tx.status.is_booked()
-                && matches!(tx.provenance.source, TransactionSource::FileImport(_))
-                && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id
-        })
+    /// Whether the account has a booking its syncs are compared with.
+    fn has_bookings_to_compare(&self, account_id: u64, overlap: &Overlap) -> bool {
+        self.transactions
+            .iter()
+            .any(|tx| overlap.compares(tx) && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
     }
 
     /// Whether the account has a booked transaction from another source than

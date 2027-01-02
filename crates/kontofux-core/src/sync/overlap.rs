@@ -76,6 +76,11 @@ pub(crate) enum Others {
     EarlierSource,
     /// Those of statement files.
     Files,
+    /// Those of statement files and of earlier connections, for an account
+    /// that was linked to this one anew instead of switched to it. Nothing
+    /// stored says that an earlier connection's account at the bank was the
+    /// same one, so its bookings only mark.
+    FilesAndConnections,
 }
 
 /// The days of a merge that overlap with other sources of an account.
@@ -99,13 +104,24 @@ pub(crate) struct Overlap {
 
 impl Overlap {
     /// Whether `tx` is a booking an entry may be.
-    fn compares(&self, tx: &Transaction) -> bool {
+    pub(super) fn compares(&self, tx: &Transaction) -> bool {
         let other = match (self.others, tx.provenance.source) {
             (_, TransactionSource::Manual) => false,
-            (Others::EarlierSource, source) => source != self.source,
+            (Others::EarlierSource | Others::FilesAndConnections, source) => source != self.source,
             (Others::Files, source) => matches!(source, TransactionSource::FileImport(_)),
         };
         other && tx.status.is_booked()
+    }
+
+    /// Whether an entry may be left out as the booking `tx`; else it is only
+    /// marked.
+    fn leaves_out(&self, tx: &Transaction) -> bool {
+        match self.others {
+            Others::EarlierSource => true,
+            Others::Files | Others::FilesAndConnections => {
+                matches!(tx.provenance.source, TransactionSource::FileImport(_))
+            }
+        }
     }
 }
 
@@ -212,11 +228,12 @@ pub(super) fn judge(
             booked.add_days(-POSSIBLE_DUPLICATE_DAYS) >= from && booked.add_days(POSSIBLE_DUPLICATE_DAYS) <= to
         })
     };
-    // Whether the days around a booking were read and it is in this account.
+    // Whether an entry can be left out as a booking: the days around it were
+    // read, and it is in this account.
     let usable = |tx: &Transaction, index: usize| {
-        bookings
-            .transaction(index)
-            .is_some_and(|stored| stored.account_id == tx.account_id && covered(stored.booking_date))
+        bookings.transaction(index).is_some_and(|stored| {
+            overlap.leaves_out(stored) && stored.account_id == tx.account_id && covered(stored.booking_date)
+        })
     };
     let mut equal = Vec::new();
     for &i in &in_overlap {

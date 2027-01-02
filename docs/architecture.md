@@ -3697,17 +3697,21 @@ vanished meanwhile):
   show the bank's version of it for good ("Also Reported by Your Bank",
   `kontofux_core::also_reported`). Where the source was just switched, the
   rule of that wins. An account without bookings from files is synced as if
-  this didn't exist. In a generated quarter of an account
+  this didn't exist. An account linked anew instead of switched (its bank set up
+  again, perhaps through another service) is also compared with the bookings
+  of its earlier connections (`Others::FilesAndConnections`), but an entry near
+  one of those is only marked: linking doesn't check the IBAN, and a link
+  that ended leaves nothing behind that says which account at the bank it was.
+  In a generated quarter of an account
   (`most_of_a_usual_table_is_left_out`) 93 to 100 % are left out, also with
   purchases of one amount every day or two; only 40 % with such purchases in a
   file that names nobody, as nothing says that they are equal. Known
   limits: of a row of equal payments the file dates a day earlier, those at
   both ends are marked (the first and the last have no partner once those of a
   day are paired); a payment only the file has and another one only the bank has, of
-  one amount and day, at least one without a name, are taken for one;
-  bookings of a connection removed before aren't compared, so an account set
-  up again through another service has those from before twice where the texts
-  differ.
+  one amount and day, at least one without a name, are taken for one; an
+  account set up again through another service has the bookings of the days
+  both reported twice and marked where the texts differ.
 - **Balances**: the bank's booked balance (in the account's currency, not
   older than the stored `balance_date`) becomes the balance with its date
   (fetch day if undated or dated after the fetch day; a stored date after
