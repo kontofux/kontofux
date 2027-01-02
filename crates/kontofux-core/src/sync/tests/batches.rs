@@ -496,6 +496,16 @@ fn a_marked_booking_is_there_twice_while_another_looks_the_same() {
     assert_eq!(version(&db), Some(Gone));
 }
 
+/// Payments from the total's own source are another booking's.
+#[test]
+fn a_marked_total_names_no_payments_of_its_own_source() {
+    let (mut db, account) = setup();
+    db.apply_sync_batch(batch(account, [parts(12), vec![total(12)]].concat())).unwrap();
+    let id = id_of(&db, TOTAL);
+    db.transaction_mut(id).unwrap().extras = BankExtras::builder().mark(keys::POSSIBLE_DUPLICATE, true).clone().build();
+    assert_eq!(db.possible_duplicate_of(db.transaction(id).unwrap()), Some(PossibleDuplicateOf::Gone));
+}
+
 /// An entry made by hand is no other source for what the bank sent, as in a
 /// sync, but for what a file brought.
 #[test]
@@ -515,4 +525,23 @@ fn a_total_made_by_hand_is_one_for_a_file_only() {
     let total = PossibleDuplicateOf::Total { amount: eur(TOTAL), day: day(12) };
     assert_eq!(version(TransactionSource::FileImport(ImportFormat::Camt)), Some(total));
     assert_eq!(version(TransactionSource::BankSync { connection_id: CONNECTION }), Some(PossibleDuplicateOf::Gone));
+}
+
+/// A payment marked because the account has the total stands for no other one
+/// of its amount: the user may delete it for the total.
+#[test]
+fn a_marked_payment_stands_for_no_other_one() {
+    let (mut db, account) = setup();
+    let read = |mut entries: Vec<Transaction>| {
+        entries.push(total(12));
+        let mut sync = batch(account, entries);
+        (sync.transactions.as_mut().unwrap().from, sync.transactions.as_mut().unwrap().to) = (day(1), day(20));
+        sync
+    };
+    db.apply_sync_batch(read(Vec::new())).unwrap();
+    import_as(&mut db, account, ImportFormat::Camt, parts(12));
+
+    let later = Transaction { purpose: "Nachzahlung".into(), ..booked("Payee 0", AMOUNTS[0], day(14), Some("B9")) };
+    let summary = db.apply_sync_batch(read(vec![later])).unwrap();
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (0, 1));
 }

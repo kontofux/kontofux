@@ -258,6 +258,10 @@ A release's section is also its release notes on GitHub.
   delete the transaction they were recognised as, or remove the connection
   and set it up again. Copies that are there already stay: delete the one
   you don't want.
+- If an account had a payment twice from two files, a synchronization could
+  take the second one for another payment of the same amount a few days away
+  and leave that one out. Deleting the duplicate then lost the payment. Near
+  such duplicates everything is added and marked now.
 - If a file or **Edit Account** replaces the balance, Kontofux no longer
   takes it for the one your bank dated on a later day.
 - After **Allow Deleted Transactions Again…**, the next synchronization

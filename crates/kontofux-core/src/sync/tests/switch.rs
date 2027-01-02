@@ -1199,6 +1199,29 @@ fn an_unknown_entry_is_new_if_the_earlier_source_has_nothing_near_the_overlap() 
     }
 }
 
+/// A duplicate the account has of the earlier source's booking stands for no
+/// payment of the new one, also if it isn't marked (any more).
+#[test]
+fn a_duplicate_of_an_earlier_source_s_booking_stands_for_no_payment() {
+    for marked in [false, true] {
+        let (mut db, account) = switched(vec![booked("Baker", -290, day(14), None)]);
+        let filed = Transaction { purpose: "Girocard".into(), ..booked("Baker", -290, day(15), None) };
+        db.import_transactions(&file_statement(vec![filed]), account, IMPORT_DAY, crate::Timestamp(0));
+        let duplicate = db.transactions.iter().find(|tx| tx.purpose == "Girocard").unwrap().id;
+        if !marked {
+            db.set_transactions_reviewed(&[duplicate].into(), true);
+        }
+        let entries =
+            vec![booked("BAKER 12", -290, day(14), Some("B1")), booked("BAKER 12", -290, day(17), Some("B2"))];
+        let sync = || second_batch(account, day(5), day(25), entries.clone());
+        let summary = db.apply_sync_batch(sync()).unwrap();
+        assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (0, 2), "{marked}");
+        db.remove_transaction(duplicate).unwrap();
+        db.apply_sync_batch(sync()).unwrap();
+        assert_eq!(find(&db, "BAKER 12").len(), 2, "{marked}");
+    }
+}
+
 /// The earlier source booked a collective transfer as one, the new one books
 /// each payment (see `super::batches`).
 #[test]

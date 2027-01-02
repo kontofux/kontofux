@@ -295,16 +295,24 @@ fn no_payment_of_the_bank_is_ever_lost() {
         state ^= state << 17;
         state % below
     };
-    let (mut left_out, mut kept) = (0, 0);
-    for round in 0..1_500 {
-        let (mut file, mut bank) = (Vec::new(), Vec::new());
+    let (mut left_out, mut kept, mut deleted) = (0, 0, 0);
+    for round in 0..3_000 {
+        let (mut file, mut second, mut bank) = (Vec::new(), Vec::new(), Vec::new());
         // Half of the rounds of one payee, so that there is much to pair.
         let payees = if next(2) == 0 { 1 } else { PAYEES.len() as u64 };
         for n in 0..1 + next(14) {
             let (in_file, at_the_bank) = PAYEES[next(payees) as usize];
             let (amount, on) = (-100 - next(2) as i64, 4 + next(18) as u32);
-            if next(10) > 0 {
-                file.push(booked(in_file, amount, day(on), None));
+            // Which payment it is, where only the test looks.
+            let numbered = |tx| Transaction { primanota_number: Some(n.to_string()), ..tx };
+            let filed = next(10) > 0;
+            if filed {
+                file.push(numbered(booked(in_file, amount, day(on), None)));
+            }
+            // In every other round another file has some of the same payments.
+            if round % 2 == 1 && next(3) == 0 {
+                let again = booked(in_file, amount, day(on + next(2) as u32), None);
+                second.push(numbered(Transaction { purpose: format!("Girocard {n}"), ..again }));
             }
             if next(10) > 0 {
                 let on = on + [0, 0, 1, 3, 4][next(5) as usize];
@@ -318,12 +326,14 @@ fn no_payment_of_the_bank_is_ever_lost() {
         }
         let (mut db, account) = setup();
         let batch = import(&mut db, account, &file).batch;
+        let format = [ImportFormat::Camt, ImportFormat::Csv][next(2) as usize];
+        import_again(&mut db, account, format, &second, next(2) == 0);
 
         let summary = db.apply_sync_batch(report(account, bank.clone())).unwrap();
 
         left_out += summary.matched_elsewhere.count;
         kept += summary.possible_duplicates;
-        let case = || format!("round {round}: {file:#?}\n{bank:#?}");
+        let case = || format!("round {round}: {file:#?}\n{second:#?}\n{bank:#?}");
         let count = |db: &Database, matches: &dyn Fn(&Transaction) -> bool| {
             of_account(db, account).into_iter().filter(|tx| matches(tx)).count()
         };
@@ -351,7 +361,7 @@ fn no_payment_of_the_bank_is_ever_lost() {
             if from_bank && !tx.extras.has(keys::POSSIBLE_DUPLICATE) {
                 // Near bookings that other entries are: recognised by their
                 // texts, or there are more at the bank.
-                let others = file.iter().filter(near).count();
+                let others = file.iter().chain(&second).filter(near).count();
                 let stood_for = of_account(&db, account)
                     .into_iter()
                     .filter(|one| near(one) && one.extras.text(keys::ALSO_REPORTED_AS).is_some())
@@ -363,12 +373,109 @@ fn no_payment_of_the_bank_is_ever_lost() {
         let before = db.transactions.len();
         let again = db.apply_sync_batch(report(account, bank.clone())).unwrap();
         assert_eq!((again.new_transactions, db.transactions.len()), (0, before), "{}", case());
-        if let Some(batch) = batch {
+        // The user deletes what the second file brought of payments the first
+        // one has, and synchronizes again.
+        let is_of = |file: &[Transaction], tx: &Transaction| {
+            file.iter().any(|one| one.primanota_number == tx.primanota_number && one.purpose == tx.purpose)
+        };
+        let of_first = |tx: &Transaction| file.iter().any(|one| one.primanota_number == tx.primanota_number);
+        let twice = of_account(&db, account).into_iter().filter(|tx| is_of(&second, tx) && of_first(tx));
+        let twice: HashSet<u64> = twice.map(|tx| tx.id).collect();
+        deleted += twice.len();
+        db.remove_transactions(&twice).unwrap();
+        db.apply_sync_batch(report(account, bank.clone())).unwrap();
+        all_there(&db);
+        if let Some(batch) = batch.filter(|_| second.is_empty()) {
             db.remove_import(batch).unwrap().unwrap();
             all_there(&db);
         }
     }
-    assert!(left_out > 2_000 && kept > 2_000, "both happen: {left_out}, {kept}");
+    assert!(left_out > 2_000 && kept > 2_000 && deleted > 1_000, "all happen: {left_out}, {kept}, {deleted}");
+}
+
+/// Brings `entries` from a file of `format` into the account, each of them
+/// whatever it looks like (`on_purpose`: as the user's choice, so unmarked).
+fn import_again(db: &mut Database, account: u64, format: ImportFormat, entries: &[Transaction], on_purpose: bool) {
+    let source = TransactionSource::FileImport(format);
+    let provenance = TransactionProvenance { source, ..TransactionProvenance::default() };
+    let of_file = |tx: &Transaction| Transaction { provenance: provenance.clone(), ..tx.clone() };
+    let file = ParsedStatement { transactions: entries.iter().map(of_file).collect(), ..ParsedStatement::default() };
+    let record = ImportRecord { file_name: "again".into(), format, profile: None };
+    let parts = [ImportPart { position: 0, statement: &file, account_id: account }];
+    let mut decisions = DuplicateDecisions::default();
+    if on_purpose {
+        let found = db.clone().import_file(&record, &parts, &decisions, IMPORT_DAY, Timestamp(0));
+        for pair in &found.possible_duplicates {
+            decisions.decide(pair, crate::import::DuplicateDecision::Import);
+        }
+    }
+    db.import_file(&record, &parts, &decisions, IMPORT_DAY, Timestamp(0));
+}
+
+/// A payment the account has from two files is one payment: the second of
+/// them stands for no other one at the bank. Else it would be lost once the
+/// user deletes the duplicate.
+#[test]
+fn a_duplicate_from_a_second_file_stands_for_no_payment() {
+    let again = |on| Transaction { purpose: "Girocard Filiale 12".into(), ..filed(on) };
+    let bank = || report(0, all_at_bank(&[5, 6, 8]));
+    for format in [ImportFormat::Camt, ImportFormat::Csv] {
+        for on_purpose in [false, true] {
+            let (mut db, account) = setup();
+            import(&mut db, account, &[filed(5), filed(6)]);
+            import_again(&mut db, account, format, &[again(6)], on_purpose);
+            let duplicate = db.transactions.iter().find(|tx| tx.purpose == again(6).purpose).unwrap();
+            // Nobody is asked about two files of one format.
+            let marked = !on_purpose && format != ImportFormat::Csv;
+            assert_eq!(duplicate.extras.has(keys::POSSIBLE_DUPLICATE), marked);
+            let duplicate = duplicate.id;
+
+            let sync = || SyncBatch { account_id: account, ..bank() };
+            let summary = db.apply_sync_batch(sync()).unwrap();
+            let counts = (summary.matched_elsewhere.count, summary.possible_duplicates);
+            assert_eq!(counts, (0, 3), "{format:?}, {on_purpose}");
+            db.remove_transaction(duplicate).unwrap();
+            db.apply_sync_batch(sync()).unwrap();
+            assert_eq!(find(&db, BAKERY).len(), 3, "{format:?}, {on_purpose}");
+        }
+    }
+}
+
+/// The same for a single payment, whose other version is known by now.
+#[test]
+fn a_duplicate_of_a_known_payment_stands_for_no_other() {
+    let (mut db, account) = setup();
+    import(&mut db, account, &[filed(6)]);
+    db.apply_sync_batch(report(account, all_at_bank(&[9]))).unwrap();
+    assert!(find(&db, BAKERY).is_empty(), "left out");
+    import_again(&mut db, account, ImportFormat::Camt, &[Transaction { purpose: "Girocard".into(), ..filed(5) }], true);
+
+    let bank = vec![at_bank(9, "B0"), at_bank(4, "B1")];
+    let summary = db.apply_sync_batch(report(account, bank)).unwrap();
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (0, 1));
+}
+
+/// Two files of one bank that follow each other have different payments, but
+/// nothing says so where one day's look like the next one's: those around the
+/// turn are marked, all others are left out.
+#[test]
+fn files_that_follow_each_other_are_matched_but_for_the_turn() {
+    let (mut db, account) = setup();
+    let days = |from, to| (from..=to).map(filed).collect::<Vec<_>>();
+    import(&mut db, account, &days(4, 12));
+    import(&mut db, account, &days(13, 22));
+    let bank = all_at_bank(&(4..=22).collect::<Vec<_>>());
+    let summary = db.apply_sync_batch(report(account, bank)).unwrap();
+    let marked: Vec<u32> = find(&db, BAKERY).iter().map(|tx| tx.booking_date.day()).collect();
+    assert_eq!(marked, (7..=18).collect::<Vec<_>>());
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (7, 12));
+
+    // Once a week, none is near another.
+    let (mut db, account) = setup();
+    import(&mut db, account, &[filed(5), filed(12)]);
+    import(&mut db, account, &[filed(16), filed(20)]);
+    let summary = db.apply_sync_batch(report(account, all_at_bank(&[5, 12, 16, 20]))).unwrap();
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (4, 0));
 }
 
 /// The first sync of a history of 20,000 entries after the import of its
@@ -379,13 +486,21 @@ fn no_payment_of_the_bank_is_ever_lost() {
 fn a_long_history_of_equal_payments_is_compared_quickly() {
     use std::time::{Duration, Instant};
 
-    for (what, per_day, amounts) in [("each its own", 4, 20_000), ("habits", 4, 5), ("dozens of one", 9, 1)] {
+    for (what, per_day, amounts, files) in [
+        ("each its own", 4, 20_000, 1),
+        ("habits", 4, 5, 1),
+        ("dozens of one", 9, 1, 1),
+        ("habits, two files", 4, 5, 2),
+        ("dozens of one, two files", 9, 1, 2),
+    ] {
         let entries = |name: &str, later: i64| -> Vec<Transaction> {
             let entry = |n: i64| booked(name, -100 - n % amounts, day(1).add_days(later - n / per_day), None);
             (0..20_000).map(entry).collect()
         };
         let (mut db, account) = setup();
-        import(&mut db, account, &entries("Backerei Schmidt", 0));
+        for file in entries("Backerei Schmidt", 0).chunks(20_000 / files) {
+            import(&mut db, account, file);
+        }
         let mut sync = report(account, entries(BAKERY, 1));
         sync.transactions.as_mut().unwrap().from = day(1).add_days(-20_000);
         let started = Instant::now();

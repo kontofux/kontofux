@@ -3682,7 +3682,11 @@ vanished meanwhile):
   and marked. A booking is paired only if every entry near it is new, booked,
   near it by its booking date and names the same payee in full (numbers
   included: another branch is another shop), and its own days and name agree
-  as above. An entry isn't paired if a booking near it is left over though
+  as above. A booking that may be there twice itself stands for no entry
+  (`may_be_there_twice`): one marked as a possible duplicate, or near one of its
+  amount that another source or another import brought (also one known to be an
+  entry already). Else a payment of the bank would be left out for the duplicate
+  of another one, and lost once the user deletes that. An entry isn't paired if a booking near it is left over though
   the days around it were read (the bank has fewer than the account, and which
   one it lacks isn't clear; also one of another payee), or if more than 64 are
   near it. Any other entry with such a booking near it is stored and
@@ -3714,7 +3718,10 @@ vanished meanwhile):
   file that names nobody, as nothing says that they are equal. Known
   limits: of a row of equal payments the file dates a day earlier, those at
   both ends are marked (the first and the last have no partner once those of a
-  day are paired); a payment only the file has and another one only the bank has, of
+  day are paired); where two files follow each other, equal payments every day
+  or two are marked within six days of the turn, as nothing says that the last
+  ones of one file aren't the first ones of the other; two old files imported
+  before Kontofux recorded imports count as one; a payment only the file has and another one only the bank has, of
   one amount and day, at least one without a name, are taken for one; an
   account set up again through another service has the bookings of the days
   both reported twice and marked where the texts differ.
@@ -3741,8 +3748,9 @@ vanished meanwhile):
   keep the one or all of the others. Deleting one of two is only advised while a
   booking that looks the same is there: otherwise it would lose the money. Known limits: in an import such an entry is marked but has
   no switch among the possible duplicates; a bank that names another number of
-  payments than it lists, or two runs of one batch reference and number on a
-  day, are missed.
+  payments than it lists, one that repeats the booking's reference for every
+  payment and names no batch (the repeated reference isn't kept), or two runs of
+  one batch reference and number on a day, are missed.
 - **Balances**: the bank's booked balance (in the account's currency, not
   older than the stored `balance_date`) becomes the balance with its date
   (fetch day if undated or dated after the fetch day; a stored date after

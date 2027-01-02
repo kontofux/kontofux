@@ -1445,8 +1445,9 @@ people or shops, or they are a few days apart and name the same. Equal amounts
 to the same shop every day or two, as at a bakery, are counted: as many as the
 file has are left out, and if your bank has more, the others are added and
 marked. So are all others that look like one of the file: those of the first
-and last three days your bank sends, for example, and equal amounts every day
-or two if the file names no shop. If you removed a bank connection and set the
+and last three days your bank sends, for example, equal amounts every day
+or two if the file names no shop, and equal amounts within a few days that came
+from two files: one of them may be there twice already. If you removed a bank connection and set the
 account up again, transactions that look like one from the earlier connection
 are added and marked, too, and so are those that look like one you moved into
 the account from another.

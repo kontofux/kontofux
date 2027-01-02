@@ -42,6 +42,11 @@
 //! that no booking stands for two entries, so what the bank has more of stays
 //! and is marked.
 //!
+//! A booking that may be there twice itself ([`may_be_there_twice`]) stands
+//! for no entry: those near it are kept and marked, where the days around it
+//! were read. Else a payment of the bank would be left out for the duplicate of
+//! another one, and lost once the user deletes that.
+//!
 //! A new pending entry with such a booking near it is marked: until it is
 //! booked, it may be that one twice.
 //!
@@ -69,6 +74,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::recognise::{Bookings, Entry};
+use crate::extras::keys;
 use crate::import::duplicates::{same_party, BookingKey};
 use crate::{Date, Money, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
 
@@ -220,8 +226,11 @@ pub(super) fn judge(
     if in_overlap.is_empty() {
         return verdicts;
     }
-    let compared = |(index, tx): &(usize, &Transaction)| overlap.compares(tx) && !recognised.contains(index);
-    let compared: Vec<(usize, &Transaction)> = bookings.stored.iter().copied().filter(compared).collect();
+    let of_others = bookings.stored.iter().copied().filter(|(_, tx)| overlap.compares(tx));
+    let of_others: Vec<(usize, &Transaction)> = of_others.collect();
+    let doubtful = may_be_there_twice(&of_others);
+    let is_open = |(index, _): &(usize, &Transaction)| !recognised.contains(index);
+    let compared: Vec<(usize, &Transaction)> = of_others.into_iter().filter(is_open).collect();
     // Whether the other sources have a booking left that an entry may be.
     let from = overlap.from.add_days(-POSSIBLE_DUPLICATE_DAYS);
     let left_over = compared.iter().any(|(_, tx)| !overlap.moved_in(tx) && tx.booking_date >= from);
@@ -254,9 +263,10 @@ pub(super) fn judge(
         })
     };
     // Whether an entry can be left out as a booking: the days around that one
-    // were read, too.
+    // were read, too, and it is no duplicate itself.
     let usable = |index: usize| {
-        bookings.transaction(index).is_some_and(|stored| overlap.leaves_out(stored) && covered(stored.booking_date))
+        let can_be = |stored: &Transaction| overlap.leaves_out(stored) && covered(stored.booking_date);
+        !doubtful.contains(&index) && bookings.transaction(index).is_some_and(can_be)
     };
     let mut equal = Vec::new();
     for &i in &in_overlap {
@@ -283,6 +293,28 @@ pub(super) fn judge(
     verdicts
 }
 
+/// Those of `bookings` that may be another one of them: marked as a possible
+/// duplicate, or near one of their amount that another source or another
+/// import brought (the user may have imported it on purpose, so unmarked).
+/// Such a one stands for no entry: the payment it may be is there already, and
+/// an entry left out for it would be lost once the user deletes it.
+fn may_be_there_twice(bookings: &[(usize, &Transaction)]) -> HashSet<usize> {
+    let marked = |(_, tx): &&(usize, &Transaction)| tx.extras.has(keys::POSSIBLE_DUPLICATE);
+    let mut doubtful: HashSet<usize> = bookings.iter().filter(marked).map(|(index, _)| *index).collect();
+    let origin = |tx: &Transaction| {
+        let import = tx.provenance.import_batch.as_ref().map(|import| import.batch);
+        (tx.provenance.source, import)
+    };
+    let near = NearBookings::of(bookings.iter().enumerate().map(|(position, (_, tx))| (position, *tx)));
+    for (index, tx) in bookings {
+        let is_another = |position: &usize| origin(bookings[*position].1) != origin(tx);
+        if near.near(&BookingKey::of(tx)).iter().any(is_another) {
+            doubtful.insert(*index);
+        }
+    }
+    doubtful
+}
+
 /// Whether nothing speaks against `tx` being the booking `stored`, and
 /// enough for it: the same day and not two names, or days apart the same one.
 fn agree(tx: &Transaction, stored: &Transaction) -> bool {
@@ -293,8 +325,9 @@ fn agree(tx: &Transaction, stored: &Transaction) -> bool {
 }
 
 /// Near how many bookings an entry may be to be paired with one of them
-/// ([`pair_equal`]): more of an amount within a week aren't a habit, and the
-/// cost stays bounded for any data.
+/// ([`pair_equal`]): more of an amount within a week aren't a habit. Bounds
+/// only the cost of the pairing, not that of finding the bookings near an
+/// entry.
 const EQUAL_LIMIT: usize = 64;
 
 /// The entries of a batch near each booking.
