@@ -935,16 +935,55 @@ fn a_bill_that_came_back_after_the_statement_day_is_on_the_first_one_debited_the
 
 #[test]
 fn a_bill_that_came_back_counts_once_where_the_debit_is_just_before_the_statement_day() {
+    for pay in [pay, on_giro] {
+        let mut database = world();
+        add_card(&mut database, "Visa", 5, Some(4));
+        buy(&mut database, CARD, 50_000, nov(1));
+        buy(&mut database, CARD, 40_000, nov(20));
+        pay(&mut database, CARD, 50_000, dec(4));
+        add(&mut database, credit(50_000, dec(8)));
+        assert_eq!(only_bills(&database, dec(9)), [(date(2027, 1, 4), 90_000, 0)]);
+        // Both bills are to come: it is on the first only.
+        buy(&mut database, CARD, 7_000, dec(10));
+        let both = [(date(2027, 1, 4), 90_000, 0), (date(2027, 2, 4), 7_000, 0)];
+        assert_eq!(only_bills(&database, date(2027, 1, 2)), both);
+    }
+
+    // 4 July is a Saturday: the bill is debited on the 6th, after the next
+    // statement day, and the card shows the return only then.
+    let july = |day| date(2026, 7, day);
     let mut database = world();
     add_card(&mut database, "Visa", 5, Some(4));
-    buy(&mut database, CARD, 50_000, nov(1));
-    buy(&mut database, CARD, 40_000, nov(20));
-    pay(&mut database, CARD, 50_000, dec(4));
-    add(&mut database, credit(50_000, dec(8)));
-    assert_eq!(only_bills(&database, dec(9)), [(date(2027, 1, 4), 90_000, 0)]);
-    // Both bills are to come: it is on the first only.
-    buy(&mut database, CARD, 7_000, dec(10));
-    assert_eq!(only_bills(&database, date(2027, 1, 2)), [(date(2027, 1, 4), 90_000, 0), (date(2027, 2, 4), 7_000, 0)]);
+    buy(&mut database, CARD, 30_000, date(2026, 5, 1));
+    pay(&mut database, CARD, 30_000, date(2026, 6, 4));
+    buy(&mut database, CARD, 50_000, date(2026, 6, 2));
+    buy(&mut database, CARD, 40_000, date(2026, 6, 20));
+    add(&mut database, credit(30_000, july(3)));
+    on_card(&mut database, CARD, "Rücklastschrift", -30_000, july(6));
+    assert_eq!(only_bills(&database, july(6)), [(july(6), 50_000, 0), (date(2026, 8, 4), 70_000, 0)]);
+}
+
+#[test]
+fn a_bill_that_came_back_after_another_was_due_is_on_the_one_after_that() {
+    for pay in [pay, on_giro] {
+        // That of 2 November came back; that of 2 December is late.
+        let mut database = history_with(nov(22), pay);
+        add(&mut database, credit(31_000, dec(5)));
+        assert_eq!(only_bills(&database, dec(7)), [(dec(2), 52_000, 0), (date(2027, 1, 4), 31_000, 14_000)]);
+    }
+}
+
+#[test]
+fn a_bill_that_came_back_is_debited_beside_a_standing_order() {
+    let mut database = history(nov(22));
+    database.account_mut(CARD).unwrap().iban = Some(CLUB.to_string());
+    store(&mut database, GIRO, HeldItems::StandingOrders(vec![standing_order(40_000, 27)]), at(nov(22), 6));
+    add(&mut database, tx("Visa", Some(CLUB), -40_000, nov(27)));
+    on_card(&mut database, CARD, "Zahlung", 40_000, nov(27));
+    assert_eq!(all_to_come(&database, nov(28)), [(dec(27), -40_000)]);
+    add(&mut database, credit(31_000, nov(25)));
+    let due = [(dec(2), -31_000), (dec(27), -40_000)];
+    assert_eq!(all_to_come(&database, nov(28)), due, "what the order left is on the next bill");
 }
 
 #[test]
@@ -982,6 +1021,12 @@ fn a_return_a_card_never_shows_counts_until_its_balance_was_given_again() {
     let mut read = database.clone();
     link(&mut read, CARD, CLUB, at(dec(16), 6));
     assert_eq!(only_bills(&read, dec(20)), january(0, 5_000));
+
+    // The card never showed the payment itself: its balance owes it anyway.
+    let mut never = history(nov(22));
+    on_giro(&mut never, CARD, 52_000, dec(2));
+    add(&mut never, credit(52_000, dec(14)));
+    assert_eq!(only_bills(&never, dec(20)), january(52_000, 1_000));
 
     // Nobody noticed in two statements.
     let on_the_bill = |today| bills_in(&outlook(&database, today, ReportScope::Account(GIRO)))[0];
@@ -1027,6 +1072,16 @@ fn a_bill_debited_again_is_its_card_s_where_it_could_be_another_s() {
     assert_eq!(only_bills(&database, dec(7)), [(january, 52_000, 0)]);
     on_giro(&mut database, CARD, 52_000, dec(8));
     assert_eq!(only_bills(&database, dec(9)), [], "neither owed nor everyday spending");
+    // One from before the first came back is another card's.
+    let mut before = with_two(52_000, 7_000);
+    let of_mandate = |mandate: &str, tx| Transaction { mandate_reference: Some(mandate.to_string()), ..tx };
+    for (index, tx) in before.transactions.clone().iter().enumerate().filter(|(_, tx)| tx.account_id == GIRO) {
+        *before.transactions.make_mut(index) = of_mandate("M-1", Transaction::clone(tx));
+    }
+    add(&mut before, of_mandate("M-2", tx(BILL, None, -52_000, dec(3))));
+    let other = before.transactions.last().unwrap().id;
+    let analysis = Analysis::build(&before, dec(7));
+    assert_eq!((analysis.returned_bills.len(), analysis.shared_bills.get(&other)), (1, None));
     // Of the same amount, one of them is still paid.
     assert_eq!(only_bills(&with_two(30_000, 30_000), dec(7)), [(january, 30_000, 0)]);
 }

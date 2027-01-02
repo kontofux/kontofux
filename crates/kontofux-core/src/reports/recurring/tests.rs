@@ -637,8 +637,13 @@ fn a_mandates_new_amount_must_come_on_time_and_be_its_only_payment() {
     assert_eq!(only(&late, date(2026, 7, 18)).expected_amount, eur(8_000), "37 days later");
     push(&mut database, electricity(-1_000, date(2026, 7, 1)));
     let mut near = database.clone();
+    for day in [date(2026, 2, 20), date(2026, 3, 25), date(2026, 4, 20)] {
+        push(&mut near, electricity(-1_000, day));
+    }
     push(&mut near, electricity(-8_800, date(2026, 7, 10)));
-    assert_eq!(only(&near, date(2026, 7, 11)).expected_amount, eur(8_000), "the median of a varying one");
+    let found = series(&near, date(2026, 7, 11));
+    let bill = found.iter().find(|series| series.transactions.len() == 7).unwrap();
+    assert_eq!(bill.expected_amount, eur(8_000), "the median of a varying one");
     push(&mut database, electricity(-12_000, date(2026, 7, 10)));
     let found = series(&database, date(2026, 7, 11));
     assert!(found.iter().all(|series| series.expected_amount != eur(12_000)), "{found:#?}");

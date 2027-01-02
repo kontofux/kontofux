@@ -778,6 +778,14 @@ fn a_payment_in_place_of_a_missing_one_is_an_older_one() {
     push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, 12, 10)));
     let today = date(2026, 12, 12);
     assert!(!join(&mut database.clone(), 7, 6, today).continued().unwrap().goes_on);
+    // By the same payee on its usual day, so the amount didn't change.
+    let mut same_payee = self::database();
+    for month in 5..=10 {
+        push(&mut same_payee, tx("Altbau GmbH", -50_000, date(2026, month, 10)));
+    }
+    push(&mut same_payee, tx("Altbau GmbH", -65_000, date(2026, 11, 8)));
+    push(&mut same_payee, tx("Altbau GmbH", -50_000, date(2026, 11, 10)));
+    assert!(!join(&mut same_payee, 7, 6, date(2026, 11, 20)).continued().unwrap().goes_on);
     // Paid twice since: the old one goes on.
     push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, 11, 10)));
     let joined = join(&mut database, 7, 6, today);

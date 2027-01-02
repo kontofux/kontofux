@@ -294,11 +294,7 @@ impl Payments {
     /// The index in `all` of the payment up to `to` that pays again what came
     /// back, without those of `taken`.
     fn again(&self, back: &Returned, to: Date, taken: &HashSet<usize>) -> Option<usize> {
-        let pays = |paid: &Paid| {
-            paid.amount == back.amount
-                && (back.day..=to).contains(&paid.day)
-                && paid.transaction != Some(back.transaction)
-        };
+        let pays = |paid: &Paid| paid.amount == back.amount && (back.day..=to).contains(&paid.day);
         (0..).zip(&self.all).find(|(index, paid)| pays(paid) && !taken.contains(index)).map(|(index, _)| index)
     }
 }
@@ -589,11 +585,9 @@ impl Analysis {
             // What came back after the statement day, but before the debit.
             let mut late: Vec<(usize, &Returned)> = (0..)
                 .zip(&payments.returned)
-                .filter(|(index, back)| {
+                .filter(|(_, back)| {
                     let owed_from = if silent { Some(back.day) } else { back.owed_from };
-                    owed_from.is_some_and(|day| day > days.statement && day <= days.next)
-                        && back.day < days.debit
-                        && !settled.contains(index)
+                    owed_from.is_some_and(|day| day > days.statement && day <= days.next) && back.day < days.debit
                 })
                 .collect();
 
