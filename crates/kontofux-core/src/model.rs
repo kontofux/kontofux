@@ -320,7 +320,7 @@ pub struct AccountLink {
 }
 
 /// File formats a transaction can have been imported from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ImportFormat {
     /// ISO 20022 camt.052/053/054.
     Camt,
@@ -338,7 +338,7 @@ pub enum ImportFormat {
 }
 
 /// Where a [`Transaction`] came from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TransactionSource {
     /// Entered by hand (also demo data).
     #[default]
@@ -510,7 +510,8 @@ pub struct Transaction {
     pub return_reason: Option<String>,
 
     /// What else the bank said about it (original amount, fees, the parts
-    /// of a batch, …): shown, never used to recognise or categorise it.
+    /// of a batch, …): shown, never used to recognise or categorise it (only
+    /// to mark a possible duplicate, `crate::sync`).
     /// Also what the app learned since and keeps apart from the fields
     /// (`keys::LEARNED_IBAN`, `ORDER_PAYEE_IBAN`, …).
     pub extras: BankExtras,

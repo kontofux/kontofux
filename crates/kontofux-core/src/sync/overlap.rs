@@ -191,6 +191,16 @@ pub(super) enum Verdict {
     Unmatched,
 }
 
+impl Verdict {
+    /// The booking the entry is.
+    pub(super) fn matched(&self) -> Option<usize> {
+        match self {
+            Verdict::Matched(index) => Some(*index),
+            Verdict::Unmatched => None,
+        }
+    }
+}
+
 /// For each entry of `incoming`, what becomes of it in the `overlap`, by the
 /// `bookings` the account's data brought in and those moved into it:
 /// `None` for one outside it, or not new (`entries`); a pending one is

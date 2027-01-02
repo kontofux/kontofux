@@ -105,6 +105,10 @@ A release's section is also its release notes on GitHub.
   are marked as possible duplicates, and so are those that look like one you
   moved into the account from another. Before, they were there twice without
   a mark.
+- If a collective transfer comes as one booking from your bank and payment by
+  payment from a file, or the other way round, what comes second is marked as
+  possible duplicates. Before, both were there without a mark and counted
+  twice.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without

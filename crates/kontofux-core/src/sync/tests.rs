@@ -1377,6 +1377,7 @@ fn an_earlier_identical_purchase_in_a_file_does_not_replace_a_pending_entry() {
     assert!(!pending_entry.status.is_booked());
 }
 
+mod batches;
 mod completing;
 mod earlier;
 mod equal;

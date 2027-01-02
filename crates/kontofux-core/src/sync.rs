@@ -99,8 +99,12 @@
 //   second. Where the account was linked anew instead of switched, those of
 //   its earlier connections are compared, too, but only mark. An account
 //   without any is synced by the rules above alone.
+// - One source may report a booking of several payments as its total, another
+//   each payment. Where the payments of one booking add up to the other
+//   source's total, a sync and an import mark what comes second (`batches`).
 
 mod also_reported;
+mod batches;
 mod complete;
 mod earlier;
 mod overlap;
@@ -405,8 +409,8 @@ pub(crate) struct MergeOutcome {
     pub(crate) completed: usize,
     pub(crate) removed_pending: usize,
     pub(crate) kept_pending: usize,
-    /// Inserted entries of a source overlap newly marked as possible
-    /// duplicates.
+    /// Inserted entries newly marked as possible duplicates in a source
+    /// overlap or for their batch; those of an import's check not among them.
     pub(crate) flagged: usize,
 }
 
@@ -753,6 +757,23 @@ impl Database {
             }
             None => vec![None; incoming.len()],
         };
+        let batched = match (&overlap, &check) {
+            (Some(overlap), _) => {
+                let matched = verdicts.iter().flatten().filter_map(Verdict::matched);
+                let known: HashSet<usize> = matched.chain(recognised.iter().copied()).collect();
+                let compared = self.bookings_to_compare(account_id).stored.into_iter();
+                let compared = compared.filter(|(_, tx)| overlap.compares(tx));
+                batches::twice(compared, &incoming, |index| !known.contains(&index))
+            }
+            (None, Some(check)) => {
+                let source = incoming.first().map(|tx| tx.provenance.source);
+                let others = bookings.stored.iter().copied().filter(|(_, tx)| Some(tx.provenance.source) != source);
+                // Those an entry of any statement of the file is.
+                let taken = |index: usize| check.taken.contains(&self.transactions[index].id);
+                batches::twice(others, &incoming, |index| !taken(index))
+            }
+            (None, None) => HashSet::new(),
+        };
         drop(bookings);
         match &mut check {
             None => self.note_reported_by_bank(&recognised),
@@ -779,6 +800,7 @@ impl Database {
         for (position, ((mut tx, entry), (possible, verdict))) in
             incoming.into_iter().zip(entries).zip(judged).enumerate()
         {
+            let asked_about = possible.is_some();
             if let (Some(check), Some((index, existing, confidence))) = (&mut check, possible) {
                 check.taken.insert(existing);
                 let candidate = PossibleDuplicate {
@@ -814,6 +836,12 @@ impl Database {
                     flagged.insert(next_id);
                 }
                 None => {}
+            }
+            if entry == Entry::New && batched.contains(&position) {
+                mark_possible_duplicate(&mut tx);
+                if !asked_about {
+                    flagged.insert(next_id);
+                }
             }
             if entry != Entry::New {
                 outcome.duplicates += 1;

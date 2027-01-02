@@ -1199,6 +1199,17 @@ fn an_unknown_entry_is_new_if_the_earlier_source_has_nothing_near_the_overlap() 
     }
 }
 
+/// The earlier source booked a collective transfer as one, the new one books
+/// each payment (see `super::batches`).
+#[test]
+fn the_payments_of_an_earlier_source_s_total_are_marked() {
+    let (mut db, account) = switched(vec![booked("Old", -300, day(15), None)]);
+    let part = |name, amount, index| booked(name, amount, day(16), Some(&format!("B#{index}")));
+    let parts = vec![part("Rent", -200, 0), part("Power", -100, 1)];
+    let summary = db.apply_sync_batch(second_batch(account, day(5), day(25), parts)).unwrap();
+    assert_eq!((summary.new_transactions, summary.possible_duplicates), (2, 2));
+}
+
 /// One the user entered by hand, one only announced, and one moved on into a
 /// third account aren't compared; and one moved in is, beside a file's.
 #[test]

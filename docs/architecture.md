@@ -3718,6 +3718,27 @@ vanished meanwhile):
   one amount and day, at least one without a name, are taken for one; an
   account set up again through another service has the bookings of the days
   both reported twice and marked where the texts differ.
+- **One total, or each payment** (`sync/batches.rs`): a booking of several
+  payments (a collective transfer, say) may come as one from a sync and payment
+  by payment from a file, or the other way round. All other rules compare equal
+  amounts, so none sees that the money is there twice. Syncs compared with
+  other bookings (the two points above, and after a switch) and imports
+  therefore add up the payments of one booking, and mark the new entries
+  `POSSIBLE_DUPLICATE` where that is exactly the amount of a transaction from
+  another source at most 3 days away: each new payment if the total was there,
+  the total if the payments were. Nothing is ever left out for it, and what was
+  there before gets no mark. Payments are of one booking if they are of one
+  source and day and name the same booking reference (`BOOKING_REFERENCE`, or
+  the number Kontofux gave them, `reference#2`), else the same batch reference,
+  and they count only if as many are there as the bank says (`BATCH_COUNT`): if
+  one was deleted or couldn't be read, nothing is marked. Nor is anything for a
+  deleted total (the money is there once), or for one an entry of the same data
+  is known to be. Of two equal totals it can't be told which it is, so the
+  payments are marked, or both totals. A total is one whatever it says of its
+  payments (`PARTS`). Known limits: in an import such an entry is marked but has
+  no switch among the possible duplicates; a bank that names another number of
+  payments than it lists, or two runs of one batch reference and number on a
+  day, are missed.
 - **Balances**: the bank's booked balance (in the account's currency, not
   older than the stored `balance_date`) becomes the balance with its date
   (fetch day if undated or dated after the fetch day; a stored date after
@@ -4160,7 +4181,9 @@ and a decision counts only for the very pair it was made for. An entry the
 user skips is left out (`ImportCounts::skipped`), and the stored booking
 stays as it is: the bank-synced row stays the reference. One nobody decided
 about is imported, noted with `keys::POSSIBLE_DUPLICATE`: nothing is left
-out unseen. The dialog (`kontofux_app::import_dialog::DuplicateChoices`)
+out unseen. So are the payments of a booking the account has as their total,
+and such a total (§9 "One total, or each payment"); the user isn't asked about
+those. The dialog (`kontofux_app::import_dialog::DuplicateChoices`)
 previews every statement going into one account together, as the import
 pairs them, again until it finds the pairs its decisions name
 (`preview_with_choices`), and shows the pairs on a page of their own, each with a switch:

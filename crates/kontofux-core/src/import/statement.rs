@@ -74,8 +74,8 @@ pub struct ImportSummary {
     /// about them.
     pub completed: usize,
     /// New entries that may be a booking the account has from another
-    /// source (`crate::import::duplicates`). Those not left out are among
-    /// `imported`.
+    /// source (`crate::import::duplicates`), or a part or the total of one
+    /// (`crate::sync::batches`). Those not left out are among `imported`.
     pub possible_duplicates: usize,
     /// Of the possible duplicates, those left out as the user decided.
     pub left_out: usize,
@@ -366,7 +366,7 @@ impl Database {
             replaced_pending: merged.successors,
             skipped_duplicates: merged.duplicates,
             completed: merged.completed,
-            possible_duplicates: check.found.len(),
+            possible_duplicates: check.found.len() + merged.flagged,
             left_out: check.left_out,
             skipped_entries: statement.skipped_entries + other_currency,
             reconciled_payments: reconciled.matched.len(),
