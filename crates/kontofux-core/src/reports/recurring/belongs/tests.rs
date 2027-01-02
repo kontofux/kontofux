@@ -937,11 +937,168 @@ fn an_odd_payment_is_of_the_contract_that_comes_when_the_next_is_expected() {
     push(&mut database, to_insurer(-30_000, date(2026, 11, 15)));
     let today = date(2026, 11, 16);
     let (_, proposal) = proposal(&database, 4, today);
-    for (next, is_it) in [(date(2027, 2, 9), false), (date(2027, 2, 16), true), (date(2027, 3, 16), true)] {
+    let cases = [
+        (60_000, date(2027, 2, 9), false),
+        (60_000, date(2027, 2, 16), true),
+        (60_000, date(2027, 3, 16), true),
+        // Nor with another amount than that contract's.
+        (61_200, date(2027, 3, 1), true),
+        (61_300, date(2027, 3, 1), false),
+        (58_700, date(2027, 3, 1), false),
+    ];
+    for (typed, next, is_it) in cases {
         let mut database = database.clone();
-        database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(65_000), next)).unwrap();
-        let expected = if is_it { vec![(next, 65_000)] } else { vec![(next, 65_000), (date(2027, 3, 1), 60_000)] };
-        assert_eq!(due(&database, today), expected);
+        database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(typed), next)).unwrap();
+        let other = Some((date(2027, 3, 1), 60_000)).filter(|_| !is_it);
+        let mut expected: Vec<(Date, i64)> = [(next, typed)].into_iter().chain(other).collect();
+        expected.sort_unstable();
+        assert_eq!(due(&database, today), expected, "{typed}, {next:?}");
+    }
+}
+
+/// Two contracts with one payee, due on the same day: the partial first
+/// payment of the new one doesn't make them one, before nor after that day.
+#[test]
+fn a_partial_first_payment_takes_no_contract_due_the_same_day() {
+    let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    let mut database = database();
+    for year in 2024..=2026 {
+        push(&mut database, to_insurer(-60_000, date(year, 1, 1)));
+    }
+    push(&mut database, to_insurer(-30_000, date(2026, 11, 15)));
+    let today = date(2026, 11, 16);
+    let (_, proposal) = proposal(&database, 4, today);
+    database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(65_000), date(2027, 1, 1))).unwrap();
+    assert_eq!(due(&database, today), [(date(2027, 1, 1), 60_000), (date(2027, 1, 1), 65_000)]);
+    for order in [[-60_000, -65_000], [-65_000, -60_000]] {
+        let mut database = database.clone();
+        for minor in order {
+            push(&mut database, to_insurer(minor, date(2027, 1, 1)));
+        }
+        let due = due(&database, date(2027, 1, 2));
+        assert_eq!(due, [(date(2028, 1, 1), 60_000), (date(2028, 1, 1), 65_000)], "{order:?}");
+    }
+}
+
+/// Nor one whose amount changed before, nor one the odd payment came in place
+/// of: both amounts are fixed, and the one typed is another.
+#[test]
+fn an_odd_payment_is_of_no_fixed_payment_of_another_amount() {
+    let to_landlord = |minor, day| by_iban("Altbau GmbH", TELEKOM_IBAN, minor, day);
+    let dearer = [-50_000, -50_000, -50_000, -50_000, -54_000, -54_000, -54_000];
+    let cases = [
+        (&[-60_000; 6][..], (1, -30_000), 65_000),
+        (&dearer, (1, -30_000), 59_000),
+        // Dearer since two payments, and the odd one not among them.
+        (&dearer[..6], (14, -300_000), 59_000),
+    ];
+    for (amounts, (odd_day, odd_amount), typed) in cases {
+        let mut database = database();
+        for (month, &minor) in (4..).zip(amounts) {
+            push(&mut database, to_landlord(minor, date(2026, month, 1)));
+        }
+        let last = amounts.len() as u64;
+        let odd = last + 1;
+        let month = if odd_day == 1 { 4 + last as u32 } else { 3 + last as u32 };
+        push(&mut database, to_landlord(odd_amount, date(2026, month, odd_day)));
+        let today = date(2026, month, 16);
+        let (_, proposal) = proposal(&database, odd, today);
+        let next = monthly((2026, month), 1, 1);
+        database.set_manual_recurring(None, proposal.manual(Cadence::Monthly, eur(typed), next)).unwrap();
+        assert_eq!(with(&database, odd, today).transactions, [odd], "{typed}");
+        assert_eq!(with(&database, last, today).transactions, (1..=last).collect::<Vec<_>>(), "{typed}");
+    }
+}
+
+/// The amount typed is compared with what the payments were when the odd one
+/// was marked: they may have become dearer since, also beyond the two years
+/// detection looks back.
+#[test]
+fn an_odd_payment_stays_in_its_recurring_payment_as_that_becomes_dearer() {
+    let rent = |minor, day| by_iban("Altbau GmbH", TELEKOM_IBAN, minor, day);
+    for (months, today) in [(8, date(2023, 7, 2)), (48, date(2026, 11, 2))] {
+        let mut database = database();
+        for month in 6..=11 {
+            push(&mut database, rent(-50_000, date(2022, month, 1)));
+        }
+        push(&mut database, rent(-200_000, date(2022, 11, 14)));
+        let (_, proposal) = proposal(&database, 7, date(2022, 11, 16));
+        let mark = proposal.manual(Cadence::Monthly, eur(50_000), date(2022, 12, 1));
+        database.set_manual_recurring(None, mark).unwrap();
+        for month in 0..months {
+            let minor = if month < 3 { -50_000 } else { -54_000 };
+            push(&mut database, rent(minor, date(2022 + (11 + month) / 12, (11 + month as u32) % 12 + 1, 1)));
+        }
+        let found = only(&database, today);
+        assert!(found.transactions.contains(&7));
+        assert_eq!(found.expected_amount, eur(54_000), "{months}");
+    }
+}
+
+/// A mandate stands for one contract: a varying bill that holds the marked
+/// payment is the one meant, however odd that payment was.
+#[test]
+fn an_odd_bill_by_a_mandate_stays_in_its_varying_bills() {
+    let mut database = database();
+    for (month, minor) in (7..).zip([-3_000, -4_100, -3_500, -4_400, -7_000]) {
+        push(&mut database, debit("Telekom", ALLIANZ, "T-1", minor, date(2026, month, 5)));
+    }
+    let today = date(2026, 11, 6);
+    let (_, proposal) = proposal(&database, 5, today);
+    database.set_manual_recurring(None, proposal.manual(Cadence::Monthly, eur(4_400), date(2026, 12, 15))).unwrap();
+    assert_eq!(only(&database, today).transactions, [1, 2, 3, 4, 5]);
+    assert_eq!(due(&database, today)[0], (date(2026, 12, 15), 4_400));
+}
+
+/// A varying bill without a mandate: the proposed amount is its amount, and so
+/// is a rounded one; another one isn't.
+#[test]
+fn an_odd_bill_by_an_iban_is_of_the_bills_about_the_typed_amount() {
+    let mut database = database();
+    for (month, minor) in (7..).zip([-3_000, -4_100, -3_500, -4_400, -7_000]) {
+        push(&mut database, by_iban("Stadtwerke", TELEKOM_IBAN, minor, date(2026, month, 5)));
+    }
+    let today = date(2026, 11, 6);
+    let (_, proposal) = proposal(&database, 5, today);
+    assert_eq!(proposal.key.amount, eur(4_400));
+    for (typed, is_it) in [(4_400, true), (5_000, true), (5_600, false)] {
+        let mut database = database.clone();
+        database.set_manual_recurring(None, proposal.manual(Cadence::Monthly, eur(typed), date(2026, 12, 5))).unwrap();
+        assert_eq!(Analysis::build(&database, today).recurring.len() == 1, is_it, "{typed}");
+    }
+}
+
+/// The dialog of a recurring payment proposes it as it is: saved unchanged,
+/// its next day and amount stay, whatever was paid beside it last.
+#[test]
+fn a_recurring_payment_saved_unchanged_stays_as_it_is() {
+    let insurer = {
+        let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+        let mut database = database();
+        push(&mut database, to_insurer(-65_000, date(2026, 11, 15)));
+        let (_, first) = proposal(&database, 1, date(2026, 11, 16));
+        database.set_manual_recurring(None, first.manual(Cadence::Yearly, eur(65_000), date(2027, 11, 15))).unwrap();
+        // Much too soon: it says nothing.
+        push(&mut database, to_insurer(-60_000, date(2027, 3, 1)));
+        (database, 2, 1, date(2027, 3, 2))
+    };
+    let landlord = {
+        let mut database = with_new_landlord();
+        push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, 11, 10)));
+        join(&mut database, 7, 6, date(2026, 11, 20));
+        (database, 8, 7, date(2026, 11, 20))
+    };
+    for (mut database, last, counting, today) in [insurer, landlord] {
+        let before = with(&database, counting, today);
+        let due_before = due(&database, today);
+        let (_, proposal) = proposal(&database, last, today);
+        assert_eq!(proposal.transaction, counting);
+        let next = proposal.proposed_next(proposal.cadence, today);
+        let manual = proposal.manual(proposal.cadence, proposal.key.amount, next);
+        database.save_recurring(&proposal, manual).unwrap();
+        let after = with(&database, counting, today);
+        assert_eq!((after.next_date, after.expected_amount), (before.next_date, before.expected_amount));
+        assert_eq!((after.transactions, due(&database, today)), (before.transactions, due_before));
     }
 }
 

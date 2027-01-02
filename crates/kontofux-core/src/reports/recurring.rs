@@ -439,6 +439,9 @@ pub(super) struct Detected {
     /// The day of its first payment as it is paid now: of a marked one,
     /// after its last earlier key.
     since: Date,
+    /// Its latest payment that says what comes next: of a marked one, by its
+    /// payee as paid now, and none that came much too soon.
+    latest: u64,
     /// The latest amount, if it alone differs from fixed earlier ones in a
     /// series whose amount seems to vary by that.
     changed_to: Option<Money>,
@@ -1012,6 +1015,7 @@ fn build(payments: &[&Occurrence], shape: Shape, today: Date, salary: &HashSet<u
         recent_days,
         first,
         since: first,
+        latest: latest.transaction,
         changed_to,
     }
 }

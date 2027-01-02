@@ -1104,9 +1104,11 @@ count on today), then:
   and looks like the payee's other contract: if the user's amount is about that
   payment's, one that was paid before it or has another cadence (the first day
   known may be later, as detection looks back two years); if it isn't (an odd
-  payment), one of another cadence or not paid when the user expects the next
-  payment, also if detection put the odd one into that series, whose amounts
-  seem to vary by it. In doubt both count. They learn: the user's amount counts until a payment
+  payment), one of another cadence, of another amount than the user's (by more
+  than 2 % of what it was when marked; varying ones by more than 15 % or two
+  units) or not paid when the user expects the next payment, also if detection
+  put the odd one into that series, whose amounts seem to vary by it, unless a
+  mandate makes all of them one contract's. In doubt both count. They learn: the user's amount counts until a payment
   comes after the one marked (`transaction`), then the latest one within 15 % or
   two units of that or of the amount learned so far; one further away is learned
   only once detection expects it, too (varying: the median of the up to three

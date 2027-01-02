@@ -40,8 +40,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::sharing::share;
 use super::{
-    build, find_series, near, next_after, same_series, status, typical_day, AmountChange, AmountKind, Cadence, Copies,
-    Detected, Groups, Occurrence, Shape, CLUSTER, FIXED_TOLERANCE_DIVISOR, MANUAL_CONFIDENCE, MAX_TYPICAL_DAY_PAYMENTS,
+    build, find_series, is_fixed, near, next_after, same_series, status, typical_day, AmountChange, AmountKind,
+    Cadence, Copies, Detected, Groups, Occurrence, Shape, CLUSTER, FIXED_TOLERANCE_DIVISOR, MANUAL_CONFIDENCE,
+    MAX_TYPICAL_DAY_PAYMENTS,
 };
 use crate::reports::model::{Direction, EarlierSeries, ManualRecurring, PayeeKey, SeriesKey};
 use crate::{Date, Money};
@@ -320,23 +321,29 @@ fn merged(found: &[Detected], groups: &Groups, by_id: &HashMap<u64, &Occurrence>
             && detected.currency() == key.amount.currency()
     };
     let confirmed = mark.anchor.is_some_and(|anchor| near_amount(anchor, i128::from(key.amount.minor())));
-    // An odd payment may only look like one of a series whose amounts vary.
+    // An odd payment may only look like one of a series whose amounts vary,
+    // unless all are by the mandate of one contract.
     let holds = |detected: &Detected, anchor: &Occurrence| {
+        let of_mandate = matches!(detected.series.key.payee, PayeeKey::Mandate { .. });
         detected.series.transactions.contains(&anchor.transaction)
-            && (confirmed || near_amount(anchor, i128::from(detected.series.expected_amount.minor())))
+            && (confirmed || of_mandate || near_amount(anchor, i128::from(detected.series.expected_amount.minor())))
     };
     // One without the payment it was marked on may be the payee's other
     // contract, however close the amounts are. Where the user confirmed about
     // that payment's amount, it is if it was paid before, or has another
     // cadence (detection looks back two years, so its first day may be later).
-    // Where that was an odd payment, unless it comes when the user expects the
-    // next one. In doubt both count.
+    // Where that was an odd payment, unless it has the amount the user typed
+    // and comes when they expect the next one. In doubt both count.
     let is_another_contract = |detected: &Detected| {
         mark.anchor.is_some_and(|anchor| {
             let of_cadence = detected.series.cadence == mark.marked.cadence;
             let is_its = match confirmed {
                 true => of_cadence && detected.first > anchor.date,
-                false => of_cadence && comes_when_expected(detected, by_id, mark, anchor),
+                false => {
+                    of_cadence
+                        && has_typed_amount(detected, by_id, mark, anchor)
+                        && comes_when_expected(detected, by_id, mark, anchor)
+                }
             };
             !is_its && !holds(detected, anchor)
         })
@@ -371,6 +378,20 @@ fn merged(found: &[Detected], groups: &Groups, by_id: &HashMap<u64, &Occurrence>
         }
     }
     Merged { current, past }
+}
+
+/// Whether the amount the user typed for `mark` (made on `anchor`) is that of
+/// `detected`, one about that amount: what it was then, as it may have become
+/// dearer since. Of varying ones, and of payments since, about is enough.
+fn has_typed_amount(detected: &Detected, by_id: &HashMap<u64, &Occurrence>, mark: &Mark, anchor: &Occurrence) -> bool {
+    let payments = detected.series.transactions.iter().filter_map(|id| by_id.get(id));
+    let before = payments.take_while(|o| (o.date, o.transaction) < (anchor.date, anchor.transaction));
+    let before: Vec<i128> = before.map(|o| magnitude(o)).collect();
+    let typed = i128::from(mark.marked.key.amount.minor());
+    // The odd payment alone may make fixed ones seem to vary.
+    let latest = &before[before.len().saturating_sub(3)..];
+    let varies = detected.series.amount_kind == AmountKind::Variable && !is_fixed(latest);
+    varies || before.last().is_none_or(|last| (typed - last).abs() * FIXED_TOLERANCE_DIVISOR <= *last)
 }
 
 /// Whether a payment of `detected`, or its next one, is on the day the user
@@ -584,6 +605,7 @@ fn build_marked(
     // A payee of before may have been paid on another day of the month.
     let now: Vec<&Occurrence> = payments.iter().copied().filter(|o| mark.payees.contains(&o.payee)).collect();
     let now = if now.is_empty() { payments } else { &now };
+    detected.latest = now.last().map_or(detected.latest, |o| o.transaction);
     let days: Vec<u32> = now.iter().rev().take(MAX_TYPICAL_DAY_PAYMENTS).map(|o| o.date.day()).collect();
     if let Some(day) = typical_day(&days[..days.len().min(cadence.typical_day_payments())]) {
         detected.typical_day = day;

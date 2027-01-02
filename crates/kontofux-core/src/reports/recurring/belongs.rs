@@ -89,7 +89,8 @@ impl Analysis {
             last_date: series.last_date,
             recent_days: detected.recent_days.clone(),
             current: Some((series.cadence, series.next_date)),
-            transaction: series.transactions.last().copied().unwrap_or_default(),
+            // Marked on another one, it would expect the next one after that.
+            transaction: detected.latest,
             existing: series.manual.clone(),
             own: self.transactions_of(index),
             continues: None,
