@@ -25,7 +25,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{is_half_to_double, same_series, Analysis, Copies, Detected, Direction, SeriesStatus, MAX_LATE_DAYS};
+use super::{
+    is_half_to_double, same_series, Analysis, Copies, Detected, Direction, RecurringSeries, SeriesStatus, MAX_LATE_DAYS,
+};
 use crate::reports::edit::ReportDataError;
 use crate::reports::model::{RejectedContinuation, SeriesKey};
 use crate::reports::salary::{name_key, MAX_PAYER_NAME_LEN};
@@ -103,12 +105,14 @@ impl<'a> Missing<'a> {
     }
 
     /// Whether the user said that `transaction` isn't its payment. The key
-    /// said then is the one it was marked with, or about the one it has now.
+    /// said then is one it was marked with, or about the one it has now.
     fn is_rejected(&self, transaction: u64, rejected: &[RejectedContinuation], copies: &Copies) -> bool {
         let series = &self.detected.series;
         let is_its = |key: &SeriesKey| {
-            let marked = series.manual.as_ref().map(|marked| &marked.key);
-            marked.into_iter().chain([&series.key]).any(|own| same_series(own, key))
+            let marked = series.manual.iter();
+            let marked =
+                marked.flat_map(|marked| marked.earlier.iter().map(|earlier| &earlier.key).chain([&marked.key]));
+            marked.chain([&series.key]).any(|own| same_series(own, key))
         };
         rejected.iter().filter(|one| copies.of(one.transaction) == transaction).any(|one| {
             let renamed = copies.other_names(&one.key).into_iter().cloned();
@@ -202,10 +206,30 @@ impl Database {
     /// The user said that it isn't: it isn't suggested for it again.
     pub fn reject_suggested(&mut self, analysis: &Analysis, transaction: u64) -> Result<(), ReportDataError> {
         let series = analysis.suggested_for(transaction).ok_or(ReportDataError::UnknownSeries)?;
-        // A marked one learns new amounts; what it was marked with stays.
-        let key = series.manual.as_ref().map_or(&series.key, |marked| &marked.key);
-        self.reject_continuation(key.clone(), transaction)
+        for key in said_keys(series) {
+            self.reject_continuation(key.clone(), transaction)?;
+        }
+        Ok(())
     }
+
+    /// Whether the user answered since `analysis` was made, which still
+    /// suggests `transaction`.
+    pub fn is_suggestion_answered(&self, analysis: &Analysis, transaction: u64) -> bool {
+        let settings = &self.report_settings;
+        let is_marked = settings.manual_recurring.iter().any(|marked| marked.transaction == transaction);
+        let is_rejected = |key: &SeriesKey| {
+            settings.rejected_continuations.iter().any(|one| one.transaction == transaction && one.key == *key)
+        };
+        is_marked || analysis.suggested_for(transaction).is_some_and(|series| said_keys(series).any(is_rejected))
+    }
+}
+
+/// The keys a "No" about `series` is kept under: a marked one learns new
+/// amounts, and what it was marked with stays; without the mark, it is known by
+/// what it has learned.
+fn said_keys(series: &RecurringSeries) -> impl Iterator<Item = &SeriesKey> {
+    let marked = series.manual.as_ref().map(|marked| &marked.key);
+    marked.into_iter().chain(Some(&series.key).filter(move |key| Some(*key) != marked))
 }
 
 #[cfg(test)]

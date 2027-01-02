@@ -39,9 +39,9 @@ use kontofux_app::undo::UndoOutcome;
 use kontofux_app::unlock_page::{Converted, CreateError, FirstPage, StartOverError, UnlockError, UnlockStage};
 use kontofux_banking::HeldListing;
 use kontofux_core::{
-    AccountType, AutoLock, Currency, Database, DatabaseError, DebitDetails, HeldPayment, Leftovers, Money,
-    PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, ReturnReason, ReturnableDebit,
-    Settings, Timestamp,
+    AccountType, AutoLock, BookingStatus, Currency, Database, DatabaseError, DebitDetails, HeldPayment, Leftovers,
+    Money, PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, ReturnReason,
+    ReturnableDebit, Settings, Timestamp, Transaction,
 };
 
 use support::{Fixture, PASSWORD};
@@ -837,4 +837,67 @@ fn a_database_of_an_older_format_is_converted_and_told_once() {
     ));
     assert_eq!(again.unwrap().unwrap().converted, None, "told once");
     assert_eq!(*stages.borrow(), [UnlockStage::Unlocking]);
+}
+
+/// The answer to whether a payment belongs to a recurring one is kept, can be
+/// undone, and counts once, also if it is given again before the new analysis.
+#[test]
+fn an_answer_about_a_suggested_payment_is_kept_once_and_can_be_undone() {
+    let fixture = Fixture::unlocked("suggestion");
+    let app = &fixture.app;
+    fixture.host.advance(DEBOUNCE);
+    fixture.wait_to_hear("analysis published (any)");
+    let today = app.analysis().unwrap().today();
+    let suggested = app.mutate(Change::Ledger, |db| {
+        let account = add_account(db, "Giro");
+        let mut pay = |iban: &str, minor, days: i64| {
+            let rent = Transaction {
+                counterparty: "Hausverwaltung".into(),
+                counterparty_iban: Some(iban.into()),
+                amount: Money::from_minor(minor, Currency::EUR),
+                booking_date: today.add_days(days),
+                status: BookingStatus::Booked,
+                ..Transaction::default()
+            };
+            db.add_transaction(account, rent).unwrap()
+        };
+        for month in 0..6 {
+            pay("DE89370400440532013000", -50_000, -40 - 30 * month);
+        }
+        pay("DE02500105170137075030", -65_000, -9)
+    });
+    let suggested = suggested.unwrap();
+    let is_asked = || app.analysis().is_some_and(|analysis| analysis.suggested_for(suggested).is_some());
+    fixture.host.advance(DEBOUNCE);
+    fixture.host.run_until(is_asked);
+    let settings = || app.with_database(|db| db.report_settings().clone()).unwrap();
+    let before = settings();
+
+    for belongs in [true, false] {
+        let answered = app.answer_suggestion(suggested, belongs).unwrap().unwrap();
+        let after = settings();
+        assert_eq!(
+            (after.manual_recurring.len(), after.rejected_continuations.len()),
+            match belongs {
+                true => (1, 0),
+                false => (0, 1),
+            }
+        );
+        assert!(answered.message.contains("“Hausverwaltung”"), "{}", answered.message);
+
+        // The analysis is still the one from before.
+        assert!(is_asked());
+        for again in [belongs, !belongs] {
+            assert!(app.answer_suggestion(suggested, again).is_none());
+        }
+        assert_eq!(settings(), after);
+
+        assert_eq!(app.undo(answered.undo), UndoOutcome::Restored);
+        assert_eq!(settings(), before);
+    }
+
+    app.answer_suggestion(suggested, false).unwrap().unwrap();
+    fixture.host.advance(DEBOUNCE);
+    fixture.host.run_until(|| !is_asked());
+    assert!(app.answer_suggestion(suggested, true).is_none(), "nothing is asked");
 }

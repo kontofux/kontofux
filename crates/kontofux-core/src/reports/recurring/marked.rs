@@ -87,7 +87,7 @@ fn same_way(o: &Occurrence, key: &SeriesKey) -> bool {
 }
 
 impl<'a> Mark<'a> {
-    fn new(marked: &'a ManualRecurring, by_id: &HashMap<u64, &'a Occurrence>, copies: &Copies) -> Self {
+    pub(super) fn new(marked: &'a ManualRecurring, by_id: &HashMap<u64, &'a Occurrence>, copies: &Copies) -> Self {
         let mut payees = names(&marked.key, copies);
         let named = payees.len();
         let anchor = by_id.get(&copies.of(marked.transaction)).copied().filter(|o| same_way(o, &marked.key));

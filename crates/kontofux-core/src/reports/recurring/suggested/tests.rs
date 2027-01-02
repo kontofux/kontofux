@@ -320,3 +320,40 @@ fn more_income_than_usual_is_not_suggested() {
         assert_eq!(!found.is_empty(), fits, "{minor}");
     }
 }
+
+/// "No" stays when the mark's amount is changed since, and when a mark that
+/// has learned another amount is removed.
+#[test]
+fn no_stays_when_the_mark_changes_or_goes() {
+    let today = nov(12);
+    // Marked with 500 €, 650 € learned since.
+    let mut learned = super::super::tests::database();
+    for (offset, minor) in [-50_000, -57_000, -65_000, -65_000].into_iter().enumerate() {
+        push(&mut learned, by_iban("Hausverwaltung", TELEKOM_IBAN, minor, monthly((2026, 7), offset as i64, 10)));
+        if offset == 0 {
+            mark_on(&mut learned, &[1], Cadence::Monthly, date(2026, 7, 11));
+        }
+    }
+    push(&mut learned, moved(-80_000, nov(11)));
+    learned.reject_suggested(&Analysis::build(&learned, today), 5).unwrap();
+    assert_eq!(suggested(&learned, today), []);
+
+    let mut removed = learned.clone();
+    let key = removed.report_settings().manual_recurring[0].key.clone();
+    assert!(removed.remove_manual_recurring(&key));
+    // The detected one expects about the amount learned.
+    removed.transactions.retain(|tx| tx.id != 1);
+    assert!(!Analysis::build(&removed, today).recurring.is_empty());
+    assert_eq!(suggested(&removed, today), []);
+
+    let mut changed = with(rented(), &[moved(-65_000, nov(11))]);
+    mark_on(&mut changed, &[6], Cadence::Monthly, date(2026, 10, 12));
+    assert_eq!(suggested(&changed, today), [(50_000, 7)]);
+    changed.reject_suggested(&Analysis::build(&changed, today), 7).unwrap();
+    let analysis = Analysis::build(&changed, today);
+    let proposal = analysis.recurring_proposal(&[changed.transaction(6).unwrap()]).unwrap();
+    let dearer = proposal.manual(Cadence::Monthly, eur(60_000), nov(10));
+    changed.save_recurring(&proposal, dearer).unwrap();
+    assert_eq!(Analysis::build(&changed, today).series_of_transaction(6).unwrap().expected_amount, eur(60_000));
+    assert_eq!(suggested(&changed, today), []);
+}

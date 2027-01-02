@@ -40,6 +40,10 @@ impl App {
     pub fn answer_suggestion(&self, transaction: u64, belongs: bool) -> Option<Result<Undoable, ReportDataError>> {
         let analysis = self.analysis()?;
         let name = analysis.suggested_for(transaction)?.name.clone();
+        // A second click, before the new analysis is there.
+        if self.with_database(|db| db.is_suggestion_answered(&analysis, transaction))? {
+            return None;
+        }
         let answered = self.mutate_with_undo(Change::ReportSettings, |db| match belongs {
             true => db.accept_suggested(&analysis, transaction),
             false => db.reject_suggested(&analysis, transaction),

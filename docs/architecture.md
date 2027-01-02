@@ -1113,8 +1113,9 @@ count on today), then:
   it fits two series; never a transfer or a card bill. "Yes"
   (`Database::accept_suggested`) is "Belongs To" as proposed, but with a next
   payment up to `MAX_LATE_DAYS` late still waited for (nobody sees the date), "No"
-  (`reject_suggested`) a `RejectedContinuation`, which applies to the key the
-  series was marked with and to about the amount it has now.
+  (`reject_suggested`) a `RejectedContinuation` for the key the series was marked
+  with and one for the amount it has now, which apply also to a mark whose
+  amount was changed since (by its earlier keys) and once a mark is removed.
   `recurring(scope)` lists them with monthly totals (savings plans apart from
   fixed costs); `series_transactions`
   resolves a series key for drill-downs.
