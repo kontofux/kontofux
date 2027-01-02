@@ -16,8 +16,8 @@ mod support;
 use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::{AccountFetch, AccountRef, DateRange, FetchRequest, FetchedData, SyncStatements};
 use kontofux_banking::{
-    AccountHeldOrders, Answer, BankBackend, BankErrorKind, Event, HeldOrdersFetch, Interrupted, OrderRequest,
-    PaymentKind, PaymentOutcome, PaymentRequest, Progress, Prompt, SyncHeldOrders, Validate,
+    AccountHeldOrders, Answer, BankBackend, BankErrorKind, Event, HeldOrdersFetch, InstantOrder, InstantOutcome,
+    Interrupted, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest, Progress, Prompt, SyncHeldOrders, Validate,
 };
 use kontofux_banking_fints::mapping::bank_date;
 use kontofux_fints_banking::ops::{SepaDocument, StandingOrderSchedule as BankSchedule};
@@ -640,15 +640,18 @@ fn after_a_refused_tan_for_account_data_nobody_is_asked_for_another_one() {
             .sca(Transaction::ElectronicStatementPdf, Sca::Required);
         for held_orders in [asking_request().held_orders, request().held_orders] {
             let mut app = refusing(scenario.clone(), decoupled);
+            let instant = InstantOrder { order_ref: 1, account: account(fixtures::IBAN), order_id: "IP-1".into() };
+            let wanted = FetchRequest { held_orders, instant_orders: vec![instant], ..asking_request() };
 
-            let (data, asked) = sync_refused(&mut app, &FetchRequest { held_orders, ..asking_request() }, decoupled);
+            let (data, asked) = sync_refused(&mut app, &wanted, decoupled);
 
             assert_eq!(asked, 1, "{decoupled}");
             let kinds: Vec<_> = data.accounts.iter().map(|result| result.outcome.as_ref().unwrap_err().kind).collect();
             assert_eq!(kinds, [BankErrorKind::TanRefused; 2]);
             assert_eq!(lists(&data), [(Became::NotTried, Became::NotTried), (Became::NotTried, Became::NotTried)]);
             assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
-            assert_eq!((sent(&app, "HKCDB"), sent(&app, "HKEKP")), (0, 0));
+            assert_eq!(data.instant_orders[0].outcome, InstantOutcome::NotAnswered);
+            assert_eq!(["HKCDB", "HKIPS", "HKEKP"].map(|segment| sent(&app, segment)), [0; 3]);
         }
     }
 }

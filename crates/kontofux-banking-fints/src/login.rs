@@ -261,8 +261,10 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             return Ok(());
         }
         self.log_in().map_err(|failure| {
+            // A TAN nobody was asked for is no answer of the bank to the login.
+            let asked = !matches!(failure, Failure::NotAsked);
             let error = BankError::from(failure);
-            self.login_refused = refuses_login(error.kind);
+            self.login_refused = asked && refuses_login(error.kind);
             self.ended = Some(error.clone());
             Failure::Stopped(error)
         })
