@@ -1505,6 +1505,11 @@ next day you synchronize. Switched off, the lists are fetched only when you do
 it yourself. Until you choose, a list your bank wants a TAN for is left out of
 synchronizations. The list says which of these applies.
 
+If a TAN is wrong or too late, or you refuse the approval in your bank's app, the
+synchronization asks for no further one: the other lists and the statements due
+wait for the next one, and the summary says so. Enter it with care then: banks
+may lock a TAN method after a few wrong TANs.
+
 An older list stays when a new one can't be fetched, or when your bank sends
 only a part of it. A note above the list says when it may not be up to date: after you sent
 an order that changes it, after restoring a backup, when the last fetch

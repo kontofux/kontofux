@@ -217,7 +217,8 @@ fn kind(error: &Error) -> BankErrorKind {
         // A TAN method or medium to choose first (none chosen, or the bank
         // refused the one chosen), whatever form the refusal took.
         _ if error.remedy() == Remedy::ChooseTanMethod => BankErrorKind::TanMethodRequired,
-        Error::WrongTan(_) | Error::Rejected(_) => BankErrorKind::Rejected,
+        Error::WrongTan(_) => BankErrorKind::TanRefused,
+        Error::Rejected(_) => BankErrorKind::Rejected,
         Error::NotOffered(_) => BankErrorKind::Unsupported,
         Error::OrdersUnsettled(_) => BankErrorKind::OrdersUnsettled,
         Error::Stale => BankErrorKind::Stale,

@@ -107,8 +107,14 @@ pub enum SyncHeldOrders<T> {
     /// The operation ended before the list's turn, or the user cancelled it
     /// meanwhile.
     NotTried,
-    /// The user skipped the TAN or approval the bank asked for.
+    /// The user skipped the TAN or approval the bank asked for; only where one
+    /// may be asked for ([`HeldOrdersFetch::ask_for_tan`]).
     Skipped,
+    /// As [`SyncHeldOrders::Failed`], and with it the operation ended: the
+    /// dialog is gone, or the bank refused the TAN
+    /// ([`crate::BankErrorKind::TanRefused`]), after which nobody is asked for
+    /// another one. What came after it was not tried.
+    Ended(BankError),
 }
 
 /// Held orders of one list, sent ahead of the response they belong to.
@@ -118,14 +124,23 @@ pub enum HeldOrdersBatch {
     ScheduledTransfers(Vec<ListedTransfer>),
 }
 
+/// `error` with texts as short as a list's may be.
+fn cut(mut error: BankError) -> BankError {
+    error.detail = display::line(&error.detail, validate::MAX_HELD_FAILURE_TEXT);
+    error.bank_message = error.bank_message.map(|message| display::message(&message, validate::MAX_HELD_FAILURE_TEXT));
+    error
+}
+
 impl<T> SyncHeldOrders<T> {
     /// Reading failed with `error`, whose texts are cut to what a list may
     /// say ([`validate::MAX_HELD_FAILURE_TEXT`]).
-    pub fn failed(mut error: BankError) -> Self {
-        error.detail = display::line(&error.detail, validate::MAX_HELD_FAILURE_TEXT);
-        error.bank_message =
-            error.bank_message.map(|message| display::message(&message, validate::MAX_HELD_FAILURE_TEXT));
-        Self::Failed(error)
+    pub fn failed(error: BankError) -> Self {
+        Self::Failed(cut(error))
+    }
+
+    /// As [`Self::failed`], for a failure that ended the operation.
+    pub fn ended(error: BankError) -> Self {
+        Self::Ended(cut(error))
     }
 
     /// The listing, if there is one.
@@ -147,9 +162,13 @@ impl<T> SyncHeldOrders<T> {
 impl AccountHeldOrders {
     /// Whether it says what `asked` asks for, and no more.
     pub fn answers(&self, asked: &HeldOrdersFetch) -> bool {
+        let skipped = matches!(self.standing_orders, Some(SyncHeldOrders::Skipped))
+            || matches!(self.scheduled_transfers, Some(SyncHeldOrders::Skipped));
         self.account == asked.account
             && self.standing_orders.is_some() == asked.standing_orders
             && self.scheduled_transfers.is_some() == asked.scheduled_transfers
+            // Nobody skips a TAN nobody was asked for.
+            && (asked.ask_for_tan || !skipped)
     }
 
     /// How many orders its lists hold.
@@ -291,7 +310,7 @@ fn sync_list<T: Validate>(list: &Option<SyncHeldOrders<T>>, unnamed: impl Fn(&T)
             listing.validate()?;
             ensure(listing.orders.iter().all(unnamed), "held_orders", "a reference in a sync")
         }
-        Some(SyncHeldOrders::Failed(error)) => {
+        Some(SyncHeldOrders::Failed(error) | SyncHeldOrders::Ended(error)) => {
             let texts = [Some(&error.detail), error.bank_message.as_ref()];
             let short = texts.into_iter().flatten().all(|text| text.len() <= validate::MAX_HELD_FAILURE_TEXT);
             ensure(short, "held_orders.failed", "too long")?;
@@ -351,7 +370,18 @@ mod tests {
         assert!(!of(vec![not_offered("a"), b.clone(), b.clone()]).answers(&request), "one too many");
         assert!(!of(vec![not_offered("a"), not_offered("b")]).answers(&request), "a list not asked for");
         let silent = AccountHeldOrders { standing_orders: None, ..not_offered("a") };
-        assert!(!of(vec![silent, b]).answers(&request), "nothing said about a list");
+        assert!(!of(vec![silent, b.clone()]).answers(&request), "nothing said about a list");
+
+        let skipped = [
+            AccountHeldOrders { standing_orders: Some(SyncHeldOrders::Skipped), ..not_offered("a") },
+            AccountHeldOrders { scheduled_transfers: Some(SyncHeldOrders::Skipped), ..not_offered("a") },
+        ];
+        let mut asking = request.clone();
+        asking.held_orders[0].ask_for_tan = true;
+        for skipped in skipped {
+            assert!(!of(vec![skipped.clone(), b.clone()]).answers(&request), "nobody was asked for a TAN");
+            assert!(of(vec![skipped, b.clone()]).answers(&asking));
+        }
     }
 
     /// The lists come along with account data only, so that they never make
@@ -384,6 +414,8 @@ mod tests {
         let long = BankError::new(BankErrorKind::Rejected, "d".repeat(1_000)).with_bank_message(&"ü".repeat(1_000));
         let of = |outcome| AccountHeldOrders { standing_orders: Some(outcome), ..not_offered("a") };
         assert!(of(SyncHeldOrders::Failed(long.clone())).validate().is_err());
+        assert!(of(SyncHeldOrders::Ended(long.clone())).validate().is_err());
+        assert!(of(SyncHeldOrders::ended(long.clone())).validate().is_ok());
         let cut = SyncHeldOrders::failed(long);
         assert!(matches!(&cut, SyncHeldOrders::Failed(error) if error.kind == BankErrorKind::Rejected));
         assert!(of(cut).validate().is_ok());

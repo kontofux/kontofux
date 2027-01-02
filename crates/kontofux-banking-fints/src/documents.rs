@@ -26,7 +26,9 @@
 //! only their result. A TAN or approval the bank wants for them the user
 //! may skip: the challenge is cancelled, which sends nothing and keeps the
 //! dialog, and the next account has its turn. Documents handed over before
-//! are kept, and those acknowledged stay so; the others come again.
+//! are kept, and those acknowledged stay so; the others come again. After a
+//! refused TAN or approval none is asked for any more: no further account has
+//! its turn.
 //!
 //! Each account's turn is reported ([`Progress::Statements`]), so the app
 //! can say whose statements a TAN is for.

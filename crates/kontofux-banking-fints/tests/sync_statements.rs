@@ -311,6 +311,20 @@ fn a_skipped_tan_skips_its_account_and_the_next_one_goes_on_in_the_same_dialog()
     }
 }
 
+/// A wrong TAN for one account's statements is the last one asked for: the
+/// next account waits for another sync.
+#[test]
+fn a_wrong_tan_leaves_the_next_account_untried() {
+    let mut app = asking_for_a_tan(&tan_methods()[0], false);
+
+    let data = app.sync(&request(), |script| answers(script, &["000000"])).unwrap();
+
+    assert_account_data_arrived(&data);
+    assert_eq!(failed_kind(&outcomes(&data)[0]), BankErrorKind::TanRefused);
+    assert_eq!(outcomes(&data)[1], SyncStatements::NotTried);
+    assert_eq!(app.tan_prompts().len(), 1);
+}
+
 /// Skipping every one leaves nothing behind for the next sync, and an
 /// approval skipped is never asked about at the bank.
 #[test]

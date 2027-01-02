@@ -28,7 +28,8 @@
 //! ([`Along`]), in its dialog and after all account data, and whatever goes
 //! wrong with one is only its own result. They cause a TAN or an approval only
 //! where the user wants that for the account
-//! ([`HeldOrdersFetch::ask_for_tan`]), and it can be skipped. Otherwise a list
+//! ([`HeldOrdersFetch::ask_for_tan`]), and it can be skipped; a wrong one ends
+//! everything of the sync that is still to come. Otherwise a list
 //! the bank announces one for isn't asked for, and the others are asked for
 //! without one, so that a bank that wants one all the same can only refuse.
 //! None of them logs in again where something before them ended the dialog.
@@ -292,7 +293,11 @@ fn read_along<C: Connector, T>(
     );
     let result = match turns.pop() {
         Some(Turn::Taken(Ok(result))) => result,
-        Some(Turn::Taken(Err(error))) if error.kind != BankErrorKind::Cancelled => SyncHeldOrders::failed(error),
+        Some(Turn::Taken(Err(error))) if error.kind != BankErrorKind::Cancelled => match login.has_ended() {
+            // It hadn't before, or the turn would never have come.
+            true => SyncHeldOrders::ended(error),
+            false => SyncHeldOrders::failed(error),
+        },
         // The operation ended, or the user cancelled it meanwhile.
         _ => SyncHeldOrders::NotTried,
     };
@@ -328,6 +333,7 @@ fn outcome_text<T>(result: &SyncHeldOrders<T>) -> String {
         SyncHeldOrders::NotOffered => "not offered".into(),
         SyncHeldOrders::NeedsTan => "not read, the bank wants a TAN".into(),
         SyncHeldOrders::Failed(error) => format!("failed ({:?})", error.kind),
+        SyncHeldOrders::Ended(error) => format!("failed ({:?}), nothing after it is tried", error.kind),
         SyncHeldOrders::NotTried => "not read, the operation ended".into(),
         SyncHeldOrders::Skipped => "not read, the user skipped the TAN".into(),
     }

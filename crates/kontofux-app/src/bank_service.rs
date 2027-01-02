@@ -262,6 +262,7 @@ impl BankFailure {
                     "Your bank has changed the login data for this connection. Set up the connection again with the new login name or customer ID.",
                 ),
                 BankErrorKind::Rejected => gettext("The bank rejected the request."),
+                BankErrorKind::TanRefused => gettext("The TAN was not accepted, or the approval was refused."),
                 BankErrorKind::OrdersUnsettled => gettext(
                     "Kontofux can't send further orders until you have checked the payment orders whose outcome is unknown. Open Payment Orders and record what your account shows.",
                 ),
@@ -706,6 +707,7 @@ mod tests {
             BankErrorKind::AccessBlocked,
             BankErrorKind::ProductNotRegistered,
             BankErrorKind::Rejected,
+            BankErrorKind::TanRefused,
             BankErrorKind::OrdersUnsettled,
             BankErrorKind::Stale,
             BankErrorKind::NotFound,

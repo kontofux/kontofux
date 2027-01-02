@@ -700,6 +700,11 @@ fn service_messages() -> Vec<ServiceMessage> {
                 },
                 AccountHeldOrders {
                     account: account(),
+                    standing_orders: Some(SyncHeldOrders::Skipped),
+                    scheduled_transfers: Some(SyncHeldOrders::Ended(BankError::cancelled())),
+                },
+                AccountHeldOrders {
+                    account: account(),
                     standing_orders: None,
                     scheduled_transfers: Some(SyncHeldOrders::NotTried),
                 },

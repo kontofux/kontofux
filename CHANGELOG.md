@@ -84,6 +84,9 @@ A release's section is also its release notes on GitHub.
   **Automatic Fetching…** you choose for each account whether its lists come
   with each synchronization, also if your bank asks for a TAN (which you can
   skip), or only when you fetch them.
+- After a wrong TAN or a refused approval for a list or a statement, a
+  synchronization asks for no further one. Before, it went on with the next
+  account, which could lock your TAN method.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without

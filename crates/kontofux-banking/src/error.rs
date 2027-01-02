@@ -91,6 +91,9 @@ pub enum BankErrorKind {
     RateLimited,
     /// The provider's service is not available now.
     ServiceUnavailable,
+    /// The bank refused a TAN (wrong, used before, too late), or the approval
+    /// in its app was refused. Nothing was carried out.
+    TanRefused,
 }
 
 /// What about a request breaks the bank's rules, where the backend can

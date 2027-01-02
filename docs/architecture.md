@@ -488,7 +488,12 @@ link. An unknown number counts as no choice, which asks nobody for a TAN.
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
 for a week not after it failed on three days, and not again on the day the user
-skipped its TAN (`Declined`, no failure). One that needs a TAN nobody is to be
+skipped its TAN (`Declined`, no failure). After a skipped TAN a plain refusal of
+the next list counts as skipped, too: the bank may refuse it only because the
+skipped challenge is still open. A list that ended what the sync still asks for
+(`SyncHeldOrders::Ended`: the dialog is gone, or a TAN or an approval was refused)
+always counts as failed, and with it those not tried after it, so that they pause
+together and the statements have their turn. One that needs a TAN nobody is to be
 asked for is asked for each time: that never causes one.
 
 A list belongs to the link between an account and its bank and goes with it,
@@ -2714,7 +2719,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (52). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (53). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -3335,8 +3340,10 @@ on its own (`sync::apply` → `Database::apply_sync_batch`), then saves. One
 failing account (the bank refusing it, a service it doesn't offer, an
 unreadable document, a wrong TAN) doesn't stop the others; a failure of the
 whole dialog gives every account not read yet that failure (the ones read
-keep their data); a cancel stops the run but keeps what was already
-fetched. Summary toast, or a dialog listing failures with the bank's own
+keep their data); a refused TAN or approval for something the user may skip (a
+list of held orders, statements; `BankErrorKind::TanRefused`) leaves everything
+after it untried, so that a TAN generator out of step can't lock the TAN method;
+a cancel stops the run but keeps what was already fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
 synced without their movements, for a TAN are a sentence of the summary, and

@@ -393,6 +393,7 @@ pub fn not_sent_reason(kind: BankErrorKind) -> NotSentReason {
         BankErrorKind::BadCredentials => NotSentReason::BadCredentials,
         BankErrorKind::AccessBlocked => NotSentReason::AccessBlocked,
         BankErrorKind::Rejected
+        | BankErrorKind::TanRefused
         | BankErrorKind::ProductNotRegistered
         | BankErrorKind::TanMethodRequired
         | BankErrorKind::LoginDataChanged

@@ -262,12 +262,19 @@ impl TestBackend {
     /// The lists of the request's place `index`: no standing orders, and one
     /// scheduled transfer.
     fn held_orders(&self, op: &Operation, index: u32, asked: &HeldOrdersFetch) -> AccountHeldOrders {
-        fn list<T>(given: Result<bool, BankError>, orders: Vec<T>) -> SyncHeldOrders<T> {
+        enum Given {
+            List,
+            NeedsTan,
+            Refused,
+            Interrupted(Interrupted),
+        }
+        fn list<T>(given: Given, orders: Vec<T>) -> SyncHeldOrders<T> {
             match given {
-                Ok(true) => SyncHeldOrders::Read(HeldListing::all(orders)),
-                Ok(false) => SyncHeldOrders::NeedsTan,
-                Err(error) if error.kind == BankErrorKind::Cancelled => SyncHeldOrders::Skipped,
-                Err(error) => SyncHeldOrders::failed(error),
+                Given::List => SyncHeldOrders::Read(HeldListing::all(orders)),
+                Given::NeedsTan => SyncHeldOrders::NeedsTan,
+                Given::Refused => SyncHeldOrders::failed(BankError::new(BankErrorKind::Rejected, "9010")),
+                Given::Interrupted(Interrupted::Skipped) => SyncHeldOrders::Skipped,
+                Given::Interrupted(_) => SyncHeldOrders::NotTried,
             }
         }
         // Whether the bank gives a list; asks for its TAN if that may be.
@@ -276,17 +283,12 @@ impl TestBackend {
                 let bank = lock(&self.bank);
                 (bank.refuses_lists, bank.lists_want_tan)
             };
-            if refused {
-                return Err(BankError::new(BankErrorKind::Rejected, "9010"));
+            match (refused, wants_tan, asked.ask_for_tan) {
+                (true, ..) => Given::Refused,
+                (false, true, true) => self.ask_tan(op, true).map_or_else(Given::Interrupted, |()| Given::List),
+                (false, true, false) => Given::NeedsTan,
+                (false, false, _) => Given::List,
             }
-            if wants_tan && asked.ask_for_tan {
-                match self.ask_tan(op, true) {
-                    Ok(()) => {}
-                    Err(Interrupted::Skipped) => return Err(BankError::cancelled()),
-                    Err(reason) => return Err(reason.into()),
-                }
-            }
-            Ok(!wants_tan || asked.ask_for_tan)
         };
         let transfer = || ListedTransfer {
             payment: HeldPayment {
@@ -2033,6 +2035,31 @@ fn a_tan_for_a_list_is_asked_for_only_where_the_user_chose_that_and_may_be_skipp
     banking.fixture.app.set_held_fetching(account, false);
     let plan = banking.sync_plan_on(banking.today.add_days(1));
     assert!(plan.held_orders.iter().all(|planned| planned.account_id != account), "only by hand");
+}
+
+/// Cancel at a list's TAN is not Skip: the synchronization stops, the account
+/// data are kept, and neither the lists nor the statements count as tried.
+#[test]
+fn cancelling_at_a_list_s_tan_cancels_the_synchronization_and_keeps_the_account_data() {
+    let banking = Banking::new("held-orders-tan-cancel", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    banking.bank().lists_want_tan = true;
+    banking.fixture.app.set_held_fetching(accounts[0], true);
+    let attempts = || {
+        let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
+        banking.read(|db| kinds.map(|kind| db.held_orders_attempt(accounts[0], kind)))
+    };
+    let before = attempts();
+
+    // The script runs out at the first list's TAN: the user cancels.
+    let report = banking.synchronize();
+
+    assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
+    assert!(report.cancelled && report.stopped);
+    assert!(report.held_orders_failed.is_empty() && report.held_orders_skipped.is_empty(), "{report:?}");
+    assert_eq!(attempts(), before);
+    let asks_again = banking.sync_plan().held_orders.iter().any(|planned| planned.account_id == accounts[0]);
+    assert!(asks_again && banking.statements_are_due(), "tried again with the next sync");
 }
 
 /// A bank may refuse the statements while the TAN skipped for a list is open:

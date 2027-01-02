@@ -12,7 +12,7 @@
 //! ([`Database::store_held_orders`], [`Database::asks_for_held_orders`]).
 
 use kontofux_banking::types::SupportedOperations;
-use kontofux_banking::{AccountHeldOrders, HeldOrdersFetch, SyncHeldOrders};
+use kontofux_banking::{AccountHeldOrders, BankErrorKind, HeldOrdersFetch, SyncHeldOrders};
 use kontofux_core::{
     AccountLink, AccountServices, Availability, BankConnection, Database, Date, HeldAttempt, HeldFetching, HeldItems,
     HeldKind, HeldOutcome, HeldStored, ReadHeldOrders, Timestamp,
@@ -75,6 +75,9 @@ pub struct NotBrought {
     pub failed: Vec<u64>,
     /// The user skipped the TAN for a list.
     pub skipped: Vec<u64>,
+    /// The bank refused the TAN or approval for a list, and nothing was asked
+    /// for after it.
+    pub tan_refused: Option<u64>,
 }
 
 /// Keeps what a sync through `connection_id` that started on `today` brought
@@ -88,7 +91,7 @@ pub fn apply(
     today: Date,
     at: Timestamp,
 ) -> NotBrought {
-    let mut keeper = Keeper { database, connection_id, today, at, one_failed: false, one_skipped: false };
+    let mut keeper = Keeper { database, connection_id, today, at, ended: false, one_skipped: false };
     let mut not_brought = NotBrought::default();
     let mut answers: Vec<_> =
         planned.iter().zip(results).filter(|(plan, result)| result.answers(&plan.fetch)).collect();
@@ -96,6 +99,9 @@ pub fn apply(
     answers.sort_by_key(|(plan, _)| plan.fetch.ask_for_tan);
     for (plan, AccountHeldOrders { standing_orders, scheduled_transfers, .. }) in answers {
         let account_id = plan.account_id;
+        if refused_tan(&standing_orders) || refused_tan(&scheduled_transfers) {
+            not_brought.tan_refused = Some(account_id);
+        }
         let became = [
             standing_orders.and_then(|list| keeper.keep(account_id, list, HeldItems::StandingOrders)),
             scheduled_transfers.and_then(|list| keeper.keep(account_id, list, HeldItems::ScheduledTransfers)),
@@ -108,6 +114,10 @@ pub fn apply(
         }
     }
     not_brought
+}
+
+fn refused_tan<T>(list: &Option<SyncHeldOrders<T>>) -> bool {
+    matches!(list, Some(SyncHeldOrders::Ended(error)) if error.kind == BankErrorKind::TanRefused)
 }
 
 /// Counts the lists of `planned` as failed: the backend broke down, perhaps
@@ -127,8 +137,8 @@ struct Keeper<'a> {
     connection_id: u64,
     today: Date,
     at: Timestamp,
-    /// One of them failed.
-    one_failed: bool,
+    /// One of them ended the dialog, or what was asked for in it.
+    ended: bool,
     /// The user skipped the TAN for one of them.
     one_skipped: bool,
 }
@@ -162,16 +172,24 @@ impl Keeper<'_> {
             SyncHeldOrders::Skipped => HeldOutcome::Declined,
             // The bank may refuse the next list while the skipped challenge
             // is open: skipping one must not pause another.
-            SyncHeldOrders::Failed(_) if self.one_skipped => HeldOutcome::Declined,
+            SyncHeldOrders::Failed(error) if self.one_skipped && error.kind == BankErrorKind::Rejected => {
+                HeldOutcome::Declined
+            }
             SyncHeldOrders::Failed(_) => HeldOutcome::Failed,
+            // Whatever was skipped before: what comes after it, such as the
+            // statements, would never have its turn if this didn't count.
+            SyncHeldOrders::Ended(_) => {
+                self.ended = true;
+                HeldOutcome::Failed
+            }
             // One before it ended the dialog, and with it what came after,
             // also the statements. If only that one counted, the next one
             // would do the same on the next days: they pause together.
-            SyncHeldOrders::NotTried if self.one_failed => HeldOutcome::Failed,
-            // No attempt: the next sync asks.
+            SyncHeldOrders::NotTried if self.ended => HeldOutcome::Failed,
+            // The user cancelled, or something else ended the dialog: no
+            // attempt, the next sync asks.
             SyncHeldOrders::NotTried => return None,
         };
-        self.one_failed |= outcome == HeldOutcome::Failed;
         self.one_skipped |= outcome == HeldOutcome::Declined;
         let kind = items(Vec::new()).kind();
         let attempt = HeldAttempt { day: self.today, outcome };

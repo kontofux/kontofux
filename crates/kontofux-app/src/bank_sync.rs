@@ -208,10 +208,11 @@ impl App {
         let kept = self.mutate(Change::Hidden, |db| {
             held_orders::apply(db, plan.connection_id, &plan.held_orders, results, today, Timestamp::now())
         });
-        let NotBrought { failed, skipped } = kept.unwrap_or_default();
+        let NotBrought { failed, skipped, tan_refused } = kept.unwrap_or_default();
         report.held_orders_failed.extend(failed.into_iter().map(|account_id| self.account_name(account_id)));
         let names = skipped.iter().map(|account_id| self.account_name(*account_id));
         report.held_orders_skipped.extend(names);
+        report.tan_refused.extend(tan_refused.map(|account_id| self.account_name(account_id)));
         !skipped.is_empty()
     }
 
@@ -345,6 +346,9 @@ pub struct SyncReport {
     /// Accounts with such a list the user skipped a TAN for (asked again on
     /// another day).
     pub held_orders_skipped: Vec<String>,
+    /// Accounts for whose lists or statements the bank refused the TAN or
+    /// approval: nothing after them was asked for.
+    pub tan_refused: Vec<String>,
     /// Accounts whose statements could not be fetched along (tried again
     /// on another day).
     pub statements_failed: Vec<String>,
@@ -447,6 +451,9 @@ impl SyncReport {
     /// its turn never came (what ended the operation is reported elsewhere)
     /// or the user cancelled it.
     fn add_statements(&mut self, name: String, outcome: &SyncStatements, paused: bool) {
+        if matches!(outcome, SyncStatements::Failed(error) if error.kind == BankErrorKind::TanRefused) {
+            self.tan_refused.push(name.clone());
+        }
         match outcome {
             SyncStatements::Fetched(fetched) => {
                 self.statements_left_at_bank = self.statements_left_at_bank.saturating_add(fetched.left_at_bank);
@@ -559,6 +566,11 @@ impl SyncReport {
             names_text(&self.held_orders_skipped, |names| {
                 // Translators: {accounts} are the names of one or more accounts.
                 gettext("Standing orders or scheduled transfers of {accounts} were skipped; asked again tomorrow.")
+                    .replace("{accounts}", names)
+            }),
+            names_text(&self.tan_refused, |names| {
+                // Translators: {accounts} are the names of one or more accounts.
+                gettext("The TAN or approval for {accounts} was refused, so nothing more was asked for after it.")
                     .replace("{accounts}", names)
             }),
             (self.statements_left_at_bank > 0)
@@ -1068,6 +1080,20 @@ mod tests {
         assert!(report.failures.is_empty() && report.notices.is_empty() && !report.stopped);
         let failed = "Standing orders or scheduled transfers of Giro, Card could not all be fetched.";
         assert_eq!(report.summary(), format!("2 new transactions, 1 account updated. {failed}"));
+    }
+
+    /// Nothing more was asked for: the user should know why the rest is missing.
+    #[test]
+    fn a_refused_tan_is_said_in_the_summary() {
+        let of_a_list = SyncReport { tan_refused: vec!["Giro".into()], ..SyncReport::default() };
+        let mut of_statements = SyncReport::default();
+        let refused = BankError::new(BankErrorKind::TanRefused, "x");
+        of_statements.add_statements("Giro".into(), &SyncStatements::Failed(refused), false);
+        for report in [of_a_list, of_statements] {
+            assert!(report.failures.is_empty() && !report.stopped);
+            let text = "The TAN or approval for Giro was refused, so nothing more was asked for after it.";
+            assert!(report.summary().contains(text), "{}", report.summary());
+        }
     }
 
     #[test]

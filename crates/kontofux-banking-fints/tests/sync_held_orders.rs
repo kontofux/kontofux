@@ -138,6 +138,7 @@ enum Became {
     NotOffered,
     NeedsTan,
     Failed(BankErrorKind),
+    Ended(BankErrorKind),
     NotTried,
     Skipped,
 }
@@ -148,6 +149,7 @@ fn became<T>(list: &Option<SyncHeldOrders<T>>) -> Became {
         SyncHeldOrders::NotOffered => Became::NotOffered,
         SyncHeldOrders::NeedsTan => Became::NeedsTan,
         SyncHeldOrders::Failed(error) => Became::Failed(error.kind),
+        SyncHeldOrders::Ended(error) => Became::Ended(error.kind),
         SyncHeldOrders::NotTried => Became::NotTried,
         SyncHeldOrders::Skipped => Became::Skipped,
     }
@@ -372,7 +374,7 @@ fn a_refusal_that_closes_the_dialog_leaves_the_rest_untried() {
     let data = sync(&mut App::new(scenario), &request());
 
     let lists = lists(&data);
-    assert!(lists[0].0 == all(3) && matches!(lists[0].1, Became::Failed(_)), "{lists:?}");
+    assert!(lists[0].0 == all(3) && matches!(lists[0].1, Became::Ended(_)), "{lists:?}");
     assert_eq!(lists[1], (Became::NotTried, Became::NotTried));
     assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
 }
@@ -417,7 +419,7 @@ fn a_list_that_ends_the_dialog_costs_no_account_data() {
 
         let lists = lists(&data);
         assert_eq!(lists[0].0, all(3), "read before");
-        assert!(matches!(lists[0].1, Became::Failed(_)), "{lists:?}");
+        assert!(matches!(lists[0].1, Became::Ended(_)), "{lists:?}");
         assert_eq!(lists[1], (Became::NotTried, Became::NotTried));
         assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried));
     }
@@ -539,15 +541,59 @@ fn a_tan_that_goes_wrong_never_costs_the_account_data() {
     let not_asked = (Became::NeedsTan, all(0));
 
     let (data, _) = sync_asking(&mut asking(), &mixed, |script| answers(script, &["000000"]));
-    let wrong = lists(&data);
-    assert!(matches!(wrong[0].0, Became::Failed(_)), "{wrong:?}");
-    assert_eq!(wrong[1], not_asked);
+    assert_eq!(lists(&data), [(Became::Ended(BankErrorKind::TanRefused), Became::NotTried), not_asked]);
 
     let (data, _) = sync_asking(&mut asking(), &mixed, |script| script.answer(Answer::Cancel));
     assert_eq!(lists(&data), [(Became::NotTried, Became::NotTried), not_asked], "cancelled");
 
     let (data, _) = sync_asking(&mut asking(), &mixed, |script| script.fail(Interrupted::TimedOut));
     assert_eq!(lists(&data), [(Became::Skipped, Became::NotTried), not_asked], "nobody answered in time");
+}
+
+/// How a status request is answered when the user refuses the approval in the
+/// bank's app: 9941 for the `HKTAN`.
+fn approval_refused() -> Vec<Reshape> {
+    let hktan = Target::Segment(SegmentId::from_static("HKTAN"));
+    vec![
+        Reshape::MessageCode(ReturnCode::PARTLY_FAULTY),
+        Reshape::Clear(hktan),
+        Reshape::add(hktan, ReturnCode::TAN_INVALID),
+        Reshape::Omit(SegmentId::from_static("HITAN")),
+    ]
+}
+
+/// After a refused TAN or approval nothing that could ask for another one has
+/// its turn: a generator out of step would give only wrong ones, and a bank
+/// may lock the TAN method after a few.
+#[test]
+fn after_a_refused_tan_nobody_is_asked_for_another_one() {
+    let methods = [
+        MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
+        MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
+    ];
+    for method in methods {
+        let decoupled = method.id() == fixtures::decoupled_method();
+        let mut scenario = bank()
+            .standing_orders_per_page(50)
+            .tan_methods(vec![method.clone()])
+            .sca(STANDING, Sca::Required)
+            .sca(SCHEDULED, Sca::Required)
+            .sca(Transaction::ElectronicStatementPdf, Sca::Required);
+        if decoupled {
+            scenario = scenario.reshape(At::StatusRequest, approval_refused());
+        }
+        let mut app = App::with_method(scenario, method.id());
+
+        let (data, asked) = sync_asking(&mut app, &asking_request(), |script| match decoupled {
+            true => script.answer(Answer::CheckNow),
+            false => answers(script, &["000000"]),
+        });
+
+        assert_eq!(asked, 1, "{method:?}");
+        let refused = (Became::Ended(BankErrorKind::TanRefused), Became::NotTried);
+        assert_eq!(lists(&data), [refused, (Became::NotTried, Became::NotTried)], "{method:?}");
+        assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
+    }
 }
 
 /// What may ask comes after everything that never does, whatever the order in

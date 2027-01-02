@@ -310,8 +310,10 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
     /// open dialog. The bank's refusal of one account doesn't stop the
     /// others; after a failure that ends the dialog (a refused PIN, a lost
     /// connection, a cancelled challenge, a refusal with which the bank closes
-    /// it), here or in an earlier call, or
-    /// once the user cancelled, no further account has its turn.
+    /// it), here or in an earlier call, or once the user cancelled, no further
+    /// account has its turn. Nor does any after a refused TAN or approval for
+    /// something the user may skip: a TAN generator out of step would only give
+    /// more wrong ones, and some banks lock the TAN method after a few.
     pub fn each_account<W, T>(
         &mut self,
         accounts: &[Account],
@@ -333,7 +335,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             let result = identity::resolve_account(accounts, account_of(wanted)).and_then(|account| {
                 each(self, index, wanted, account).map_err(|failure| {
                     let closed = !self.bank.is_logged_in() && !self.dialog_lost;
-                    let ends = closed || ends_dialog(&failure);
+                    let tan_refused = matches!(failure, Failure::Bank(Error::WrongTan(_)));
+                    let ends = closed || ends_dialog(&failure) || tan_refused && self.asking == Asking::Skippable;
                     let error = BankError::from(failure);
                     if ends {
                         self.ended = Some(error.clone());
@@ -386,12 +389,14 @@ fn refuses_login(kind: BankErrorKind) -> bool {
             | BankErrorKind::LoginDataChanged
             | BankErrorKind::TanMethodRequired
             | BankErrorKind::Rejected
+            | BankErrorKind::TanRefused
     )
 }
 
 /// Whether `failure` ends the dialog, so that no other account can be
 /// served in it. The bank's refusal of one account, or of what it offers,
-/// doesn't, nor does a TAN the user skipped (the library keeps the dialog).
+/// doesn't, nor does a refused TAN or one the user skipped (the library keeps
+/// the dialog).
 fn ends_dialog(failure: &Failure) -> bool {
     !matches!(
         failure,

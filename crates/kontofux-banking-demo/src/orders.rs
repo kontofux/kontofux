@@ -312,7 +312,7 @@ pub(crate) fn authorize_list(op: &Operation) -> Result<(), BankError> {
     match enter_tan(op, None) {
         Authorization::Given => Ok(()),
         Authorization::Refused(reason) => {
-            Err(BankError::new(BankErrorKind::Rejected, "the TAN was refused").with_bank_message(reason))
+            Err(BankError::new(BankErrorKind::TanRefused, "the TAN was refused").with_bank_message(reason))
         }
         Authorization::Declined => Err(BankError::cancelled()),
     }
