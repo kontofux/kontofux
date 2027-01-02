@@ -792,3 +792,94 @@ fn a_payment_in_place_of_a_missing_one_is_an_older_one() {
     assert!(!joined.continued().unwrap().goes_on);
     assert_eq!(due(&database, today)[0], (date(2027, 1, 10), 50_000));
 }
+
+/// A payment that became the dearer one of another contract leaves the payee's
+/// other contract alone, though the amounts are now close to each other.
+#[test]
+fn a_contract_that_became_dearer_takes_none_of_the_payees_other_one() {
+    let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    // Household each 1 March, the car each 15 November, or both monthly.
+    let mut yearly = database();
+    for year in 2024..=2026 {
+        push(&mut yearly, to_insurer(-60_000, date(year, 3, 1)));
+    }
+    for year in 2023..=2025 {
+        push(&mut yearly, to_insurer(-45_000, date(year, 11, 15)));
+    }
+    push(&mut yearly, to_insurer(-65_000, date(2026, 11, 15)));
+    let mut both_monthly = database();
+    for month in 9..=11 {
+        push(&mut both_monthly, to_insurer(-60_000, date(2026, month, 1)));
+    }
+    for month in 8..=10 {
+        push(&mut both_monthly, to_insurer(-45_000, date(2026, month, 15)));
+    }
+    push(&mut both_monthly, to_insurer(-65_000, date(2026, 11, 15)));
+
+    for (database, household, car) in [
+        (yearly, [date(2027, 3, 1), date(2028, 3, 1)], [date(2027, 11, 15), date(2028, 11, 15)]),
+        (both_monthly, [date(2026, 12, 1), date(2027, 1, 1)], [date(2026, 12, 15), date(2027, 1, 15)]),
+    ] {
+        let today = date(2026, 11, 16);
+        let mut answered = database.clone();
+        answered.accept_suggested(&Analysis::build(&database, today), 7).unwrap();
+        let mut joined = database;
+        join(&mut joined, 7, 6, today);
+        for mut database in [answered, joined] {
+            for (today, paid) in [(today, None), (household[0].add_days(1), Some(household[0]))] {
+                if let Some(paid) = paid {
+                    push(&mut database, to_insurer(-60_000, paid));
+                }
+                let due = due(&database, today);
+                let first = |minor| due.iter().find(|(_, due)| *due == minor).map(|(day, _)| *day);
+                assert_eq!(first(60_000), Some(household[usize::from(paid.is_some())]), "{today}: {due:?}");
+                assert_eq!(first(65_000), Some(car[0]), "{today}: {due:?}");
+                assert_each_in_one(&database, today);
+                assert_eq!(with(&database, 7, today).transactions, [4, 5, 6, 7]);
+            }
+        }
+    }
+}
+
+/// The user marks an odd payment and types the usual amount: that is the
+/// recurring payment meant.
+#[test]
+fn an_odd_payment_marked_with_the_usual_amount_is_in_that_recurring_payment() {
+    let mut database = database();
+    for month in 6..=11 {
+        push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, month, 1)));
+    }
+    push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -200_000, date(2026, 11, 14)));
+    let today = date(2026, 11, 16);
+    let (analysis, proposal) = proposal(&database, 7, today);
+    assert!(analysis.series_of_transaction(7).is_none());
+    let marked = proposal.manual(Cadence::Monthly, eur(50_000), date(2026, 12, 1));
+    database.set_manual_recurring(None, marked).unwrap();
+    assert_eq!(only(&database, today).transactions, [1, 2, 3, 4, 5, 6, 7]);
+}
+
+/// The old payee's extra payment says nothing about when the new one is paid.
+#[test]
+fn the_next_payment_follows_the_new_payees_last_one() {
+    let mut database = database();
+    for month in 5..=11 {
+        push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -5_000, date(2026, month, 10)));
+    }
+    let new = by_iban("Neubau GmbH", "DE02500105170137075030", -6_000, date(2026, 10, 22));
+    push(&mut database, new);
+    let today = date(2026, 11, 12);
+    let (analysis, proposal) = proposal(&database, 8, today);
+    let old = analysis.series_of_transaction(7).unwrap();
+    let joined = analysis.joined(&proposal, old).unwrap();
+    assert!(joined.continued().unwrap().goes_on);
+    let proposed = joined.proposed_next(joined.cadence, today);
+    assert_eq!(proposed, date(2026, 11, 22));
+
+    for chosen in [proposed, date(2026, 11, 24)] {
+        let mut database = database.clone();
+        database.save_recurring(&joined, joined.manual(joined.cadence, joined.key.amount, chosen)).unwrap();
+        let goes_on = with(&database, 8, today);
+        assert_eq!((goes_on.next_date, goes_on.last_date), (chosen, date(2026, 11, 10)));
+        assert_eq!(due(&database, today)[0], (chosen, 6_000));
+    }
+}

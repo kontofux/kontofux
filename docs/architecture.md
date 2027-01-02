@@ -1074,7 +1074,9 @@ count on today), then:
   `ManualRecurring` series (marked by the user, `recurring/marked.rs`) take the
   payee's payments within 15 % or two units of their amount and merge with the
   detected series of the same key (the user's cadence, amount and next date
-  win; confidence 100). They learn: the user's amount counts until a payment
+  win; confidence 100), but never with one that was paid before the marked
+  payment and doesn't hold it, if the user's amount is about that payment's:
+  that is the payee's other contract, whose amount is only close now. They learn: the user's amount counts until a payment
   comes after the one marked (`transaction`), then the latest one within 15 % or
   two units of that or of the amount learned so far; one further away is learned
   only once detection expects it, too (varying: the median of the up to three
@@ -1094,7 +1096,8 @@ count on today), then:
   is an older one. Nothing is written to transactions. A payment by an old key after
   that day isn't taken: the detected series, or the mark that was continued and
   stays stored beneath, goes on with it, so in doubt the forecast counts a
-  payment too many rather than one too few. Each payment is in one series only:
+  payment too many rather than one too few. The next date counts from the last
+  payment to the payee of now, not from such an extra one. Each payment is in one series only:
   a mark that continues another is made before it, and where several marks could
   take the payments of one payee, they are shared out one to one per cycle, by
   the smallest total difference from the learned amounts
@@ -1107,7 +1110,8 @@ count on today), then:
   same way, in the same currency, between half and double the amount and with
   its latest payment's IBAN, creditor id or name; none if two would fit, or if
   it fits two series; never a transfer or a card bill. "Yes"
-  (`Database::accept_suggested`) is "Belongs To" as proposed, "No"
+  (`Database::accept_suggested`) is "Belongs To" as proposed, but with a next
+  payment up to `MAX_LATE_DAYS` late still waited for (nobody sees the date), "No"
   (`reject_suggested`) a `RejectedContinuation`, which applies to the key the
   series was marked with and to about the amount it has now.
   `recurring(scope)` lists them with monthly totals (savings plans apart from

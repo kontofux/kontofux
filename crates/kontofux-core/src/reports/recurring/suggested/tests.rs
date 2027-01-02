@@ -286,3 +286,20 @@ fn a_varying_bill_with_a_new_mandate_is_suggested_whatever_its_amount() {
     assert_eq!((goes_on.transactions.len(), goes_on.next_date), (5, date(2026, 12, 10)));
     assert_eq!(analysis.recurring.len(), 1);
 }
+
+/// The next one may be late already when the user answers: it is still waited
+/// for as any late payment is.
+#[test]
+fn yes_still_expects_a_payment_that_is_late() {
+    let database = with(rented(), &[moved(-65_000, nov(11))]);
+    for (day, next) in [(12, date(2026, 12, 11)), (26, date(2026, 12, 11)), (27, date(2027, 1, 11))] {
+        let mut database = database.clone();
+        let today = date(2026, 12, day);
+        database.accept_suggested(&Analysis::build(&database, today), 7).unwrap();
+        let analysis = Analysis::build(&database, today);
+        let series = analysis.series_of_transaction(7).unwrap();
+        assert_eq!((series.next_date, series.is_reliable()), (next, true), "on {day} December");
+        let detected = analysis.recurring.iter().find(|detected| detected.series == *series).unwrap();
+        assert_eq!(detected.due(today, today.add_days(40)).next(), Some(next), "on {day} December");
+    }
+}

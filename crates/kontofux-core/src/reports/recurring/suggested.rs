@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{is_half_to_double, same_series, Analysis, Copies, Detected, Direction, SeriesStatus};
+use super::{is_half_to_double, same_series, Analysis, Copies, Detected, Direction, SeriesStatus, MAX_LATE_DAYS};
 use crate::reports::edit::ReportDataError;
 use crate::reports::model::{RejectedContinuation, SeriesKey};
 use crate::reports::salary::{name_key, MAX_PAYER_NAME_LEN};
@@ -189,7 +189,8 @@ impl Database {
             analysis.joined(&proposal, series)
         });
         let joined = joined.ok_or(ReportDataError::UnknownSeries)?;
-        let next = joined.proposed_next(joined.cadence, analysis.today());
+        // Nobody sees this date: one that is late is still waited for.
+        let next = joined.proposed_next(joined.cadence, analysis.today().add_days(-MAX_LATE_DAYS));
         let marked = joined.manual(joined.cadence, joined.key.amount, next);
         self.save_recurring(&joined, marked)
     }

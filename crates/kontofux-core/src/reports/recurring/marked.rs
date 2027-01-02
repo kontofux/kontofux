@@ -318,11 +318,20 @@ fn merged(found: &[Detected], groups: &Groups, by_id: &HashMap<u64, &Occurrence>
             && series.key.direction == key.direction
             && detected.currency() == key.amount.currency()
     };
+    // One paid before the payment it was marked on that doesn't hold that one,
+    // though the amount the user confirmed is about that payment's: the payee's
+    // other contract, however close the amounts are.
+    let confirmed = mark.anchor.filter(|anchor| near_amount(anchor, i128::from(key.amount.minor())));
+    let is_another_contract = |detected: &Detected| {
+        confirmed.is_some_and(|anchor| {
+            detected.first <= anchor.date && !detected.series.transactions.contains(&anchor.transaction)
+        })
+    };
     let of_amount = |amount: Money| {
         mark.payees.iter().find_map(|payee| {
             let named = SeriesKey { payee: payee.clone(), amount, ..key.clone() };
             find_series(found.iter().map(|d| &d.series), &named)
-                .filter(|&index| detected_for(&found[index], key, &mark.payees))
+                .filter(|&index| detected_for(&found[index], key, &mark.payees) && !is_another_contract(&found[index]))
         })
     };
     let holds_anchor = |detected: &Detected| {
@@ -535,11 +544,13 @@ fn build_marked(
         let since = payments.iter().map(|o| o.date).find(|date| *date > until);
         detected.since = since.unwrap_or(detected.series.last_date);
     }
-    let following = next_after(cadence, detected.typical_day, detected.series.last_date);
+    // The old payee may have been paid once more since.
+    let last_date = now.last().map_or(detected.series.last_date, |o| o.date);
+    let following = next_after(cadence, detected.typical_day, last_date);
     let series = &mut detected.series;
     // The user's date until a payment comes within half a cadence of it.
     series.next_date = match marked.next {
-        Some(next) if series.last_date < next.add_days(-(cadence.days() / 2)) => next,
+        Some(next) if last_date < next.add_days(-(cadence.days() / 2)) => next,
         _ => following,
     };
     series.status = status(cadence, series.next_date, today);
