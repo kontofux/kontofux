@@ -88,9 +88,15 @@ fn is_plain(text: &str, max_len: usize) -> bool {
 }
 
 /// The IBAN names the account; a BIC is left out or added by the bank, and by
-/// Kontofux itself once it has looked it up.
+/// Kontofux itself once it has looked it up. Either may write the one of a head
+/// office with its branch code or without.
 fn may_be_same_bic(own: &Option<String>, other: &Option<String>) -> bool {
-    own.as_ref().zip(other.as_ref()).is_none_or(|(own, other)| own == other)
+    own.as_ref().zip(other.as_ref()).is_none_or(|(own, other)| head_office(own) == head_office(other))
+}
+
+/// A BIC of 8 characters is the one of the head office, whose branch is `XXX`.
+fn head_office(bic: &str) -> &str {
+    bic.strip_suffix("XXX").filter(|bank| bank.len() == 8).unwrap_or(bic)
 }
 
 impl TrustedPayee {
@@ -361,6 +367,12 @@ mod tests {
         let (none, one, other) = (add(None), add(Some("BYLADEM1001")), add(Some("COBADEFFXXX")));
         assert!(none.has_result_of(&one) && one.has_result_of(&none) && one.has_result_of(&one));
         assert!(!one.has_result_of(&other));
+        // The head office's, with its branch code or without.
+        let (short, branch) = (add(Some("COBADEFF")), add(Some("COBADEFF100")));
+        assert!(short.has_result_of(&other) && other.has_result_of(&short));
+        assert!(!branch.has_result_of(&short) && !branch.has_result_of(&other) && !short.has_result_of(&one));
+        let listed = TrustedPayee { bic: Some("COBADEFF".into()), ..entry() };
+        assert!(listed.says(&TrustedPayeeDetails { bic: Some("COBADEFFXXX".into()), ..details() }));
     }
 
     /// Entries a bank lists by their id alone aren't one and the same.
