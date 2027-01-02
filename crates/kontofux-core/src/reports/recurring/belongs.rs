@@ -125,7 +125,7 @@ impl Analysis {
                 let is_own = series.transactions.contains(&proposal.transaction);
                 let same_way = series.key.direction == proposal.key.direction
                     && detected.currency() == proposal.key.amount.currency();
-                let joins = if proposal.last_date < series.last_date {
+                let joins = if !self.goes_on_with(detected, proposal) {
                     own.is_none_or(|own| own.series.status != SeriesStatus::Active)
                 } else {
                     // It may have been paid once more beside the new one.
@@ -137,6 +137,24 @@ impl Analysis {
             .collect();
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.transactions.cmp(&b.1.transactions)));
         candidates.into_iter().map(|(_, series)| series).collect()
+    }
+
+    /// Whether `detected` would go on with `proposal`, and not have it as an
+    /// older payment: also if its old payee was paid once more on its day after
+    /// the first payment to another one.
+    fn goes_on_with(&self, detected: &Detected, proposal: &RecurringProposal) -> bool {
+        let series = &detected.series;
+        if proposal.last_date >= series.last_date {
+            return true;
+        }
+        let day_of = |id: u64| self.rows.iter().find(|row| row.transaction == id).map(|row| row.booked);
+        let [.., before, _] = series.transactions[..] else { return false };
+        let (low, high) = series.cadence.gap_range();
+        proposal.key.payee != series.key.payee
+            && self.own_series(proposal).is_none()
+            && day_of(before).is_some_and(|before| {
+                before < proposal.last_date && (low..=high).contains(&before.days_until(series.last_date))
+            })
     }
 
     /// `proposal` once it belongs to `series` (one of
@@ -153,7 +171,7 @@ impl Analysis {
             before.map(|earlier| EarlierSeries { until: earlier.until.min(until), ..earlier }).chain(own).collect()
         };
         let shown = |goes_on| Continued { name: series.name.clone(), amount: series.expected_amount, goes_on };
-        if proposal.last_date < series.last_date {
+        if !self.goes_on_with(detected, proposal) {
             let until = proposal.last_date;
             let joined = Joined {
                 transactions: proposal.own.clone(),
@@ -165,7 +183,8 @@ impl Analysis {
             let going_on = self.series_proposal(index, series.key.payee.clone());
             return Some(RecurringProposal { continues: Some(joined), ..going_on });
         }
-        let until = self.own_since(proposal).add_days(-1);
+        // Also what was paid once more beside the new one: it isn't to come again.
+        let until = self.own_since(proposal).add_days(-1).max(series.last_date);
         let joined = Joined {
             transactions: self.transactions_of(index),
             keys: marked_as(series.manual.as_ref(), until),

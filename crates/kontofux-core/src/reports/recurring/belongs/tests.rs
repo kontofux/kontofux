@@ -743,3 +743,44 @@ fn a_mark_from_long_ago_stays_with_the_series_that_became_dearer() {
     assert_eq!(found.manual, Some(mark));
     assert_each_in_one(&database, today());
 }
+
+/// 500 € to the landlord on the 10th of May to October 2026, and 650 € to a
+/// new one on 8 November (id 7).
+fn with_new_landlord() -> Database {
+    let mut database = database();
+    for month in 5..=10 {
+        push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, month, 10)));
+    }
+    push(&mut database, by_iban("Neubau GmbH", "DE02500105170137075030", -65_000, date(2026, 11, 8)));
+    database
+}
+
+#[test]
+fn a_new_payee_goes_on_though_the_old_one_was_paid_once_more() {
+    let mut database = with_new_landlord();
+    push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, 11, 10)));
+    let today = date(2026, 11, 20);
+    assert_eq!(offered(&database, 7, today), [("Altbau GmbH".to_string(), 50_000)]);
+    let joined = join(&mut database, 7, 6, today);
+    assert!(joined.continued().unwrap().goes_on);
+    let goes_on = with(&database, 7, today);
+    assert_eq!((goes_on.expected_amount, goes_on.transactions.len()), (eur(65_000), 8));
+    let due = due(&database, today);
+    assert_eq!(due[0], (date(2026, 12, 8), 65_000));
+    assert!(due.iter().all(|(_, minor)| *minor == 65_000), "{due:?}");
+    assert_each_in_one(&database, today);
+}
+
+#[test]
+fn a_payment_in_place_of_a_missing_one_is_an_older_one() {
+    // Paid to the other one in November only.
+    let mut database = with_new_landlord();
+    push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, 12, 10)));
+    let today = date(2026, 12, 12);
+    assert!(!join(&mut database.clone(), 7, 6, today).continued().unwrap().goes_on);
+    // Paid twice since: the old one goes on.
+    push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, date(2026, 11, 10)));
+    let joined = join(&mut database, 7, 6, today);
+    assert!(!joined.continued().unwrap().goes_on);
+    assert_eq!(due(&database, today)[0], (date(2027, 1, 10), 50_000));
+}

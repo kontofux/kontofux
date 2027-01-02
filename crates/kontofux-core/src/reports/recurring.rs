@@ -521,12 +521,26 @@ impl Copies {
     }
 }
 
+/// What the payments of two copies of an account are compared by, besides day
+/// and amount.
+#[derive(Debug, Clone, Copy)]
+enum Compared {
+    ByPayee,
+    ByName,
+    WithoutPayee,
+}
+
+impl Compared {
+    const IN_TURN: [Compared; 3] = [Compared::ByPayee, Compared::ByName, Compared::WithoutPayee];
+}
+
 /// `occurrences` without those another copy of the same account has too
 /// (`banks`: per account index the account it is at the bank): same day,
 /// amount and payee, as often as one copy has it. Copies may name the payee
 /// differently (one has the IBAN, the other only the name), so what is left
-/// then is compared without it, and gets the payee's name in the latest copy:
-/// a payment only the older one has is one of the same series.
+/// then is compared by the name alone, and after that without any, and gets
+/// the payee's name in the latest copy: a payment only the older one has is one
+/// of the same series.
 pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) -> (Vec<Occurrence>, Copies) {
     let kept_twice = |bank: &u32| banks.iter().filter(|other| *other == bank).count() > 1;
     let kept_twice: Vec<bool> = banks.iter().map(kept_twice).collect();
@@ -546,16 +560,22 @@ pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) ->
     // By what is kept, the accounts that have it.
     let mut held_by: HashMap<u64, Vec<u32>> = HashMap::new();
     let named = |one: &Occurrence| (banks[one.account as usize], one.amount > 0, one.payee.clone());
-    for by_payee in [true, false] {
+    for compared in Compared::IN_TURN {
         let mut kept: HashMap<Payment, Vec<(u64, PayeeKey)>> = HashMap::new();
         occurrences.retain(|one| {
             if !kept_twice[one.account as usize] {
                 return true;
             }
+            let payee = match compared {
+                Compared::ByPayee => Some(one.payee.clone()),
+                Compared::ByName => match name_key(&one.name) {
+                    name if name.is_empty() => return true,
+                    name => Some(PayeeKey::Name(name)),
+                },
+                Compared::WithoutPayee => None,
+            };
             let bank = banks[one.account as usize];
-            let kept = kept
-                .entry((bank, one.date, one.amount, one.currency, by_payee.then(|| one.payee.clone())))
-                .or_default();
+            let kept = kept.entry((bank, one.date, one.amount, one.currency, payee)).or_default();
             let own = held_by.remove(&one.transaction).unwrap_or_else(|| vec![one.account]);
             let same = kept.iter().find(|(same, _)| held_by[same].iter().all(|account| !own.contains(account)));
             let Some((id, payee)) = same.cloned() else {
@@ -578,10 +598,12 @@ pub(super) fn without_copies(mut occurrences: Vec<Occurrence>, banks: &[u32]) ->
             one.payee = name.clone();
         }
     }
-    // What the first pass found to be one the second one found to be another.
-    let of_first: Vec<(u64, u64)> =
-        copies.same.iter().filter_map(|(&copy, same)| Some((copy, *copies.same.get(same)?))).collect();
-    copies.same.extend(of_first);
+    // What a pass found to be one a later one found to be another.
+    for _ in 1..Compared::IN_TURN.len() {
+        let of_earlier: Vec<(u64, u64)> =
+            copies.same.iter().filter_map(|(&copy, same)| Some((copy, *copies.same.get(same)?))).collect();
+        copies.same.extend(of_earlier);
+    }
     (occurrences, copies)
 }
 

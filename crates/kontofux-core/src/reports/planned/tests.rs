@@ -1857,3 +1857,53 @@ fn two_equal_payments_on_a_day_stay_two_on_an_account_kept_twice() {
     let (single, copies) = crate::reports::recurring::without_copies(occurrences.collect(), &[0, 0]);
     assert_eq!((single.len(), copies.same.len()), (2, 1));
 }
+
+#[test]
+fn two_payees_of_the_same_amount_on_a_day_are_paired_by_their_names() {
+    let one = |id: u64, account: u32, name: &str, iban: Option<&str>| {
+        let tx = Transaction { id, ..tx(name, iban, -700, nov(3)) };
+        crate::reports::recurring::Occurrence::new(&tx, account, Counterpart::None, None).unwrap()
+    };
+    // The copies list them the other way round.
+    let occurrences = vec![
+        one(1, 0, "Verein", None),
+        one(2, 0, "Musikschule", None),
+        one(3, 1, "Musikschule", Some(CLUB)),
+        one(4, 1, "VEREIN", Some(LANDLORD)),
+    ];
+    let (single, copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0]);
+    assert_eq!(single.len(), 2);
+    let pairs = copies.same.iter().map(|(&copy, &same)| (copy.min(same), copy.max(same)));
+    assert_eq!(pairs.collect::<std::collections::BTreeSet<_>>(), [(1, 4), (2, 3)].into());
+
+    // One has neither name nor IBAN in common: it is the one left over.
+    let occurrences = vec![
+        one(1, 0, "Verein", None),
+        one(2, 0, "Musikschule", None),
+        one(3, 1, "Musikschule", Some(CLUB)),
+        one(4, 1, "VEREIN 1900 E.V.", Some(LANDLORD)),
+    ];
+    let (single, copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0]);
+    assert_eq!((single.len(), copies.same.len()), (2, 2));
+    assert!(copies.same.contains_key(&4) != copies.same.contains_key(&1));
+    assert_eq!(copies.of(2), copies.of(3));
+}
+
+#[test]
+fn what_is_found_by_payee_by_name_and_without_any_is_one() {
+    let one = |id: u64, account: u32, name: &str, iban: Option<&str>| {
+        let tx = Transaction { id, ..tx(name, iban, -700, nov(3)) };
+        crate::reports::recurring::Occurrence::new(&tx, account, Counterpart::None, None).unwrap()
+    };
+    let occurrences = vec![
+        one(1, 0, "Verein 1900", Some(LANDLORD)),
+        one(2, 1, "Verein", Some(CLUB)),
+        one(3, 2, "Verein", None),
+        one(4, 3, "Verein", None),
+    ];
+    let (single, copies) = crate::reports::recurring::without_copies(occurrences, &[0, 0, 0, 0]);
+    assert_eq!(single.len(), 1);
+    let kept = single[0].transaction;
+    assert_eq!(copies.same.len(), 3);
+    assert!(copies.same.values().all(|&same| same == kept), "{:?}", copies.same);
+}

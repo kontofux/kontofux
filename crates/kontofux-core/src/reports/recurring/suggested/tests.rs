@@ -12,6 +12,7 @@ use super::super::tests::{
     by_iban, database, date, debit, eur, mark_on, monthly, push, tx, GIRO_IBAN, SAVINGS_IBAN, TELEKOM_IBAN,
 };
 use super::super::{Analysis, Cadence, RecurringDecision, SeriesStatus};
+use crate::reports::BuiltinCategory;
 use crate::{AccountType, BookingStatus, Currency, Database, Date, Money, Transaction};
 
 const OTHER_IBAN: &str = "DE02500105170137075030";
@@ -203,7 +204,17 @@ fn no_pending_payment_transfer_or_card_bill_is_suggested() {
     let pending = Transaction { status: BookingStatus::Pending, ..moved(-65_000, nov(11)) };
     assert_eq!(suggested(&with(rented(), &[pending]), today), []);
     let to_savings = by_iban("Hausverwaltung", SAVINGS_IBAN, -65_000, nov(11));
-    assert_eq!(suggested(&with(rented(), &[to_savings]), today), []);
+    assert_eq!(suggested(&with(rented(), std::slice::from_ref(&to_savings)), today), []);
+    // Nor is one of another category, or what the user says is a transfer.
+    let in_category = |builtin, payment: &Transaction| {
+        let database = rented();
+        let category = database.categories.iter().find(|category| category.builtin == Some(builtin)).unwrap().id;
+        with(database, &[Transaction { category_id: Some(category), ..payment.clone() }])
+    };
+    assert_eq!(suggested(&in_category(BuiltinCategory::Housing, &to_savings), today), []);
+    let other = moved(-65_000, nov(11));
+    assert_eq!(suggested(&in_category(BuiltinCategory::Transfers, &other), today), []);
+    assert_eq!(suggested(&in_category(BuiltinCategory::Housing, &other), today).len(), 1);
 
     let paid = |minor, day| tx("Kreditkartenabrechnung Visa", minor, day);
     let mut bills = with(rented_from(&paid), &[paid(-65_000, nov(11))]);
@@ -249,4 +260,29 @@ fn a_payment_on_an_account_kept_twice_is_one() {
     let analysis = Analysis::build(&database, nov(12));
     database.reject_suggested(&analysis, found[0].1).unwrap();
     assert_eq!(suggested(&database, nov(12)), []);
+}
+
+#[test]
+fn a_varying_bill_with_a_new_mandate_is_suggested_whatever_its_amount() {
+    let creditor = "DE98ZZZ09999999999";
+    let mut database = database();
+    for (month, minor) in [(7, -8_000), (8, -9_500), (9, -8_800), (10, -9_000)] {
+        push(&mut database, debit("Stadtwerke", creditor, "S-1", minor, date(2026, month, 10)));
+    }
+    // Marked by hand with its last payment.
+    let analysis = Analysis::build(&database, date(2026, 10, 12));
+    let proposal = analysis.recurring_proposal(&[database.transaction(4).unwrap()]).unwrap();
+    let marked = proposal.manual(proposal.cadence, proposal.key.amount, nov(10));
+    database.save_recurring(&proposal, marked).unwrap();
+
+    push(&mut database, debit("Stadtwerke", creditor, "S-2", -13_000, nov(10)));
+    let today = nov(12);
+    let found = suggested(&database, today);
+    assert_eq!(found.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [5]);
+    let analysis = Analysis::build(&database, today);
+    database.accept_suggested(&analysis, 5).unwrap();
+    let analysis = Analysis::build(&database, today);
+    let goes_on = analysis.series_of_transaction(5).unwrap();
+    assert_eq!((goes_on.transactions.len(), goes_on.next_date), (5, date(2026, 12, 10)));
+    assert_eq!(analysis.recurring.len(), 1);
 }

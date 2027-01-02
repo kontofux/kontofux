@@ -570,7 +570,8 @@ for the new payment and pick the existing one under **Belongs To** (the
 likeliest is at the top, ended ones are listed, too). It goes on with the new
 payment: one entry with its whole history, its rhythm, the new amount and the
 next date, all of which you can change before saving. The old amount isn't
-expected any more; you don't have to end the old entry first. If the old payee
+expected any more; you don't have to end the old entry first. This also works
+if the old payee was paid once more after the first payment to the new one. If it
 is paid again later, that payment counts as a recurring payment of its own.
 Choosing an older payment only adds it to the history. **Remove Mark**
 separates them again: if you had marked the new payment before, mark it again,

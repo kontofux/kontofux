@@ -1045,8 +1045,8 @@ count on today), then:
   both directions, own transfers included (for the forecast; never listed),
   excluded categories (card statements) left out, and a payment both copies of
   an account kept twice have (same day, amount and payee; what is left then
-  without the payee, which one copy may know by IBAN and the other only by
-  name) taken once; what else that copy has of the payee gets the name the
+  by the name alone, as one copy may know the payee by IBAN and the other only
+  by name, and at last without it) taken once; what else that copy has of the payee gets the name the
   other one gives it, if they agree on one (`without_copies`). What the user
   marked or decided stays stored under the payee's name of then and applies to
   the payments under the other one, too (`Copies::other_names`). Grouped by payee (creditor
@@ -1088,7 +1088,10 @@ count on today), then:
   with it, and `Database::save_recurring` stores the mark with what the old
   payments were known by as its `earlier` keys, each made from a payment as its
   bank or file names the payee (of every copy) and valid up to the day before
-  the change. Nothing is written to transactions. A payment by an old key after
+  the change, or up to the old payee's last payment if that was paid once more
+  after it: a payment to another payee goes on also where the old one was paid
+  once after it and just one cycle after its payment before; any other earlier payment
+  is an older one. Nothing is written to transactions. A payment by an old key after
   that day isn't taken: the detected series, or the mark that was continued and
   stays stored beneath, goes on with it, so in doubt the forecast counts a
   payment too many rather than one too few. Each payment is in one series only:
