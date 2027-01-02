@@ -1098,15 +1098,22 @@ count on today), then:
   `ManualRecurring` series (marked by the user, `recurring/marked.rs`) take the
   payee's payments within 15 % or two units of their amount and merge with the
   detected series of the same key (the user's cadence, amount and next date
-  win; confidence 100), but never with one that was paid before the marked
-  payment and doesn't hold it, if the user's amount is about that payment's:
-  that is the payee's other contract, whose amount is only close now. They learn: the user's amount counts until a payment
+  win; confidence 100), but not with one that doesn't hold the marked payment
+  and looks like the payee's other contract: if the user's amount is about that
+  payment's, one that was paid before it or has another cadence (the first day
+  known may be later, as detection looks back two years); if it isn't (an odd
+  payment), one of another cadence or not paid when the user expects the next
+  payment, also if detection put the odd one into that series, whose amounts
+  seem to vary by it. In doubt both count. They learn: the user's amount counts until a payment
   comes after the one marked (`transaction`), then the latest one within 15 % or
   two units of that or of the amount learned so far; one further away is learned
   only once detection expects it, too (varying: the median of the up to three
   latest of those, the user's amount standing in for missing ones). A payment
   about the learned amount belongs to them, too, unless it comes within half a
-  cadence.
+  cadence. One so early that is about the user's amount belongs to them, but
+  changes neither amount nor next date, unless it is the one the user expects
+  or detection has it in the series. The user's next date holds until another
+  payment than the marked one comes near it.
   `Analysis::recurring_proposal` prefills the dialog.
   A payment can continue another recurring payment ("Belongs To",
   `recurring/belongs.rs`): `Analysis::recurring_candidates` lists which, the

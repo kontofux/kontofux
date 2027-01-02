@@ -359,7 +359,7 @@ pub struct ManualRecurring {
     pub cadence: Cadence,
     /// The next payment as the user set it; `None` to follow the payments
     /// (one cadence after the latest). It applies until a payment comes
-    /// within half a cadence before it.
+    /// within half a cadence before it, other than `transaction`.
     pub next: Option<Date>,
     /// The payment it was marked on, which belongs to it whatever its
     /// amount or payee (it may no longer exist).

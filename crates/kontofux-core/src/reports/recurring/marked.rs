@@ -25,7 +25,8 @@
 //   15 % or two currency units) belong to it. The user's amount counts until
 //   a payment comes after the one it was marked on; then the latest one
 //   counts (varying: the median of up to three), and one within the same
-//   range of that amount belongs to it, too: it learns.
+//   range of that amount belongs to it, too: it learns. Not from one that
+//   comes much too soon after the last, which only belongs to it.
 // - The payments by its earlier keys, each up to its last day, are its past.
 //   What is paid by an old key after that day isn't: if a series was detected
 //   there, or was marked, it goes on with these payments.
@@ -39,8 +40,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::sharing::share;
 use super::{
-    build, find_series, near, next_after, same_series, status, typical_day, AmountChange, AmountKind, Copies, Detected,
-    Groups, Occurrence, Shape, CLUSTER, FIXED_TOLERANCE_DIVISOR, MANUAL_CONFIDENCE, MAX_TYPICAL_DAY_PAYMENTS,
+    build, find_series, near, next_after, same_series, status, typical_day, AmountChange, AmountKind, Cadence, Copies,
+    Detected, Groups, Occurrence, Shape, CLUSTER, FIXED_TOLERANCE_DIVISOR, MANUAL_CONFIDENCE, MAX_TYPICAL_DAY_PAYMENTS,
 };
 use crate::reports::model::{Direction, EarlierSeries, ManualRecurring, PayeeKey, SeriesKey};
 use crate::{Date, Money};
@@ -318,13 +319,26 @@ fn merged(found: &[Detected], groups: &Groups, by_id: &HashMap<u64, &Occurrence>
             && series.key.direction == key.direction
             && detected.currency() == key.amount.currency()
     };
-    // One paid before the payment it was marked on that doesn't hold that one,
-    // though the amount the user confirmed is about that payment's: the payee's
-    // other contract, however close the amounts are.
-    let confirmed = mark.anchor.filter(|anchor| near_amount(anchor, i128::from(key.amount.minor())));
+    let confirmed = mark.anchor.is_some_and(|anchor| near_amount(anchor, i128::from(key.amount.minor())));
+    // An odd payment may only look like one of a series whose amounts vary.
+    let holds = |detected: &Detected, anchor: &Occurrence| {
+        detected.series.transactions.contains(&anchor.transaction)
+            && (confirmed || near_amount(anchor, i128::from(detected.series.expected_amount.minor())))
+    };
+    // One without the payment it was marked on may be the payee's other
+    // contract, however close the amounts are. Where the user confirmed about
+    // that payment's amount, it is if it was paid before, or has another
+    // cadence (detection looks back two years, so its first day may be later).
+    // Where that was an odd payment, unless it comes when the user expects the
+    // next one. In doubt both count.
     let is_another_contract = |detected: &Detected| {
-        confirmed.is_some_and(|anchor| {
-            detected.first <= anchor.date && !detected.series.transactions.contains(&anchor.transaction)
+        mark.anchor.is_some_and(|anchor| {
+            let of_cadence = detected.series.cadence == mark.marked.cadence;
+            let is_its = match confirmed {
+                true => of_cadence && detected.first > anchor.date,
+                false => of_cadence && comes_when_expected(detected, by_id, mark, anchor),
+            };
+            !is_its && !holds(detected, anchor)
         })
     };
     let of_amount = |amount: Money| {
@@ -335,8 +349,7 @@ fn merged(found: &[Detected], groups: &Groups, by_id: &HashMap<u64, &Occurrence>
         })
     };
     let holds_anchor = |detected: &Detected| {
-        detected_for(detected, key, &mark.payees)
-            && mark.anchor.is_some_and(|anchor| detected.series.transactions.contains(&anchor.transaction))
+        detected_for(detected, key, &mark.payees) && mark.anchor.is_some_and(|anchor| holds(detected, anchor))
     };
     let of_learned_amount =
         || of_amount(Money::from_minor_i128(learned_amount(mark, groups), key.amount.currency()).ok()?);
@@ -360,6 +373,32 @@ fn merged(found: &[Detected], groups: &Groups, by_id: &HashMap<u64, &Occurrence>
     Merged { current, past }
 }
 
+/// Whether a payment of `detected`, or its next one, is on the day the user
+/// expects the next one of `mark` (made on `anchor`) after that; if its first
+/// one is later, on such a day some cycles on.
+fn comes_when_expected(
+    detected: &Detected,
+    by_id: &HashMap<u64, &Occurrence>,
+    mark: &Mark,
+    anchor: &Occurrence,
+) -> bool {
+    let cadence = mark.marked.cadence;
+    let next = mark.marked.next.unwrap_or_else(|| next_after(cadence, anchor.date.day(), anchor.date));
+    let mut expected = next;
+    while expected < detected.first && !is_on(detected.first, expected, cadence) {
+        expected = next_after(cadence, next.day(), expected);
+    }
+    let payments = detected.series.transactions.iter().filter_map(|id| by_id.get(id)).map(|o| o.date);
+    payments.chain([detected.series.next_date]).any(|date| is_on(date, expected, cadence))
+}
+
+/// Whether a payment on `date` is the one expected on `expected`, as far as the
+/// gaps of `cadence` vary.
+fn is_on(date: Date, expected: Date, cadence: Cadence) -> bool {
+    let (shortest, longest) = cadence.gap_range();
+    expected.days_until(date).abs() * 2 <= longest - shortest
+}
+
 /// Adds the series of `mark` (see above). Nothing without a payment.
 fn add(
     found: &mut Vec<Detected>,
@@ -372,9 +411,10 @@ fn add(
 ) {
     let key = &mark.marked.key;
     let merged = merged(found, groups, by_id, mark);
-    // What it got may be in a series that isn't its own.
+    // What it got, or was marked on, may be in a series that isn't its own.
+    let is_own = |id: u64| shares.own.contains(&id) || mark.anchor.is_some_and(|anchor| anchor.transaction == id);
     let holds_own = |detected: &Detected| {
-        detected.series.manual.is_none() && detected.series.transactions.iter().any(|id| shares.own.contains(id))
+        detected.series.manual.is_none() && detected.series.transactions.iter().any(|&id| is_own(id))
     };
     let holding = found.iter().enumerate().filter(|(_, detected)| holds_own(detected)).map(|(index, _)| index);
     let mut indices: Vec<usize> = merged.past.keys().copied().chain(merged.current).chain(holding).collect();
@@ -384,7 +424,7 @@ fn add(
     let is_merged = |index: &usize| merged.past.contains_key(index) || merged.current == Some(*index);
     let kept = found.iter().enumerate().filter(|(index, _)| !is_merged(index));
     // What another mark has taken by now stays its.
-    let is_theirs = |detected: &Detected, id: u64| detected.series.manual.is_some() || !shares.own.contains(&id);
+    let is_theirs = |detected: &Detected, id: u64| detected.series.manual.is_some() || !is_own(id);
     let theirs = kept.flat_map(|(_, one)| one.series.transactions.iter().filter(move |id| is_theirs(one, **id)));
     let theirs: HashSet<u64> = theirs.chain(&shares.others).copied().collect();
     let of_payees = |payees: &[PayeeKey], key: &SeriesKey| {
@@ -413,6 +453,8 @@ fn add(
     // The amounts since the user confirmed theirs.
     let mut later: Vec<i128> = Vec::new();
     let mut latest = None;
+    // Those that say nothing about the next one's amount and day.
+    let mut too_soon: HashSet<u64> = HashSet::new();
     for o in of_payees(&mark.payees, key) {
         let is_later = marked_on.is_none_or(|marked_on| (o.date, o.transaction) > marked_on);
         if taken.contains(&o.transaction) && !is_later {
@@ -435,7 +477,10 @@ fn add(
             continue;
         }
         taken.insert(o.transaction);
-        if is_later {
+        let is_expected = mark.marked.next.is_some_and(|next| is_on(o.date, next, mark.marked.cadence));
+        if soon && !is_expected && !merged_now.contains(&o.transaction) {
+            too_soon.insert(o.transaction);
+        } else if is_later {
             // One far from what is expected may be a single one: a bonus, a
             // refund set off, a first month in part.
             if own || learned {
@@ -452,7 +497,7 @@ fn add(
         payments.sort_unstable_by_key(|o| (o.date, o.transaction));
         payments
     };
-    let payments = by_date(&mut taken.iter().copied());
+    let payments = by_date(&mut taken.iter().copied().filter(|id| !too_soon.contains(id)));
     if payments.is_empty() {
         return;
     }
@@ -473,7 +518,11 @@ fn add(
     // What the old one was says how the amount behaves, until there is more.
     replaced.sort_by_key(|&(index, _)| (Some(index) != merged.current, index));
     let now = replaced.first().map(|(index, detected)| (Some(*index) == merged.current, detected));
-    found.push(build_marked(&payments, mark, now, (amount, &later), today, salary));
+    let mut marked = build_marked(&payments, mark, now, (amount, &later), today, salary);
+    if !too_soon.is_empty() {
+        marked.series.transactions = by_date(&mut taken.iter().copied()).iter().map(|o| o.transaction).collect();
+    }
+    found.push(marked);
 }
 
 /// The detected series with only `rest` of its payments, if any.
@@ -548,9 +597,12 @@ fn build_marked(
     let last_date = now.last().map_or(detected.series.last_date, |o| o.date);
     let following = next_after(cadence, detected.typical_day, last_date);
     let series = &mut detected.series;
-    // The user's date until a payment comes within half a cadence of it.
+    // The user's date until a payment comes within half a cadence of it, not
+    // counting the one it was marked on.
+    let is_marked_on = now.last().is_some_and(|o| mark.is_anchor(o));
     series.next_date = match marked.next {
         Some(next) if last_date < next.add_days(-(cadence.days() / 2)) => next,
+        Some(next) if is_marked_on && last_date < next => next,
         _ => following,
     };
     series.status = status(cadence, series.next_date, today);

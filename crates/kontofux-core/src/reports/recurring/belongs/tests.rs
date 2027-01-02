@@ -858,6 +858,182 @@ fn an_odd_payment_marked_with_the_usual_amount_is_in_that_recurring_payment() {
     assert_eq!(only(&database, today).transactions, [1, 2, 3, 4, 5, 6, 7]);
 }
 
+/// The payments detection looks at reach back two years. A contract whose
+/// payments go further back is another one still once the marked payment is
+/// older than that.
+#[test]
+fn a_mark_of_years_ago_takes_none_of_the_payees_other_contract() {
+    let to_insurer = |minor, day| tx("Allianz", minor, day);
+    for first_year in [2021, 2025] {
+        let mut database = database();
+        let mut marked = 0;
+        for year in 2021..=2027 {
+            for month in 1..=12 {
+                if year >= first_year {
+                    push(&mut database, to_insurer(-5_500, date(year, month, 1)));
+                }
+                if month == 11 {
+                    push(&mut database, to_insurer(-6_000, date(year, 11, 15)));
+                    if year == 2024 {
+                        marked = database.transactions.len() as u64;
+                    }
+                }
+            }
+        }
+        let until = |today: Date| {
+            let mut database = database.clone();
+            database.transactions.retain(|tx| tx.booking_date <= today);
+            database
+        };
+        let then = date(2024, 11, 16);
+        let (_, proposal) = proposal(&until(then), marked, then);
+        let mark = proposal.manual(Cadence::Yearly, eur(6_000), date(2025, 11, 15));
+        for (today, yearly) in [(date(2026, 1, 2), date(2026, 11, 15)), (date(2027, 1, 2), date(2027, 11, 15))] {
+            let mut database = until(today);
+            database.set_manual_recurring(None, mark.clone()).unwrap();
+            let due = due(&database, today);
+            let first = |minor| due.iter().find(|(_, due)| *due == minor).map(|(day, _)| *day);
+            let case = format!("{first_year}, {today}: {due:?}");
+            assert_eq!(first(5_500), Some(date(today.year(), 2, 1)), "{case}");
+            assert_eq!(first(6_000), Some(yearly), "{case}");
+        }
+    }
+}
+
+/// A new contract marked on its first, partial payment with its full amount:
+/// the payee's other one of about that amount goes on beside it.
+#[test]
+fn a_partial_first_payment_takes_none_of_the_payees_other_contract() {
+    let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    let mut database = database();
+    for year in 2024..=2026 {
+        push(&mut database, to_insurer(-60_000, date(year, 3, 1)));
+    }
+    push(&mut database, to_insurer(-30_000, date(2026, 11, 15)));
+    let today = date(2026, 11, 16);
+    let (_, proposal) = proposal(&database, 4, today);
+    database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(65_000), date(2027, 1, 1))).unwrap();
+
+    let first = |database: &Database, today, minor| {
+        due(database, today).iter().find(|(_, due)| *due == minor).map(|(day, _)| *day)
+    };
+    assert_eq!(first(&database, today, 60_000), Some(date(2027, 3, 1)));
+    assert_eq!(first(&database, today, 65_000), Some(date(2027, 1, 1)));
+    push(&mut database, to_insurer(-65_000, date(2027, 1, 1)));
+    let today = date(2027, 1, 2);
+    assert_eq!(first(&database, today, 60_000), Some(date(2027, 3, 1)));
+    assert_eq!(first(&database, today, 65_000), Some(date(2028, 1, 1)));
+}
+
+/// The same where the user expects it not long before the other contract's: a
+/// yearly payment comes up to about two weeks early or late.
+#[test]
+fn an_odd_payment_is_of_the_contract_that_comes_when_the_next_is_expected() {
+    let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    let mut database = database();
+    for year in 2024..=2026 {
+        push(&mut database, to_insurer(-60_000, date(year, 3, 1)));
+    }
+    push(&mut database, to_insurer(-30_000, date(2026, 11, 15)));
+    let today = date(2026, 11, 16);
+    let (_, proposal) = proposal(&database, 4, today);
+    for (next, is_it) in [(date(2027, 2, 9), false), (date(2027, 2, 16), true), (date(2027, 3, 16), true)] {
+        let mut database = database.clone();
+        database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(65_000), next)).unwrap();
+        let expected = if is_it { vec![(next, 65_000)] } else { vec![(next, 65_000), (date(2027, 3, 1), 60_000)] };
+        assert_eq!(due(&database, today), expected);
+    }
+}
+
+/// Once the payments of then are older than what detection looks at, the
+/// series is still the one the user meant; also if its day changes later.
+#[test]
+fn an_odd_payment_stays_in_its_recurring_payment_for_years() {
+    let rent = |day| by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, day);
+    for changes in [false, true] {
+        let mut database = database();
+        for month in 6..=11 {
+            push(&mut database, rent(date(2022, month, 1)));
+        }
+        push(&mut database, by_iban("Altbau GmbH", TELEKOM_IBAN, -200_000, date(2022, 11, 14)));
+        let (_, proposal) = proposal(&database, 7, date(2022, 11, 16));
+        let mark = proposal.manual(Cadence::Monthly, eur(50_000), date(2022, 12, 1));
+        database.set_manual_recurring(None, mark).unwrap();
+        let months = if changes { 7 } else { 48 };
+        for month in 0..months {
+            let day = if changes && month >= 3 { 12 } else { 1 };
+            push(&mut database, rent(date(2022 + (11 + month) / 12, (11 + month as u32) % 12 + 1, day)));
+        }
+        let today = if changes { date(2023, 6, 13) } else { date(2026, 11, 2) };
+        let next = if changes { date(2023, 7, 12) } else { date(2026, 12, 1) };
+        let found = only(&database, today);
+        assert!(found.transactions.contains(&7));
+        assert_eq!((found.next_date, found.expected_amount), (next, eur(50_000)), "changes: {changes}");
+    }
+}
+
+/// A late payment was marked and the next one came on time: detection knows
+/// both, so it is no payment too soon.
+#[test]
+fn a_payment_on_time_after_a_late_marked_one_counts() {
+    let rent = |day| by_iban("Altbau GmbH", TELEKOM_IBAN, -50_000, day);
+    let mut database = database();
+    for month in 4..=10 {
+        push(&mut database, rent(date(2026, month, 1)));
+    }
+    push(&mut database, rent(date(2026, 11, 20)));
+    let (_, proposal) = proposal(&database, 8, date(2026, 11, 21));
+    let mark = proposal.manual(Cadence::Monthly, eur(50_000), date(2026, 12, 20));
+    push(&mut database, rent(date(2026, 12, 1)));
+    // A date before the marked payment, which no dialog gives, says nothing.
+    for next in [None, Some(date(2026, 10, 1))] {
+        let mut database = database.clone();
+        database.set_manual_recurring(None, ManualRecurring { next, ..mark.clone() }).unwrap();
+        let series = only(&database, date(2026, 12, 2));
+        assert_eq!((series.last_date, series.next_date), (date(2026, 12, 1), date(2027, 1, 1)));
+        database.transactions.retain(|tx| tx.id < 9);
+        assert!(only(&database, date(2026, 11, 21)).next_date > date(2026, 11, 20), "{next:?}");
+    }
+}
+
+/// An odd payment marked with another cadence than the payee's other payments
+/// have is another contract, also if one of them is expected that day.
+#[test]
+fn an_odd_payment_of_another_cadence_takes_no_contract() {
+    let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    let mut database = database();
+    for month in 5..=11 {
+        push(&mut database, to_insurer(-60_000, date(2026, month, 1)));
+    }
+    push(&mut database, to_insurer(-30_000, date(2026, 11, 15)));
+    let today = date(2026, 11, 16);
+    let (_, proposal) = proposal(&database, 8, today);
+    database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(65_000), date(2026, 12, 1))).unwrap();
+    let due = due(&database, today);
+    assert_eq!(due[..3], [(date(2026, 12, 1), 60_000), (date(2026, 12, 1), 65_000), (date(2027, 1, 1), 60_000)]);
+}
+
+/// A payment of about the amount that comes much too soon is in the recurring
+/// payment, but says nothing about its amount or day.
+#[test]
+fn a_payment_much_too_soon_changes_neither_amount_nor_day() {
+    let to_insurer = |minor, day| by_iban("Allianz", TELEKOM_IBAN, minor, day);
+    let mut database = database();
+    push(&mut database, to_insurer(-65_000, date(2026, 11, 15)));
+    let (_, proposal) = proposal(&database, 1, date(2026, 11, 16));
+    database.set_manual_recurring(None, proposal.manual(Cadence::Yearly, eur(65_000), date(2027, 11, 15))).unwrap();
+    push(&mut database, to_insurer(-60_000, date(2027, 3, 1)));
+    let today = date(2027, 3, 2);
+    let series = only(&database, today);
+    assert_eq!((series.next_date, series.expected_amount), (date(2027, 11, 15), eur(65_000)));
+    assert_eq!(series.transactions, [1, 2]);
+
+    // The next one counts again, and then the day of the month is its.
+    push(&mut database, to_insurer(-68_000, date(2027, 11, 17)));
+    let series = with(&database, 3, date(2027, 11, 18));
+    assert_eq!((series.next_date, series.expected_amount), (date(2028, 11, 17), eur(68_000)));
+}
+
 /// The old payee's extra payment says nothing about when the new one is paid.
 #[test]
 fn the_next_payment_follows_the_new_payees_last_one() {
