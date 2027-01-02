@@ -161,6 +161,12 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
+        let on_suggestion = Box::new(move |transaction, belongs| {
+            if let Some(win) = weak.upgrade() {
+                win.answer_suggestion(transaction, belongs);
+            }
+        });
+        let weak = self.downgrade();
         let on_account = Box::new(move |account| {
             if let Some(win) = weak.upgrade() {
                 crate::accounts::select(&win.imp().account_list, AccountFilter::Account(account));
@@ -171,6 +177,7 @@ impl KontofuxWindow {
             on_period_changed,
             on_recurring,
             on_series_edit,
+            on_suggestion,
             on_account,
         });
 
@@ -527,6 +534,16 @@ impl KontofuxWindow {
                 .replace("{payee}", &name);
                 self.show_undo_toast(&message, token);
             }
+            Some(Err(error)) => self.show_toast(&report_error_message(error)),
+            None => {}
+        }
+    }
+
+    /// Records whether `transaction` belongs to the recurring payment it was
+    /// suggested for, with a toast to undo it.
+    pub(crate) fn answer_suggestion(&self, transaction: u64, belongs: bool) {
+        match self.app().core().answer_suggestion(transaction, belongs) {
+            Some(Ok(done)) => self.show_undo_toast(&done.message, done.undo),
             Some(Err(error)) => self.show_toast(&report_error_message(error)),
             None => {}
         }

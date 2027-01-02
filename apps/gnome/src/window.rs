@@ -700,6 +700,12 @@ impl KontofuxWindow {
             }
         });
         let weak = self.downgrade();
+        let on_suggestion_answered = Box::new(move |id, belongs| {
+            if let Some(win) = weak.upgrade() {
+                win.answer_suggestion(id, belongs);
+            }
+        });
+        let weak = self.downgrade();
         let on_transfer_changed = Box::new(move |id, transfer: bool| {
             if let Some(win) = weak.upgrade() {
                 win.set_transfer_marks(std::iter::once(id).collect(), transfer);
@@ -743,6 +749,7 @@ impl KontofuxWindow {
             on_batch_edit,
             on_category_requested,
             on_recurring_requested,
+            on_suggestion_answered,
             on_transfer_changed,
             on_depot_record_requested,
             on_return_debit_requested,

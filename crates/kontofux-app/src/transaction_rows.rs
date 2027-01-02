@@ -231,13 +231,15 @@ pub(crate) fn transfer_label(tx: &Transaction, names: &RowNames, analysis: Optio
 
 /// What a transaction row shows besides the transaction itself: what the
 /// analysis (and the names of categories and accounts) make of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RowLabels {
     pub category: Option<CategoryLabel>,
     /// It moved money between the user's accounts.
     pub transfer: Option<TransferLabel>,
     /// The recurring payment it belongs to (in its details).
     pub recurring: Option<SeriesMembership>,
+    /// The recurring payment it may belong to, by name: the details ask.
+    pub suggested: Option<String>,
 }
 
 impl RowLabels {
@@ -247,6 +249,7 @@ impl RowLabels {
             category: effective_category(tx, &names.categories, analysis),
             transfer: transfer_label(tx, names, analysis),
             recurring: analysis.and_then(|analysis| analysis.series_of_transaction(tx.id)).map(SeriesMembership::of),
+            suggested: analysis.and_then(|analysis| analysis.suggested_for(tx.id)).map(|series| series.name.clone()),
         }
     }
 }
@@ -849,15 +852,19 @@ pub(crate) fn is_visible(row: &Row, matches: Option<&Matches>, collapsed: &IdSet
 }
 
 /// The transactions whose row may show differently with the analysis
-/// `new` than with `old`: their category, transfer or recurring payment
-/// differs. Made on the analysis worker, so the list updates only them.
+/// `new` than with `old`: their category, transfer or recurring payment (or
+/// the one suggested) differs. Made on the analysis worker, so the list updates only them.
 pub fn analysis_changes(database: &Database, old: &Analysis, new: &Analysis) -> HashSet<u64> {
     let series = |analysis: &Analysis, id| analysis.series_of_transaction(id).map(SeriesMembership::of);
+    let suggested = |id| {
+        let name = |analysis: &Analysis| analysis.suggested_for(id).map(|series| series.name.clone());
+        name(old) != name(new)
+    };
     database
         .transactions
         .iter()
         .map(|tx| tx.id)
-        .filter(|&id| old.assignment(id) != new.assignment(id) || series(old, id) != series(new, id))
+        .filter(|&id| old.assignment(id) != new.assignment(id) || series(old, id) != series(new, id) || suggested(id))
         .collect()
 }
 
@@ -1248,7 +1255,7 @@ mod tests {
         let mut extras = marked.extras.edit();
         extras.mark(keys::POSSIBLE_DUPLICATE, true);
         marked.extras = extras.build();
-        let labels = RowLabels { category: None, transfer: None, recurring: None };
+        let labels = RowLabels { category: None, transfer: None, recurring: None, suggested: None };
         let texts = |tx: &Transaction| RowTexts::of(tx, &labels, Settings::default());
 
         let shown = texts(&marked);
@@ -1385,6 +1392,33 @@ mod tests {
         let row = transaction_row(&after);
         assert_eq!(row.labels.recurring, Some(SeriesMembership { cadence: Cadence::Monthly, manual: true }));
         assert_ne!(before, after, "the row is rebound, so its details show the new series");
+    }
+
+    #[test]
+    fn a_payment_suggested_for_a_recurring_one_asks_until_it_is_answered() {
+        use kontofux_core::{AccountType, Database};
+
+        let mut database = Database::default();
+        let account = database.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
+        let rent = |minor, month| Transaction {
+            amount: Money::from_minor(minor, Currency::EUR),
+            ..tx(0, (2026, month, 3), "Rent")
+        };
+        for month in 1..=4 {
+            database.add_transaction(account, rent(-50_000, month)).unwrap();
+        }
+        let dearer = database.add_transaction(account, rent(-65_000, 5)).unwrap();
+        let today = Date::new(2026, 5, 10).unwrap();
+        let before = Analysis::build(&database, today);
+        let names = RowNames::default();
+        let labels = |database: &Database, analysis: &Analysis| {
+            RowLabels::of(database.transaction(dearer).unwrap(), &names, Some(analysis))
+        };
+        assert_eq!(labels(&database, &before).suggested.as_deref(), Some("Rent"));
+        database.reject_suggested(&before, dearer).unwrap();
+        let after = Analysis::build(&database, today);
+        assert_eq!(labels(&database, &after).suggested, None);
+        assert_eq!(analysis_changes(&database, &before, &after), HashSet::from([dearer]));
     }
 
     #[test]
@@ -1747,6 +1781,7 @@ mod tests {
                 found: TransferFound::Marked,
             }),
             recurring: None,
+            suggested: None,
         };
         let marked = "A transfer between your accounts, marked by you";
         let cases = [

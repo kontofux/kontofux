@@ -159,6 +159,9 @@ pub(crate) struct ReportsCallbacks {
     pub(crate) on_recurring: Box<dyn Fn(RecurringChoice)>,
     /// The user wants to change or unmark a recurring payment.
     pub(crate) on_series_edit: Box<dyn Fn(SeriesEdit)>,
+    /// The user said whether a payment (by id) belongs to the recurring payment
+    /// it was suggested for.
+    pub(crate) on_suggestion: Box<dyn Fn(u64, bool)>,
     /// Select this account.
     pub(crate) on_account: Box<dyn Fn(u64)>,
 }
@@ -1137,6 +1140,12 @@ impl KontofuxReportsView {
         }
     }
 
+    fn answer_suggestion(&self, transaction: u64, belongs: bool) {
+        if let Some(callbacks) = self.imp().callbacks.get() {
+            (callbacks.on_suggestion)(transaction, belongs);
+        }
+    }
+
     /// Lists where money was moved, below the categories; hidden if none
     /// was.
     fn render_moved(&self, report: &PeriodReport, context: &RowContext<'_>) {
@@ -1257,6 +1266,9 @@ impl KontofuxReportsView {
         }
         for series in fixed {
             imp.recurring_list.append(&series_row(series, context));
+            if let Some(row) = suggestion_row(series, context) {
+                imp.recurring_list.append(&row);
+            }
         }
 
         let other = &imp.recurring_other_list;
@@ -1281,6 +1293,11 @@ impl KontofuxReportsView {
             );
             for series in members {
                 row.add_row(&series_row(series, context));
+                if let Some(suggestion) = suggestion_row(series, context) {
+                    row.add_row(&suggestion);
+                    // A question isn't asked where nobody sees it.
+                    row.set_expanded(true);
+                }
             }
             other.append(&row);
         }
@@ -2165,6 +2182,22 @@ fn series_row(series: &RecurringSeries, context: &RowContext<'_>) -> adw::Action
     row
 }
 
+/// The question whether another payment is the missing one of `series`.
+fn suggestion_row(series: &RecurringSeries, context: &RowContext<'_>) -> Option<gtk::ListBoxRow> {
+    let transaction = series.suggested.as_ref()?.transaction;
+    let texts = report_text::suggested_payment(series, context.input.analysis.today(), context.input.settings)?;
+    let [yes, no] = crate::transactions::suggestion_buttons(&series.name);
+    for (button, belongs) in [(&yes, true), (&no, false)] {
+        let view = context.view.clone();
+        button.connect_clicked(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.answer_suggestion(transaction, belongs);
+            }
+        });
+    }
+    Some(crate::detail_row::detail_row(&texts, &[&yes, &no]))
+}
+
 /// "Groceries › Supermarket".
 fn drill_label_name(parent: &str, child: &str) -> String {
     format!("{parent} › {child}")
@@ -2215,6 +2248,7 @@ fn trend_selection(choices: &[(u64, String)], selected: Option<u64>, asks: bool)
 
 #[cfg(test)]
 mod tests {
+    use kontofux_app::detail_row::DetailTexts;
     use kontofux_core::{Database, Date};
 
     use super::*;
@@ -2239,6 +2273,21 @@ mod tests {
                 };
                 let row = due_row(&due, Settings::default());
                 // GNOME's least window, less the page's margins at that width.
+                let (least, ..) = row.measure(gtk::Orientation::Horizontal, -1);
+                assert!(least <= 360 - 2 * 12, "{least} pixels at {scale}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_question_about_a_payment_fits_the_least_window_with_large_text() {
+        crate::display_test::with_gtk(|| {
+            for scale in [1.0, 1.5, 2.0] {
+                let _scaled = crate::display_test::text_scale(scale);
+                let value = "Hausverwaltung Musterstadt GmbH & Co. KG · 4 Dec 2026";
+                let texts = DetailTexts::new("Does this payment belong to it?", value);
+                let [yes, no] = crate::transactions::suggestion_buttons("Hausverwaltung Musterstadt GmbH & Co. KG");
+                let row = crate::detail_row::detail_row(&texts, &[&yes, &no]);
                 let (least, ..) = row.measure(gtk::Orientation::Horizontal, -1);
                 assert!(least <= 360 - 2 * 12, "{least} pixels at {scale}");
             }

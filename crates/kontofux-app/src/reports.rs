@@ -16,7 +16,11 @@ use std::collections::HashSet;
 use kontofux_core::reports::{Analysis, AssignmentSource, Period, PeriodMode, ReportDataError, ReportScope};
 use kontofux_core::Database;
 
+use crate::account_groups::Undoable;
+use crate::application::App;
+use crate::change::Change;
 use crate::i18n::gettext;
+use crate::report_text::suggestion_answered;
 
 /// Whether the Reports tab shows the figures about everyday money for a
 /// selection of `accounts`: the savings rate, "more spent than received",
@@ -27,6 +31,21 @@ use crate::i18n::gettext;
 /// spending.
 pub fn everyday_figures(accounts: &[kontofux_core::AccountType]) -> bool {
     crate::overview::Selection::of(accounts, false).everyday
+}
+
+impl App {
+    /// Records whether `transaction` belongs to the recurring payment it is
+    /// suggested for. `None` if it is for none (any more: it was answered, or
+    /// the payment came), or while locked.
+    pub fn answer_suggestion(&self, transaction: u64, belongs: bool) -> Option<Result<Undoable, ReportDataError>> {
+        let analysis = self.analysis()?;
+        let name = analysis.suggested_for(transaction)?.name.clone();
+        let answered = self.mutate_with_undo(Change::ReportSettings, |db| match belongs {
+            true => db.accept_suggested(&analysis, transaction),
+            false => db.reject_suggested(&analysis, transaction),
+        })?;
+        Some(answered.map(|((), undo)| Undoable { message: suggestion_answered(&name, belongs), undo }))
+    }
 }
 
 /// Sets `mode` as the report cycle of `scope`, its own.

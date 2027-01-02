@@ -241,6 +241,9 @@ pub struct Analysis {
     pub(super) bill_cards: Vec<(Vec<u32>, bool)>,
     /// By transaction id: the index of its series in `recurring`.
     pub(super) series_of: HashMap<u64, u32>,
+    /// By transaction id: the index of the series in `recurring` it may
+    /// continue, as the user is asked.
+    pub(super) suggested_for: HashMap<u64, u32>,
     /// The securities accounts, what a period's change needs of them.
     pub(super) depots: Vec<DepotFacts>,
     /// By transaction id: the index into `rows` of the payments linked to
@@ -483,6 +486,7 @@ impl Analysis {
             trade_depots,
             bill_cards,
             series_of: HashMap::new(),
+            suggested_for: HashMap::new(),
             depots,
             depot_payment_rows,
         };
@@ -620,9 +624,9 @@ impl Analysis {
                 series_of.insert(transaction, index as u32);
             }
         }
-        for (copy, same) in copies.same {
-            if let Some(&index) = series_of.get(&same) {
-                series_of.insert(copy, index);
+        for (copy, same) in &copies.same {
+            if let Some(&index) = series_of.get(same) {
+                series_of.insert(*copy, index);
             }
         }
         for row in &mut self.rows {
@@ -630,6 +634,21 @@ impl Analysis {
             row.salary = salary.contains(&row.transaction);
         }
         self.series_of = series_of;
+        // What may be missing: a booked payment to somebody else, no card
+        // bill, and of an account kept twice only the copy that counts.
+        let mut found = std::mem::take(&mut self.recurring);
+        let is_open = |tx: &Transaction| {
+            let may_be = |row: &&Row| {
+                let excluded = row.category != NONE && self.node(row.category).role == CategoryRole::Excluded;
+                !row.pending && row.series == NONE && !row.salary && !row.counterpart.is_transfer() && !excluded
+            };
+            // Asked for the few payments that fit.
+            let row = self.rows.iter().find(|row| row.transaction == tx.id).filter(may_be);
+            !copies.same.contains_key(&tx.id) && row.is_some_and(|row| row.bill == NONE)
+        };
+        let suggested = recurring::suggest(&mut found, database, &copies, self.today, is_open);
+        self.recurring = found;
+        self.suggested_for = suggested;
     }
 
     /// The incoming payments salary detection looks at (see

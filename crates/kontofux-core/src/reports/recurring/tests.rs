@@ -27,8 +27,8 @@ use crate::{AccountType, Database};
 
 const GIRO: u64 = 1;
 const SAVINGS: u64 = 2;
-const GIRO_IBAN: &str = "DE89370400440532013000";
-const SAVINGS_IBAN: &str = "DE02120300000000202051";
+pub(super) const GIRO_IBAN: &str = "DE89370400440532013000";
+pub(super) const SAVINGS_IBAN: &str = "DE02120300000000202051";
 pub(super) const TELEKOM_IBAN: &str = "DE75512108001245126199";
 const TODAY: (i32, u32, u32) = (2026, 11, 17);
 
@@ -589,6 +589,67 @@ pub(super) fn mark_on(database: &mut Database, ids: &[u64], cadence: Cadence, da
     let manual = proposal.manual(cadence, proposal.key.amount, next);
     database.set_manual_recurring(None, manual).unwrap();
     proposal
+}
+
+#[test]
+fn a_mandates_new_amount_is_expected_at_once() {
+    let paid = |mandate: bool, amounts: &[i64]| {
+        let mut database = database();
+        for (offset, &minor) in amounts.iter().enumerate() {
+            let day = monthly((2026, 1), offset as i64, 10);
+            let payment = match mandate {
+                true => debit("Strom", "DE98ZZZ09999999999", "S-1", minor, day),
+                false => by_iban("Strom", TELEKOM_IBAN, minor, day),
+            };
+            push(&mut database, payment);
+        }
+        let today = monthly((2026, 1), amounts.len() as i64 - 1, 11);
+        only(&database, today)
+    };
+    let usual = [-8_000, -8_000, -8_000, -8_000];
+    let then = |more: &[i64]| [&usual[..], more].concat();
+    let dearer = paid(true, &then(&[-12_000]));
+    assert_eq!((dearer.amount_kind, dearer.expected_amount), (AmountKind::Fixed, eur(12_000)));
+    let change = PriceChange { from: eur(8_000), to: eur(12_000), since: date(2026, 5, 10) };
+    assert_eq!(dearer.price_change, Some(change));
+    // Two payments before are enough, one isn't.
+    assert_eq!(paid(true, &[-8_000, -8_000, -12_000]).expected_amount, eur(12_000));
+    // From half to double.
+    for (minor, expected) in [(-4_000, 4_000), (-3_999, 8_000), (-16_000, 16_000), (-16_001, 8_000)] {
+        assert_eq!(paid(true, &then(&[minor])).expected_amount, eur(expected), "{minor}");
+    }
+    // A single one after all, and amounts that varied before.
+    assert_eq!(paid(true, &then(&[-12_000, -8_000])).expected_amount, eur(8_000));
+    assert_eq!(paid(true, &[-8_000, -10_000, -9_000, -12_000]).expected_amount, eur(10_000));
+    // An account or a name may stand for more than one contract.
+    assert_eq!(paid(false, &then(&[-12_000])).expected_amount, eur(8_000));
+}
+
+#[test]
+fn a_mandates_new_amount_must_come_on_time_and_be_its_only_payment() {
+    let electricity = |minor, day| debit("Strom", "DE98ZZZ09999999999", "S-1", minor, day);
+    let mut database = database();
+    for offset in 0..6 {
+        push(&mut database, electricity(-8_000, monthly((2026, 1), offset, 10)));
+    }
+    let mut late = database.clone();
+    push(&mut late, electricity(-12_000, date(2026, 7, 17)));
+    assert_eq!(only(&late, date(2026, 7, 18)).expected_amount, eur(8_000), "37 days later");
+    push(&mut database, electricity(-1_000, date(2026, 7, 1)));
+    push(&mut database, electricity(-12_000, date(2026, 7, 10)));
+    let found = series(&database, date(2026, 7, 11));
+    assert!(found.iter().all(|series| series.expected_amount != eur(12_000)), "{found:#?}");
+}
+
+#[test]
+fn a_yearly_mandates_new_amount_is_expected_at_once() {
+    let mut database = database();
+    for (year, minor) in [(2023, -48_000), (2024, -48_000), (2025, -48_000), (2026, -64_000)] {
+        push(&mut database, debit("Allianz", "DE98ZZZ09999999999", "KFZ-1", minor, date(year, 12, 4)));
+    }
+    let found = only(&database, date(2026, 12, 10));
+    assert_eq!((found.expected_amount, found.next_date), (eur(64_000), date(2027, 12, 4)));
+    assert!(found.is_reliable());
 }
 
 #[test]

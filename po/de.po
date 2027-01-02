@@ -11580,6 +11580,37 @@ msgstr "zuletzt am {date}"
 msgid "found automatically"
 msgstr "automatisch erkannt"
 
+#. Translators: a question below a recurring payment whose payment is
+#. missing, about another payment, which is named below.
+#: crates/kontofux-app/src/report_text.rs:830
+msgid "Does this payment belong to it?"
+msgstr "Gehört diese Zahlung dazu?"
+
+#. Translators: a question about a payment; {payee} a recurring payment,
+#. e.g. "Allianz".
+#: crates/kontofux-app/src/report_text.rs:839
+msgid "Does it belong to “{payee}”?"
+msgstr "Gehört sie zu „{payee}“?"
+
+#. Translators: {payee} a recurring payment, e.g. "Allianz".
+#: crates/kontofux-app/src/report_text.rs:846
+msgid "Yes, it belongs to “{payee}”"
+msgstr "Ja, sie gehört zu „{payee}“"
+
+#. Translators: {payee} a recurring payment, e.g. "Allianz".
+#: crates/kontofux-app/src/report_text.rs:846
+msgid "No, it doesn’t belong to “{payee}”"
+msgstr "Nein, sie gehört nicht zu „{payee}“"
+
+#. Translators: {payee} a recurring payment, e.g. "Allianz".
+#: crates/kontofux-app/src/report_text.rs:854
+msgid "“{payee}” goes on with this payment"
+msgstr "„{payee}“ läuft mit dieser Zahlung weiter"
+
+#: crates/kontofux-app/src/report_text.rs:856
+msgid "The payment won’t be suggested for “{payee}” again"
+msgstr "Die Zahlung wird für „{payee}“ nicht mehr vorgeschlagen"
+
 #. Translators: the amount before a price change, e.g. "was 9,99 €".
 #: crates/kontofux-app/src/report_text.rs:826
 msgid "was {amount}"

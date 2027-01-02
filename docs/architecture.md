@@ -1057,7 +1057,9 @@ count on today), then:
   one other payment to the payee per gap). The
   cadence is the template (weekly … yearly) covering ≥ 70 % of the gaps (a
   double gap is a missed payment); amounts are fixed (within 2 %, or so
-  after a price change, also one shown by a single on-time payment) or, for
+  after a price change, also one shown by a single on-time payment: within the
+  cluster's 15 % or two units, or from half to double where a mandate has no
+  other payments and they come monthly or less often) or, for
   mandates and IBANs at monthly or longer
   cadences (half-yearly and yearly: mandates only, standing out among the
   payee's other payments) and three or more
@@ -1096,6 +1098,15 @@ count on today), then:
   (`recurring/sharing.rs`), so that a mark leaves a payment only to one that
   takes it. Removing the mark brings back what was there before, except a "Has
   Ended" decision and a mark the new payment had itself.
+  For a series that comes monthly or less often and wasn't paid though it was
+  due, `RecurringSeries::suggested` (`recurring/suggested.rs`) names the one
+  booked payment in no series that came on that day (within `gap_range`), the
+  same way, in the same currency, between half and double the amount and with
+  its latest payment's IBAN, creditor id or name; none if two would fit, or if
+  it fits two series; never a transfer or a card bill. "Yes"
+  (`Database::accept_suggested`) is "Belongs To" as proposed, "No"
+  (`reject_suggested`) a `RejectedContinuation`, which applies to the key the
+  series was marked with and to about the amount it has now.
   `recurring(scope)` lists them with monthly totals (savings plans apart from
   fixed costs); `series_transactions`
   resolves a series key for drill-downs.

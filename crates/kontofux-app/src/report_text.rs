@@ -37,6 +37,7 @@ use kontofux_core::reports::{
 use kontofux_core::{Database, Date, Money, NumberFormat, Settings};
 
 use crate::dates;
+use crate::detail_row::{AmountText, DetailTexts};
 use crate::development::Development;
 use crate::forecast_text::{next_shortfall_badge, shortfall_badge};
 use crate::i18n;
@@ -813,6 +814,48 @@ impl SeriesMembership {
 pub fn series_membership(membership: SeriesMembership) -> String {
     let how = if membership.manual { gettext("marked by you") } else { gettext("found automatically") };
     format!("{} · {how}", cadence_text(membership.cadence))
+}
+
+/// What the user is asked about the payment that may be the missing one of
+/// `series`, if there is one: with what it is.
+pub fn suggested_payment(series: &RecurringSeries, today: Date, settings: Settings) -> Option<DetailTexts> {
+    let payment = series.suggested.as_ref()?;
+    let parts = [payment.name.clone(), day_text(payment.date, today)];
+    let value = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+    // A magnitude: payments out are spending.
+    let negative = series.direction() == Direction::Out;
+    let amount = AmountText { text: money_text(settings, payment.amount), negative };
+    // Translators: a question below a recurring payment whose payment is
+    // missing, about another payment, which is named below.
+    let texts = DetailTexts::new(gettext("Does this payment belong to it?"), &value);
+    Some(DetailTexts { amount: Some(amount), ..texts })
+}
+
+/// What the user is asked in the details of a payment that may be the missing
+/// one of the recurring payment `name`.
+pub fn suggested_series(name: &str) -> DetailTexts {
+    // Translators: a question about a payment; {payee} a recurring payment,
+    // e.g. "Allianz".
+    let question = gettext("Does it belong to “{payee}”?").replace("{payee}", name);
+    DetailTexts::new(gettext("Recurring Payment"), &question)
+}
+
+/// The answers to both as a screen reader says them, yes first.
+pub fn suggested_answers(name: &str) -> [String; 2] {
+    // Translators: {payee} a recurring payment, e.g. "Allianz".
+    [gettext("Yes, it belongs to “{payee}”"), gettext("No, it doesn’t belong to “{payee}”")]
+        .map(|answer| answer.replace("{payee}", name))
+}
+
+/// What is said once the user answered: whether the payment belongs to `name`.
+pub(crate) fn suggestion_answered(name: &str, belongs: bool) -> String {
+    let text = if belongs {
+        // Translators: {payee} a recurring payment, e.g. "Allianz".
+        gettext("“{payee}” goes on with this payment")
+    } else {
+        gettext("The payment won’t be suggested for “{payee}” again")
+    };
+    text.replace("{payee}", name)
 }
 
 /// A recent price change with its sign, e.g. "+2,00 € · was 9,99 €" (the
@@ -1596,6 +1639,7 @@ mod tests {
             salary: false,
             saving: false,
             transactions: vec![1, 2, 3],
+            suggested: None,
         }
     }
 
@@ -1664,6 +1708,30 @@ mod tests {
         };
         assert_eq!(series_membership(SeriesMembership::of(&marked)), "Monthly · marked by you");
         assert_eq!(series_subtitle(&marked, None, today), "Monthly · marked by you · next 3 Dec");
+    }
+
+    #[test]
+    fn a_payment_in_place_of_a_missing_one_is_asked_about() {
+        use kontofux_core::reports::SuggestedPayment;
+        let today = date(2026, 12, 5);
+        let none = series(SeriesStatus::Active, AmountKind::Fixed);
+        assert_eq!(suggested_payment(&none, today, Settings::default()), None);
+        let payment = |name: &str| SuggestedPayment {
+            transaction: 7,
+            date: date(2026, 12, 4),
+            amount: eur(56_000),
+            name: name.to_string(),
+        };
+        let asked = RecurringSeries { suggested: Some(payment("Allianz SE")), ..none };
+        let texts = suggested_payment(&asked, today, Settings::default()).unwrap();
+        assert_eq!(
+            (texts.title.as_str(), texts.value.text.as_str()),
+            ("Does this payment belong to it?", "Allianz SE · 4 Dec")
+        );
+        assert_eq!(texts.amount, Some(AmountText { text: "560,00 €".to_string(), negative: true }));
+        let unnamed = RecurringSeries { suggested: Some(payment("")), ..asked };
+        assert_eq!(suggested_payment(&unnamed, today, Settings::default()).unwrap().value.text, "4 Dec");
+        assert_eq!(suggested_series("Allianz").value.text, "Does it belong to “Allianz”?");
     }
 
     #[test]

@@ -607,13 +607,16 @@ fn a_single_odd_payment_sets_no_expected_amount() {
 }
 
 #[test]
-fn a_new_amount_counts_once_it_came_twice() {
+fn a_new_amount_counts_once_it_came_twice_or_by_the_same_mandate() {
     let amounts = [-8_000, -8_000, -8_000, -8_000, -8_000, -12_000, -12_000];
-    let debited = |minor, day| debit("Strom", ALLIANZ, "S-1", minor, day);
-    let expected = |paid: usize| {
-        only(&marked_after(3, &amounts[..paid], debited), monthly((2026, 1), paid as i64 - 1, 6)).expected_amount
+    let paid_by = |payment: &dyn Fn(i64, Date) -> Transaction, paid: usize| {
+        only(&marked_after(3, &amounts[..paid], payment), monthly((2026, 1), paid as i64 - 1, 6)).expected_amount
     };
-    assert_eq!((expected(6), expected(7)), (eur(8_000), eur(12_000)));
+    let transferred = |minor, day| by_iban("Strom", TELEKOM_IBAN, minor, day);
+    assert_eq!([6, 7].map(|paid| paid_by(&transferred, paid)), [eur(8_000), eur(12_000)]);
+    // A mandate stands for one contract.
+    let debited = |minor, day| debit("Strom", ALLIANZ, "S-1", minor, day);
+    assert_eq!([6, 7].map(|paid| paid_by(&debited, paid)), [eur(12_000), eur(12_000)]);
 }
 
 #[test]

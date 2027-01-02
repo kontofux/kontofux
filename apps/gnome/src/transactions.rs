@@ -100,7 +100,7 @@ use kontofux_app::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use kontofux_app::transaction_details::TransactionDetails;
 use kontofux_app::transaction_rows::{
     neighbour, row_subtitle, row_title, source_text, CategoryLabel, CategorySource, CategoryText, DayHeading, MonthKey,
-    Row, RowFilter, RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
+    Row, RowFilter, RowLabels, RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 
 /// A batch edit of the selected transactions.
@@ -232,6 +232,9 @@ pub(crate) struct TransactionsCallbacks {
     pub(crate) on_category_requested: Box<dyn Fn(u64)>,
     /// "Mark as Recurring…" in a row's menu or details.
     pub(crate) on_recurring_requested: Box<dyn Fn(u64)>,
+    /// Whether the transaction belongs to the recurring payment it was
+    /// suggested for.
+    pub(crate) on_suggestion_answered: Box<dyn Fn(u64, bool)>,
     /// "Transfer Between My Accounts" in a row's menu or details set the
     /// given value.
     pub(crate) on_transfer_changed: Box<dyn Fn(u64, bool)>,
@@ -1867,10 +1870,12 @@ impl ItemWidgets {
 
         let actions = gio::SimpleActionGroup::new();
         type Request = fn(&TransactionsCallbacks, u64);
-        let requests: [(&str, Request); 7] = [
+        let requests: [(&str, Request); 9] = [
             ("edit", |callbacks, id| (callbacks.on_edit_requested)(id)),
             ("category", |callbacks, id| (callbacks.on_category_requested)(id)),
             ("recurring", |callbacks, id| (callbacks.on_recurring_requested)(id)),
+            ("suggestion-yes", |callbacks, id| (callbacks.on_suggestion_answered)(id, true)),
+            ("suggestion-no", |callbacks, id| (callbacks.on_suggestion_answered)(id, false)),
             ("delete", |callbacks, id| (callbacks.on_delete_requested)(id)),
             ("record-depot", |callbacks, id| (callbacks.on_depot_record_requested)(id)),
             ("save-payee", |callbacks, id| (callbacks.on_save_payee_requested)(id)),
@@ -2096,12 +2101,11 @@ impl ItemWidgets {
         if !expanded || !self.details.borrow().is_empty() {
             return;
         }
-        let (category, transfer, recurring) = match &*self.bound.borrow() {
-            Some(Row::Transaction(row)) => {
-                (row.labels.category.clone(), row.labels.transfer.clone(), row.labels.recurring)
-            }
-            _ => (None, None, None),
+        let labels = match &*self.bound.borrow() {
+            Some(Row::Transaction(row)) => Some(row.labels.clone()),
+            _ => None,
         };
+        let RowLabels { category, transfer, recurring, suggested } = labels.unwrap_or_default();
         let recurring = recurring.map(kontofux_app::report_text::series_membership);
         let shown = (state.callbacks.details)(id);
         let TransactionDetails { payment, batch, more, returnable } = shown.clone();
@@ -2112,7 +2116,10 @@ impl ItemWidgets {
         details.extend([
             category_detail(category.as_ref()),
             transfer_detail(transfer.as_ref()),
-            recurring_detail(recurring.as_deref()),
+            match &suggested {
+                Some(name) => suggestion_detail(name),
+                None => recurring_detail(recurring.as_deref()),
+            },
         ]);
         details.extend(section(more));
         for detail in &details {
@@ -2225,6 +2232,28 @@ fn recurring_detail(series: Option<&str>) -> gtk::ListBoxRow {
     detail(&DetailTexts::new(gettext("Recurring Payment"), &value), Some(&button))
 }
 
+/// That row of a payment that may belong to the recurring payment `name`, with
+/// the question and its answers. "Mark as Recurring…" is in the menu.
+fn suggestion_detail(name: &str) -> gtk::ListBoxRow {
+    let [yes, no] = suggestion_buttons(name);
+    yes.set_action_name(Some("row.suggestion-yes"));
+    no.set_action_name(Some("row.suggestion-no"));
+    let row = detail_row(&kontofux_app::report_text::suggested_series(name), &[&yes, &no]);
+    row.add_css_class("property");
+    keep_in_view(&row);
+    row
+}
+
+/// "Yes" and "No" to whether a payment belongs to the recurring payment `name`.
+pub(crate) fn suggestion_buttons(name: &str) -> [gtk::Button; 2] {
+    let names = kontofux_app::report_text::suggested_answers(name);
+    let buttons = [gettext("Yes"), gettext("No")].map(|label| gtk::Button::with_label(&label));
+    for (button, name) in buttons.iter().zip(&names) {
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+    buttons
+}
+
 /// How many rows a section of the details shows before "Show More": a batch
 /// may have a thousand payments.
 const SECTION_ROWS: usize = 20;
@@ -2330,7 +2359,7 @@ fn detail(texts: &DetailTexts, button: Option<&gtk::Button>) -> gtk::ListBoxRow 
 mod tests {
     use super::*;
     use kontofux_app::row_columns::AmountRange;
-    use kontofux_app::transaction_rows::{row_states, RowLabels};
+    use kontofux_app::transaction_rows::row_states;
     use kontofux_core::reports::TransferFound;
     use kontofux_core::test_support::{big_database, BigDatabase};
     use kontofux_core::{BookingStatus, Currency, DecimalSeparator, Money, Transaction};
@@ -2448,6 +2477,7 @@ mod tests {
             on_batch_edit: Box::new(|_, _| {}),
             on_category_requested: Box::new(|_| {}),
             on_recurring_requested: Box::new(|_| {}),
+            on_suggestion_answered: Box::new(|_, _| {}),
             on_transfer_changed: Box::new(|_, _| {}),
             on_depot_record_requested: Box::new(|_| {}),
             on_return_debit_requested: Box::new(|id| RETURN_ASKED.store(id, Ordering::SeqCst)),
@@ -2521,7 +2551,7 @@ mod tests {
                     checkmark: id % 2 == 0,
                     ..Transaction::default()
                 };
-                let labels = RowLabels { category, transfer, recurring: None };
+                let labels = RowLabels { category, transfer, recurring: None, suggested: None };
                 Row::Transaction(Rc::new(TransactionRow::new(&Arc::new(tx), labels)))
             })
             .collect()
@@ -2768,6 +2798,7 @@ mod tests {
                         transfer_detail(Some(&transfer(Some("Emergency Fund")))),
                         transfer_detail(Some(&transfer(None))),
                         recurring_detail(None),
+                        suggestion_detail("Hausverwaltung Musterstadt GmbH"),
                         recurring_detail(Some("Monthly · found automatically")),
                     ]);
                     for detail in &details {
@@ -3015,7 +3046,7 @@ mod tests {
                 extras: extras.build(),
                 ..Transaction::default()
             };
-            let labels = RowLabels { category: None, transfer: None, recurring: None };
+            let labels = RowLabels { category: None, transfer: None, recurring: None, suggested: None };
             let row = Row::Transaction(Rc::new(TransactionRow::new(&Arc::new(tx), labels)));
             let german = crate::display_test::german("Possible duplicate").unwrap_or("Mögliches Duplikat");
             for scale in [1.0, 2.0] {

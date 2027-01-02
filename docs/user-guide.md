@@ -545,13 +545,23 @@ once. Later payments of the same counterparty within about 15 % of the amount
 belong to it; if Kontofux finds the payment by itself as well, your settings
 win. The amount you confirm counts until the next payment comes; from then on
 the latest amount is expected. A single payment of quite another amount, such
-as a bonus with your salary, changes nothing until it comes a second time.
+as a bonus with your salary, changes nothing until it comes a second time. By
+direct debit a new amount counts at once if the mandate has no other payments,
+it comes on time and is between half and double the old one, as a mandate
+stands for one contract; that goes for the payments Kontofux found by itself,
+too.
 **Remove Mark** in its menu in the fixed costs
 takes the mark back (with undo).
 
 **When the amount or the payee changes.** An insurance becomes much dearer, or
 is debited by another company, with another IBAN or mandate: then Kontofux may
-not see that it is the same recurring payment. Choose **Mark as Recurring…**
+not see that it is the same recurring payment. If exactly one other payment
+came on the day a recurring one is missing (monthly or less often), with the
+same name, IBAN or creditor and between half and double the amount, Kontofux
+asks below the recurring payment, and in the details of the payment: **Does
+this payment belong to it?** **Yes** lets it go on with that payment and its
+amount, **No** isn't asked again for this payment; both can be undone. In every
+other case, or to change the rhythm or the amount, choose **Mark as Recurring…**
 for the new payment and pick the existing one under **Belongs To** (the
 likeliest is at the top, ended ones are listed, too). It goes on with the new
 payment: one entry with its whole history, its rhythm, the new amount and the

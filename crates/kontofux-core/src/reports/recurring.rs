@@ -58,7 +58,8 @@
 //    cadence, amount and next date winning) and is reliable at once. It
 //    learns the amount from later payments, and has the payments by its
 //    earlier keys as its past (`marked`); a payment marked by hand can
-//    continue another recurring payment (`belongs`).
+//    continue another recurring payment (`belongs`), which is suggested
+//    for one that came where that one's is missing (`suggested`).
 //
 // Transfers between the user's own accounts form series too: the
 // forecast needs a monthly transfer to savings, but they aren't listed.
@@ -79,8 +80,11 @@ use crate::{Currency, Date, Money, MoneyError, Transaction};
 mod belongs;
 mod marked;
 mod sharing;
+mod suggested;
 
 pub use belongs::Continued;
+pub(super) use suggested::suggest;
+pub use suggested::SuggestedPayment;
 
 /// How far back detection looks (about 24 months).
 pub(super) const LOOKBACK_DAYS: i64 = 730;
@@ -313,6 +317,8 @@ pub struct RecurringSeries {
     pub saving: bool,
     /// Its transactions, oldest first.
     pub transactions: Vec<u64>,
+    /// A payment that may be its missing one: the user is asked.
+    pub suggested: Option<SuggestedPayment>,
 }
 
 impl RecurringSeries {
@@ -670,7 +676,7 @@ fn group_series(members: &[Occurrence], recent_start: Date) -> Vec<Candidate<'_>
 /// and yearly ones of varying amounts only standing out among the rest),
 /// else clusters of one fixed amount standing out among the rest.
 fn series_among<'a>(members: &[&'a Occurrence], cadences: &[Cadence]) -> Vec<Candidate<'a>> {
-    if let Some(shape) = shape(members, cadences) {
+    if let Some(shape) = shape(members, cadences, true) {
         return vec![(members.to_vec(), shape)];
     }
     let mut found = Vec::new();
@@ -680,13 +686,13 @@ fn series_among<'a>(members: &[&'a Occurrence], cadences: &[Cadence]) -> Vec<Can
         let rare_and_varying =
             |shape: &Shape| shape.kind == AmountKind::Variable && LONG_CADENCES.contains(&shape.cadence);
         let cluster_shape =
-            shape(&cluster, cadences).filter(|shape| !rare_and_varying(shape) || stands_out(&cluster, members));
+            shape(&cluster, cadences, false).filter(|shape| !rare_and_varying(shape) || stands_out(&cluster, members));
         if let Some(shape) = cluster_shape {
             found.push((cluster, shape));
             continue;
         }
         for fixed in amount_clusters(&cluster, FIXED_CLUSTER) {
-            if let Some(shape) = shape(&fixed, cadences).filter(|_| stands_out(&fixed, members)) {
+            if let Some(shape) = shape(&fixed, cadences, false).filter(|_| stands_out(&fixed, members)) {
                 found.push((fixed, shape));
             }
         }
@@ -812,8 +818,8 @@ fn stands_out(series: &[&Occurrence], payments: &[&Occurrence]) -> bool {
 }
 
 /// The shape of `payments` (by date) if they form a series of one of
-/// `cadences`.
-fn shape(payments: &[&Occurrence], cadences: &[Cadence]) -> Option<Shape> {
+/// `cadences`; `all`: the payee has no other payments.
+fn shape(payments: &[&Occurrence], cadences: &[Cadence], all: bool) -> Option<Shape> {
     if payments.len() < 2 {
         return None;
     }
@@ -842,7 +848,9 @@ fn shape(payments: &[&Occurrence], cadences: &[Cadence]) -> Option<Shape> {
     let (low, high) = cadence.gap_range();
     let last_on_cadence = gaps.last().is_some_and(|gap| (low..=high).contains(gap));
     let new_price = last_on_cadence.then_some(payments[0].currency);
-    let (kind, price_change) = amount_kind(&amounts, may_vary, new_price)?;
+    // A mandate with these payments only stands for one contract.
+    let one_contract = all && cadence.is_monthly_or_longer() && matches!(payments[0].payee, PayeeKey::Mandate { .. });
+    let (kind, price_change) = amount_kind(&amounts, may_vary, new_price, one_contract)?;
     let last = *amounts.last()?;
     let expected = match kind {
         AmountKind::Fixed => last,
@@ -859,11 +867,13 @@ fn shape(payments: &[&Occurrence], cadences: &[Cadence]) -> Option<Shape> {
 /// amount alone that differs from the fixed earlier ones, but within 15 %
 /// or two currency units (not a one-off purchase), is taken as a price
 /// change too, so the series doesn't drop out (or expect the old amount
-/// again) for a cadence.
+/// again) for a cadence; for `one_contract` also one of half to double the
+/// earlier ones.
 fn amount_kind(
     amounts: &[i128],
     may_vary: bool,
     new_price: Option<Currency>,
+    one_contract: bool,
 ) -> Option<(AmountKind, Option<AmountChange>)> {
     let last = *amounts.last()?;
     let run = amounts.iter().rev().take_while(|&&amount| amount == last).count();
@@ -878,16 +888,26 @@ fn amount_kind(
         }
     }
     if is_fixed(amounts) {
-        Some((AmountKind::Fixed, None))
+        return Some((AmountKind::Fixed, None));
+    }
+    let earlier = &amounts[..amounts.len() - 1];
+    let before = median(&mut earlier.to_vec())?;
+    let changed_once = run == 1 && earlier.len() >= 2 && is_fixed(earlier);
+    let new_amount = AmountChange { from: before, to: last, first: amounts.len() - 1 };
+    if one_contract && changed_once && new_price.is_some() && is_half_to_double(last, before) {
+        Some((AmountKind::Fixed, Some(new_amount)))
     } else if may_vary && is_moderately_variable(amounts) {
         Some((AmountKind::Variable, None))
     } else {
-        let earlier = &amounts[..amounts.len() - 1];
-        let before = median(&mut earlier.to_vec())?;
         let plausible = new_price.is_some_and(|currency| near((last - before).abs(), before, currency, CLUSTER));
-        (run == 1 && plausible && earlier.len() >= 2 && is_fixed(earlier))
-            .then_some((AmountKind::Fixed, Some(AmountChange { from: before, to: last, first: amounts.len() - 1 })))
+        (changed_once && plausible).then_some((AmountKind::Fixed, Some(new_amount)))
     }
+}
+
+/// Whether `amount` may be what a contract of `before` costs now; one further
+/// away is rather a single one.
+fn is_half_to_double(amount: i128, before: i128) -> bool {
+    amount * 2 >= before && amount <= before * 2
 }
 
 /// All within 2 % of their median.
@@ -953,6 +973,7 @@ fn build(payments: &[&Occurrence], shape: Shape, today: Date, salary: &HashSet<u
         salary: payments.iter().any(|p| salary.contains(&p.transaction)),
         saving: false,
         transactions: payments.iter().map(|p| p.transaction).collect(),
+        suggested: None,
     };
     let recent_days = payments.iter().rev().take(MAX_TYPICAL_DAY_PAYMENTS).map(|p| p.date.day()).collect();
     let first = payments[0].date;
@@ -1115,6 +1136,12 @@ impl Analysis {
     /// The recurring payment transaction `id` belongs to, if any.
     pub fn series_of_transaction(&self, id: u64) -> Option<&RecurringSeries> {
         self.series_of.get(&id).map(|&index| &self.recurring[index as usize].series)
+    }
+
+    /// The recurring payment transaction `id` may belong to, in place of its
+    /// missing one ([`RecurringSeries::suggested`]).
+    pub fn suggested_for(&self, id: u64) -> Option<&RecurringSeries> {
+        self.suggested_for.get(&id).map(|&index| &self.recurring[index as usize].series)
     }
 
     /// What "Mark as Recurring…" proposes for `transactions` (one payee's
