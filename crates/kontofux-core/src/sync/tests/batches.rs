@@ -197,7 +197,7 @@ fn a_total_with_its_payments_listed_or_a_fee_is_marked_too() {
     let listed = with(&|extras| _ = extras.records(keys::PARTS, vec![payment.clone(), payment.clone()]));
     let fee = with(&|extras| _ = extras.put(keys::BATCH_TOTAL, ExactAmount::of(eur(-59_900)).unwrap()));
     for total in [listed, fee] {
-        assert_eq!(both(&[total.clone()], &parts(12)), [3, 3]);
+        assert_eq!(both(std::slice::from_ref(&total), &parts(12)), [3, 3]);
         assert_eq!(both(&parts(12), &[total]), [1, 1]);
     }
 }
