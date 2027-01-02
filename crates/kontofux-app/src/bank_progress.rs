@@ -22,7 +22,7 @@
 use std::collections::HashSet;
 
 use kontofux_banking::protocol::PromptId;
-use kontofux_banking::{Event, LeftOut, OrderRequest, PaymentKind, Progress, Request, Severity};
+use kontofux_banking::{Event, LeftOut, OrderRequest, PaymentKind, Progress, Prompt, Request, Severity};
 
 use crate::i18n::{gettext, ngettext};
 
@@ -81,6 +81,15 @@ impl BeforeOrder {
             Progress::TrustedPayees => Some(Self::TrustedPayees),
             _ => None,
         }
+    }
+
+    /// What `prompt`, asked at `step`, is for instead of the order; `None` if it
+    /// is about the order, as the payee check always is.
+    pub fn asked_by(prompt: &Prompt, step: Option<Progress>) -> Option<Self> {
+        if matches!(prompt, Prompt::PayeeVerification(_)) {
+            return None;
+        }
+        step.and_then(Self::during)
     }
 }
 
@@ -336,6 +345,7 @@ impl ProgressGate {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_banking::{DecoupledPrompt, PayeeCheck, PayeeVerificationPrompt};
     use kontofux_core::{TrustedPayeeDetails, TrustedPayeeOrder};
 
     use super::*;
@@ -429,6 +439,29 @@ mod tests {
             (&[AccountData { account: 0 }, LoggingIn], true, &[None, None]),
         ] {
             assert_eq!(steps(reported, compares_first), before, "{reported:?}");
+        }
+    }
+
+    #[test]
+    fn a_payee_check_is_about_the_order_at_any_step() {
+        let check = PayeeCheck { result: None, detail: String::new() };
+        let payee = Prompt::PayeeVerification(PayeeVerificationPrompt { bank_message: "x".into(), check });
+        let approval = Prompt::Decoupled(DecoupledPrompt {
+            text: "x".into(),
+            polls_left: None,
+            automatic: true,
+            retry: false,
+            payee_check: None,
+            skippable: false,
+        });
+        for (step, before) in [
+            (Some(Progress::LoggingIn), Some(BeforeOrder::Login)),
+            (Some(Progress::TrustedPayees), Some(BeforeOrder::TrustedPayees)),
+            (Some(Progress::Order), None),
+            (None, None),
+        ] {
+            assert_eq!(BeforeOrder::asked_by(&approval, step), before);
+            assert_eq!(BeforeOrder::asked_by(&payee, step), None, "{step:?}");
         }
     }
 

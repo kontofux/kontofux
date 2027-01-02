@@ -1325,9 +1325,7 @@ impl Active {
             display.begin_turn(UserTurn::Prompt(id));
         }
         let weak = Rc::downgrade(self);
-        // The payee check is always about the order.
-        let about_order = matches!(prompt, Prompt::PayeeVerification(_));
-        let before_order = self.order_step.get().and_then(BeforeOrder::during).filter(|_| !about_order);
+        let before_order = BeforeOrder::asked_by(&prompt, self.order_step.get());
         let order = self.order.clone().filter(|_| before_order.is_none());
         let pin_context = self.pin_context.clone();
         let step = self.step.borrow().clone();
