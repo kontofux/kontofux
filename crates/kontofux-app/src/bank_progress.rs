@@ -54,7 +54,7 @@ pub struct StepNames {
     /// By the index of the request's accounts to fetch statements for.
     pub statements: Vec<String>,
     /// While logging in, if the login is for something to name (it is for
-    /// everything that follows).
+    /// everything that follows), or comes before an order.
     pub logging_in: Option<String>,
     /// Reading the list an order is compared with before it is sent, and
     /// sending the order then.
@@ -62,16 +62,50 @@ pub struct StepNames {
     pub sending: Option<String>,
 }
 
-impl StepNames {
-    /// The steps of sending `order` if a list is read before; no names for any
-    /// other.
-    pub fn of_order(order: &OrderRequest) -> Self {
-        if !order.is_compared_before_sending() {
-            return Self::default();
+/// What an operation that sends an order does before the order's turn: a TAN or
+/// approval the bank wants then is not the order's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeforeOrder {
+    /// Logging in.
+    Login,
+    /// Reading the trusted payees, which the order is compared with.
+    TrustedPayees,
+}
+
+impl BeforeOrder {
+    /// What comes before the order while `step` runs; `None` for the order
+    /// itself.
+    pub fn during(step: Progress) -> Option<Self> {
+        match step {
+            Progress::LoggingIn => Some(Self::Login),
+            Progress::TrustedPayees => Some(Self::TrustedPayees),
+            _ => None,
         }
+    }
+}
+
+/// The step an operation that sends an order is at, after `last`, when the
+/// helper reports `reported`. The helper is believed only in this order: the
+/// login, the list for an order that `compares_first`, the order. Anything else
+/// counts as the order itself, and nothing comes after that, so that a question
+/// about the order is always shown with it.
+pub fn order_step(last: Option<Progress>, reported: Progress, compares_first: bool) -> Progress {
+    match (last, reported) {
+        (None, Progress::LoggingIn) => reported,
+        (None | Some(Progress::LoggingIn), Progress::TrustedPayees) if compares_first => reported,
+        _ => Progress::Order,
+    }
+}
+
+impl StepNames {
+    /// The steps of sending `order`.
+    pub fn of_order(order: &OrderRequest) -> Self {
+        let instant = matches!(order, OrderRequest::Transfer(payment) if payment.kind == PaymentKind::Instant);
+        let sending = if instant { gettext("Sending Instant Transfer…") } else { gettext("Sending your order") };
         Self {
-            comparing: Some(gettext("Reading the list of trusted recipients")),
-            sending: Some(gettext("Sending your order")),
+            logging_in: Some(gettext("Logging in to your bank")),
+            comparing: order.is_compared_before_sending().then(|| gettext("Reading the list of trusted recipients")),
+            sending: Some(sending),
             ..Self::default()
         }
     }
@@ -360,11 +394,42 @@ mod tests {
             bic: None,
         };
         let add = of(TrustedPayeeOrder::Add(details));
-        assert_eq!((add.of(Progress::TrustedPayees), add.of(Progress::Order)), (None, None), "no list is read");
+        assert_eq!(add.of(Progress::TrustedPayees), None, "no list is read");
+        assert_eq!(add.of(Progress::Order), Some("Sending your order"));
         let names = of(TrustedPayeeOrder::Remove(entry));
         assert_eq!(names.of(Progress::TrustedPayees), Some("Reading the list of trusted recipients"));
         assert_eq!(names.of(Progress::Order), Some("Sending your order"));
-        assert_eq!(names.of(Progress::LoggingIn), None);
+        assert_eq!(names.of(Progress::LoggingIn), Some("Logging in to your bank"));
+    }
+
+    /// Whatever the helper reports, the order's turn is never taken back, and a
+    /// list is believed only where the app knows that it is read.
+    #[test]
+    fn the_steps_before_an_order_are_believed_only_in_their_order() {
+        use Progress::{AccountData, LoggingIn, Order, TrustedPayees};
+        let steps = |reported: &[Progress], compares_first| {
+            let mut last = None;
+            let mut before = |&step| {
+                let now = order_step(last, step, compares_first);
+                last = Some(now);
+                BeforeOrder::during(now)
+            };
+            reported.iter().map(&mut before).collect::<Vec<_>>()
+        };
+        let (login, list) = (Some(BeforeOrder::Login), Some(BeforeOrder::TrustedPayees));
+        for (reported, compares_first, before) in [
+            (&[LoggingIn, TrustedPayees, Order][..], true, &[login, list, None][..]),
+            (&[LoggingIn, Order], false, &[login, None]),
+            (&[TrustedPayees, Order], true, &[list, None]),
+            (&[LoggingIn, TrustedPayees], false, &[login, None]),
+            (&[LoggingIn, LoggingIn], false, &[login, None]),
+            (&[Order, LoggingIn, TrustedPayees], true, &[None, None, None]),
+            (&[LoggingIn, TrustedPayees, LoggingIn], true, &[login, list, None]),
+            (&[LoggingIn, TrustedPayees, TrustedPayees], true, &[login, list, None]),
+            (&[AccountData { account: 0 }, LoggingIn], true, &[None, None]),
+        ] {
+            assert_eq!(steps(reported, compares_first), before, "{reported:?}");
+        }
     }
 
     #[test]

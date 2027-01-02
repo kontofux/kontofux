@@ -115,7 +115,9 @@ use super::{
 };
 use crate::application::{App, OrderHold, UnlockHold};
 use crate::asked_once::AskedOnce;
-use crate::bank_progress::{instant_transfer_status, step_subtitle, CancelWarning, StepNames, UserTurn};
+use crate::bank_progress::{
+    instant_transfer_status, order_step, step_subtitle, BeforeOrder, CancelWarning, StepNames, UserTurn,
+};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
@@ -961,8 +963,9 @@ struct Active {
     /// ([`kontofux_banking::OrderRequest::is_compared_before_sending`]): only then does it count
     /// that it says it is reading it.
     compares_first: bool,
-    /// It is reading it: what the bank asks for isn't about the order.
-    before_order: Cell<bool>,
+    /// Where an operation that sends an order is ([`order_step`]); `None`
+    /// before its first step.
+    order_step: Cell<Option<Progress>>,
     /// Whose PIN its PIN dialogs ask for: its connection, as the app knows
     /// it.
     pin_context: Option<PinContext>,
@@ -1086,7 +1089,7 @@ impl Active {
             sends_order: request.sends_order(),
             order: OrderContext::of(request),
             compares_first: matches!(request, Request::SubmitOrder { order, .. } if order.is_compared_before_sending()),
-            before_order: Cell::new(false),
+            order_step: Cell::new(None),
             pin_context,
             plugin,
             plugin_code: RefCell::new(plugin_code),
@@ -1226,9 +1229,13 @@ impl Active {
             return;
         }
         if let Event::Progress(step) = event {
-            self.before_order.set(self.compares_first && *step == Progress::TrustedPayees);
+            let mut step = *step;
+            if self.sends_order {
+                step = order_step(self.order_step.get(), step, self.compares_first);
+                self.order_step.set(Some(step));
+            }
             // A step the request doesn't have leaves the last one shown.
-            let Some(name) = self.steps.borrow().of(*step).map(str::to_owned) else { return };
+            let Some(name) = self.steps.borrow().of(step).map(str::to_owned) else { return };
             if let Some(display) = &self.display {
                 display.set_status(Some(name.clone()));
             }
@@ -1318,8 +1325,10 @@ impl Active {
             display.begin_turn(UserTurn::Prompt(id));
         }
         let weak = Rc::downgrade(self);
-        let before_order = self.before_order.get();
-        let order = self.order.clone().filter(|_| !before_order);
+        // The payee check is always about the order.
+        let about_order = matches!(prompt, Prompt::PayeeVerification(_));
+        let before_order = self.order_step.get().and_then(BeforeOrder::during).filter(|_| !about_order);
+        let order = self.order.clone().filter(|_| before_order.is_none());
         let pin_context = self.pin_context.clone();
         let step = self.step.borrow().clone();
         // The address is the approval's: the plugin only names which page.

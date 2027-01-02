@@ -23,8 +23,8 @@ use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::AccountRef;
 use kontofux_banking::{
     Answer, BankErrorKind, Event, InstantStatus, OrderField, OrderRequest, OrderResult, PayeeCheck,
-    PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder, Prompt, RequestProblem,
-    Validate,
+    PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder, Progress, Prompt,
+    RequestProblem, Validate,
 };
 use kontofux_banking_fints::store::Checkpoints;
 use kontofux_fints_banking::transport::Delivery;
@@ -63,6 +63,27 @@ fn exempt() -> Scenario {
 }
 
 // -- Prepare, review, submit ---------------------------------------------------
+
+/// A TAN for the login comes before the order's: the app learns which is which.
+#[test]
+fn a_tan_for_the_login_comes_before_the_orders_turn() {
+    let mut app = App::new(Scenario::new().login_sca(Sca::Required));
+    let order = standard(1);
+    let prepared = app.prepare(&order).unwrap();
+    let (pin, tan) = (fixtures::PIN, fixtures::TAN);
+
+    let given_up = app.submit(&order, &prepared, |script| answers(script, &[pin]));
+
+    assert_eq!(given_up.outcome, PaymentOutcome::Cancelled);
+    assert_eq!(app.script.prompted_during(), [Some(Progress::LoggingIn); 2]);
+    assert_eq!(app.mock.ledger().submissions(Transaction::CreditTransfer), 0);
+
+    let sent = app.submit(&order, &prepared, |script| answers(script, &[pin, tan, tan]));
+
+    assert_eq!(sent.outcome, PaymentOutcome::Accepted);
+    let [login, order] = [Progress::LoggingIn, Progress::Order].map(Some);
+    assert_eq!(app.script.prompted_during(), [login, login, order], "the PIN, then the TANs");
+}
 
 #[test]
 fn a_transfer_is_reviewed_with_its_conversions_and_sent_exactly_as_reviewed() {

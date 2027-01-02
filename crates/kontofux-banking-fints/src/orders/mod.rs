@@ -51,8 +51,8 @@ mod trusted;
 
 use kontofux_banking::types::{AccountRef, ConnectionRef};
 use kontofux_banking::{
-    BankError, BankErrorKind, FieldConversion, Operation, OrderField, OrderKind, OrderRequest, OrderResult,
-    OrderSummary, PaymentKind, PaymentOutcome, PreparedOrder, RequestProblem,
+    BankError, BankErrorKind, Event, FieldConversion, Operation, OrderField, OrderKind, OrderRequest, OrderResult,
+    OrderSummary, PaymentKind, PaymentOutcome, PreparedOrder, Progress, RequestProblem,
 };
 use kontofux_fints_banking::ops::{
     AddTrustedPayee, ChangeTrustedPayee, CreateStandingOrder, CreditTransfer, DeleteScheduledTransfer,
@@ -306,6 +306,8 @@ fn send<C: Connector>(
     reviewed: Reviewed,
 ) -> OrderResult {
     let order_ref = order.order_ref();
+    // What the bank asks for now is not about the order yet.
+    login.op().emit(Event::Progress(Progress::LoggingIn));
     if let Err(failure) = login.log_in() {
         // Nothing of the order left: the login's failure says why.
         return result(order_ref, order_outcome(&failure));
@@ -316,6 +318,7 @@ fn send<C: Connector>(
             return result(order_ref, outcome);
         }
     }
+    login.op().emit(Event::Progress(Progress::Order));
     login.checks_payee_of(CheckedPayment {
         end_to_end_reference: summary.end_to_end_reference.clone(),
         payee_iban: summary.payee_iban.clone(),

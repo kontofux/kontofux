@@ -189,7 +189,6 @@ pub fn check_entry<C: Connector>(
     if listed_payee(now).as_ref() != Some(entry) {
         return Err(not_sent(changed()));
     }
-    login.op().emit(Event::Progress(Progress::Order));
     Ok(())
 }
 

@@ -69,6 +69,7 @@ use crate::flicker::{self, FlickerView};
 use crate::plain_text;
 use crate::tan_image::TanImageView;
 use crate::widgets::boxed_list;
+use kontofux_app::bank_progress::BeforeOrder;
 use kontofux_app::bank_prompts::{
     before_order_hint, decoupled_texts, link_texts, manual_entry_items, order_rows, payee_dialog, payee_finding,
     payee_finding_stands_out, secret_texts, skip_hint, tan_instructions, tan_medium_text, OrderContext, PinContext,
@@ -193,13 +194,13 @@ pub(crate) struct Purpose<'a> {
     /// What the operation was doing.
     pub(crate) step: Option<&'a str>,
     /// It comes before an order, and isn't about it.
-    pub(crate) before_order: bool,
+    pub(crate) before_order: Option<BeforeOrder>,
 }
 
 /// What a TAN or approval is for, and what skipping it does where it may be
 /// skipped; `None` if there is nothing to say.
 fn step_section(Purpose { step, before_order }: Purpose<'_>, skippable: bool) -> Option<gtk::Box> {
-    if step.is_none() && !before_order && !skippable {
+    if step.is_none() && before_order.is_none() && !skippable {
         return None;
     }
     let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -209,8 +210,8 @@ fn step_section(Purpose { step, before_order }: Purpose<'_>, skippable: bool) ->
         label.add_css_class("heading");
         section.append(&label);
     }
-    if before_order {
-        let hint = text_label(&before_order_hint());
+    if let Some(before) = before_order {
+        let hint = text_label(&before_order_hint(before));
         hint.set_selectable(false);
         section.append(&hint);
     }

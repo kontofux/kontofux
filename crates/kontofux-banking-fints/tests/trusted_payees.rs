@@ -133,7 +133,7 @@ fn an_entry_is_added_as_reviewed() {
 
         assert_eq!((result.order_ref, result.outcome), (5, PaymentOutcome::Accepted));
         assert_eq!((app.mock.ledger().submissions(ADD), app.mock.ledger().submissions(LIST)), (1, 0));
-        assert_eq!(steps(&app), [], "nothing is read first");
+        assert_eq!(steps(&app), [Progress::LoggingIn, Progress::Order], "nothing is read first");
         assert_eq!(statuses(&app), [tracked(5, TrackedStatus::Accepted)]);
         let added = entries(&mut app).into_iter().find(|entry| entry.entry_name.as_deref() == Some("Oma")).unwrap();
         assert_eq!(added.iban.as_deref(), Some(fixtures::SECOND_IBAN));
@@ -150,7 +150,7 @@ fn an_entry_is_changed_and_removed_after_a_look_at_the_list() {
 
     assert_eq!(result.outcome, PaymentOutcome::Accepted);
     assert_eq!((app.mock.ledger().submissions(LIST), app.mock.ledger().submissions(CHANGE)), (read + 1, 1));
-    assert_eq!(steps(&app), [Progress::TrustedPayees, Progress::Order]);
+    assert_eq!(steps(&app), [Progress::LoggingIn, Progress::TrustedPayees, Progress::Order]);
     let changed = the_entry(&mut app);
     assert_eq!(changed, TrustedPayee { entry_name: Some("Wohnung".into()), ..entry });
 
@@ -192,8 +192,38 @@ fn an_entry_the_bank_lists_otherwise_now_is_left_alone() {
             assert_eq!((app.mock.ledger().submissions(LIST), app.executed()), (1, 0));
             assert_eq!(app.mock.ledger().submissions(CHANGE) + app.mock.ledger().submissions(REMOVE), 0);
             assert!(app.tracked().is_empty(), "nothing in doubt");
-            assert_eq!(steps(&app), [Progress::TrustedPayees], "the order never started");
+            assert_eq!(steps(&app), [Progress::LoggingIn, Progress::TrustedPayees], "the order never started");
         }
+    }
+}
+
+/// Three TANs at most: for the login, for the list, for the order. The app
+/// learns before each which one it is, so that only the last is shown as the
+/// order's.
+#[test]
+fn each_tan_comes_with_the_step_it_is_for() {
+    let (pin, tan) = (fixtures::PIN, fixtures::TAN);
+    for remove in [false, true] {
+        let scenario = Scenario::new().trusted_payee(landlord("1")).sca(LIST, Sca::Required);
+        let mut app = App::new(scenario.login_sca(Sca::Required));
+        let [entry] = app
+            .run(
+                |script| answers(script, &[pin, tan, tan]),
+                |backend, op| backend.list_trusted_payees(op, &connection()),
+            )
+            .unwrap()
+            .listing
+            .orders
+            .try_into()
+            .unwrap();
+        let order = if remove { removal(&entry) } else { renamed(&entry, "Wohnung") };
+        let prepared = app.prepare(&order).unwrap();
+
+        let result = app.submit(&order, &prepared, |script| answers(script, &[pin, tan, tan, tan]));
+
+        assert_eq!(result.outcome, PaymentOutcome::Accepted);
+        let [login, list, order] = [Progress::LoggingIn, Progress::TrustedPayees, Progress::Order].map(Some);
+        assert_eq!(app.script.prompted_during(), [login, login, list, order], "the PIN, then the TANs");
     }
 }
 

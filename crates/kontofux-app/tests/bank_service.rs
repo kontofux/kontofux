@@ -33,7 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
-use kontofux_app::bank_progress::{CancelWarning, StepNames};
+use kontofux_app::bank_progress::{BeforeOrder, CancelWarning, StepNames};
 use kontofux_app::bank_service::{
     Answering, BankFailure, BankNotice, BankService, BankShell, HelperChannels, HelperLauncher, HelperProcess,
     OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply, WindowLauncher,
@@ -136,6 +136,8 @@ struct Bank {
     /// Before any order it says that it reads the trusted recipients, and
     /// asks for a TAN then.
     reads_list_first: bool,
+    /// It wants a TAN for the login before an order.
+    login_wants_tan: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
     acknowledged: Vec<u32>,
     /// Where the bank waits for the test, by name; see [`Bank::pause`].
@@ -449,7 +451,12 @@ impl BankBackend for TestBackend {
         _prepared: &PreparedOrder,
     ) -> Result<OrderResult, BankError> {
         lock(&self.bank).requests += 1;
+        op.emit(Event::Progress(Progress::LoggingIn));
         self.log_in(op)?;
+        let login_wants_tan = lock(&self.bank).login_wants_tan;
+        if login_wants_tan {
+            self.ask_tan(op, false)?;
+        }
         // What the backend must remember once the order has left.
         op.store_state(offline_demo::LOGIN, 1, b"before the order leaves".to_vec());
         op.checkpoint()?;
@@ -458,8 +465,8 @@ impl BankBackend for TestBackend {
         if reads_list_first {
             op.emit(Event::Progress(Progress::TrustedPayees));
             self.ask_tan(op, false)?;
-            op.emit(Event::Progress(Progress::Order));
         }
+        op.emit(Event::Progress(Progress::Order));
         self.ask_tan(op, false)?;
         Ok(OrderResult {
             order_ref: order.order_ref(),
@@ -1438,28 +1445,32 @@ fn sending_an_instant_transfer_says_that_kontofux_waits_for_its_status() {
     }
 }
 
-/// The TAN for the list the bank wants before a trusted recipient is removed
-/// isn't shown as the order's, and says what it is for. Where the app sends an
-/// order that reads no list first, every TAN restates it, whatever the helper
-/// says it is doing.
+/// The TANs for the login, and for the list the bank wants before a trusted
+/// recipient is removed, aren't shown as the order's, and say what they are for.
+/// Where the app sends an order that reads no list first, every TAN after the
+/// login restates it, whatever the helper says it is doing.
 #[test]
 fn a_tan_before_the_order_isnt_shown_as_the_orders() {
     for removes in [true, false] {
         let banking = Banking::new("bank-order-list", full_sandbox());
         banking.bank().reads_list_first = true;
+        banking.bank().login_wants_tan = true;
         let (order_id, request) = if removes { banking.trusted_removal_to_send() } else { banking.order_to_send() };
-        banking.shell.answers([PIN, TAN, TAN].map(|text| Scripted::Types(text, false)));
+        banking.shell.answers([PIN, TAN, TAN, TAN].map(|text| Scripted::Types(text, false)));
         let result = banking.send_order(order_id, request, &Rc::new(Cell::new(0)));
         banking.fixture.host.run_until(|| result.borrow().is_some());
 
         assert_eq!(banking.order_state(order_id), PaymentOrderState::Accepted);
         let asked = banking.shell.asked.borrow();
-        let [_, list, order] = asked.as_slice() else { panic!("{} questions", asked.len()) };
-        assert_eq!((list.before_order, list.order.is_none()), (removes, removes));
-        assert!(!order.before_order && order.order.is_some());
-        let steps = [list.step.as_deref(), order.step.as_deref()];
-        let named = [Some("Reading the list of trusted recipients"), Some("Sending your order")];
-        assert_eq!(steps, if removes { named } else { [None, None] });
+        let [_, login, list, order] = asked.as_slice() else { panic!("{} questions", asked.len()) };
+        assert_eq!((login.before_order, login.order.is_none()), (Some(BeforeOrder::Login), true));
+        assert_eq!(list.before_order, removes.then_some(BeforeOrder::TrustedPayees));
+        assert_eq!(list.order.is_none(), removes);
+        assert!(order.before_order.is_none() && order.order.is_some());
+        let steps = [login, list, order].map(|question| question.step.as_deref());
+        let (reading, sending) = ("Reading the list of trusted recipients", "Sending your order");
+        let listing = if removes { reading } else { sending };
+        assert_eq!(steps, ["Logging in to your bank", listing, sending].map(Some));
     }
 }
 

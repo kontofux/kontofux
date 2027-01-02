@@ -308,7 +308,8 @@ pub enum Event {
 /// index in the request, so only the app words them, from its own data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Progress {
-    /// Logging in, before anything is fetched.
+    /// Logging in, before anything is fetched or an order is sent. Until the
+    /// next step, what the bank asks for is not about the order.
     LoggingIn,
     /// The balances, transactions or securities of account `account` of
     /// [`crate::FetchRequest::accounts`].
@@ -327,7 +328,7 @@ pub enum Progress {
     /// ([`crate::OrderRequest::is_compared_before_sending`]). Until
     /// [`Progress::Order`], what the bank asks for is not about the order.
     TrustedPayees,
-    /// The order itself, after what was read before it.
+    /// The order itself, after the login and what was read before it.
     Order,
 }
 

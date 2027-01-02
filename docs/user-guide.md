@@ -1706,7 +1706,8 @@ order ID and the reference the bank gave it, if it did.
 Always check payee and amount on your TAN device or in your banking app
 before confirming: that confirmation is what the bank executes. Kontofux
 shows the payment you are authorising in its TAN and approval dialogs for
-comparison.
+comparison. Some banks want a TAN for logging in first: that dialog says so and
+shows no payment. If your bank shows one then, cancel.
 
 ## Address book
 

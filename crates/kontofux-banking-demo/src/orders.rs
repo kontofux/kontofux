@@ -116,17 +116,19 @@ pub fn submit(
         }
         Err(error) => return result(PaymentOutcome::NotSent(error), None),
     }
+    op.emit(Event::Progress(Progress::LoggingIn));
     if log_in(op).is_err() {
         return result(PaymentOutcome::Cancelled, None);
     }
     if order.is_compared_before_sending() {
         op.emit(Event::Progress(Progress::TrustedPayees));
         match authorize_list(op) {
-            Ok(()) => op.emit(Event::Progress(Progress::Order)),
+            Ok(()) => {}
             Err(error) if error.kind == BankErrorKind::Cancelled => return result(PaymentOutcome::Cancelled, None),
             Err(error) => return result(PaymentOutcome::NotSent(error), None),
         }
     }
+    op.emit(Event::Progress(Progress::Order));
 
     let payment = payment_of(order);
     let internal = order.kind() == OrderKind::Transfer(PaymentKind::Internal);

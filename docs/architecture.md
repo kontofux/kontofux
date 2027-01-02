@@ -4449,10 +4449,8 @@ exactly one entry has the id, and it is equal in every field, nothing is sent
 entry isn't in the part that could be read, or its TAN isn't given. In a list the
 bank cut short, a second entry with the same id beyond the cut can't be seen: the
 entry is then compared with the part that was read. An addition is compared with
-nothing at the bank. The bank may so ask twice. The backend says where it is (`Progress::{TrustedPayees,
-Order}`), and while it reads the list the TAN dialog restates no order but says
-that the TAN is for the list (`Question::before_order`). The app believes that only
-of a request it knows to be compared (`Active::compares_first`).
+nothing at the bank. The bank may so ask twice, and the TAN dialog says each time
+what it is for (`Question::before_order`, see "Sending" below).
 
 Where it is offered: `Database::lists_trusted_payees` and
 `takes_trusted_payee_order`, by the login's last report (nothing reported means
@@ -4675,7 +4673,14 @@ bank's rules, unsettled orders, stale, cancelled, other).
    to the request's kind; `finish_sending` takes only a result naming the
    order, otherwise `Unknown`. The TAN, approval and payee dialogs restate
    the order from the request the app sent (`kontofux_app::bank_prompts::OrderContext`),
-   not from the helper. While it runs, the progress dialog's "Cancel" (and
+   not from the helper. A bank may want a TAN before it, for the login or for
+   the list a trusted payee is compared with: the backend says where it is
+   (`Progress::{LoggingIn, TrustedPayees, Order}`), and until the order's turn
+   the dialog restates no order but says what the TAN is for
+   (`Question::before_order`, `BeforeOrder`). The app believes the steps only in
+   that order, and the list only of a request it knows to be compared
+   (`bank_progress::order_step`): everything else counts as the order's turn,
+   which is never taken back. The payee check always restates the order. While it runs, the progress dialog's "Cancel" (and
    closing the window) warns that the bank may already have the order.
 7. `finish_sending` records the outcome, in the same change of the
    database as the backend's state and login report of the request

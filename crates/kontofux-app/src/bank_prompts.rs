@@ -27,6 +27,7 @@ use kontofux_core::{
     TrustedPayeeOrder,
 };
 
+use crate::bank_progress::BeforeOrder;
 use crate::i18n::{gettext, ngettext};
 use crate::trusted_payees;
 
@@ -396,11 +397,13 @@ pub fn skip_hint() -> String {
     gettext("If you skip it, the synchronization goes on without this and asks again on the next day you synchronize.")
 }
 
-/// What a TAN or approval the bank wants before it lets Kontofux read a list
-/// is for, while an order waits to be sent
-/// ([`crate::bank_service::shell::Question::before_order`]).
-pub fn before_order_hint() -> String {
-    gettext("This is only for reading the list of trusted recipients, which Kontofux checks before it sends your order. If your bank shows an order here, cancel.")
+/// What a TAN or approval the bank wants before an order is for, while the order
+/// waits to be sent ([`crate::bank_service::shell::Question::before_order`]).
+pub fn before_order_hint(before: BeforeOrder) -> String {
+    match before {
+        BeforeOrder::Login => gettext("This is only for logging in, which your bank wants confirmed before Kontofux sends your order. If your bank shows an order here, cancel."),
+        BeforeOrder::TrustedPayees => gettext("This is only for reading the list of trusted recipients, which Kontofux checks before it sends your order. If your bank shows an order here, cancel."),
+    }
 }
 
 /// Which TAN medium to use, in Kontofux's words; the medium's name is the
