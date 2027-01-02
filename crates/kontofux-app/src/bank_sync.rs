@@ -24,16 +24,19 @@
 // skips that connection for the day, not the series.
 //
 // The lists of the orders the bank holds for the accounts (standing orders,
-// scheduled transfers) come along as well, right after the account data.
-// They never ask for a TAN, and as with statements only the summary says
-// that one failed; what a list left out means, its own view says. After them
-// the bank is asked what became of instant transfers it hadn't settled: one
-// that failed after all is a notice, any other answer only shows in Payment
-// Orders.
+// scheduled transfers) come along as well, right after the account data,
+// unless the user fetches them by hand. They ask for a TAN only for an account
+// whose user wants them with each synchronization all the same; then it may be
+// skipped like one for statements. As with those only the summary says that one
+// failed; what a list left out means, its own view says. Before anything that
+// may ask for a TAN the bank is asked what became of instant transfers it
+// hadn't settled: one that failed after all is a notice, any other answer only
+// shows in Payment Orders.
 
 use std::rc::Rc;
 
 use kontofux_banking::{BankErrorKind, FetchedData, InstantAnswer, Response, SyncStatements};
+use kontofux_banking_app::held_orders::NotBrought;
 use kontofux_banking_app::instant_orders::Breakdown;
 use kontofux_banking_app::statements::{self, FetchedWithSync};
 use kontofux_banking_app::sync::{self, AccountFailure, AccountReport, ConnectionPlan, SyncNotes};
@@ -90,9 +93,9 @@ impl App {
         let applied = data.and_then(|FetchedData { accounts, held_orders, instant_orders, statements }| {
             // First: account data that don't answer the plan are no reason
             // to ask for the rest again.
-            self.note_held_orders(plan, held_orders, today, report);
+            let skipped = self.note_held_orders(plan, held_orders, today, report);
             self.note_instant_orders(plan, instant_orders, today, report);
-            self.note_statements(plan, statements, today, report);
+            self.note_statements(plan, statements, skipped, today, report);
             sync::batches(plan, accounts, Timestamp::now(), crate::dates::today()).map_err(BankFailure::Bank)
         });
         let expired_consent = |error: &kontofux_banking::BankError| error.kind == BankErrorKind::ConsentExpired;
@@ -190,22 +193,25 @@ impl App {
     }
 
     /// Keeps the lists of held orders fetched for `plan`, and reports those
-    /// that failed.
+    /// that failed or were skipped; whether the user skipped the TAN for one.
     fn note_held_orders(
         &self,
         plan: &ConnectionPlan,
         results: Vec<kontofux_banking::AccountHeldOrders>,
         today: Date,
         report: &mut SyncReport,
-    ) {
+    ) -> bool {
         if plan.held_orders.is_empty() {
-            return;
+            return false;
         }
         let kept = self.mutate(Change::Hidden, |db| {
             held_orders::apply(db, plan.connection_id, &plan.held_orders, results, today, Timestamp::now())
         });
-        let failed = kept.unwrap_or_default().into_iter().map(|account_id| self.account_name(account_id));
-        report.held_orders_failed.extend(failed);
+        let NotBrought { failed, skipped } = kept.unwrap_or_default();
+        report.held_orders_failed.extend(failed.into_iter().map(|account_id| self.account_name(account_id)));
+        let names = skipped.iter().map(|account_id| self.account_name(*account_id));
+        report.held_orders_skipped.extend(names);
+        !skipped.is_empty()
     }
 
     /// Keeps what the bank said about the instant transfers of `plan`, and
@@ -232,11 +238,13 @@ impl App {
         }
     }
 
-    /// Keeps and reports what became of the statements of `plan`.
+    /// Keeps and reports what became of the statements of `plan`;
+    /// `skipped_before`: the user skipped a TAN before they were read.
     fn note_statements(
         &self,
         plan: &ConnectionPlan,
         results: Vec<kontofux_banking::SyncStatementsResult>,
+        skipped_before: bool,
         today: Date,
         report: &mut SyncReport,
     ) {
@@ -244,7 +252,7 @@ impl App {
             return;
         }
         let fetched = statements::fetched_with_sync(&plan.statements, results);
-        self.record_statement_attempts(today, statements::attempts_with_sync(&fetched).into_iter());
+        self.record_statement_attempts(today, statements::attempts_with_sync(&fetched, skipped_before).into_iter());
         for FetchedWithSync { account_id, outcome } in fetched {
             let paused =
                 self.with_database(|db| db.account_link(account_id).and_then(|link| link.statement_fetch.pause()));
@@ -333,6 +341,9 @@ pub struct SyncReport {
     /// Accounts with a list of standing orders or scheduled transfers that
     /// could not be fetched, or not completely, so that the last one stays.
     pub held_orders_failed: Vec<String>,
+    /// Accounts with such a list the user skipped a TAN for (asked again on
+    /// another day).
+    pub held_orders_skipped: Vec<String>,
     /// Accounts whose statements could not be fetched along (tried again
     /// on another day).
     pub statements_failed: Vec<String>,
@@ -542,6 +553,11 @@ impl SyncReport {
             names_text(&self.held_orders_failed, |names| {
                 // Translators: {accounts} are the names of one or more accounts.
                 gettext("Standing orders or scheduled transfers of {accounts} could not all be fetched.")
+                    .replace("{accounts}", names)
+            }),
+            names_text(&self.held_orders_skipped, |names| {
+                // Translators: {accounts} are the names of one or more accounts.
+                gettext("Standing orders or scheduled transfers of {accounts} were skipped; asked again tomorrow.")
                     .replace("{accounts}", names)
             }),
             (self.statements_left_at_bank > 0)

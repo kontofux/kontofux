@@ -477,10 +477,19 @@ new list was read is therefore kept although that list lacks it
 with Kontofux, or 15 days have passed. Nothing marks it: its execution date
 tells it. One of a later day is gone.
 
+When an account's lists are fetched is the user's choice, one for both
+(`HeldFetching`): with each sync, also if the bank wants a TAN (`Always`), or
+only by hand (`ByHand`). Without a choice (`WithoutTan`) a sync brings along what
+the bank gives without a TAN. It is kept in `AccountLink.extras`
+(`HELD_ORDERS_FETCHING`), a key only the app writes: no helper message may hold
+it, a login's report changes only the link's services, and the key goes with the
+link. An unknown number counts as no choice, which asks nobody for a TAN.
+
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
-and for a week not after it failed on three days. One that needs a TAN is asked
-for each time: that never causes one.
+for a week not after it failed on three days, and not again on the day the user
+skipped its TAN (`Declined`, no failure). One that needs a TAN nobody is to be
+asked for is asked for each time: that never causes one.
 
 A list belongs to the link between an account and its bank and goes with it,
 whichever way it ends (`Database::end_links`: the account or the connection is
@@ -4147,11 +4156,11 @@ as delivered that the app hasn't stored:
   bank allows no further check of, a prompt unanswered in time) skips it the
   same way (`Session::give_up`); an unanswered prompt still ends the
   operation, so the accounts after it are `NotTried`. A bank may refuse the
-  next account while the skipped challenge is open: a failure after a skip in
-  the same request counts as skipped too (`statements::attempts_with_sync`),
+  next account while the skipped challenge is open: a failure after a skip (also
+  of a list of held orders) in the same request counts as skipped too (`statements::attempts_with_sync`),
   so skipping one account can't pause another. Documents stored and acknowledged before stay so; stored ones
-  not acknowledged come again and are known by their content. Only a request
-  that fetches statements along with a sync may mark a prompt skippable
+  not acknowledged come again and are known by their content. Only a sync that
+  fetches statements along, or lists of held orders that may ask, may mark a prompt skippable
   (`Request::may_skip`, checked by the client). Each account's result is
   `Fetched`, `Skipped`, `Failed` or `NotTried` (the operation ended before
   its turn); none of them changes the account data's results. Cancel ends
@@ -4255,14 +4264,20 @@ change, dated changes) when it prepares.
 
 **Held orders with a sync.** `FetchRequest::held_orders` names accounts and
 which of their two lists to read (only along with account data; the answer is
-`FetchedData::held_orders`). The adapter reads them (`listed::fetch_with_sync`)
+`FetchedData::held_orders`). The adapter reads them (`listed::Along`)
 in the sync's dialog, after the data of all accounts and before the statements,
-and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). It asks
-with the library's calls that never cause a challenge
+and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). Unless the
+user wants an account's lists with a TAN (`HeldOrdersFetch::ask_for_tan`), it
+asks with the library's calls that never cause a challenge
 (`standing_orders_without_tan`, `scheduled_transfers_without_tan`): where
 `HIPINS` demands a TAN for `HKCDB` or `HKCSB` the bank isn't asked at all, and
 one that wants one all the same refuses (9075), which the library remembers, so
-that it isn't asked again; both are `NeedsTan`. An answer without orders is a
+that it isn't asked again; both are `NeedsTan`. The lists that may ask for a TAN
+come after those and after the questions about instant transfers, so that they
+cost nothing that never asks. Their TAN is asked for as the statements' is: the
+prompt may be skipped (`Request::may_skip`), the list is then `Skipped`, and the
+dialog goes on. What the bank refuses after a skip, a list or statements, counts
+as skipped, too, and pauses nothing. An answer without orders is a
 list of none only if the bank says so (3010) or that it did what was asked
 (0xxx): the library refuses any other, which is then `Failed`. A list for which
 the response has no more room is `cut_short`. After a dialog lost over the pending transactions they don't log in again
@@ -4274,7 +4289,7 @@ The log says how many orders a list has and how long it took, nothing else. The
 app plans the lists for the accounts whose balances or transactions it reads
 (no plugin's, no depot's, not for older transactions;
 `kontofux_banking_app::held_orders`), each where bank and backend offer it and
-it isn't left alone (`asks_for_held_orders`), and keeps what comes. If the
+a sync asks for it (`asks_for_held_orders`), and keeps what comes. If the
 helper breaks down, the planned lists count as failed, and so do lists
 `NotTried` after one that failed. Only the sync's summary says that a list
 failed or that an older complete one stayed; no dialog opens for it.

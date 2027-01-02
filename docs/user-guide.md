@@ -1492,10 +1492,19 @@ it (to a later one only if there is none before). Kontofux says so below the dat
 schedule afterwards, the day you entered counts again.
 
 **Standing Orders** and **Scheduled Transfers** open at once with the list
-your bank last sent; below the title, "As of …" says when that was. A synchronization
-brings new lists along where your bank offers them, and never asks you for a
-TAN or an approval because of them. If your bank wants one for a list, the
-synchronization leaves that list out; fetch it with the button at the top left.
+your bank last sent; below the title, "As of …" says when that was. Fetch a new
+list with the button at the top left. A synchronization brings new lists along
+where your bank offers them without a TAN, unless you choose otherwise.
+
+**Automatic Fetching…** in either list is the choice for both lists of the
+account. Switched on, they are fetched with each synchronization. If your bank
+asks for a TAN (or an approval) for a list, the synchronization window then asks
+for it after your transactions have been fetched, naming the list, and offers
+**Skip**: the synchronization goes on without the list and asks again on the
+next day you synchronize. Switched off, the lists are fetched only when you do
+it yourself. Until you choose, a list your bank wants a TAN for is left out of
+synchronizations. The list says which of these applies.
+
 An older list stays when a new one can't be fetched, or when your bank sends
 only a part of it. A note above the list says when it may not be up to date: after you sent
 an order that changes it, after restoring a backup, when the last fetch

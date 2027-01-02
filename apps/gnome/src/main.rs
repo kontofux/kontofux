@@ -53,6 +53,7 @@ mod edit_group_dialog;
 mod first_screen;
 mod flicker;
 mod forecast_chart;
+mod held_fetching_dialog;
 mod held_orders;
 mod holdings_view;
 mod i18n;

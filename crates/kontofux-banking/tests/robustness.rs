@@ -485,6 +485,7 @@ fn client_messages() -> Vec<ClientMessage> {
                         account: account(),
                         standing_orders: true,
                         scheduled_transfers: false,
+                        ask_for_tan: true,
                     }],
                     accounts: vec![
                         AccountFetch {

@@ -31,12 +31,12 @@
 //! the user come along as [`Event::BankMessage`].
 //!
 //! Where the user may go on without what a call brings ([`Asking::Skippable`]:
-//! statements fetched along with a sync), its TAN and approval prompts offer
+//! statements and lists of held orders fetched along with a sync), its TAN and approval prompts offer
 //! to skip it. A skipped challenge is cancelled like a declined one, but the
 //! operation goes on: the call fails with [`Failure::Skipped`], and the
 //! library keeps the dialog open for the next call. A call that can't bring a
-//! challenge ([`Session::run_without_tan`]: the lists of held orders and where
-//! instant transfers stand, asked along with a sync) needs none of this.
+//! challenge ([`Session::run_without_tan`]: where instant transfers stand, and
+//! the other lists of held orders, asked along with a sync) needs none of this.
 
 mod decoupled;
 mod payee;

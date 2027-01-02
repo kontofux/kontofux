@@ -39,7 +39,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -327,13 +327,13 @@ impl Request {
     }
 
     /// Whether the backend may offer to skip a TAN or approval
-    /// ([`Prompt::is_skippable`]): only for the statements fetched along
-    /// with a sync, which another day's sync fetches again. Whatever else a
-    /// request asks a TAN for is what the user started it for; the lists of
-    /// held orders a sync brings along never ask for one
-    /// ([`crate::SyncHeldOrders`]).
+    /// ([`Prompt::is_skippable`]): only for what comes along with a sync and
+    /// another day's sync fetches again, the statements and the lists of held
+    /// orders that may ask for one ([`crate::HeldOrdersFetch::ask_for_tan`]).
+    /// Whatever else a request asks a TAN for is what the user started it for.
     pub fn may_skip(&self) -> bool {
-        matches!(self, Request::FetchAccountData { fetch, .. } if !fetch.statements.is_empty())
+        let Request::FetchAccountData { fetch, .. } = self else { return false };
+        !fetch.statements.is_empty() || fetch.held_orders.iter().any(|lists| lists.ask_for_tan)
     }
 
     /// For how many accounts the request fetches electronic statements: a

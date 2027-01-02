@@ -61,7 +61,7 @@ fn open(window: &KontofuxWindow, account_id: u64) -> Option<Rc<View>> {
     }
     let offered = |services: &kontofux_core::AccountServices| services.offers_debit_returns();
     let opened = held_orders::open(window, account_id, PaymentFeature::DebitReturns, offered, &not_offered, texts())?;
-    let base = HeldOrdersView::new(window, opened, account_id);
+    let base = HeldOrdersView::new(window, opened, account_id, None);
     let view = Rc::new(View { base: Rc::clone(&base), debits: RefCell::default() });
     let weak = Rc::downgrade(&view);
     let fetch = move || {
@@ -112,7 +112,7 @@ impl View {
             connection: self.base.target.connection.clone(),
             account: self.base.target.account.clone(),
         };
-        match self.base.fetch(request, None).await {
+        match self.base.fetch(request).await {
             Ok(Response::ReturnableDebits(listing)) => {
                 if let Some(app) = self.base.app.upgrade() {
                     app.core().note_listed_debits(self.base.account_id, &listing);

@@ -274,9 +274,6 @@ impl<T: ListedItem> ListState<T> {
 
     fn failure_text(&self, attempt: HeldAttempt) -> Option<String> {
         match attempt.outcome {
-            HeldOutcome::NeedsTan | HeldOutcome::Declined => {
-                Some(gettext("Your bank asks for a TAN for this list, so a synchronization leaves it out."))
-            }
             // With a list, "may have changed" says enough.
             HeldOutcome::Failed if self.list.as_ref().is_some_and(|list| list.outdated) => None,
             HeldOutcome::Failed => {
@@ -285,7 +282,8 @@ impl<T: ListedItem> ListState<T> {
                 Some(text.replace("{date}", &format_date(attempt.day)))
             }
             HeldOutcome::NotOffered if self.list.is_some() => Some(gettext("Your bank no longer lists these orders.")),
-            HeldOutcome::NotOffered | HeldOutcome::Done => None,
+            // For a TAN, see `crate::held_fetching`.
+            HeldOutcome::NeedsTan | HeldOutcome::Declined | HeldOutcome::NotOffered | HeldOutcome::Done => None,
         }
     }
 
@@ -427,8 +425,8 @@ mod tests {
 
         for (outcome, page, text) in [
             (HeldOutcome::NotOffered, ListPage::NotOffered, &[][..]),
-            (HeldOutcome::NeedsTan, ListPage::NeverFetched, &["asks for a TAN"]),
-            (HeldOutcome::Declined, ListPage::NeverFetched, &["asks for a TAN"]),
+            (HeldOutcome::NeedsTan, ListPage::NeverFetched, &[]),
+            (HeldOutcome::Declined, ListPage::NeverFetched, &[]),
             (HeldOutcome::Failed, ListPage::NeverFetched, &[&*could_not_be_read]),
         ] {
             let mut db = db.clone();
@@ -449,7 +447,7 @@ mod tests {
             outdated.outdate_held_orders(account, HeldKind::StandingOrders);
             assert_eq!(doubts(&outdated, &["may have changed"]), page);
             attempt(&mut outdated, account, HeldOutcome::NeedsTan);
-            assert_eq!(doubts(&outdated, &["may have changed", "asks for a TAN"]), page);
+            assert_eq!(doubts(&outdated, &["may have changed"]), page, "what to expect of a sync is said elsewhere");
             attempt(&mut db, account, HeldOutcome::Failed);
             assert_eq!(doubts(&db, &[&could_not_be_read]), all, "as of its day it was right");
             attempt(&mut db, account, HeldOutcome::NotOffered);

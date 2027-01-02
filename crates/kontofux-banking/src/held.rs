@@ -64,6 +64,10 @@ pub struct HeldOrdersFetch {
     pub account: AccountRef,
     pub standing_orders: bool,
     pub scheduled_transfers: bool,
+    /// The user wants them also where the bank asks for a TAN, which may be
+    /// skipped ([`SyncHeldOrders::Skipped`]). Otherwise nobody is asked, and
+    /// such a list is left out ([`SyncHeldOrders::NeedsTan`]).
+    pub ask_for_tan: bool,
 }
 
 /// What became of the lists of one [`HeldOrdersFetch`]; `None` for a list
@@ -92,6 +96,8 @@ pub enum SyncHeldOrders<T> {
     /// The operation ended before the list's turn, or the user cancelled it
     /// meanwhile.
     NotTried,
+    /// The user skipped the TAN or approval the bank asked for.
+    Skipped,
 }
 
 /// Held orders of one list, sent ahead of the response they belong to.
@@ -292,7 +298,7 @@ mod tests {
     }
 
     fn both(name: &str) -> HeldOrdersFetch {
-        HeldOrdersFetch { account: account(name), standing_orders: true, scheduled_transfers: true }
+        HeldOrdersFetch { account: account(name), standing_orders: true, scheduled_transfers: true, ask_for_tan: false }
     }
 
     fn not_offered(name: &str) -> AccountHeldOrders {

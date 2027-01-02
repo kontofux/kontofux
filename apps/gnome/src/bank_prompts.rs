@@ -35,9 +35,9 @@
 //
 // A TAN or approval says what the operation was doing when the bank asked
 // for it ("Fetching statements for Giro"), as the app names it. One for the
-// statements a synchronization fetches along offers "Skip" beside "Cancel":
-// the synchronization goes on without them, and they are fetched another
-// day. Escape still cancels.
+// statements or a list of held orders a synchronization fetches along offers
+// "Skip" beside "Cancel": the synchronization goes on without them, and they
+// are fetched another day. Escape still cancels.
 //
 // TAN dialogs bring Kontofux's own instructions for each kind of challenge
 // (text, manual chipTAN, flicker code, image) and show the bank's message

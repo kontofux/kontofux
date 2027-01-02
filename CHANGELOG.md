@@ -75,7 +75,10 @@ A release's section is also its release notes on GitHub.
   bank at once, with its date, also without a connection. A synchronization
   brings new lists along where your bank offers them without a TAN; a list
   that fails or comes only in part never replaces a complete one. An order
-  is changed or deleted only after the list was fetched again.
+  is changed or deleted only after the list was fetched again. With
+  **Automatic Fetching…** you choose for each account whether its lists come
+  with each synchronization, also if your bank asks for a TAN (which you can
+  skip), or only when you fetch them.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without

@@ -747,4 +747,10 @@ keys! {
     /// until the bank answers: the next time, asking ends for good. Added by
     /// the app only.
     INSTANT_STATUS_PAUSED_UNTIL = 255: Date in [];
+    /// Of an account's link to its bank: when the user wants its lists of
+    /// standing orders and scheduled transfers fetched: 1 with each
+    /// synchronization, 2 only by hand; not there if nobody chose
+    /// (`held_orders.rs` of `kontofux-core`, which writes and reads it). Added
+    /// by the app only.
+    HELD_ORDERS_FETCHING = 256: Number in [];
 }

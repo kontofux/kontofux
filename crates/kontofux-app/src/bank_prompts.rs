@@ -362,10 +362,10 @@ pub fn manual_entry_items(code: &FlickerCode) -> Vec<(String, Option<String>)> {
     items
 }
 
-/// What skipping a TAN or approval that may be skipped (the statements a
-/// synchronization fetches along) does.
+/// What skipping a TAN or approval that may be skipped (the statements and
+/// lists of orders a synchronization fetches along) does.
 pub fn skip_hint() -> String {
-    gettext("If you skip it, these statements are fetched on the next day you synchronize.")
+    gettext("If you skip it, the synchronization goes on without this and asks again on the next day you synchronize.")
 }
 
 /// Which TAN medium to use, in Kontofux's words; the medium's name is the

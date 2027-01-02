@@ -122,7 +122,7 @@ fn each_list_read_is_kept_as_its_kind() {
     let account = plan.account_id;
     let results = vec![result(&plan, read(vec![standing_order("Landlord")]), read(vec![transfer("Garage")]))];
 
-    assert_eq!(apply(&mut db, FIRST, &[plan], results, TODAY, AT), []);
+    assert_eq!(apply(&mut db, FIRST, &[plan], results, TODAY, AT).failed, []);
 
     assert_eq!(payees(&db, account), (Some(vec!["Landlord"]), Some(vec!["Garage"])));
     for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
@@ -130,6 +130,61 @@ fn each_list_read_is_kept_as_its_kind() {
     }
     let HeldList::Read { at, complete, outdated, .. } = db.held_standing_orders(account) else { panic!("kept") };
     assert_eq!((at, complete, outdated), (AT, true, false));
+}
+
+fn plan_on(db: &Database, account: u64, day: Date) -> Option<PlannedHeldOrders> {
+    let operations = SupportedOperations { standing_orders: true, dated_transfers: true, ..Default::default() };
+    planned(db, db.bank_connection(FIRST).unwrap(), db.account_link(account).unwrap(), day, operations)
+}
+
+/// Only the user's choice lets a sync ask for a TAN, and "by hand" keeps the
+/// lists out of it.
+#[test]
+fn the_user_s_choice_decides_what_a_sync_asks_for() {
+    let (mut db, plan) = planned_account();
+    let account = plan.account_id;
+    assert!(!plan.fetch.ask_for_tan, "nobody chose");
+    // Also if the bank turned out to want one.
+    let needs_tan = HeldAttempt { day: TODAY, outcome: HeldOutcome::NeedsTan };
+    db.record_held_attempt(account, FIRST, HeldKind::StandingOrders, needs_tan);
+    assert_eq!(plan_on(&db, account, TODAY), Some(plan.clone()));
+
+    db.set_held_fetching(account, HeldFetching::Always);
+    let asks = HeldOrdersFetch { ask_for_tan: true, ..plan.fetch.clone() };
+    assert_eq!(plan_on(&db, account, TODAY).map(|plan| plan.fetch), Some(asks));
+    db.set_held_fetching(account, HeldFetching::ByHand);
+    assert_eq!(plan_on(&db, account, TODAY), None);
+}
+
+/// A skipped TAN is asked for again on the next day and is no failure. Nor is
+/// what the bank refuses after it in the same dialog: the lists read before
+/// keep their own results, whatever place they have in the plan.
+#[test]
+fn a_skipped_tan_pauses_nothing() {
+    let (mut db, first) = planned_account();
+    let second = db.add_account("Bank", "Joint".into(), AccountType::Checking, Money::zero(Currency::EUR));
+    let remote = BankAccount { backend_ref: Some("12".into()), ..BankAccount::default() };
+    db.link_bank_accounts(FIRST, &[(remote, LinkDecision::Link(second))]).unwrap();
+    let account = first.account_id;
+    db.set_held_fetching(account, HeldFetching::Always);
+    let plans = [account, second].map(|account| plan_on(&db, account, TODAY).unwrap());
+    fn refused<T>() -> SyncHeldOrders<T> {
+        SyncHeldOrders::Failed(BankError::new(BankErrorKind::Rejected, "x"))
+    }
+    let results =
+        vec![result(&plans[0], SyncHeldOrders::Skipped, refused()), result(&plans[1], refused(), read(vec![]))];
+
+    let not_brought = apply(&mut db, FIRST, &plans, results, TODAY, AT);
+
+    assert_eq!(not_brought, NotBrought { failed: vec![second], skipped: vec![account] });
+    for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
+        let declined = HeldAttempt { day: TODAY, outcome: HeldOutcome::Declined };
+        assert_eq!(db.held_orders_attempt(account, kind), (Some(declined), 0), "{kind:?}");
+    }
+    let failed = HeldAttempt { day: TODAY, outcome: HeldOutcome::Failed };
+    assert_eq!(attempt(&db, second, HeldKind::StandingOrders), Some(failed), "read before the skip");
+    assert_eq!(plan_on(&db, account, TODAY), None, "not again on this day");
+    assert_eq!(plan_on(&db, account, TODAY.add_days(1)), Some(plans[0].clone()));
 }
 
 /// Whatever keeps a list from being read, the one kept stays, and the
@@ -153,7 +208,7 @@ fn a_list_not_read_leaves_the_kept_one_and_notes_why() {
 
         let next = TODAY.add_days(1);
         let results = vec![result(&plan, list.clone(), read(vec![]))];
-        let failed = apply(&mut db, FIRST, &plans, results, next, AT);
+        let failed = apply(&mut db, FIRST, &plans, results, next, AT).failed;
 
         assert_eq!(failed, if fails { vec![account] } else { vec![] }, "{list:?}");
         assert_eq!(payees(&db, account), (Some(vec!["Landlord"]), Some(vec![])), "{list:?}");
@@ -173,7 +228,7 @@ fn either_list_failing_makes_the_account_one_that_failed() {
         [(refused(), read(vec![]), true), (read(vec![]), refused(), true), (read(vec![]), read(vec![]), false)]
     {
         let results = vec![result(&plan, standing, scheduled)];
-        assert_eq!(apply(&mut db, FIRST, &plans, results, TODAY, AT).len(), usize::from(fails));
+        assert_eq!(apply(&mut db, FIRST, &plans, results, TODAY, AT).failed.len(), usize::from(fails));
     }
 }
 
@@ -187,11 +242,11 @@ fn a_list_cut_short_never_replaces_a_complete_one() {
         let listing = HeldListing { orders: vec![standing_order(payee)], cut_short: true, left_out: 0 };
         vec![result(&plan, SyncHeldOrders::Read(listing), read(vec![]))]
     };
-    assert_eq!(apply(&mut db, FIRST, &plans, cut("Landlord"), TODAY, AT), []);
+    assert_eq!(apply(&mut db, FIRST, &plans, cut("Landlord"), TODAY, AT).failed, []);
     assert_eq!(payees(&db, account).0, Some(vec!["Landlord"]), "better than nothing");
     apply(&mut db, FIRST, &plans, vec![result(&plan, read(vec![standing_order("Gym")]), read(vec![]))], TODAY, AT);
 
-    assert_eq!(apply(&mut db, FIRST, &plans, cut("Landlord"), TODAY, AT), [account]);
+    assert_eq!(apply(&mut db, FIRST, &plans, cut("Landlord"), TODAY, AT).failed, [account]);
 
     let HeldList::Read { orders, complete, outdated, .. } = db.held_standing_orders(account) else { panic!("kept") };
     assert_eq!((orders[0].payment.payee_name.as_str(), complete, outdated), ("Gym", true, true));
@@ -202,7 +257,7 @@ fn orders_left_out_are_counted() {
     let (mut db, plan) = planned_account();
     let listing = HeldListing { orders: vec![standing_order("Landlord")], cut_short: false, left_out: 3 };
     let results = vec![result(&plan, SyncHeldOrders::Read(listing), read(vec![]))];
-    assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), results, TODAY, AT), []);
+    assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), results, TODAY, AT).failed, []);
     assert_eq!(db.held_orders_left_out(plan.account_id, HeldKind::StandingOrders), 3);
     assert!(matches!(db.held_standing_orders(plan.account_id), HeldList::Read { complete: false, .. }));
 }
@@ -217,7 +272,7 @@ fn results_that_dont_answer_the_plan_are_not_kept() {
     other.account.backend_ref = Some("12".into());
     let less = AccountHeldOrders { scheduled_transfers: None, ..answer };
     for wrong in [other, less] {
-        assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), vec![wrong], TODAY, AT), []);
+        assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), vec![wrong], TODAY, AT).failed, []);
         assert_eq!(payees(&db, plan.account_id), (None, None));
     }
 }
@@ -249,7 +304,7 @@ fn lists_of_a_connection_the_account_left_are_not_kept() {
     let plans = [plan.clone()];
     let results = |list| vec![result(&plan, list, read(vec![transfer("Garage")]))];
     let other = FIRST + 1;
-    assert_eq!(apply(&mut db, other, &plans, results(SyncHeldOrders::NeedsTan), TODAY, AT), []);
+    assert_eq!(apply(&mut db, other, &plans, results(SyncHeldOrders::NeedsTan), TODAY, AT).failed, []);
     record_breakdown(&mut db, other, &plans, TODAY);
     assert_eq!(payees(&db, account), (None, None));
     for kind in [HeldKind::StandingOrders, HeldKind::ScheduledTransfers] {
@@ -298,7 +353,7 @@ fn lists_that_end_the_dialog_pause_together_and_soon_let_the_statements_through(
                 }),
             });
         }
-        assert_eq!(apply(db, FIRST, &plans, results, day, AT), accounts);
+        assert_eq!(apply(db, FIRST, &plans, results, day, AT).failed, accounts);
         false
     };
     let days = (0..20).filter(|offset| !statements_come_on(TODAY.add_days(*offset), &mut db));
@@ -311,6 +366,6 @@ fn lists_that_end_the_dialog_pause_together_and_soon_let_the_statements_through(
 fn lists_that_never_had_their_turn_are_asked_for_again() {
     let (mut db, plan) = planned_account();
     let results = vec![result(&plan, SyncHeldOrders::NotTried, SyncHeldOrders::NotTried)];
-    assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), results, TODAY, AT), []);
+    assert_eq!(apply(&mut db, FIRST, std::slice::from_ref(&plan), results, TODAY, AT).failed, []);
     assert_eq!(attempt(&db, plan.account_id, HeldKind::StandingOrders), None);
 }

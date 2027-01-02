@@ -47,7 +47,7 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
         texts(),
     );
     let Some(opened) = opened else { return };
-    let base = HeldOrdersView::new(window, opened, account_id);
+    let base = HeldOrdersView::new(window, opened, account_id, Some(HeldKind::ScheduledTransfers));
     let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_scheduled_transfers(db, account_id)));
     let view = Rc::new(View { base: Rc::clone(&base), transfers: RefCell::new(kept.unwrap_or_default()) });
     let weak = Rc::downgrade(&view);
@@ -96,7 +96,7 @@ impl View {
             connection: self.base.target.connection.clone(),
             account: self.base.target.account.clone(),
         };
-        match self.base.fetch(request, Some(HeldKind::ScheduledTransfers)).await {
+        match self.base.fetch(request).await {
             Ok(Response::ScheduledTransfers(listing)) => {
                 self.transfers.replace(self.base.keep(listing));
                 self.refresh();

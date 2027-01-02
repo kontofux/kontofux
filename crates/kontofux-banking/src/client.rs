@@ -1276,15 +1276,24 @@ mod tests {
         }
     }
 
-    /// Only the statements fetched along with a sync may be skipped: a
-    /// helper offering it elsewhere (a payment's TAN) breaks the protocol.
+    /// Only what comes along with a sync may be skipped, the statements and the
+    /// lists of held orders that may ask for a TAN: a helper offering it
+    /// elsewhere (a payment's TAN) breaks the protocol.
     #[test]
-    fn only_the_statements_of_a_sync_may_be_skipped() {
+    fn only_what_comes_along_with_a_sync_may_be_skipped() {
         let skippable = Prompt::Decoupled(DecoupledPrompt { skippable: true, ..decoupled_prompt() });
-        let sync = |statements| Request::FetchAccountData {
+        let sync = |statements, lists: Option<bool>| Request::FetchAccountData {
             connection: connection(),
             fetch: crate::types::FetchRequest {
-                held_orders: vec![],
+                held_orders: lists
+                    .map(|ask_for_tan| HeldOrdersFetch {
+                        account: crate::types::AccountRef::default(),
+                        standing_orders: true,
+                        scheduled_transfers: false,
+                        ask_for_tan,
+                    })
+                    .into_iter()
+                    .collect(),
                 instant_orders: vec![],
                 accounts: vec![],
                 statements: vec![crate::types::AccountRef::default(); statements],
@@ -1295,8 +1304,15 @@ mod tests {
             connection: connection(),
             request: crate::types::StatementsRequest { accounts: vec![crate::types::AccountRef::default()] },
         };
-        for (request, allowed) in [(sync(1), true), (sync(0), false), (statements, false), (refresh_accounts(), false)]
-        {
+        let cases = [
+            (sync(1, None), true),
+            (sync(0, None), false),
+            (sync(0, Some(true)), true),
+            (sync(0, Some(false)), false),
+            (statements, false),
+            (refresh_accounts(), false),
+        ];
+        for (request, allowed) in cases {
             assert_eq!(request.may_skip(), allowed, "{request:?}");
             let (mut session, id) = running_request(request);
             let prompt = ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: skippable.clone() };
@@ -1934,7 +1950,8 @@ mod tests {
                 HeldOrdersFetch {
                     account: account.clone(),
                     standing_orders: true,
-                    scheduled_transfers: false
+                    scheduled_transfers: false,
+                    ask_for_tan: false
                 };
                 2
             ],

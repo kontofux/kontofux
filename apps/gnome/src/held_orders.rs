@@ -15,8 +15,10 @@
 // a new standing order, a change, a suspension, a deletion — through the
 // same steps as a transfer: prepare, review, send, result (`order_review`,
 // `payment_dialog::send_order`), recorded as payment orders. After an
-// order the list is marked as possibly outdated. "Returnable Direct Debits"
-// uses the same frame for a list that isn't kept.
+// order the list is marked as possibly outdated. Where the list is kept, the
+// view says whether a synchronization fetches it, and "Automatic Fetching…"
+// changes that (`held_fetching_dialog`). "Returnable Direct Debits" uses the
+// same frame for a list that isn't kept.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -36,6 +38,8 @@ use crate::widgets::{self, alert};
 use crate::KontofuxWindow;
 use kontofux_app::bank_progress::StepNames;
 use kontofux_app::bank_service::BankFailure;
+use kontofux_app::dates::today;
+use kontofux_app::held_fetching;
 use kontofux_app::held_orders::{HeldOrder, ListPage, ListState, ListedItem};
 use kontofux_app::payment_dialog::{OrderSummary, PaymentFeature};
 
@@ -115,6 +119,8 @@ pub(crate) struct HeldOrdersView {
     pub(crate) account_name: String,
     pub(crate) target: PaymentTarget,
     pub(crate) services: Option<AccountServices>,
+    /// Which kept list it shows, if the list is one.
+    kind: Option<HeldKind>,
     pub(crate) dialog: adw::Dialog,
     pub(crate) navigation: adw::NavigationView,
     texts: ViewTexts,
@@ -126,6 +132,10 @@ pub(crate) struct HeldOrdersView {
     more_doubts: gtk::Label,
     /// When the list shown was read.
     as_of: gtk::Label,
+    /// Whether a synchronization fetches the list, with the button to choose
+    /// that; hidden where there is nothing to choose.
+    automatic: gtk::Box,
+    automatic_text: gtk::Label,
     /// The page shown before any list was fetched.
     intro: adw::StatusPage,
     stack: gtk::Stack,
@@ -137,7 +147,9 @@ pub(crate) struct HeldOrdersView {
 }
 
 impl HeldOrdersView {
-    pub(crate) fn new(window: &KontofuxWindow, opened: Opened, account_id: u64) -> Rc<Self> {
+    /// The view of `account_id`'s list, which is kept as the one of `kind`, or
+    /// isn't kept.
+    pub(crate) fn new(window: &KontofuxWindow, opened: Opened, account_id: u64, kind: Option<HeldKind>) -> Rc<Self> {
         let list = widgets::boxed_list();
         let fetch_button = gtk::Button::from_icon_name("view-refresh-symbolic");
         fetch_button.set_tooltip_text(Some(&gettext("Fetch from Bank")));
@@ -157,6 +169,18 @@ impl HeldOrdersView {
         }
         more_doubts.set_margin_top(6);
         more_doubts.set_visible(false);
+        let automatic_text = gtk::Label::new(None);
+        automatic_text.add_css_class("caption");
+        automatic_text.add_css_class("dim-label");
+        automatic_text.set_wrap(true);
+        automatic_text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        automatic_text.set_justify(gtk::Justification::Center);
+        let automatic = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for set_margin in [gtk::Box::set_margin_start, gtk::Box::set_margin_end, gtk::Box::set_margin_top] {
+            set_margin(&automatic, 6);
+        }
+        automatic.append(&automatic_text);
+        automatic.set_visible(false);
         Rc::new(Self {
             app: opened.app.downgrade(),
             window: window.downgrade(),
@@ -165,6 +189,7 @@ impl HeldOrdersView {
             account_name: opened.account_name,
             target: opened.target,
             services: opened.services,
+            kind,
             dialog: opened.frame.dialog,
             navigation: opened.frame.navigation,
             texts: opened.texts,
@@ -172,6 +197,8 @@ impl HeldOrdersView {
             banner: plain_text::banner(""),
             more_doubts,
             as_of,
+            automatic,
+            automatic_text,
             intro: adw::StatusPage::new(),
             stack: gtk::Stack::new(),
             list,
@@ -198,7 +225,7 @@ impl HeldOrdersView {
         frame.show(window, &self.list_page(new, fetch));
     }
 
-    fn list_page(&self, new: Option<gtk::Button>, fetch: impl Fn() + 'static) -> adw::NavigationPage {
+    fn list_page(self: &Rc<Self>, new: Option<gtk::Button>, fetch: impl Fn() + 'static) -> adw::NavigationPage {
         let texts = &self.texts;
         let fetch_pill = gtk::Button::with_mnemonic(&texts.fetch);
         fetch_pill.add_css_class("pill");
@@ -229,6 +256,23 @@ impl HeldOrdersView {
         content.append(&self.banner);
         content.append(&self.as_of);
         content.append(&self.more_doubts);
+        let automatic_button = gtk::Button::with_mnemonic(&gettext("_Automatic Fetching…"));
+        automatic_button.add_css_class("flat");
+        automatic_button.set_halign(gtk::Align::Center);
+        widgets::set_button_wraps(&automatic_button, true);
+        let weak = Rc::downgrade(self);
+        automatic_button.connect_clicked(move |_| {
+            let Some(view) = weak.upgrade() else { return };
+            let Some(app) = view.app.upgrade() else { return };
+            let chosen = Rc::downgrade(&view);
+            crate::held_fetching_dialog::present(&view.dialog, app.core(), view.account_id, move || {
+                if let Some(view) = chosen.upgrade() {
+                    view.show_automatic();
+                }
+            });
+        });
+        self.automatic.append(&automatic_button);
+        content.append(&self.automatic);
         content.append(&self.stack);
         self.toasts.set_child(Some(&content));
 
@@ -275,12 +319,8 @@ impl HeldOrdersView {
 
     /// Runs the listing `request`, if the backend offers it: the bank's answer.
     /// If it fails, the user was told why, and a bank that doesn't list these
-    /// orders is remembered with the list kept of them (`kind`, if any is).
-    pub(crate) async fn fetch(
-        self: &Rc<Self>,
-        request: Request,
-        kind: Option<HeldKind>,
-    ) -> Result<Response, NotFetched> {
+    /// orders is remembered with the list kept of them, if one is.
+    pub(crate) async fn fetch(self: &Rc<Self>, request: Request) -> Result<Response, NotFetched> {
         let app = self.app.upgrade().ok_or(NotFetched::Failed)?;
         let busy = self.begin_busy().ok_or(NotFetched::Failed)?;
         if !self.is_available(self.feature).await {
@@ -296,7 +336,7 @@ impl HeldOrdersView {
         if !not_listed(&failure) {
             return Err(NotFetched::Failed);
         }
-        if let Some(kind) = kind {
+        if let Some(kind) = self.kind {
             app.core().held_orders_not_offered(self.account_id, self.target.connection_id, kind);
         }
         Err(NotFetched::NotListed)
@@ -347,6 +387,16 @@ impl HeldOrdersView {
         let as_of = state.as_of();
         self.as_of.set_visible(as_of.is_some());
         self.as_of.set_label(&as_of.unwrap_or_default());
+        self.show_automatic();
+    }
+
+    /// Says whether a synchronization fetches the list, if the list is kept.
+    fn show_automatic(&self) {
+        let summary = self.app.upgrade().zip(self.kind).and_then(|(app, kind)| {
+            app.with_database(|db| held_fetching::summary(db, self.account_id, kind, today())).flatten()
+        });
+        self.automatic.set_visible(summary.is_some());
+        self.automatic_text.set_label(&summary.unwrap_or_default());
     }
 
     /// Pushes a form page titled `title` with `content` and a "Continue"

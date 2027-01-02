@@ -593,7 +593,8 @@ pub(crate) mod tests {
             depot_movements: None,
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
-        let both = |account| HeldOrdersFetch { account, standing_orders: true, scheduled_transfers: true };
+        let both =
+            |account| HeldOrdersFetch { account, standing_orders: true, scheduled_transfers: true, ask_for_tan: false };
         let fetch = FetchRequest {
             accounts: vec![data],
             held_orders: vec![both(account(0)), both(stranger)],
