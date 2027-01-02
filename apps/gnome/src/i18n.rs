@@ -290,14 +290,15 @@ mod tests {
         let day = kontofux_core::Date::new(2026, 12, 28).unwrap();
         if is_child() {
             // SAFETY: only this test runs in this process, on one thread.
-            let messages = unsafe {
+            let (messages, has_english) = unsafe {
                 init(Language::System);
-                setlocale(LocaleCategory::LcMessages, "")
+                let messages = setlocale(LocaleCategory::LcMessages, "");
+                // Both languages used below end there, and a small system
+                // (a container) may not have it.
+                (messages, setlocale(LocaleCategory::LcMessages, "en_US.UTF-8").is_some())
             };
             assert_eq!(format_date(day), std::env::var("EXPECTED").unwrap());
-            if std::env::var("LANG").is_ok_and(|lang| lang == "C.UTF-8" || lang == "en_US.UTF-8") {
-                assert!(messages.is_some(), "the language of the texts is set");
-            }
+            assert!(messages.is_some() || !has_english, "the language of the texts is set");
             return;
         }
         for (lang, time, expected) in [
