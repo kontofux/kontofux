@@ -3663,9 +3663,23 @@ vanished meanwhile):
   `duplicates::same_party` is stricter there than what an import proposes, as
   nobody is asked: all of the shorter name must be in the longer one, one
   shared word ("REWE Berlin", "ALDI Berlin") isn't enough, a name under four
-  letters ("dm") must be equal in full, and the purpose doesn't count. Any other entry with such a booking near it is stored and marked
-  `POSSIBLE_DUPLICATE`: so are the copies of the first and last 3 days a first
-  sync reads, and equal amounts within 3 days of each other. One with none
+  letters ("dm") must be equal in full, and the purpose doesn't count.
+  Payments of one amount to one payee every day or two (the bakery, the bus)
+  are near each other, so none of them is the only one. They are paired one to
+  one (`pair_equal`), those of a day first, then by day: which is which
+  doesn't matter among equal ones, only that no booking stands for two
+  entries. So never more are left out than the account has, and never fewer
+  payments are there than the bank has; what the bank has more of is stored
+  and marked. A booking is paired only if every entry near it is new, booked,
+  near it by its booking date and names the same payee in full (numbers
+  included: another branch is another shop), and its own days and name agree
+  as above. An entry isn't paired if a booking near it is left over though
+  the days around it were read (the bank has fewer than the account, and which
+  one it lacks isn't clear; also one of another payee), or if more than 64 are
+  near it. Any other entry with such a booking near it is stored and
+  marked `POSSIBLE_DUPLICATE`: so are the copies of the first and last 3 days
+  a first sync reads, and equal amounts within 3 days of each other that
+  aren't paired. One with none
   near it is new and unmarked: a booking the file lacks is never marked. What
   an entry was taken for is noted on the booking (`sync/also_reported.rs`,
   "One source per account" below), which makes every later sync recognise it,
@@ -3677,9 +3691,12 @@ vanished meanwhile):
   `kontofux_core::also_reported`). Where the source was just switched, the
   rule of that wins. An account without bookings from files is synced as if
   this didn't exist. In a generated quarter of an account
-  (`most_of_a_usual_table_is_left_out`) 93 to 100 % are left out, but only
-  40 % with purchases of one amount every day or two whose texts differ. Known
-  limits: a payment only the file has and another one only the bank has, of
+  (`most_of_a_usual_table_is_left_out`) 93 to 100 % are left out, also with
+  purchases of one amount every day or two; only 40 % with such purchases in a
+  file that names nobody, as nothing says that they are equal. Known
+  limits: of a row of equal payments the file dates a day earlier, those at
+  both ends are marked (the first and the last have no partner once those of a
+  day are paired); a payment only the file has and another one only the bank has, of
   one amount and day, at least one without a name, are taken for one;
   bookings of a connection removed before aren't compared, so an account set
   up again through another service has those from before twice where the texts
@@ -3833,7 +3850,8 @@ Its syncs (`Database::apply_sync_batch`,
   agree (as for files, §9 "A file first, the bank second"), no other
   entry of the whole batch (also those left out, those after the overlap
   and pending ones) is that near to it, and the batch reported the days
-  around it completely; such an entry is left out (counted as a duplicate)
+  around it completely, or if it is one of equal payments paired one to one
+  (there, too); such an entry is left out (counted as a duplicate)
   unless it succeeds a pending entry of an earlier source, then it is that
   one's booking; one that succeeds the new source's own pending entry goes
   with that entry, whose user data moves to the booking. A pending entry

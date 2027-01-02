@@ -476,10 +476,10 @@ fn most_of_a_usual_table_is_left_out() {
         |payment| (payment.unnamed, payment.name) = (true, format!("{} 12", payment.name)),
         |payment| payment.earlier = Some(payment.date - 1),
     ];
-    // In percent. Equal amounts every day or two can't be told apart but by
-    // the bank's own texts.
+    // In percent. Equal amounts every day or two are as many at the bank as in
+    // the file; where nobody is named, nothing says that they are equal.
     assert_eq!(tables.map(|table| left_out(false, table)), [100, 93, 94, 94]);
-    assert_eq!(tables.map(|table| left_out(true, table)), [100, 40, 40, 39]);
+    assert_eq!(tables.map(|table| left_out(true, table)), [100, 97, 40, 95]);
 }
 
 /// The past balances of such an account: what is marked as a possible

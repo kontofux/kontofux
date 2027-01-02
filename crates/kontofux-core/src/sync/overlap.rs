@@ -32,6 +32,13 @@
 //! not by two different names, or at most those days apart by the same one
 //! (`duplicates::same_party`, stricter than what an import proposes: here
 //! nobody is asked). A booking the user moved to another account only marks.
+//!
+//! Payments of one amount to the same payee every day or two (the bakery, the
+//! bus) are near each other, so none is the only one. They are paired one to
+//! one ([`pair_equal`]): which is which doesn't matter among equal ones, only
+//! that no booking stands for two entries, so what the bank has more of stays
+//! and is marked.
+//!
 //! A new pending entry with such a booking near it is marked: until it is
 //! booked, it may be that one twice.
 //!
@@ -183,35 +190,180 @@ pub(super) fn judge(
     }
     // Every entry of the batch may be the booking near it, also a pending
     // one (the booking it will be).
-    let claimants = incoming.iter().map(BookingKey::of).chain(overlap.left_out.iter().copied());
-    let mut uses: HashMap<usize, usize> = HashMap::new();
-    for index in claimants.flat_map(|key| others.near(&key)) {
-        *uses.entry(index).or_default() += 1;
+    let mut claims = Claims::default();
+    for (i, tx) in incoming.iter().enumerate() {
+        let near = others.near(&BookingKey::of(tx));
+        // Near by its value date alone, it is no equal one.
+        let days_apart = |index: &usize| {
+            let stored = bookings.transaction(*index)?;
+            Some(stored.booking_date.days_until(tx.booking_date).abs())
+        };
+        let free = entries[i] == Entry::New
+            && tx.status.is_booked()
+            && tx.booking_date >= overlap.from
+            && near.iter().all(|index| days_apart(index).is_some_and(|days| days <= POSSIBLE_DUPLICATE_DAYS));
+        claims.add(i, &near, free.then_some(tx.counterparty.as_str()));
+    }
+    for key in &overlap.left_out {
+        claims.add(usize::MAX, &others.near(key), None);
     }
     let covered = |booked: Date| {
         overlap.range.is_some_and(|(from, to)| {
             booked.add_days(-POSSIBLE_DUPLICATE_DAYS) >= from && booked.add_days(POSSIBLE_DUPLICATE_DAYS) <= to
         })
     };
-    let agree = |tx: &Transaction, stored: &Transaction| match tx.booking_date.days_until(stored.booking_date).abs() {
-        0 => same_party(tx, stored) != Some(false),
-        days => days <= POSSIBLE_DUPLICATE_DAYS && same_party(tx, stored) == Some(true),
+    // Whether the days around a booking were read and it is in this account.
+    let usable = |tx: &Transaction, index: usize| {
+        bookings
+            .transaction(index)
+            .is_some_and(|stored| stored.account_id == tx.account_id && covered(stored.booking_date))
     };
-    let is = |tx: &Transaction, index: usize| {
-        uses.get(&index) == Some(&1)
-            && bookings.transaction(index).is_some_and(|stored| {
-                stored.account_id == tx.account_id && covered(stored.booking_date) && agree(tx, stored)
-            })
-    };
+    let mut equal = Vec::new();
     for &i in &in_overlap {
         let tx = &incoming[i];
         verdicts[i] = match others.near(&BookingKey::of(tx)).as_slice() {
             // From the first day on, only a booking near it may be one.
             [] if tx.booking_date >= overlap.start => None,
             [] if !tx.status.is_booked() => None,
-            [index] if tx.status.is_booked() && is(tx, *index) => Some(Verdict::Matched(*index)),
-            _ => Some(Verdict::Unmatched),
+            [index] if tx.status.is_booked() && claims.of(*index) == 1 => {
+                let is = usable(tx, *index) && bookings.transaction(*index).is_some_and(|stored| agree(tx, stored));
+                Some(if is { Verdict::Matched(*index) } else { Verdict::Unmatched })
+            }
+            near => {
+                if let Some(payee) = claims.payee(i).filter(|_| near.len() <= EQUAL_LIMIT) {
+                    equal.push(EqualEntry { entry: i, payee, near: near.to_vec() });
+                }
+                Some(Verdict::Unmatched)
+            }
         };
     }
+    for (entry, index) in pair_equal(equal, bookings, incoming, &claims, &usable, &covered) {
+        verdicts[entry] = Some(Verdict::Matched(index));
+    }
     verdicts
+}
+
+/// Whether nothing speaks against `tx` being the booking `stored`, and
+/// enough for it: the same day and not two names, or days apart the same one.
+fn agree(tx: &Transaction, stored: &Transaction) -> bool {
+    match tx.booking_date.days_until(stored.booking_date).abs() {
+        0 => same_party(tx, stored) != Some(false),
+        days => days <= POSSIBLE_DUPLICATE_DAYS && same_party(tx, stored) == Some(true),
+    }
+}
+
+/// Near how many bookings an entry may be to be paired with one of them
+/// ([`pair_equal`]): more of an amount within a week aren't a habit, and the
+/// cost stays bounded for any data.
+const EQUAL_LIMIT: usize = 64;
+
+/// The entries of a batch near each booking.
+#[derive(Default)]
+struct Claims {
+    of_booking: HashMap<usize, Claim>,
+    /// The names in full of the payees of those entries, numbered.
+    payees: HashMap<String, usize>,
+    /// The payee of each that names one and may be one of equal payments.
+    of_entry: HashMap<usize, usize>,
+}
+
+/// The entries near one booking.
+struct Claim {
+    entries: usize,
+    /// The payee of all of them, if they name the same one and each may be
+    /// one of equal payments.
+    payee: Option<usize>,
+}
+
+impl Claims {
+    /// Adds `entry`, which is near the bookings `near`; `payee` is whom it
+    /// names if it may be one of equal payments.
+    fn add(&mut self, entry: usize, near: &[usize], payee: Option<&str>) {
+        if near.is_empty() {
+            return;
+        }
+        let name = payee.map(|name| name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase());
+        let payee = name.filter(|name| !name.is_empty()).map(|name| {
+            let next = self.payees.len();
+            *self.payees.entry(name).or_insert(next)
+        });
+        if let Some(payee) = payee {
+            self.of_entry.insert(entry, payee);
+        }
+        for &index in near {
+            let claim = self.of_booking.entry(index).or_insert(Claim { entries: 0, payee });
+            claim.entries += 1;
+            claim.payee = claim.payee.filter(|_| claim.payee == payee);
+        }
+    }
+
+    /// How many entries are near the booking `index`.
+    fn of(&self, index: usize) -> usize {
+        self.of_booking.get(&index).map_or(0, |claim| claim.entries)
+    }
+
+    fn payee(&self, entry: usize) -> Option<usize> {
+        self.of_entry.get(&entry).copied()
+    }
+
+    /// Whether every entry near the booking `index` is a new payment to
+    /// `payee`.
+    fn all_to(&self, index: usize, payee: usize) -> bool {
+        self.of_booking.get(&index).is_some_and(|claim| claim.payee == Some(payee))
+    }
+}
+
+/// A new booked entry that isn't the only one near the only booking near it.
+struct EqualEntry {
+    /// Its index in the batch.
+    entry: usize,
+    payee: usize,
+    /// The bookings near it.
+    near: Vec<usize>,
+}
+
+/// Pairs equal payments, those of one amount to a payee the bank names the
+/// same each time, with the bookings near them, one to one: first those of
+/// the same day, then in the order of their days. The entry and the booking
+/// of each pair.
+///
+/// A booking is paired only if its copy must be among the equal ones: the
+/// batch reported the days around it (`usable`), and every entry near it is a
+/// new payment to that payee, near it by its booking date. So there are never fewer payments than the bank
+/// has: each booking stands for one entry, and the entries beyond the
+/// bookings stay. An entry isn't paired if a booking near it is left over
+/// although the days around it were read (`covered`), also one that names
+/// somebody else: then the bank has fewer than the account, and which one it
+/// lacks isn't clear.
+fn pair_equal(
+    mut equal: Vec<EqualEntry>,
+    bookings: &Bookings<'_>,
+    incoming: &[Transaction],
+    claims: &Claims,
+    usable: &impl Fn(&Transaction, usize) -> bool,
+    covered: &impl Fn(Date) -> bool,
+) -> Vec<(usize, usize)> {
+    let day = |index: usize| bookings.transaction(index).map(|stored| stored.booking_date);
+    for one in &mut equal {
+        one.near.sort_by_key(|&index| (day(index), index));
+    }
+    equal.sort_by_key(|one| (incoming[one.entry].booking_date, one.entry));
+    let mut taken = HashSet::new();
+    let mut pairs: Vec<Option<usize>> = vec![None; equal.len()];
+    for same_day in [true, false] {
+        for (one, pair) in equal.iter().zip(&mut pairs).filter(|(_, pair)| pair.is_none()) {
+            let tx = &incoming[one.entry];
+            *pair = one.near.iter().copied().find(|&index| {
+                (!same_day || day(index) == Some(tx.booking_date))
+                    && !taken.contains(&index)
+                    && claims.all_to(index, one.payee)
+                    && usable(tx, index)
+                    && bookings.transaction(index).is_some_and(|stored| agree(tx, stored))
+            });
+            taken.extend(*pair);
+        }
+    }
+    let left_over = |index: &usize| !taken.contains(index) && day(*index).is_some_and(covered);
+    let sure = equal.iter().zip(pairs).filter(|(one, _)| !one.near.iter().any(left_over));
+    sure.filter_map(|(one, pair)| Some((one.entry, pair?))).collect()
 }

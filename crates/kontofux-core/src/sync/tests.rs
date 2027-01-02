@@ -1379,5 +1379,6 @@ fn an_earlier_identical_purchase_in_a_file_does_not_replace_a_pending_entry() {
 
 mod completing;
 mod earlier;
+mod equal;
 mod pending;
 mod switch;
