@@ -101,6 +101,9 @@ pub struct ListedExemptionOrder {
     pub used: Option<Money>,
     pub remaining: Option<Money>,
     pub submitted: Option<Date>,
+    /// The bank lists another entry of the same order that isn't in this list,
+    /// as it can't be read: what the order says now may be there.
+    pub has_unread_entry: bool,
 }
 
 /// An exemption order at the bank, as an order that changes or deletes it names
@@ -179,10 +182,10 @@ impl ListedExemptionOrder {
     }
 
     /// The entry as an order names it; `None` for one no order can name: a
-    /// certificate, one without id or amount, or at an institution the bank
-    /// doesn't say.
+    /// certificate, one without id or amount, at an institution the bank
+    /// doesn't say, or with entries the user can't see.
     pub fn held(&self) -> Option<HeldExemptionOrder> {
-        if self.certificate || self.place == ExemptionPlace::Unclear {
+        if self.certificate || self.has_unread_entry || self.place == ExemptionPlace::Unclear {
             return None;
         }
         let held = HeldExemptionOrder {
@@ -434,6 +437,7 @@ mod tests {
             used: Some(euros(12)),
             remaining: None,
             submitted: None,
+            has_unread_entry: false,
         }
     }
 
@@ -475,6 +479,7 @@ mod tests {
         for unnamed in [
             (|entry| entry.certificate = true) as fn(&mut ListedExemptionOrder),
             |entry| entry.place = ExemptionPlace::Unclear,
+            |entry| entry.has_unread_entry = true,
             |entry| entry.id = None,
             |entry| entry.id = Some("1\n".into()),
             |entry| entry.amount = None,

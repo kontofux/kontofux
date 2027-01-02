@@ -38,7 +38,7 @@ pub fn conversion_rows(prepared: &PreparedOrder) -> Vec<(String, String, String)
 
 /// What the review page of an order on a list of the login says; see
 /// [`review_texts`].
-fn login_order_texts(kind: OtherOrderKind) -> (String, String, bool) {
+fn login_order_texts(kind: OtherOrderKind, elsewhere: Option<&str>) -> (String, String, bool) {
     match kind {
         OtherOrderKind::TrustedPayeeAddition => (
             gettext("Please make sure that the IBAN really is the recipient's. Your bank may no longer ask for a TAN for transfers to it."),
@@ -67,7 +67,12 @@ fn login_order_texts(kind: OtherOrderKind) -> (String, String, bool) {
             false,
         ),
         OtherOrderKind::ExemptionOrderRemoval => (
-            gettext("Your bank will deduct tax from interest and other investment income again. If it lists the order more than once, for several years, all of them are deleted. This can't be undone."),
+            match elsewhere {
+                None => gettext("Your bank will deduct tax from interest and other investment income again, unless another exemption order or a certificate covers it. If it lists the order more than once, for several years, all of them are deleted. This can't be undone."),
+                // Translators: {bank_code} is a German bank code ("Bankleitzahl").
+                Some(bank_code) => gettext("The institution with the bank code {bank_code} will deduct tax from interest and other investment income again, unless another exemption order or a certificate covers it. If your bank lists the order more than once, for several years, all of them are deleted. This can't be undone.")
+                    .replace("{bank_code}", bank_code),
+            },
             gettext("_Delete Exemption Order"),
             true,
         ),
@@ -126,7 +131,7 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             true,
         ),
         PaymentOrderKind::Other(other) => {
-            other.kind().map_or_else(unsent_texts, login_order_texts)
+            other.kind().map_or_else(unsent_texts, |kind| login_order_texts(kind, other.exemption_elsewhere()))
         }
         PaymentOrderKind::CollectiveTransfer { .. } => unsent_texts(),
     }
@@ -184,8 +189,9 @@ pub fn refused_text(kind: &PaymentOrderKind, problem: Option<RequestProblem>) ->
 mod tests {
     use kontofux_banking::{FieldConversion, OrderKind, OrderSummary, PaymentKind};
     use kontofux_core::{
-        Currency, Date, HeldPayment, HeldStandingOrder, HeldTransfer, Money, OtherOrder, ReturnedDebit,
-        StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension,
+        Currency, Date, ExemptionChange, ExemptionList, HeldExemptionOrder, HeldPayment, HeldStandingOrder,
+        HeldTransfer, MaritalStatus, Money, OtherOrder, PaymentOrder, ReturnedDebit, StandingOrderPeriod,
+        StandingOrderSchedule, StandingOrderSuspension, Timestamp,
     };
 
     use super::*;
@@ -286,6 +292,25 @@ mod tests {
         assert!(texts[13].0.contains("for all of them") && texts[14].0.contains("all of them are deleted"));
         for (text, ..) in &texts[12..] {
             assert!(!text.contains(char::is_numeric), "no amount of the law: {text}");
+        }
+    }
+
+    /// Who deducts the tax again: whoever holds the order.
+    #[test]
+    fn a_deletion_names_the_institution_that_holds_the_order() {
+        let entries = kontofux_core::offline_demo::exemption_orders(Date::new(2027, 1, 2).unwrap());
+        let text = |entry: usize| {
+            let held = entries[entry].held().unwrap();
+            let held = HeldExemptionOrder { marital_status: Some(MaritalStatus::Single), ..held };
+            let list = Some(ExemptionList { entries: &entries, complete: true });
+            let change = ExemptionChange::Delete { held, partner_consent: false };
+            let order = PaymentOrder::for_exemption(1, &change, list, Timestamp(0)).unwrap();
+            review_texts(order.kind()).0
+        };
+        assert!(text(0).starts_with("Your bank will deduct tax"), "{}", text(0));
+        assert!(text(2).starts_with("The institution with the bank code 87654321 will deduct tax"), "{}", text(2));
+        for text in [text(0), text(2)] {
+            assert!(text.contains("unless another exemption order or a certificate covers it"), "{text}");
         }
     }
 

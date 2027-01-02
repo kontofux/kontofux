@@ -77,7 +77,7 @@ use crate::{held_ref, identity};
 
 pub use convert::{bank_schedule, invalid, listed_schedule, ListedSchedule};
 use convert::{order_ref, transfer_of, Payee};
-pub use exemption::{listed_exemption, own_bank};
+pub use exemption::{listed_exemptions, own_bank};
 pub use returned::listed_debit;
 pub use trusted::{any_account, listed_payee};
 

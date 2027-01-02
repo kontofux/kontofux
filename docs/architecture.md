@@ -4495,10 +4495,13 @@ request, the prepared order's summary and the review. All of it is tax data: no
 type of it prints any in `Debug`, nor does `PaymentOrder` or `OrderSummary`.
 
 - What can be ordered: `ListedExemptionOrder::held` is `None` for a certificate
-  of the tax office, an entry without id or amount, and one where the bank
-  doesn't say at which institution it is (`ExemptionPlace::Unclear`): an order on
-  it could go to the wrong one. A new order goes to the login's bank, a change or
-  deletion to the institution the entry names.
+  of the tax office, an entry without id or amount, one where the bank doesn't
+  say at which institution it is (`ExemptionPlace::Unclear`), as an order on it
+  could go to the wrong one, and every entry of an order of which the adapter left
+  another entry out (`has_unread_entry`): the bank would change that one, too. A new order goes to the login's bank, a change or
+  deletion to the institution the entry names. If that is another one than the
+  login's bank, the order keeps it (`PaymentOrder::exemption_elsewhere`), and the
+  review, the dialogs that authorise it and Payment Orders say so.
 - A bank lists an order once for each year it holds and changes or deletes all of
   these entries by its id. The view has buttons only for the latest
   (`is_latest_in`), the order says how many the user saw (`listed_times`), and
@@ -4520,7 +4523,7 @@ type of it prints any in `Debug`, nor does `PaymentOrder` or `OrderSummary`.
   complete list before had none (`keys::EXEMPTION_WAS_NOT_LISTED`), a change only
   if the former entry is gone from a complete list, too; a deletion by a complete
   list in which nothing may be the order.
-- The stored order has everything in `OtherOrder::details` (keys 264–275), also
+- The stored order has everything in `OtherOrder::details` (keys 264–276), also
   what a changed or deleted one said before, and is listed in Payment Orders and
   kept in backups like every order.
 

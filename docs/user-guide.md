@@ -1612,8 +1612,9 @@ For each order you see the amount, how long it holds, the marital status it was
 given for, and how much of it was used and is left, as far as your bank says so.
 Many banks list an order once for each year. A certificate of the tax office
 ("NV-Bescheinigung") is listed, too, but can't be changed here; nor can an order
-your bank doesn't say enough about. Kontofux doesn't show which accounts an order
-is for, nor the number of a certificate.
+your bank doesn't say enough about, or one with an entry Kontofux can't read.
+Kontofux doesn't show which accounts an order is for, nor the number of a
+certificate.
 
 - **New Exemption Order** (the plus button) takes the amount a year, the first
   day, the last day or none for an order that holds until you revoke it, and your
@@ -1628,6 +1629,10 @@ is for, nor the number of a certificate.
 Your exemption orders at all banks together may not exceed the legal limit.
 Kontofux doesn't check that: it doesn't know your orders at other banks, and the
 limit changes with the law.
+
+Some banks also list orders held at another institution, e.g. a fund company. If you
+change or delete one, the review, the TAN dialog and **Payment Orders** say so, with
+that institution's bank code.
 
 You see every detail before anything is sent, and your bank usually asks for a TAN.
 Before a change or deletion Kontofux reads your bank's list once more, and sends

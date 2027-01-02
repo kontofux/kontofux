@@ -169,6 +169,7 @@ pub fn exemption_orders(today: Date) -> Vec<ListedExemptionOrder> {
         used: euros(12_345),
         remaining: euros(27_655),
         submitted: Some(new_year(today.year() - 1)),
+        has_unread_entry: false,
     };
     let last_year = ListedExemptionOrder {
         valid_from: new_year(today.year() - 1),

@@ -18,7 +18,7 @@ use kontofux_banking::{
     RequestProblem,
 };
 use kontofux_fints_banking::transport::Delivery;
-use kontofux_fints_banking::{MaritalStatus as BankStatus, SegmentId};
+use kontofux_fints_banking::{Amount, Decimal, MaritalStatus as BankStatus, SegmentId};
 use kontofux_fints_testkit::bank::{At, Fault, MockBank, MockExemptionOrder, Reshape, Sca, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::{
@@ -339,6 +339,33 @@ fn all_entries_of_an_order_go_together() {
         assert_eq!(result.outcome == PaymentOutcome::Accepted, sent, "{times}");
         assert_eq!(app.mock.ledger().submissions(CHANGE), u32::from(sent) as _);
     }
+}
+
+/// An entry the app can't represent isn't in the list, but the bank would change
+/// it, too, and it may say what holds now: nothing of its order can be ordered,
+/// rather than always fail in the check before sending.
+#[test]
+fn an_order_with_an_entry_nobody_can_read_has_to_be_left_alone() {
+    let odd = Amount { value: Decimal::new(4_000_001, 4).unwrap(), ..fixtures::euros(0) };
+    let unread = |id: &str| MockExemptionOrder::new(id, odd, fixtures::date(1, 1)).until(fixtures::date(1, 31));
+    let scenario = bank().exemption_order(held("2")).exemption_order(held("3"));
+    let scenario = scenario.exemption_order(unread("1")).exemption_order(unread("4"));
+    let mut app = App::new(scenario);
+
+    let listing = list(&mut app).unwrap();
+
+    assert_eq!((listing.orders.len(), listing.cut_short, listing.left_out), (3, false, 2));
+    let marked: Vec<_> = listing.orders.iter().map(|order| (order.has_unread_entry, order.held().is_some())).collect();
+    assert_eq!(marked, [(true, false), (false, true), (false, true)], "the other orders stay as they are");
+    assert_eq!(listing.orders[0].amount, Some(money(400)), "still shown");
+
+    // Should the app order it all the same, the check before sending is as
+    // strict as ever.
+    let alone = ListedExemptionOrder { has_unread_entry: false, ..listing.orders[0].clone() };
+    let result = app.send(&deletion(&alone.held().unwrap()));
+    let PaymentOutcome::NotSent(error) = &result.outcome else { panic!("{result:?}") };
+    assert_eq!(error.problem, Some(RequestProblem::ListedEntryChanged));
+    assert_eq!(app.mock.ledger().submissions(DELETE), 0);
 }
 
 /// Another institution may use the same id: its order is another one.

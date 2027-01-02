@@ -21,6 +21,7 @@ use crate::bank_details::plain_row as plain_row_of;
 use crate::dates::format_timestamp;
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::payment_dialog::similar_order_line;
 use crate::payment_form::format_amount;
 
 /// What kind of payment order `kind` is, e.g. "Instant transfer".
@@ -88,6 +89,20 @@ pub fn order_line(settings: Settings, order: &PaymentOrder) -> String {
         .replace("{amount}", &what)
         .replace("{state}", &order_state_label(order))
         .replace("{date}", &format_timestamp(order.created_at()))
+}
+
+/// An order the user has to check, in one line with others.
+pub fn unsettled_line(settings: Settings, order: &PaymentOrder) -> String {
+    if !order.is_for_login() {
+        return similar_order_line(&format_amount(settings, order.amount()), order);
+    }
+    // Names nobody and no amount as if it were paid.
+    match order.payee_name() {
+        "" => order_line(settings, order),
+        // Translators: {payee} is a recipient, {order} says what kind of order
+        // on them it is, its state and when it was made.
+        name => gettext("{payee}: {order}").replace("{payee}", name).replace("{order}", &order_line(settings, order)),
+    }
 }
 
 /// What the user does about an order whose outcome is unknown: a title and a
@@ -322,11 +337,17 @@ mod tests {
         assert!(line.starts_with("Trusted recipient removal · Checked · "), "{line}");
         assert_eq!(Some(order_title(&removal(0))), entries[0].name);
         assert_eq!(order_title(&removal(1)), "Trusted recipient removal");
+        let name = entries[0].name.as_deref().unwrap();
+        let line = unsettled_line(Settings::default(), &removal(0));
+        assert!(line.starts_with(&format!("{name}: Trusted recipient removal · Checked · ")), "{line}");
+        assert_eq!(unsettled_line(Settings::default(), &removal(1)), order_line(Settings::default(), &removal(1)));
         assert!(unknown_texts(&removal(0)).1.contains("list of trusted recipients"));
 
         let transfer = order_of(PaymentOrderKind::Transfer, 1);
         let line = order_line(Settings::default(), &transfer);
         assert!(line.contains("123") && !line.contains("Transfer"), "{line}");
+        let line = unsettled_line(Settings::default(), &transfer);
+        assert!(line.contains("123") && line.contains(" to Erika Mustermann on "), "{line}");
         assert!(unknown_texts(&transfer).1.contains("Check your account"));
     }
 
@@ -342,6 +363,7 @@ mod tests {
         let line = order_line(Settings::default(), &order);
         assert!(line.starts_with("Exemption order deletion · Checked · "), "{line}");
         assert_eq!(order_title(&order), "Exemption order deletion");
+        assert_eq!(unsettled_line(Settings::default(), &order), line, "no amount, as if it were paid");
         assert!(unknown_texts(&order).1.contains("list of exemption orders"));
     }
 

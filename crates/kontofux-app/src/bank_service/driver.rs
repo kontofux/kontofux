@@ -1087,7 +1087,9 @@ impl Active {
             session: RefCell::new(session),
             stop_silently: request.is_interruptible_without_asking(),
             sends_order: request.sends_order(),
-            order: OrderContext::of(request),
+            order: OrderContext::of(request, |id| {
+                service.app.with_database(|database| database.payment_order(id).cloned()).flatten()
+            }),
             compared_list: match request {
                 Request::SubmitOrder { order, .. } => order.compared_list(),
                 _ => None,

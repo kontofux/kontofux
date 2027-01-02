@@ -192,7 +192,7 @@ fn details(
         return group;
     }
     let for_login = trusted_payees::review_rows(app.settings(), &prepared.summary)
-        .or_else(|| exemption_orders::review_rows(app.settings(), &prepared.summary));
+        .or_else(|| exemption_orders::review_rows(app.settings(), order, &prepared.summary));
     if let Some(rows) = for_login {
         group.add(&detail(&gettext("Bank"), account));
         rows.iter().for_each(|(title, value)| group.add(&detail(title, value)));

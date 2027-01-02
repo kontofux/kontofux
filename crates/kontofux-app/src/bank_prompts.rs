@@ -23,7 +23,7 @@ use kontofux_banking::{
     ConnectionRef, DecoupledPrompt, OrderRequest, PayeeVerificationPrompt, PaymentKind, Request, TanChallenge,
 };
 use kontofux_core::{
-    ConnectionKind, Date, ExemptionChange, HeldPayment, Money, PayeeVerification, StandingOrderSchedule,
+    ConnectionKind, Date, ExemptionChange, HeldPayment, Money, PayeeVerification, PaymentOrder, StandingOrderSchedule,
     StandingOrderSuspension, TrustedPayeeOrder,
 };
 
@@ -40,7 +40,12 @@ pub enum OrderContext {
     /// Pays nothing.
     TrustedPayee(TrustedPayeeOrder),
     /// Pays nothing either; its amount is one exempted from tax.
-    Exemption(ExemptionChange),
+    Exemption {
+        change: ExemptionChange,
+        /// The bank code of the institution that holds it, if that isn't the
+        /// login's bank.
+        elsewhere: Option<String>,
+    },
 }
 
 /// A payment, or an action on one the bank holds or booked.
@@ -81,8 +86,9 @@ pub enum Execution {
 }
 
 impl OrderContext {
-    /// The order `request` sends, if it sends one.
-    pub fn of(request: &Request) -> Option<Self> {
+    /// The order `request` sends, if it sends one; `stored` finds the app's own
+    /// record of it by its id.
+    pub fn of(request: &Request, stored: impl FnOnce(u64) -> Option<PaymentOrder>) -> Option<Self> {
         let Request::SubmitOrder { order, .. } = request else { return None };
         let held = |action, payment: &HeldPayment, execution| PaymentFacts {
             action,
@@ -137,7 +143,10 @@ impl OrderContext {
                 held(OrderAction::ReturnDebit, payment, Execution::Booked(details.booked_on))
             }
             OrderRequest::TrustedPayee { order, .. } => return Some(Self::TrustedPayee(order.clone())),
-            OrderRequest::Exemption { order, .. } => return Some(Self::Exemption(order.clone())),
+            OrderRequest::Exemption { order_ref, order, .. } => {
+                let elsewhere = stored(*order_ref).and_then(|order| order.exemption_elsewhere().map(str::to_owned));
+                return Some(Self::Exemption { change: order.clone(), elsewhere });
+            }
         }))
     }
 }
@@ -155,8 +164,9 @@ pub fn order_rows(order: &OrderContext, show: ShowAmount, entered_name_title: Op
         OrderContext::TrustedPayee(order) => {
             return named(trusted_payees::kind_label(order), trusted_payees::detail_rows(order));
         }
-        OrderContext::Exemption(order) => {
-            return named(exemption_orders::kind_label(order), exemption_orders::detail_rows(order, show));
+        OrderContext::Exemption { change, elsewhere } => {
+            let rows = exemption_orders::detail_rows(change, elsewhere.as_deref(), show);
+            return named(exemption_orders::kind_label(change), rows);
         }
     };
     let action = match order.action {
@@ -527,6 +537,8 @@ pub fn payee_dialog(prompt: &PayeeVerificationPrompt) -> PayeeDialog {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_core::{ExemptionList, HeldExemptionOrder, MaritalStatus};
+
     use super::*;
 
     fn payment(date: Option<Date>) -> kontofux_banking::PaymentRequest {
@@ -581,20 +593,20 @@ mod tests {
 
     #[test]
     fn the_order_is_restated_from_the_request_the_app_sent() {
-        let order = OrderContext::of(&payment_request(None)).unwrap();
+        let order = OrderContext::of(&payment_request(None), |_| None).unwrap();
         let rows = order_rows(&order, &|_| "123,45 €".to_owned(), None);
         let values: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
         assert_eq!(
             values,
             ["Transfer", "Erika Mustermann", "DE02120300000000202051", "123,45 €", "As soon as possible"]
         );
-        let dated = OrderContext::of(&payment_request(Some(Date::new(2026, 12, 1).unwrap()))).unwrap();
+        let dated = OrderContext::of(&payment_request(Some(Date::new(2026, 12, 1).unwrap())), |_| None).unwrap();
         let OrderContext::Payment(dated) = dated else { panic!("a payment") };
         assert_eq!(dated.execution, Execution::On(Date::new(2026, 12, 1).unwrap()));
         // The payee warning titles the name as the user's own entry.
         let rows = order_rows(&order, &|_| "123,45 €".to_owned(), Some("You Entered"));
         assert_eq!(rows[1], ("You Entered".to_owned(), "Erika Mustermann".to_owned()));
-        assert_eq!(OrderContext::of(&Request::Capabilities), None);
+        assert_eq!(OrderContext::of(&Request::Capabilities, |_| None), None);
     }
 
     #[test]
@@ -637,7 +649,7 @@ mod tests {
             recipe: vec![],
         };
         let request = Request::SubmitOrder { connection, order, prepared };
-        let context = OrderContext::of(&request).unwrap();
+        let context = OrderContext::of(&request, |_| None).unwrap();
         let OrderContext::Payment(facts) = &context else { panic!("a payment") };
         assert_eq!(
             (facts.action, &facts.execution),
@@ -708,14 +720,25 @@ mod tests {
             conversions: vec![],
             recipe: vec![],
         };
-        let order = OrderContext::of(&Request::SubmitOrder { connection: connection(), order, prepared }).unwrap();
-        assert!(order == OrderContext::Exemption(change.clone()));
+        let request = Request::SubmitOrder { connection: connection(), order, prepared };
+        let order = OrderContext::of(&request, |_| None).unwrap();
+        assert!(order == OrderContext::Exemption { change: change.clone(), elsewhere: None });
         let show = |amount: Money| amount.to_plain_string();
         let rows = order_rows(&order, &show, None);
         assert_eq!(rows[0], ("Order".to_owned(), "Exemption order change".to_owned()));
-        assert_eq!(rows[1..], exemption_orders::detail_rows(&change, &show));
+        assert_eq!(rows[1..], exemption_orders::detail_rows(&change, None, &show));
         assert!(rows.contains(&("Amount Before".to_owned(), "400.00".to_owned())));
         assert!(!format!("{order:?}").contains("400"));
+
+        // Where it is held is the app's own record, not the request's.
+        let entries = kontofux_core::offline_demo::exemption_orders(Date::new(2027, 1, 2).unwrap());
+        let held = HeldExemptionOrder { marital_status: Some(MaritalStatus::Single), ..entries[2].held().unwrap() };
+        let deletion = ExemptionChange::Delete { held, partner_consent: false };
+        let list = Some(ExemptionList { entries: &entries, complete: true });
+        let stored = PaymentOrder::for_exemption(1, &deletion, list, kontofux_core::Timestamp(0)).unwrap();
+        let order = OrderContext::of(&request, |id| (id == 1).then_some(stored)).unwrap();
+        let rows = order_rows(&order, &show, None);
+        assert_eq!(rows[1], ("Held At".to_owned(), "Another institution, bank code 87654321".to_owned()));
     }
 
     #[test]

@@ -37,6 +37,7 @@ fn listed(id: &str, amount: i64) -> ListedExemptionOrder {
         used: Some(euros(12)),
         remaining: None,
         submitted: Some(date(2025, 12, 3)),
+        has_unread_entry: false,
     }
 }
 
@@ -149,6 +150,9 @@ fn an_order_keeps_everything_it_declares_and_names() {
         let read: PaymentOrder = postcard::from_bytes(&bytes).unwrap();
         assert!(read.exemption_change().as_ref() == Some(&change), "{change:?} as stored");
         assert_eq!(read.exemption_listed_times(), times);
+        // Kept with the order: where it is held doesn't depend on a connection.
+        let held_at = change.held().is_some_and(|held| held.id == "2").then_some("70022200");
+        assert_eq!(read.exemption_elsewhere(), held_at);
     }
 }
 

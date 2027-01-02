@@ -58,7 +58,7 @@ use kontofux_model::{
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::{LoginOperation, Turn};
-use crate::orders::{any_account, listed_debit, listed_exemption, listed_payee, listed_schedule, own_bank};
+use crate::orders::{any_account, listed_debit, listed_exemptions, listed_payee, listed_schedule, own_bank};
 use crate::services::{self, HeldList};
 use crate::store::Checkpoints;
 use crate::{held_ref, identity, mapping};
@@ -163,17 +163,20 @@ pub fn exemption_orders<C: Connector>(
     let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
     let read = exemption_orders_in(&mut login);
     login.finish();
-    Ok(read?.up_to(MAX_HELD_ORDERS))
+    read
 }
 
 fn exemption_orders_in<C: Connector>(
     login: &mut LoginOperation<'_, C>,
-) -> Result<Read<ListedExemptionOrder>, BankError> {
+) -> Result<HeldListing<ListedExemptionOrder>, BankError> {
     login.log_in()?;
     login.accounts()?;
     let listed = login.session().run(|bank, credentials| bank.exemption_orders(credentials, &[]));
     let own = own_bank(login);
-    Ok(read(listed, |entry| listed_exemption(entry, &own))?)
+    let Read { orders, cut_short, unreadable } = read(listed, |entry: &BankExemption| Some(entry.clone()))?;
+    let entries = listed_exemptions(&orders, &own, MAX_HELD_ORDERS);
+    let left_out = u32::try_from(orders.len() - entries.len()).unwrap_or(u32::MAX);
+    Ok(HeldListing { orders: entries, cut_short, left_out: unreadable.saturating_add(left_out) })
 }
 
 /// The exemption orders as the library has them, as far as they could be read,

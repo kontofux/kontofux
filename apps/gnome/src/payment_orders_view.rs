@@ -47,11 +47,11 @@ use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::exemption_orders;
 use kontofux_app::instant_status;
 use kontofux_app::payment_dialog::PayeeResult;
-use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::{
     count_u32, executed_despite_text, kind_label, needs_attention, not_sent_text, order_line, order_state_label,
-    order_title, reference_rows, sent_from, state_label, unknown_texts, unrecognised_title, Listed, PAGE_SIZE,
+    order_title, reference_rows, sent_from, state_label, unknown_texts, unrecognised_title, unsettled_line, Listed,
+    PAGE_SIZE,
 };
 use kontofux_app::trusted_payees;
 
@@ -175,10 +175,10 @@ pub(crate) fn present_unsettled(window: &KontofuxWindow, parent: &impl IsA<gtk::
 /// The orders the user has to check, one line each.
 fn unsettled_lines(app: &KontofuxApplication) -> Vec<String> {
     app.with_database(|database| {
-        let unknown =
-            database.payment_orders().filter(|order| *order.state() == PaymentOrderState::Unknown).map(|order| {
-                kontofux_app::payment_dialog::similar_order_line(&format_amount(app.settings(), order.amount()), order)
-            });
+        let unknown = database
+            .payment_orders()
+            .filter(|order| *order.state() == PaymentOrderState::Unknown)
+            .map(|order| unsettled_line(app.settings(), order));
         let unrecognised = orders::unrecognised(database)
             .into_iter()
             .filter(|found| !found.dismissed)

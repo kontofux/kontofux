@@ -145,6 +145,7 @@ const KONTOFUX_ONLY: &[&str] = &[
     "exemption-former-valid-to",
     "exemption-former-marital-status",
     "exemption-was-not-listed",
+    "exemption-elsewhere",
 ];
 
 /// Whether `c` is invisible formatting the plugin host refuses in a text

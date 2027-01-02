@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
 use kontofux_app::bank_progress::{BeforeOrder, CancelWarning, StepNames};
+use kontofux_app::bank_prompts::OrderContext;
 use kontofux_app::bank_service::{
     Answering, BankFailure, BankNotice, BankService, BankShell, HelperChannels, HelperLauncher, HelperProcess,
     OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply, WindowLauncher,
@@ -63,9 +64,10 @@ use kontofux_banking_demo::DemoBackend;
 use kontofux_core::extras::keys;
 use kontofux_core::{
     generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, BankService as Offer, Currency,
-    Database, Date, HeldAttempt, HeldFetching, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus,
-    ListedTransfer, LoginSecret, Money, MoreServices, PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState,
-    PaymentRules, PinChange, StatementOutcome, StatementSchedule, Timestamp, TrustedPayeeList, TrustedPayeeOrder,
+    Database, Date, ExemptionChange, ExemptionList, HeldAttempt, HeldExemptionOrder, HeldFetching, HeldKind, HeldList,
+    HeldOutcome, HeldPayment, InstantStatus, ListedTransfer, LoginSecret, MaritalStatus, Money, MoreServices,
+    PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome,
+    StatementSchedule, Timestamp, TrustedPayeeList, TrustedPayeeOrder,
 };
 use kontofux_platform::helper::{Input, Output};
 
@@ -1068,18 +1070,34 @@ impl Banking {
     /// [`Self::order_to_send`].
     fn trusted_removal_to_send(&self) -> (u64, Request) {
         let connection = self.connection_id();
-        let offered = |database: &mut Database| {
-            let mut services = MoreServices::default();
-            for service in [Offer::TrustedPayeeList, Offer::TrustedPayeeRemoval] {
-                services.set(service, Availability::Offered, false);
-            }
-            database.bank_connections.iter_mut().for_each(|bank| bank.services = Some(services));
-        };
-        self.fixture.app.mutate(Change::Hidden, offered).unwrap();
+        self.offer([Offer::TrustedPayeeList, Offer::TrustedPayeeRemoval]);
         let entries = offline_demo::trusted_payees();
         let removal = TrustedPayeeOrder::Remove(entries[0].clone());
         let list = TrustedPayeeList { entries: &entries, complete: true };
         self.ready_to_send(PaymentOrder::for_trusted_payee(connection, &removal, Some(list), Timestamp::now()).unwrap())
+    }
+
+    /// The deletion of the exemption order of the demo bank's list at
+    /// `position`, as [`Self::order_to_send`].
+    fn exemption_deletion_to_send(&self, position: usize) -> (u64, Request) {
+        let connection = self.connection_id();
+        self.offer([Offer::ExemptionOrderList, Offer::ExemptionOrderRemoval]);
+        let entries = offline_demo::exemption_orders(self.today);
+        let held = entries[position].held().unwrap();
+        let held = HeldExemptionOrder { marital_status: Some(MaritalStatus::Single), ..held };
+        let deletion = ExemptionChange::Delete { held, partner_consent: false };
+        let list = ExemptionList { entries: &entries, complete: true };
+        self.ready_to_send(PaymentOrder::for_exemption(connection, &deletion, Some(list), Timestamp::now()).unwrap())
+    }
+
+    /// The banks offer `services` for the login.
+    fn offer(&self, services: [Offer; 2]) {
+        let mut offered = MoreServices::default();
+        services.into_iter().for_each(|service| offered.set(service, Availability::Offered, false));
+        let note = |database: &mut Database| {
+            database.bank_connections.iter_mut().for_each(|bank| bank.services = Some(offered));
+        };
+        self.fixture.app.mutate(Change::Hidden, note).unwrap();
     }
 
     /// Prepares, reviews and stores the validated `order`.
@@ -1471,6 +1489,23 @@ fn a_tan_before_the_order_isnt_shown_as_the_orders() {
         let (reading, sending) = ("Reading the list of trusted recipients", "Sending your order");
         let listing = if removes { reading } else { sending };
         assert_eq!(steps, ["Logging in to your bank", listing, sending].map(Some));
+    }
+}
+
+/// The question for the order's TAN says who holds an exemption order that isn't
+/// at the connection's bank, from the app's own record of the order.
+#[test]
+fn a_tan_for_an_exemption_order_held_elsewhere_says_so() {
+    for (position, held_at) in [(0, None), (2, Some("87654321"))] {
+        let banking = Banking::new("bank-exemption-elsewhere", full_sandbox());
+        let (order_id, request) = banking.exemption_deletion_to_send(position);
+        banking.shell.answers([PIN, TAN].map(|text| Scripted::Types(text, false)));
+        let result = banking.send_order(order_id, request, &Rc::new(Cell::new(0)));
+        banking.fixture.host.run_until(|| result.borrow().is_some());
+
+        let asked = banking.shell.asked.borrow();
+        let Some(OrderContext::Exemption { elsewhere, .. }) = &asked.last().unwrap().order else { panic!("no order") };
+        assert_eq!(elsewhere.as_deref(), held_at);
     }
 }
 

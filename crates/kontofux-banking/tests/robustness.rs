@@ -443,6 +443,7 @@ fn exemption_order() -> kontofux_model::ListedExemptionOrder {
         used: Some(Money::from_minor(1_200, Currency::EUR)),
         remaining: Some(Money::from_minor(28_800, Currency::EUR)),
         submitted: Some(DAY),
+        has_unread_entry: false,
     }
 }
 

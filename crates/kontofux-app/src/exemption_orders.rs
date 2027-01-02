@@ -101,6 +101,12 @@ fn unchangeable_text(entry: &ListedExemptionOrder) -> Option<String> {
     if entry.place == ExemptionPlace::Unclear {
         return Some(gettext("Your bank doesn't say at which institution it is, so it can't be changed here"));
     }
+    if entry.has_unread_entry {
+        // Translators: many banks list one exemption order several times.
+        return Some(gettext(
+            "Your bank lists it more than once, and Kontofux can't read every entry, so it can't be changed here",
+        ));
+    }
     entry.held().is_none().then(|| gettext("Your bank doesn't say enough about it to change it here"))
 }
 
@@ -240,16 +246,22 @@ fn until_text(valid_to: Option<Date>) -> String {
     valid_to.map_or_else(|| gettext("Until revoked"), format_date)
 }
 
-/// Every detail of an order (title, value): what it declares, what the bank
-/// listed before where it changes that, and how the bank calls it.
-pub fn detail_rows(order: &ExemptionChange, show: ShowAmount) -> Vec<(String, String)> {
+/// Every detail of an order (title, value): who holds it, if that is another
+/// institution than the login's bank (the bank code `elsewhere`), what it
+/// declares, what the bank listed before where it changes that, and how the bank
+/// calls it.
+pub fn detail_rows(order: &ExemptionChange, elsewhere: Option<&str>, show: ShowAmount) -> Vec<(String, String)> {
     let (valid_from, valid_to) = match (order.details(), order.held()) {
         (Some(details), _) => (details.valid_from, details.valid_to),
         (None, Some(held)) => (held.valid_from, held.valid_to),
         (None, None) => return Vec::new(),
     };
     let (status, partner_consent) = order.declared();
+    // Translators: {bank_code} is a German bank code ("Bankleitzahl").
+    let institution = |code| gettext("Another institution, bank code {bank_code}").replace("{bank_code}", code);
     let mut rows = vec![
+        // Translators: the institution that holds an exemption order.
+        (gettext("Held At"), elsewhere.map(institution)),
         // Translators: the amount of an exemption order, for each year.
         (gettext("Amount a Year"), Some(show(order.amount()))),
         (gettext("Valid From"), Some(format_date(valid_from))),
@@ -271,26 +283,27 @@ pub fn detail_rows(order: &ExemptionChange, show: ShowAmount) -> Vec<(String, St
             (gettext("Valid Until Before"), differs(held.valid_to == valid_to).then(|| until_text(held.valid_to))),
             (gettext("Marital Status Before"), former_status.map(status_label)),
             (gettext("Submitted On"), held.submitted.map(format_date)),
-            (gettext("Bank Code"), held.bank_code.clone()),
+            (gettext("Bank Code"), held.bank_code.clone().filter(|_| elsewhere.is_none())),
             (gettext("Bank’s Order ID"), Some(held.id.clone())),
         ]);
     }
     rows.into_iter().filter_map(|(title, value)| Some((title, value?))).collect()
 }
 
-/// The rows of an order's review (title, value), as the prepared order names
-/// it, and the price; `None` for any other order.
-pub fn review_rows(settings: Settings, summary: &OrderSummary) -> Option<Vec<(String, String)>> {
-    let OrderKind::Exemption(order) = &summary.kind else { return None };
+/// The rows of the review (title, value) of `order`, as the prepared order
+/// names it, and the price; `None` for any other order.
+pub fn review_rows(settings: Settings, order: &PaymentOrder, summary: &OrderSummary) -> Option<Vec<(String, String)>> {
+    let OrderKind::Exemption(change) = &summary.kind else { return None };
     let show = |amount| format_amount(settings, amount);
     let price = summary.price.map(|price| (gettext("Your Bank Charges"), show(price)));
-    Some(detail_rows(order, &show).into_iter().chain(price).collect())
+    Some(detail_rows(change, order.exemption_elsewhere(), &show).into_iter().chain(price).collect())
 }
 
 /// What Payment Orders says about the order; nothing for any other order.
 pub fn order_rows(settings: Settings, order: &PaymentOrder) -> Vec<(String, String)> {
     let show = |amount| format_amount(settings, amount);
-    order.exemption_change().map(|order| detail_rows(&order, &show)).unwrap_or_default()
+    let rows = |change| detail_rows(&change, order.exemption_elsewhere(), &show);
+    order.exemption_change().map(rows).unwrap_or_default()
 }
 
 /// The list an order is held to: the one shown, if it was fetched since the
@@ -384,11 +397,13 @@ mod tests {
         let unclear = ListedExemptionOrder { place: ExemptionPlace::Unclear, ..current.clone() };
         let certificate = ListedExemptionOrder { certificate: true, amount: None, ..current.clone() };
         let without_id = ListedExemptionOrder { id: None, ..current.clone() };
+        let with_unread = ListedExemptionOrder { has_unread_entry: true, ..current.clone() };
         let without_amount = ListedExemptionOrder { amount: None, ..current };
         for (entry, title, why) in [
             (unclear, "400.00 EUR a year", "at which institution"),
             (certificate, "Non-assessment certificate", "Issued by the tax office"),
             (without_id, "400.00 EUR a year", "doesn't say enough"),
+            (with_unread, "400.00 EUR a year", "can't read every entry"),
             (without_amount, "Exemption order", "doesn't say enough"),
         ] {
             assert_eq!(orderable(&entry, std::slice::from_ref(&entry)), None);
@@ -476,35 +491,47 @@ mod tests {
             ..form()
         };
         let joint = joint.check(None, COMMA).unwrap();
-        let new = detail_rows(&ExemptionChange::Create(joint.clone()), &show);
+        let new = detail_rows(&ExemptionChange::Create(joint.clone()), None, &show);
         assert_eq!(titles(&new), [&DECLARED[..], &["Partner’s Consent"]].concat());
         assert_eq!(new[0].1, "77.50 EUR");
         assert_eq!(new[2].1, format_date(day(2029, 12, 31)));
 
         let change = ExemptionChange::Change { held: held(), details: joint };
-        let rows = detail_rows(&change, &show);
+        let rows = detail_rows(&change, None, &show);
         let before = ["Amount Before", "Valid From Before", "Valid Until Before", "Marital Status Before"];
         assert_eq!(titles(&rows), [&DECLARED[..], &["Partner’s Consent"], &before, &OF_BANK].concat());
         assert_eq!((rows[5].1.as_str(), rows[7].1.as_str()), ("400.00 EUR", "Until revoked"));
         let lowered = ExemptionChange::Change { held: held(), details: form().check(None, COMMA).unwrap() };
-        let rows = detail_rows(&lowered, &show);
+        let rows = detail_rows(&lowered, None, &show);
         assert_eq!(titles(&rows), [&DECLARED[..], &["Amount Before"], &OF_BANK].concat(), "only what it changes");
 
         let deletion = ExemptionChange::Delete { held: held(), partner_consent: false };
-        let rows = detail_rows(&deletion, &show);
+        let rows = detail_rows(&deletion, None, &show);
         assert_eq!(titles(&rows), [&DECLARED[..], &OF_BANK].concat());
         assert_eq!((rows[0].1.as_str(), rows[6].1.as_str()), ("400.00 EUR", "1"));
     }
 
-    /// Payment Orders has every detail the review had.
+    /// An order that isn't at the connection's bank says so first, in the review
+    /// and in Payment Orders, with the bank code once.
     #[test]
-    fn a_stored_order_says_the_same_as_its_review() {
-        let settings = Settings::default();
+    fn an_order_held_elsewhere_says_so() {
         let entries = entries();
-        let change = ExemptionChange::Change { held: held(), details: form().check(None, COMMA).unwrap() };
         let list = Some(ExemptionList { entries: &entries, complete: true });
-        let order = PaymentOrder::for_exemption(1, &change, list, Timestamp(1_798_880_400)).unwrap();
-        let mut summary = OrderSummary {
+        let settings = Settings::default();
+        let single = Some(MaritalStatus::Single);
+        for (entry, elsewhere) in [(0, false), (2, true)] {
+            let change = deletion(entries[entry].held().unwrap(), single, false).unwrap();
+            let order = PaymentOrder::for_exemption(1, &change, list, Timestamp(1_798_880_400)).unwrap();
+            let rows = review_rows(settings, &order, &summary_of(&change)).unwrap();
+            assert_eq!(rows, order_rows(settings, &order));
+            let said = rows[0] == ("Held At".into(), "Another institution, bank code 87654321".into());
+            assert_eq!(said, elsewhere);
+            assert_eq!(titles(&rows).contains(&"Bank Code"), !elsewhere);
+        }
+    }
+
+    fn summary_of(change: &ExemptionChange) -> OrderSummary {
+        OrderSummary {
             kind: OrderKind::Exemption(Box::new(change.clone())),
             account_iban: None,
             ordering_name: String::new(),
@@ -515,10 +542,21 @@ mod tests {
             purpose: String::new(),
             end_to_end_reference: None,
             price: None,
-        };
-        assert_eq!(review_rows(settings, &summary), Some(order_rows(settings, &order)));
+        }
+    }
+
+    /// Payment Orders has every detail the review had.
+    #[test]
+    fn a_stored_order_says_the_same_as_its_review() {
+        let settings = Settings::default();
+        let entries = entries();
+        let change = ExemptionChange::Change { held: held(), details: form().check(None, COMMA).unwrap() };
+        let list = Some(ExemptionList { entries: &entries, complete: true });
+        let order = PaymentOrder::for_exemption(1, &change, list, Timestamp(1_798_880_400)).unwrap();
+        let mut summary = summary_of(&change);
+        assert_eq!(review_rows(settings, &order, &summary), Some(order_rows(settings, &order)));
         summary.price = Some(Money::from_minor(1, Currency::EUR));
-        assert_eq!(review_rows(settings, &summary).unwrap().last().unwrap().0, "Your Bank Charges");
+        assert_eq!(review_rows(settings, &order, &summary).unwrap().last().unwrap().0, "Your Bank Charges");
         assert_eq!(kind_label(&change), crate::payment_orders_view::kind_label(order.kind()));
     }
 

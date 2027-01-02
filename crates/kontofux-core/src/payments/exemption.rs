@@ -22,8 +22,8 @@
 
 use kontofux_model::extras::{keys, ExactAmount, Key};
 use kontofux_model::{
-    listed_times, BankExtras, BankService, ExemptionChange, ExemptionDetails, HeldExemptionOrder, ListedExemptionOrder,
-    MaritalStatus,
+    listed_times, BankExtras, BankService, ExemptionChange, ExemptionDetails, ExemptionPlace, HeldExemptionOrder,
+    ListedExemptionOrder, MaritalStatus,
 };
 
 use super::login_orders::{Given, LoginList, LoginOrder, LoginOrderRefusal};
@@ -71,6 +71,14 @@ fn held_of(other: &OtherOrder) -> Option<HeldExemptionOrder> {
     })
 }
 
+impl OtherOrder {
+    /// The bank code of the institution that holds the exemption order this one
+    /// changes or deletes, if that is another than the login's bank.
+    pub fn exemption_elsewhere(&self) -> Option<&str> {
+        self.details.text(keys::EXEMPTION_BANK_CODE).filter(|_| self.details.has(keys::EXEMPTION_ELSEWHERE))
+    }
+}
+
 impl PaymentOrder {
     /// `change` for the login of `connection_id`, whose bank lists `list` now:
     /// read since the last order on it. Validated, like an order
@@ -89,7 +97,8 @@ impl PaymentOrder {
             return Err(LoginOrderRefusal::Invalid);
         }
         let list = list.ok_or(LoginOrderRefusal::NoList)?;
-        if change.held().is_some_and(|held| !list.entries.iter().any(|entry| entry.is_still(held))) {
+        let entry = change.held().map(|held| list.entries.iter().find(|entry| entry.is_still(held)));
+        if entry == Some(None) {
             return Err(LoginOrderRefusal::NotListed);
         }
         if change.is_listed_already(list.entries) {
@@ -104,6 +113,7 @@ impl PaymentOrder {
                 .mark(keys::EXEMPTION_WAS_NOT_LISTED, list.complete && change.is_new_to(list.entries));
         }
         more.mark(keys::EXEMPTION_PARTNER_CONSENT, change.declared().1);
+        let elsewhere = entry.flatten().is_some_and(|entry| entry.place == ExemptionPlace::OtherInstitution);
         if let Some(held) = change.held() {
             let amount = ExactAmount::of(held.amount).ok_or(LoginOrderRefusal::Invalid)?;
             more.text(keys::EXEMPTION_BANK_CODE, held.bank_code.as_deref())
@@ -112,7 +122,8 @@ impl PaymentOrder {
                 .put(keys::EXEMPTION_FORMER_VALID_TO, held.valid_to)
                 .put(keys::EXEMPTION_FORMER_MARITAL_STATUS, held.marital_status.map(number))
                 .put(keys::EXEMPTION_SUBMITTED, held.submitted)
-                .put(keys::EXEMPTION_LISTED_TIMES, Some(i64::from(listed_times(list.entries, held))));
+                .put(keys::EXEMPTION_LISTED_TIMES, Some(i64::from(listed_times(list.entries, held))))
+                .mark(keys::EXEMPTION_ELSEWHERE, elsewhere);
         }
         let given = Given {
             kind: kind_of(change),
@@ -142,6 +153,12 @@ impl PaymentOrder {
             | OtherOrderKind::TrustedPayeeRemoval => return None,
         };
         (change.is_valid() && change.amount() == self.amount).then_some(change)
+    }
+
+    /// As [`OtherOrder::exemption_elsewhere`]; `None` for any other order.
+    pub fn exemption_elsewhere(&self) -> Option<&str> {
+        let PaymentOrderKind::Other(other) = &self.kind else { return None };
+        other.exemption_elsewhere()
     }
 
     /// How many entries of the bank's list were the order this one changes or

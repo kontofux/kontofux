@@ -91,8 +91,37 @@ pub fn listed_exemption(entry: &BankExemption, own: &str) -> Option<ListedExempt
         used: money(entry.used())?,
         remaining: money(entry.remaining())?,
         submitted: date(entry.submitted())?,
+        has_unread_entry: false,
     };
     listed.is_usable().then_some(listed)
+}
+
+/// The first `most` of `entries` that can be represented, for a login at the
+/// bank `own`. Where the bank lists another entry of the same order that isn't
+/// among them, they say so: the check before sending counts it, and it may say what
+/// holds now.
+pub fn listed_exemptions(entries: &[BankExemption], own: &str, most: usize) -> Vec<ListedExemptionOrder> {
+    let mut listed = Vec::new();
+    let mut unread = Vec::new();
+    for entry in entries {
+        match listed_exemption(entry, own).filter(|_| listed.len() < most) {
+            Some(order) => listed.push((entry, order)),
+            None => unread.push(entry),
+        }
+    }
+    let is_of = |entry: &BankExemption, other: &&BankExemption| {
+        entry.id().is_some_and(|id| is_entry_of(other, id.as_str(), entry.bank().map(german_code)))
+    };
+    let mark = |(entry, order)| {
+        let has_unread_entry = unread.iter().any(|other| is_of(entry, other));
+        ListedExemptionOrder { has_unread_entry, ..order }
+    };
+    listed.into_iter().map(mark).collect()
+}
+
+/// Whether `entry` is one of the order `id` at the institution `bank`.
+fn is_entry_of(entry: &BankExemption, id: &str, bank: Option<Option<String>>) -> bool {
+    entry.id().map(OrderId::as_str) == Some(id) && entry.bank().map(german_code) == bank
 }
 
 fn app_status(status: BankStatus) -> Option<MaritalStatus> {
@@ -253,10 +282,7 @@ pub fn check_order<C: Connector>(
     let entries = exemption_entries(login).map_err(|failure| not_sent(failure.into()))?;
     let own = own_bank(login);
     // An entry with its id that can't be read is one the user didn't see.
-    let of_order = |entry: &&BankExemption| {
-        entry.id().map(OrderId::as_str) == Some(held.id.as_str())
-            && entry.bank().map(german_code) == held.bank_code.clone().map(Some)
-    };
+    let of_order = |entry: &&BankExemption| is_entry_of(entry, &held.id, held.bank_code.clone().map(Some));
     let of_order: Vec<&BankExemption> = entries.iter().filter(of_order).collect();
     let unchanged =
         of_order.iter().any(|entry| listed_exemption(entry, &own).is_some_and(|listed| listed.is_still(held)));

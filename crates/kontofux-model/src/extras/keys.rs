@@ -778,7 +778,7 @@ keys! {
     HELD_ORDERS_WANT_TAN = 263: Number in [];
     /// Of an order on the exemption orders, a new or changed one: its first day
     /// (`payments/exemption.rs` of `kontofux-core`, which writes and reads this
-    /// key and those up to 275). Added by the app only.
+    /// key and those up to 276). Added by the app only.
     EXEMPTION_VALID_FROM = 264: Date in [];
     /// Its last day; missing: until it is revoked.
     EXEMPTION_VALID_TO = 265: Date in [];
@@ -802,4 +802,7 @@ keys! {
     EXEMPTION_FORMER_MARITAL_STATUS = 274: Number in [];
     /// Of a new or changed exemption order: as [`TRUSTED_WAS_NOT_LISTED`].
     EXEMPTION_WAS_NOT_LISTED = 275: Flag in [];
+    /// Of a changed or deleted exemption order: another institution than the
+    /// login's bank holds it ([`crate::ExemptionPlace::OtherInstitution`]).
+    EXEMPTION_ELSEWHERE = 276: Flag in [];
 }
