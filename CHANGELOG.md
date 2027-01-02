@@ -102,8 +102,9 @@ A release's section is also its release notes on GitHub.
   duplicates. What your bank has more of is still added and marked.
 - If you remove a bank connection and set the account up again, perhaps through
   another service, transactions that look like one from the earlier connection
-  are marked as possible duplicates. Before, they were there twice without a
-  mark.
+  are marked as possible duplicates, and so are those that look like one you
+  moved into the account from another. Before, they were there twice without
+  a mark.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without

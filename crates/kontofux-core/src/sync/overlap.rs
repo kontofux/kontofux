@@ -16,7 +16,10 @@
 //!   after, with the bookings of every other source;
 //! - otherwise, in every sync of an account with bookings from files, all
 //!   its entries, with those bookings: a file first, the bank second. The
-//!   other way round the import asks the user (`crate::import::duplicates`).
+//!   other way round the import asks the user (`crate::import::duplicates`);
+//! - where an account was linked anew, in every sync also with the bookings of
+//!   its earlier connections, and in every account with those the user moved
+//!   into it from another one. An entry near one of these is only marked.
 //!
 //! When in doubt, an entry is kept and marked as a possible duplicate
 //! (`keys::POSSIBLE_DUPLICATE`): a visible duplicate is better than a lost
@@ -86,6 +89,7 @@ pub(crate) enum Others {
 /// The days of a merge that overlap with other sources of an account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Overlap {
+    pub(crate) account_id: u64,
     /// The first day of the overlap.
     pub(crate) from: Date,
     /// The day the new source took over; from it on, an entry with no
@@ -107,15 +111,26 @@ impl Overlap {
     pub(super) fn compares(&self, tx: &Transaction) -> bool {
         let other = match (self.others, tx.provenance.source) {
             (_, TransactionSource::Manual) => false,
+            _ if self.moved_in(tx) => true,
             (Others::EarlierSource | Others::FilesAndConnections, source) => source != self.source,
             (Others::Files, source) => matches!(source, TransactionSource::FileImport(_)),
         };
         other && tx.status.is_booked()
     }
 
+    /// Whether another account's data brought `tx` in, and the user moved it
+    /// into this one.
+    fn moved_in(&self, tx: &Transaction) -> bool {
+        tx.account_id == self.account_id && tx.provenance.origin_account_id.is_some_and(|id| id != self.account_id)
+    }
+
     /// Whether an entry may be left out as the booking `tx`; else it is only
-    /// marked.
+    /// marked: one the user moved in may be the other account's own, like one
+    /// moved away this one's.
     fn leaves_out(&self, tx: &Transaction) -> bool {
+        if tx.account_id != self.account_id || self.moved_in(tx) {
+            return false;
+        }
         match self.others {
             Others::EarlierSource => true,
             Others::Files | Others::FilesAndConnections => {
@@ -147,10 +162,6 @@ impl NearBookings {
         near
     }
 
-    fn any_from(&self, first: Date) -> bool {
-        self.by_day.values().any(|days| days.last().is_some_and(|(day, _)| *day >= first))
-    }
-
     /// The indices of the bookings near `entry`, each once.
     fn near(&self, entry: &BookingKey) -> Vec<usize> {
         let days = self.by_day.get(&entry.amount).map(Vec::as_slice).unwrap_or_default();
@@ -180,7 +191,8 @@ pub(super) enum Verdict {
     Unmatched,
 }
 
-/// For each entry of `incoming`, what becomes of it in the `overlap`:
+/// For each entry of `incoming`, what becomes of it in the `overlap`, by the
+/// `bookings` the account's data brought in and those moved into it:
 /// `None` for one outside it, or not new (`entries`); a pending one is
 /// marked if such a booking is near it (until it is booked, it may be that
 /// one twice), else `None`. Only booked transactions among `bookings` from
@@ -198,12 +210,15 @@ pub(super) fn judge(
     if in_overlap.is_empty() {
         return verdicts;
     }
-    let others = NearBookings::of(
-        bookings.stored.iter().copied().filter(|(index, tx)| overlap.compares(tx) && !recognised.contains(index)),
-    );
-    if !others.any_from(overlap.from.add_days(-POSSIBLE_DUPLICATE_DAYS)) {
+    let compared = |(index, tx): &(usize, &Transaction)| overlap.compares(tx) && !recognised.contains(index);
+    let compared: Vec<(usize, &Transaction)> = bookings.stored.iter().copied().filter(compared).collect();
+    // Whether the other sources have a booking left that an entry may be.
+    let from = overlap.from.add_days(-POSSIBLE_DUPLICATE_DAYS);
+    let left_over = compared.iter().any(|(_, tx)| !overlap.moved_in(tx) && tx.booking_date >= from);
+    if !left_over && !compared.iter().any(|(_, tx)| overlap.moved_in(tx)) {
         return verdicts;
     }
+    let others = NearBookings::of(compared.into_iter());
     // Every entry of the batch may be the booking near it, also a pending
     // one (the booking it will be).
     let mut claims = Claims::default();
@@ -228,12 +243,10 @@ pub(super) fn judge(
             booked.add_days(-POSSIBLE_DUPLICATE_DAYS) >= from && booked.add_days(POSSIBLE_DUPLICATE_DAYS) <= to
         })
     };
-    // Whether an entry can be left out as a booking: the days around it were
-    // read, and it is in this account.
-    let usable = |tx: &Transaction, index: usize| {
-        bookings.transaction(index).is_some_and(|stored| {
-            overlap.leaves_out(stored) && stored.account_id == tx.account_id && covered(stored.booking_date)
-        })
+    // Whether an entry can be left out as a booking: the days around that one
+    // were read, too.
+    let usable = |index: usize| {
+        bookings.transaction(index).is_some_and(|stored| overlap.leaves_out(stored) && covered(stored.booking_date))
     };
     let mut equal = Vec::new();
     for &i in &in_overlap {
@@ -241,9 +254,9 @@ pub(super) fn judge(
         verdicts[i] = match others.near(&BookingKey::of(tx)).as_slice() {
             // From the first day on, only a booking near it may be one.
             [] if tx.booking_date >= overlap.start => None,
-            [] if !tx.status.is_booked() => None,
+            [] if !tx.status.is_booked() || !left_over => None,
             [index] if tx.status.is_booked() && claims.of(*index) == 1 => {
-                let is = usable(tx, *index) && bookings.transaction(*index).is_some_and(|stored| agree(tx, stored));
+                let is = usable(*index) && bookings.transaction(*index).is_some_and(|stored| agree(tx, stored));
                 Some(if is { Verdict::Matched(*index) } else { Verdict::Unmatched })
             }
             near => {
@@ -357,7 +370,7 @@ fn pair_equal(
     bookings: &Bookings<'_>,
     incoming: &[Transaction],
     claims: &Claims,
-    usable: &impl Fn(&Transaction, usize) -> bool,
+    usable: &impl Fn(usize) -> bool,
     covered: &impl Fn(Date) -> bool,
 ) -> Vec<(usize, usize)> {
     let day = |index: usize| bookings.transaction(index).map(|stored| stored.booking_date);
@@ -374,7 +387,7 @@ fn pair_equal(
                 (!same_day || day(index) == Some(tx.booking_date))
                     && !taken.contains(&index)
                     && claims.all_to(index, one.payee)
-                    && usable(tx, index)
+                    && usable(index)
                     && bookings.transaction(index).is_some_and(|stored| agree(tx, stored))
             });
             taken.extend(*pair);

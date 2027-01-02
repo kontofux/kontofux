@@ -1144,6 +1144,82 @@ fn beside_an_earlier_connection_s_booking_that_of_a_file_only_marks() {
     assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (0, 1));
 }
 
+/// Bookings the user moved into an account from another one may be what its
+/// bank sends: the file was imported into the wrong account, say. They stay,
+/// and so does the bank's, marked, whatever the two have in common: the other
+/// account may have had one of its own.
+#[test]
+fn bookings_moved_into_an_account_mark_their_copies() {
+    let source = |source| (source, booked("Card Shop", -700, day(15), Some("A1")));
+    for (source, moved) in [
+        source(TransactionSource::FileImport(crate::ImportFormat::Csv)),
+        source(TransactionSource::BankSync { connection_id: CONNECTION }),
+        source(TransactionSource::BankSync { connection_id: 9 }),
+    ] {
+        for switches in [false, true] {
+            let (mut db, account) = if switches { switched(Vec::new()) } else { setup() };
+            let connection = if switches { SECOND } else { CONNECTION };
+            let other = db.add_account("Bank", "Savings".into(), AccountType::Savings, eur(0));
+            let mut moved = in_file(other, 901, crate::ImportFormat::Csv, moved.clone());
+            moved.provenance.source = source;
+            moved.account_id = account;
+            db.transactions.push(moved.clone());
+            let entries = || {
+                let copy = booked("CARD SHOP 12", -700, day(15), Some("B1"));
+                vec![copy, booked("Cinema", -900, day(15), Some("B2")), booked("Taxi", -700, day(22), Some("B3"))]
+            };
+
+            let summary = db.apply_sync_batch(batch_of(connection, account, day(25), entries())).unwrap();
+
+            let case = format!("{source:?}, switches: {switches}");
+            assert_eq!((summary.new_transactions, summary.matched_elsewhere.count), (3, 0), "{case}");
+            assert_eq!(summary.possible_duplicates, 1, "{case}");
+            assert_eq!(marked(&db, "CARD SHOP 12"), [true], "{case}");
+            assert_eq!(db.transaction(901), Some(&moved), "{case}: nothing is noted on it");
+            // Looked at, it isn't marked again.
+            let copy = find(&db, "CARD SHOP 12")[0].id;
+            let position = db.transactions.iter().position(|tx| tx.id == copy).unwrap();
+            db.transactions.make_mut(position).extras = BankExtras::default();
+            let summary = db.apply_sync_batch(batch_of(connection, account, day(26), entries())).unwrap();
+            assert_eq!((summary.new_transactions, summary.possible_duplicates), (0, 0), "{case}");
+            assert_eq!(marked(&db, "CARD SHOP 12"), [false], "{case}");
+        }
+    }
+}
+
+/// Once all the earlier source's bookings near the overlap are recognised, or
+/// it has none there, what nothing is near is new.
+#[test]
+fn an_unknown_entry_is_new_if_the_earlier_source_has_nothing_near_the_overlap() {
+    for (on, marks) in [(7, false), (8, true)] {
+        let (mut db, account) = switched(vec![booked("Old", -100, day(on), None)]);
+        db.apply_sync_batch(second_batch(account, day(5), day(25), vec![booked("Unknown", -999, day(15), None)]))
+            .unwrap();
+        assert_eq!(marked(&db, "Unknown"), [marks], "the {on}th");
+    }
+}
+
+/// One the user entered by hand, one only announced, and one moved on into a
+/// third account aren't compared; and one moved in is, beside a file's.
+#[test]
+fn only_booked_ones_from_a_bank_or_file_count_where_they_were_moved_to() {
+    let csv = crate::ImportFormat::Csv;
+    let (mut db, account) = setup();
+    let other = db.add_account("Bank", "Savings".into(), AccountType::Savings, eur(0));
+    let moved = |id, tx: Transaction, to| Transaction { account_id: to, ..in_file(other, id, csv, tx) };
+    let mut by_hand = moved(901, booked("By hand", -701, day(15), None), account);
+    by_hand.provenance.source = TransactionSource::Manual;
+    db.transactions.push(by_hand);
+    db.transactions.push(moved(902, pending("Announced", -702, day(3)), account));
+    db.transactions.push(moved(903, booked("Elsewhere", -703, day(15), None), other));
+    db.transactions.push(moved(904, booked("Card Shop", -704, day(15), None), account));
+    db.transactions.push(in_file(account, 905, csv, booked("Card Shop", -704, day(15), None)));
+    let entries = (1..=4).map(|n| booked(&format!("Shop {n}"), -700 - n, day(15), None)).collect();
+    let summary = db.apply_sync_batch(batch_of(CONNECTION, account, day(25), entries)).unwrap();
+    assert_eq!((summary.matched_elsewhere.count, summary.possible_duplicates), (0, 1));
+    assert_eq!(marked(&db, "Shop 4"), [true]);
+}
+
 /// After a switch the earlier connection's bookings were compared for the days
 /// both may have; later ones are new.
 #[test]

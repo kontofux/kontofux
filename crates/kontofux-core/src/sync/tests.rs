@@ -1102,7 +1102,7 @@ fn a_transaction_moved_in_from_another_account_does_not_hide_this_accounts_booki
     // The savings account's own booking with the same reference.
     let summary = db.apply_sync_batch(batch(savings, vec![booking])).unwrap();
 
-    assert_eq!(summary.new_transactions, 1);
+    assert_eq!((summary.new_transactions, summary.possible_duplicates), (1, 1), "there, and marked");
 }
 
 #[test]

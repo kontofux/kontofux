@@ -3702,6 +3702,10 @@ vanished meanwhile):
   of its earlier connections (`Others::FilesAndConnections`), but an entry near
   one of those is only marked: linking doesn't check the IBAN, and a link
   that ended leaves nothing behind that says which account at the bank it was.
+  So is, in every account, an entry near a booking the user moved into it from
+  another account (`Database::bookings_to_compare`; a file imported into the
+  wrong one, say): it may be that one, or the other account had one of its own.
+  The moved booking stays as it is.
   In a generated quarter of an account
   (`most_of_a_usual_table_is_left_out`) 93 to 100 % are left out, also with
   purchases of one amount every day or two; only 40 % with such purchases in a

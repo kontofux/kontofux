@@ -569,6 +569,7 @@ impl Database {
                 None => (Date::MIN, Date::MIN, Others::FilesAndConnections),
             };
             let overlap = Overlap {
+                account_id,
                 from: first,
                 start,
                 source,
@@ -655,9 +656,7 @@ impl Database {
 
     /// Whether the account has a booking its syncs are compared with.
     fn has_bookings_to_compare(&self, account_id: u64, overlap: &Overlap) -> bool {
-        self.transactions
-            .iter()
-            .any(|tx| overlap.compares(tx) && tx.provenance.origin_account_id.unwrap_or(tx.account_id) == account_id)
+        self.bookings_to_compare(account_id).stored.iter().any(|(_, tx)| overlap.compares(tx))
     }
 
     /// Whether the account has a booked transaction from another source than
@@ -748,7 +747,10 @@ impl Database {
             None => vec![None; incoming.len()],
         };
         let verdicts = match &overlap {
-            Some(overlap) => overlap::judge(&bookings, &incoming, &entries, &recognised, overlap),
+            Some(overlap) => {
+                let compared = self.bookings_to_compare(account_id);
+                overlap::judge(&compared, &incoming, &entries, &recognised, overlap)
+            }
             None => vec![None; incoming.len()],
         };
         drop(bookings);
@@ -1012,6 +1014,16 @@ impl Database {
             stored: self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx)).collect(),
             dismissed: self.dismissed_bookings.iter().filter(|d| d.account_id == account_id).collect(),
         }
+    }
+
+    /// Those an entry for `account_id` may be a copy of: what its data
+    /// brought in, and what the user moved into it. No entry is recognised as
+    /// one of the latter, as the other account may have a like one of its own.
+    fn bookings_to_compare(&self, account_id: u64) -> Bookings<'_> {
+        let of_account =
+            |tx: &Transaction| tx.account_id == account_id || tx.provenance.origin_account_id == Some(account_id);
+        let stored = self.transactions.iter().enumerate().filter(|(_, tx)| of_account(tx));
+        Bookings { stored: stored.collect(), dismissed: Vec::new() }
     }
 
     /// What a merge of `incoming` into `account_id` would recognise, without
