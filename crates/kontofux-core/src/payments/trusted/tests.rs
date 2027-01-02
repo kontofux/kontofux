@@ -5,8 +5,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+use kontofux_model::{Availability, MoreServices};
+
 use super::*;
-use crate::model::NotSentReason;
+use crate::model::{NotSentReason, PaymentOrderState};
 use crate::payments::{PaymentOrderError, PaymentOutcome};
 use crate::{BackendId, ConnectionKind, FinTsPinTan};
 
@@ -114,15 +116,15 @@ fn an_order_fits_the_list_the_user_saw() {
     let make = |order: &TrustedPayeeOrder, list: &[TrustedPayee]| {
         PaymentOrder::for_trusted_payee(7, order, Some(complete(list)), NOW).map(drop)
     };
-    assert_eq!(make(&add("Miete"), &listed), Err(TrustedPayeeRefusal::AlreadyListed));
-    assert_eq!(make(&rename(listed[0].clone(), "Wohnung"), &listed), Err(TrustedPayeeRefusal::AlreadyListed));
-    assert_eq!(make(&rename(listed[0].clone(), "Miete"), &listed), Err(TrustedPayeeRefusal::Invalid));
+    assert_eq!(make(&add("Miete"), &listed), Err(LoginOrderRefusal::AlreadyListed));
+    assert_eq!(make(&rename(listed[0].clone(), "Wohnung"), &listed), Err(LoginOrderRefusal::AlreadyListed));
+    assert_eq!(make(&rename(listed[0].clone(), "Miete"), &listed), Err(LoginOrderRefusal::Invalid));
     assert_eq!(make(&rename(listed[0].clone(), "Garage"), &listed), Ok(()));
     for order in [rename(listed[0].clone(), "Garage"), TrustedPayeeOrder::Remove(listed[0].clone())] {
-        assert_eq!(make(&order, &listed[1..]), Err(TrustedPayeeRefusal::NotListed));
+        assert_eq!(make(&order, &listed[1..]), Err(LoginOrderRefusal::NotListed));
         // The id is another entry's now.
-        assert_eq!(make(&order, &[entry("1", "Wohnung")]), Err(TrustedPayeeRefusal::NotListed));
-        assert_eq!(make(&order, &[listed[0].clone(), listed[0].clone()]), Err(TrustedPayeeRefusal::NotListed));
+        assert_eq!(make(&order, &[entry("1", "Wohnung")]), Err(LoginOrderRefusal::NotListed));
+        assert_eq!(make(&order, &[listed[0].clone(), listed[0].clone()]), Err(LoginOrderRefusal::NotListed));
     }
 }
 
@@ -133,7 +135,7 @@ fn nothing_is_ordered_without_a_list() {
     let old = entry("1", "Miete");
     for order in [add("Wohnung"), rename(old.clone(), "Wohnung"), TrustedPayeeOrder::Remove(old)] {
         let refused = PaymentOrder::for_trusted_payee(7, &order, None, NOW).map(drop);
-        assert_eq!(refused, Err(TrustedPayeeRefusal::NoList), "{order:?}");
+        assert_eq!(refused, Err(LoginOrderRefusal::NoList), "{order:?}");
     }
 }
 
@@ -145,7 +147,7 @@ fn a_bic_can_be_added_to_an_entry() {
     let order = TrustedPayeeOrder::Change { entry: without.clone(), details: details("Miete") };
     let make = |list: &[TrustedPayee]| PaymentOrder::for_trusted_payee(7, &order, Some(complete(list)), NOW).map(drop);
     assert_eq!(make(std::slice::from_ref(&without)), Ok(()));
-    assert_eq!(make(&[without, entry("2", "Miete")]), Err(TrustedPayeeRefusal::AlreadyListed));
+    assert_eq!(make(&[without, entry("2", "Miete")]), Err(LoginOrderRefusal::AlreadyListed));
 }
 
 /// The form fills in the BIC once it is looked up: the same order again has
@@ -185,10 +187,10 @@ fn an_open_order_counts_for_its_login_through_any_connection() {
     other_bank.fints_mut().unwrap().bank_code = "50010517".into();
     let same = add_again(&mut db, kind.clone());
     let other_bank = add_again(&mut db, other_bank);
-    assert!(db.open_trusted_payee_order(&order(same).unwrap()).is_some());
+    assert!(db.open_login_order(&order(same).unwrap()).is_some());
     assert!(db.has_open_trusted_payee_order(same));
     for other in [second, other_bank] {
-        assert!(db.open_trusted_payee_order(&order(other).unwrap()).is_none());
+        assert!(db.open_login_order(&order(other).unwrap()).is_none());
         assert!(
             !db.has_open_trusted_payee_order(other)
                 && !db.clone().confirm_trusted_payees(other, complete(&listed), NOW)
@@ -222,7 +224,7 @@ fn nothing_is_ordered_again_while_the_outcome_is_unknown() {
     let old = entry("1", "Garage");
     let to_the_same = again(first, &rename(old.clone(), "Miete"), std::slice::from_ref(&old));
     for order in [again(first, &add("Miete"), &[]), to_the_same] {
-        assert!(db.open_trusted_payee_order(&order).is_some());
+        assert!(db.open_login_order(&order).is_some());
         assert_eq!(db.add_payment_order(order, NOW), Err(PaymentOrderError::SameOrderOpen));
     }
     assert!(db.has_open_trusted_payee_order(first) && !db.has_open_trusted_payee_order(second));
@@ -234,7 +236,7 @@ fn nothing_is_ordered_again_while_the_outcome_is_unknown() {
     assert_eq!(sending.add_payment_order(again(login, &add("Miete"), &[]), NOW), Err(PaymentOrderError::SameOrderOpen));
 
     for order in [again(first, &add("Wohnung"), &[]), again(second, &add("Miete"), &[])] {
-        assert!(db.open_trusted_payee_order(&order).is_none());
+        assert!(db.open_login_order(&order).is_none());
         db.add_payment_order(order, NOW).unwrap();
     }
 
@@ -318,16 +320,16 @@ fn two_orders_that_come_to_the_same_arent_settled_by_one_entry() {
 fn only_what_the_bank_reported_is_offered() {
     let (mut db, first, second) = database();
     let removal = OtherOrderKind::TrustedPayeeRemoval;
-    assert!(!db.lists_trusted_payees(first) && !db.takes_trusted_payee_order(first, removal));
+    assert!(!db.lists_trusted_payees(first) && !db.takes_login_order(first, removal));
     let mut services = MoreServices::default();
     services.set(BankService::TrustedPayeeRemoval, Availability::Offered, true);
     db.bank_connections[0].services = Some(services);
-    assert!(!db.takes_trusted_payee_order(first, removal), "without the list there is no entry to name");
+    assert!(!db.takes_login_order(first, removal), "without the list there is no entry to name");
     services.set(BankService::TrustedPayeeList, Availability::BankDecides, false);
     db.bank_connections[0].services = Some(services);
-    assert!(db.lists_trusted_payees(first) && db.takes_trusted_payee_order(first, removal));
+    assert!(db.lists_trusted_payees(first) && db.takes_login_order(first, removal));
     for other in [OtherOrderKind::TrustedPayeeAddition, OtherOrderKind::TrustedPayeeChange] {
-        assert!(!db.takes_trusted_payee_order(first, other));
+        assert!(!db.takes_login_order(first, other));
     }
     assert!(!db.lists_trusted_payees(second));
 }

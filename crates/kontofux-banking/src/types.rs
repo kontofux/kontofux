@@ -89,6 +89,8 @@ pub struct SupportedOperations {
     pub debit_returns: bool,
     /// Listing the payees the login trusts, and changing that list.
     pub trusted_payees: bool,
+    /// Listing, submitting, changing and deleting exemption orders.
+    pub exemption_orders: bool,
 }
 
 impl SupportedOperations {
@@ -1801,6 +1803,8 @@ mod tests {
         assert!(caps(false, returning).validate().is_ok(), "a returned debit pays nobody");
         let trusting = SupportedOperations { trusted_payees: true, ..none };
         assert!(caps(false, trusting).validate().is_ok(), "a trusted payee is paid nothing");
+        let exempting = SupportedOperations { exemption_orders: true, ..none };
+        assert!(caps(false, exempting).validate().is_ok(), "an exemption order pays nobody");
         for paying in [
             SupportedOperations { transfers: true, ..none },
             SupportedOperations { instant_transfers: true, ..none },

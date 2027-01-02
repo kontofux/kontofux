@@ -36,6 +36,7 @@ use kontofux_app::bank_service::BankFailure;
 use kontofux_app::change::Change;
 use kontofux_app::dates::format_date;
 use kontofux_app::debit_returns::review_rows;
+use kontofux_app::exemption_orders;
 use kontofux_app::order_review::{begin_error_text, conversion_rows, not_offered_text, refused_text, review_texts};
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
@@ -190,7 +191,9 @@ fn details(
         rows.iter().for_each(|(title, value)| group.add(&detail(title, value)));
         return group;
     }
-    if let Some(rows) = trusted_payees::review_rows(app.settings(), &prepared.summary) {
+    let for_login = trusted_payees::review_rows(app.settings(), &prepared.summary)
+        .or_else(|| exemption_orders::review_rows(app.settings(), &prepared.summary));
+    if let Some(rows) = for_login {
         group.add(&detail(&gettext("Bank"), account));
         rows.iter().for_each(|(title, value)| group.add(&detail(title, value)));
         return group;

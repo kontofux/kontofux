@@ -70,6 +70,8 @@ pub enum BeforeOrder {
     Login,
     /// Reading the trusted payees, which the order is compared with.
     TrustedPayees,
+    /// Reading the exemption orders, for the same.
+    ExemptionOrders,
 }
 
 impl BeforeOrder {
@@ -79,6 +81,7 @@ impl BeforeOrder {
         match step {
             Progress::LoggingIn => Some(Self::Login),
             Progress::TrustedPayees => Some(Self::TrustedPayees),
+            Progress::ExemptionOrders => Some(Self::ExemptionOrders),
             _ => None,
         }
     }
@@ -95,13 +98,14 @@ impl BeforeOrder {
 
 /// The step an operation that sends an order is at, after `last`, when the
 /// helper reports `reported`. The helper is believed only in this order: the
-/// login, the list for an order that `compares_first`, the order. Anything else
-/// counts as the order itself, and nothing comes after that, so that a question
-/// about the order is always shown with it.
-pub fn order_step(last: Option<Progress>, reported: Progress, compares_first: bool) -> Progress {
+/// login, the list the order is `compared` with, if it is
+/// ([`OrderRequest::compared_list`]), the order. Anything else counts as the
+/// order itself, and nothing comes after that, so that a question about the
+/// order is always shown with it.
+pub fn order_step(last: Option<Progress>, reported: Progress, compared: Option<Progress>) -> Progress {
     match (last, reported) {
         (None, Progress::LoggingIn) => reported,
-        (None | Some(Progress::LoggingIn), Progress::TrustedPayees) if compares_first => reported,
+        (None | Some(Progress::LoggingIn), _) if compared == Some(reported) => reported,
         _ => Progress::Order,
     }
 }
@@ -111,9 +115,14 @@ impl StepNames {
     pub fn of_order(order: &OrderRequest) -> Self {
         let instant = matches!(order, OrderRequest::Transfer(payment) if payment.kind == PaymentKind::Instant);
         let sending = if instant { gettext("Sending Instant Transfer…") } else { gettext("Sending your order") };
+        let comparing = order.compared_list().and_then(BeforeOrder::during).and_then(|before| match before {
+            BeforeOrder::Login => None,
+            BeforeOrder::TrustedPayees => Some(gettext("Reading the list of trusted recipients")),
+            BeforeOrder::ExemptionOrders => Some(gettext("Reading the list of exemption orders")),
+        });
         Self {
             logging_in: Some(gettext("Logging in to your bank")),
-            comparing: order.is_compared_before_sending().then(|| gettext("Reading the list of trusted recipients")),
+            comparing,
             sending: Some(sending),
             ..Self::default()
         }
@@ -124,7 +133,7 @@ impl StepNames {
     pub fn of(&self, step: Progress) -> Option<&str> {
         let (names, account) = match step {
             Progress::LoggingIn => return self.logging_in.as_deref(),
-            Progress::TrustedPayees => return self.comparing.as_deref(),
+            Progress::TrustedPayees | Progress::ExemptionOrders => return self.comparing.as_deref(),
             Progress::Order => return self.sending.as_deref(),
             Progress::AccountData { account } => (&self.account_data, account),
             Progress::StandingOrders { account } => (&self.standing_orders, account),
@@ -410,35 +419,43 @@ mod tests {
         assert_eq!(names.of(Progress::TrustedPayees), Some("Reading the list of trusted recipients"));
         assert_eq!(names.of(Progress::Order), Some("Sending your order"));
         assert_eq!(names.of(Progress::LoggingIn), Some("Logging in to your bank"));
+        let held = kontofux_core::offline_demo::exemption_orders(kontofux_core::Date::new(2027, 1, 2).unwrap());
+        let order = kontofux_core::ExemptionChange::Delete { held: held[0].held().unwrap(), partner_consent: false };
+        let names = StepNames::of_order(&OrderRequest::Exemption { order_ref: 1, order, listed_times: 2 });
+        assert_eq!(names.of(Progress::ExemptionOrders), Some("Reading the list of exemption orders"));
     }
 
     /// Whatever the helper reports, the order's turn is never taken back, and a
     /// list is believed only where the app knows that it is read.
     #[test]
     fn the_steps_before_an_order_are_believed_only_in_their_order() {
-        use Progress::{AccountData, LoggingIn, Order, TrustedPayees};
-        let steps = |reported: &[Progress], compares_first| {
+        use Progress::{AccountData, ExemptionOrders, LoggingIn, Order, TrustedPayees};
+        let steps = |reported: &[Progress], compared| {
             let mut last = None;
             let mut before = |&step| {
-                let now = order_step(last, step, compares_first);
+                let now = order_step(last, step, compared);
                 last = Some(now);
                 BeforeOrder::during(now)
             };
             reported.iter().map(&mut before).collect::<Vec<_>>()
         };
         let (login, list) = (Some(BeforeOrder::Login), Some(BeforeOrder::TrustedPayees));
-        for (reported, compares_first, before) in [
-            (&[LoggingIn, TrustedPayees, Order][..], true, &[login, list, None][..]),
-            (&[LoggingIn, Order], false, &[login, None]),
-            (&[TrustedPayees, Order], true, &[list, None]),
-            (&[LoggingIn, TrustedPayees], false, &[login, None]),
-            (&[LoggingIn, LoggingIn], false, &[login, None]),
-            (&[Order, LoggingIn, TrustedPayees], true, &[None, None, None]),
-            (&[LoggingIn, TrustedPayees, LoggingIn], true, &[login, list, None]),
-            (&[LoggingIn, TrustedPayees, TrustedPayees], true, &[login, list, None]),
-            (&[AccountData { account: 0 }, LoggingIn], true, &[None, None]),
+        let (trusted, exemptions) = (Some(TrustedPayees), Some(ExemptionOrders));
+        for (reported, compared, before) in [
+            (&[LoggingIn, TrustedPayees, Order][..], trusted, &[login, list, None][..]),
+            (&[LoggingIn, Order], None, &[login, None]),
+            (&[TrustedPayees, Order], trusted, &[list, None]),
+            (&[LoggingIn, TrustedPayees], None, &[login, None]),
+            (&[LoggingIn, LoggingIn], None, &[login, None]),
+            (&[Order, LoggingIn, TrustedPayees], trusted, &[None, None, None]),
+            (&[LoggingIn, TrustedPayees, LoggingIn], trusted, &[login, list, None]),
+            (&[LoggingIn, TrustedPayees, TrustedPayees], trusted, &[login, list, None]),
+            (&[AccountData { account: 0 }, LoggingIn], trusted, &[None, None]),
+            (&[LoggingIn, ExemptionOrders, Order], exemptions, &[login, Some(BeforeOrder::ExemptionOrders), None]),
+            (&[LoggingIn, TrustedPayees], exemptions, &[login, None]),
+            (&[LoggingIn, ExemptionOrders], trusted, &[login, None]),
         ] {
-            assert_eq!(steps(reported, compares_first), before, "{reported:?}");
+            assert_eq!(steps(reported, compared), before, "{reported:?}");
         }
     }
 

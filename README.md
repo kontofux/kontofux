@@ -68,7 +68,8 @@ live service.
   a TAN), store encrypted, view and save.
 - SEPA transfers, instant and internal transfers where the bank offers them,
   transfers on a chosen date, standing orders (create, change, suspend, delete),
-  the return of direct debits and the list of trusted recipients, with
+  the return of direct debits, the list of trusted recipients and exemption
+  orders ("Freistellungsaufträge"), with
   Verification of Payee and a review of exactly what is sent (including
   characters the bank's character set can't carry); payments whose outcome
   is unknown are tracked until you have checked them and never repeated

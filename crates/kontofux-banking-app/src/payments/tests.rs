@@ -6,10 +6,11 @@
  */
 
 use kontofux_core::{
-    generate_end_to_end_reference, AccountType, BackendId, BankAccount, ConnectionKind, Currency, Date, FinTsPinTan,
-    HeldPayment, HeldStandingOrder, HeldTransfer, LinkDecision, Money, NotSentReason, PayeeVerification, PaymentDraft,
-    PaymentRules, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, TrustedPayee,
-    TrustedPayeeDetails, TrustedPayeeList, TrustedPayeeOrder,
+    generate_end_to_end_reference, offline_demo, AccountType, BackendId, BankAccount, ConnectionKind, Currency, Date,
+    ExemptionChange, ExemptionDetails, ExemptionList, FinTsPinTan, HeldPayment, HeldStandingOrder, HeldTransfer,
+    LinkDecision, Money, NotSentReason, PayeeVerification, PaymentDraft, PaymentRules, StandingOrderPeriod,
+    StandingOrderSchedule, StandingOrderSuspension, TrustedPayee, TrustedPayeeDetails, TrustedPayeeList,
+    TrustedPayeeOrder,
 };
 
 use super::*;
@@ -790,7 +791,7 @@ fn an_order_on_a_trusted_payee_names_the_entry_as_listed_and_is_stored_first() {
 #[test]
 fn a_trusted_payee_order_isnt_sent_where_the_bank_doesnt_offer_it() {
     use kontofux_core::Availability::{NotOffered, Offered};
-    let refused = Err(BeginError::TrustedPayeesNotOffered);
+    let refused = Err(BeginError::LoginOrderNotOffered);
     let removal = TrustedPayeeOrder::Remove(trusted_entry("1"));
     let mut db = database();
     assert_eq!(reviewed_trusted(&mut db, &removal).map(drop), refused, "nothing reported yet");
@@ -822,4 +823,110 @@ fn a_trusted_payee_order_without_an_answer_is_unknown_and_never_sent_again() {
 
     db.resolve_unknown_payment(id, false, NOW).unwrap();
     assert!(sent_trusted(&mut db, &removal).is_ok());
+}
+
+// -- Exemption orders ----------------------------------------------------------
+
+/// The first login's bank lists its exemption orders and takes new ones and
+/// changes, and `removals`.
+fn offer_exemption_orders(db: &mut Database, removals: kontofux_core::Availability) {
+    use kontofux_core::{Availability, BankService, MoreServices};
+    let mut more = MoreServices::default();
+    for service in
+        [BankService::ExemptionOrderList, BankService::ExemptionOrderCreation, BankService::ExemptionOrderChange]
+    {
+        more.set(service, Availability::Offered, false);
+    }
+    more.set(BankService::ExemptionOrderRemoval, removals, false);
+    db.bank_connections[0].services = Some(more);
+}
+
+/// The order the demo bank lists for two years, and what becomes of it.
+fn exemption_orders() -> [ExemptionChange; 3] {
+    let held = offline_demo::exemption_orders(TODAY)[0].held().unwrap();
+    let details = ExemptionDetails {
+        amount: eur(7_700),
+        valid_from: TODAY,
+        valid_to: None,
+        marital_status: held.marital_status.unwrap(),
+        partner_consent: false,
+    };
+    [
+        ExemptionChange::Create(ExemptionDetails { amount: eur(0), ..details.clone() }),
+        ExemptionChange::Change { held: held.clone(), details },
+        ExemptionChange::Delete { held, partner_consent: false },
+    ]
+}
+
+/// Has the order prepared and reviewed.
+fn reviewed_exemption(
+    db: &mut Database,
+    change: &ExemptionChange,
+) -> Result<(PaymentOrder, PreparedOrder), BeginError> {
+    let entries = offline_demo::exemption_orders(TODAY);
+    let list = ExemptionList { entries: &entries, complete: true };
+    let mut order = PaymentOrder::for_exemption(db.bank_connections[0].id, change, Some(list), NOW).unwrap();
+    let Request::PrepareOrder { order: request, .. } = prepare_request(db, &mut order)? else { panic!("prepared") };
+    let mut prepared = prepared_for(&request, &order);
+    (prepared.summary.account_iban, prepared.summary.ordering_name) = (None, String::new());
+    check_prepared(db, &order, &prepared).unwrap();
+    Ok((order, prepared))
+}
+
+/// The order carries how many entries of the list the user saw go with it, and
+/// is stored before it is sent.
+#[test]
+fn an_exemption_order_names_what_the_bank_listed_and_is_stored_first() {
+    let mut db = database();
+    offer_exemption_orders(&mut db, kontofux_core::Availability::Offered);
+    for (change, times) in exemption_orders().into_iter().zip([0, 2, 2]) {
+        let (order, prepared) = reviewed_exemption(&mut db, &change).unwrap();
+        let (id, request) = begin_sending(&mut db, order, prepared, NOW).unwrap();
+        let stored = db.payment_order(id).unwrap();
+        assert_eq!(*stored.state(), PaymentOrderState::Sending);
+        assert_eq!(stored.amount(), change.amount());
+        let Request::SubmitOrder { order: sent, connection, .. } = &request else { panic!("{request:?}") };
+        assert!(*sent == OrderRequest::Exemption { order_ref: id, order: change, listed_times: times });
+        assert_eq!(connection.backend_ref.as_deref(), Some("7"));
+        request.validate().unwrap();
+    }
+}
+
+/// Also not after the review, if the bank stopped meanwhile.
+#[test]
+fn an_exemption_order_isnt_sent_where_the_bank_doesnt_offer_it() {
+    use kontofux_core::Availability::{NotOffered, Offered};
+    let refused = Some(BeginError::LoginOrderNotOffered);
+    let [_, _, deletion] = exemption_orders();
+    let mut db = database();
+    assert_eq!(reviewed_exemption(&mut db, &deletion).err(), refused, "nothing reported yet");
+    offer_trusted_payees(&mut db, Offered);
+    assert_eq!(reviewed_exemption(&mut db, &deletion).err(), refused, "another list");
+    offer_exemption_orders(&mut db, NotOffered);
+    assert_eq!(reviewed_exemption(&mut db, &deletion).err(), refused);
+    offer_exemption_orders(&mut db, Offered);
+    let (order, prepared) = reviewed_exemption(&mut db, &deletion).unwrap();
+    offer_exemption_orders(&mut db, NotOffered);
+    assert_eq!(begin_sending(&mut db, order, prepared, NOW).err(), refused);
+    assert_eq!(db.payment_orders().count(), 0, "nothing stored");
+}
+
+/// No answer means unknown, and nothing that comes to the same is sent until
+/// the user found out what became of it.
+#[test]
+fn an_exemption_order_without_an_answer_is_unknown_and_never_sent_again() {
+    let again = Some(BeginError::Order(PaymentOrderError::SameOrderOpen));
+    let mut db = database();
+    offer_exemption_orders(&mut db, kontofux_core::Availability::Offered);
+    for change in exemption_orders() {
+        let second = reviewed_exemption(&mut db, &change).unwrap();
+        let first = reviewed_exemption(&mut db, &change).unwrap();
+        let (id, _) = begin_sending(&mut db, first.0, first.1, NOW).unwrap();
+        assert_eq!(begin_sending(&mut db, second.0, second.1, NOW).err(), again, "being sent");
+        let outcome = finish_sending(&mut db, id, Delivery::Failed, NOW).unwrap();
+        assert_eq!(outcome.state, PaymentOrderState::Unknown);
+        assert_eq!(reviewed_exemption(&mut db, &change).err(), again, "refused before the review");
+        db.resolve_unknown_payment(id, false, NOW).unwrap();
+        assert!(reviewed_exemption(&mut db, &change).is_ok());
+    }
 }

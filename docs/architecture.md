@@ -533,7 +533,8 @@ a title:
   for one that doesn't pay. Such an order is given to a login: it has a
   connection, and account 0 (none) unless the bank asks for one. It stays, as
   the record of what was ordered, when its account or connection is removed.
-  The orders on trusted payees are sent; see "Payments", "Trusted payees".
+  The orders on trusted payees and on exemption orders are sent; see
+  "Payments", "Trusted payees" and "Exemption orders".
 
 ### Securities accounts
 
@@ -2727,7 +2728,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (53). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (54). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -4261,8 +4262,9 @@ instant_transfers, dated_transfers, standing_orders,
 standing_order_changes}`; `Capabilities` validation refuses payment
 operations without VoP), and per account where the bank's `AccountServices`
 don't say `NotOffered` (`BankDecides` and not yet reported are offered). Returning a direct debit
-(`SupportedOperations::debit_returns`) and changing the trusted payees
-(`SupportedOperations::trusted_payees`) pay nobody: they need no VoP, but the
+(`SupportedOperations::debit_returns`), changing the trusted payees
+(`SupportedOperations::trusted_payees`) and the exemption orders
+(`SupportedOperations::exemption_orders`) pay nobody: they need no VoP, but the
 bank must have reported them.
 Without VoP the UI explains why (`payment_dialog::unavailable_reason`).
 
@@ -4446,7 +4448,7 @@ prepared order's summary and the review.
 
 A change or removal carries the entry by its values as listed, no reference:
 preparing stays offline in its own helper run. Sending logs in and reads the list
-in the same dialog (`OrderRequest::is_compared_before_sending`). Unless
+in the same dialog (`OrderRequest::compared_list`). Unless
 exactly one entry has the id, and it is equal in every field, nothing is sent
 (`NotSent`, `RequestProblem::ListedEntryChanged`); nor if the list can't be read, the
 entry isn't in the part that could be read, or its TAN isn't given. In a list the
@@ -4456,10 +4458,10 @@ nothing at the bank. The bank may so ask twice, and the TAN dialog says each tim
 what it is for (`Question::before_order`, see "Sending" below).
 
 Where it is offered: `Database::lists_trusted_payees` and
-`takes_trusted_payee_order`, by the login's last report (nothing reported means
-no); `payments::check_trusted_payee` checks it again when it prepares and when it
+`takes_login_order`, by the login's last report (nothing reported means
+no); `payments::check_login_order` checks it again when it prepares and when it
 stores and sends. `PaymentOrder::for_trusted_payee` makes the order from the list
-just fetched only, also an addition (`TrustedPayeeRefusal::NoList`): the entry to
+just fetched only, also an addition (`LoginOrderRefusal::NoList`): the entry to
 change or remove must be in it exactly once, and no other entry may say already
 what is wanted. `add_payment_order` refuses one that comes to the same as another
 of the same login that may have reached the bank and whose outcome isn't known
@@ -4479,6 +4481,51 @@ came to the same. A list that looks as before
 proves nothing. The view is `trusted_payees_view.rs`, opened from the connection's
 page, in the frame of the held orders' views; its texts, rows and form
 `kontofux_app::trusted_payees`.
+
+**Exemption orders** (`OrderRequest::Exemption { order_ref, order,
+listed_times }`, `HKFRA`, `HKFRN`, `HKFRL`; the list is `HKFRD`): "Exemption
+Orders" ("Freistellungsaufträge"). They belong to a login as the trusted payees
+do, and what both have in common is one code: `payments/login_orders.rs` of
+`kontofux-core` (`LoginOrder`, `open_login_order`, `settle_login_orders`) and
+`payments::check_login_order`. `ListExemptionOrders` answers with a
+`HeldListing<ListedExemptionOrder>`: id, institution, period, amount, marital
+status, what was used and is left, the day it was submitted, each as far as the
+bank says it. `ExemptionChange::{Create, Change, Delete}` is the same type in the
+request, the prepared order's summary and the review. All of it is tax data: no
+type of it prints any in `Debug`, nor does `PaymentOrder` or `OrderSummary`.
+
+- What can be ordered: `ListedExemptionOrder::held` is `None` for a certificate
+  of the tax office, an entry without id or amount, and one where the bank
+  doesn't say at which institution it is (`ExemptionPlace::Unclear`): an order on
+  it could go to the wrong one. A new order goes to the login's bank, a change or
+  deletion to the institution the entry names.
+- A bank lists an order once for each year it holds and changes or deletes all of
+  these entries by its id. The view has buttons only for the latest
+  (`is_latest_in`), the order says how many the user saw (`listed_times`), and
+  the review says that all go together.
+- Right before a change or deletion the adapter reads the list again in the same
+  dialog: one entry must say the same in every field but what was used and is
+  left (`ListedExemptionOrder::is_still`), and as many entries as the user saw
+  must have its id at its institution; else nothing is sent (`NotSent`,
+  `RequestProblem::ListedEntryChanged`).
+- The partner's consent is what the user stated with a switch that is off at
+  first and off again whenever the marital status is changed. Nothing derives
+  it: `ExemptionDetails::check`, `Validate` and the library refuse a joint order
+  without it.
+- No legal limit is known to the code or named in a text, as it changes with the
+  law. An amount below what was used is the bank's to refuse.
+- An unknown outcome is settled only by a list fetched later
+  (`Database::confirm_exemption_orders`), and only if no other order came to the
+  same: a new or changed order by an entry that says what it declared, if the
+  complete list before had none (`keys::EXEMPTION_WAS_NOT_LISTED`), a change only
+  if the former entry is gone from a complete list, too; a deletion by a complete
+  list in which nothing may be the order.
+- The stored order has everything in `OtherOrder::details` (keys 264–275), also
+  what a changed or deleted one said before, and is listed in Payment Orders and
+  kept in backups like every order.
+
+The view is `exemption_orders_view.rs`; its texts, rows and forms are in
+`kontofux_app::exemption_orders`.
 
 The GUI: transfer dialog with an optional execution date, instant and internal
 transfers where offered (`payment_dialog::InternalOffer` proposes the last for
@@ -4677,11 +4724,12 @@ bank's rules, unsettled orders, stale, cancelled, other).
    order, otherwise `Unknown`. The TAN, approval and payee dialogs restate
    the order from the request the app sent (`kontofux_app::bank_prompts::OrderContext`),
    not from the helper. A bank may want a TAN before it, for the login or for
-   the list a trusted payee is compared with: the backend says where it is
-   (`Progress::{LoggingIn, TrustedPayees, Order}`), and until the order's turn
+   the list an order on a trusted payee or an exemption order is compared with:
+   the backend says where it is (`Progress::{LoggingIn, TrustedPayees,
+   ExemptionOrders, Order}`), and until the order's turn
    the dialog restates no order but says what the TAN is for
    (`Question::before_order`, `BeforeOrder`). The app believes the steps only in
-   that order, and the list only of a request it knows to be compared
+   that order, and only the list it knows the request to be compared with
    (`bank_progress::order_step`): everything else counts as the order's turn,
    which is never taken back. The payee check always restates the order. While it runs, the progress dialog's "Cancel" (and
    closing the window) warns that the bank may already have the order.

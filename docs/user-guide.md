@@ -1599,6 +1599,46 @@ your bank's online banking and record it there yourself. Until then the same
 order can't be sent again with this login. Kontofux never suggests
 trusting somebody, and trusts nobody by itself, e.g. after a transfer.
 
+### Exemption orders
+
+With an exemption order ("Freistellungsauftrag") your bank in Germany pays interest
+and other investment income without deducting tax, up to the amount you set for a
+year. Where your bank offers this online, open **Bank Connections** in the main
+menu, choose the connection and press **Exemption Orders**. As the trusted
+recipients, the list belongs to your login and not to one account, and Kontofux
+fetches it only when you press **Fetch Exemption Orders** and doesn't keep it.
+
+For each order you see the amount, how long it holds, the marital status it was
+given for, and how much of it was used and is left, as far as your bank says so.
+Many banks list an order once for each year. A certificate of the tax office
+("NV-Bescheinigung") is listed, too, but can't be changed here; nor can an order
+your bank doesn't say enough about. Kontofux doesn't show which accounts an order
+is for, nor the number of a certificate.
+
+- **New Exemption Order** (the plus button) takes the amount a year, the first
+  day, the last day or none for an order that holds until you revoke it, and your
+  marital status. It goes to the bank of the connection.
+- The pencil changes an order, the bin deletes it: always with all its entries, if
+  your bank lists it for several years. Your bank decides whether you can set an
+  amount below what was used already, and tells you if not.
+- **Married, taxed jointly** is for a joint order, which needs your partner's
+  consent. Turn on **My Partner Agrees** only if you have it: Kontofux tells your bank
+  so, and never assumes it.
+
+Your exemption orders at all banks together may not exceed the legal limit.
+Kontofux doesn't check that: it doesn't know your orders at other banks, and the
+limit changes with the law.
+
+You see every detail before anything is sent, and your bank usually asks for a TAN.
+Before a change or deletion Kontofux reads your bank's list once more, and sends
+nothing if the order is no longer as you saw it, as for
+[trusted recipients](#trusted-recipients). An order without an answer from your bank
+is handled as described there, too.
+
+Your bank's list isn't kept, but each order you send is: with its amount and marital
+status it stays in **Payment Orders**, encrypted like everything else in your
+database, until you remove it there, and in the backups and copies made meanwhile.
+
 ### Choosing a recipient
 
 To send money to one of your own accounts or to a contact of your address
@@ -1837,8 +1877,8 @@ transactions. It never touches your real data, and its window title starts
 with "DEMO". Online banking in this mode talks to no real bank. The demo
 database comes with a bank connection "Demo Bank (offline)" for its
 checking and savings accounts, so you can try transfers and standing
-orders, return a direct debit, and change the trusted recipients of the connection
-(after a synchronization), with every step a bank asks for: any PIN and any six-digit TAN are
+orders, return a direct debit, and change the trusted recipients and exemption orders
+of the connection (after a synchronization), with every step a bank asks for: any PIN and any six-digit TAN are
 accepted (except `000000`, which the demo bank refuses), larger amounts
 are approved "on another device" by themselves after a few seconds, and
 the payee check warns about a name that doesn't fit. After a synchronization

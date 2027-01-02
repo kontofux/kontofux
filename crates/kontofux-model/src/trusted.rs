@@ -22,7 +22,7 @@ use crate::sepa;
 /// Longest name of an entry, in characters.
 pub const MAX_ENTRY_NAME_LEN: usize = 70;
 /// Longest text of a listed entry, in characters.
-const MAX_LISTED_LEN: usize = 99;
+pub(crate) const MAX_LISTED_LEN: usize = 99;
 
 /// An entry as the bank lists it. What the bank doesn't say, or not in a form
 /// a payment can use, is `None`.
@@ -83,7 +83,7 @@ pub enum TrustedPayeeProblem {
 }
 
 /// Whether `text` can be kept, compared and sent as it is.
-fn is_plain(text: &str, max_len: usize) -> bool {
+pub(crate) fn is_plain(text: &str, max_len: usize) -> bool {
     !text.is_empty() && text.trim() == text && text.chars().count() <= max_len && !text.contains(char::is_control)
 }
 

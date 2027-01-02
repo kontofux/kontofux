@@ -776,4 +776,30 @@ keys! {
     /// (`held_orders.rs` of `kontofux-core`, which writes and reads it). Added
     /// by the app only.
     HELD_ORDERS_WANT_TAN = 263: Number in [];
+    /// Of an order on the exemption orders, a new or changed one: its first day
+    /// (`payments/exemption.rs` of `kontofux-core`, which writes and reads this
+    /// key and those up to 275). Added by the app only.
+    EXEMPTION_VALID_FROM = 264: Date in [];
+    /// Its last day; missing: until it is revoked.
+    EXEMPTION_VALID_TO = 265: Date in [];
+    /// The marital status the bank is told ([`crate::MaritalStatus::number`]).
+    EXEMPTION_MARITAL_STATUS = 266: Number in [];
+    /// The user stated that the partner agrees.
+    EXEMPTION_PARTNER_CONSENT = 267: Flag in [];
+    /// Of a changed or deleted exemption order, as the bank listed it: the bank
+    /// code of the institution that holds it.
+    EXEMPTION_BANK_CODE = 268: Text in [];
+    /// The day it was submitted.
+    EXEMPTION_SUBMITTED = 269: Date in [];
+    /// How many entries of the list it was.
+    EXEMPTION_LISTED_TIMES = 270: Number in [];
+    /// The amount it was for.
+    EXEMPTION_FORMER_AMOUNT = 271: Amount in [];
+    /// Its first and last day.
+    EXEMPTION_FORMER_VALID_FROM = 272: Date in [];
+    EXEMPTION_FORMER_VALID_TO = 273: Date in [];
+    /// The marital status the bank said, for a deletion the one it is told.
+    EXEMPTION_FORMER_MARITAL_STATUS = 274: Number in [];
+    /// Of a new or changed exemption order: as [`TRUSTED_WAS_NOT_LISTED`].
+    EXEMPTION_WAS_NOT_LISTED = 275: Flag in [];
 }

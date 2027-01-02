@@ -108,7 +108,9 @@ fn problem(error: &Error) -> Option<RequestProblem> {
             let unlisted = matches!(field.problem(), FieldProblem::NotListed | FieldProblem::ListIncomplete);
             let order_field = match field.field() {
                 Field::PayeeIban | Field::PayeeBic if unlisted => return Some(RequestProblem::NotAnInternalRecipient),
-                Field::TrustedPayee if unlisted => return Some(RequestProblem::ListedEntryChanged),
+                Field::TrustedPayee | Field::ExemptionOrder if unlisted => {
+                    return Some(RequestProblem::ListedEntryChanged)
+                }
                 Field::EntryName => OrderField::EntryName,
                 Field::OrderingName => OrderField::OrderingName,
                 Field::PayeeName => OrderField::PayeeName,

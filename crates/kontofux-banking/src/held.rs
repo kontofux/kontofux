@@ -21,15 +21,16 @@
 //! The direct debits an account's user can return
 //! ([`crate::Request::ListReturnableDebits`]) are a listing too, of bounded
 //! texts that fit into the response. So are the payees a login trusts
-//! ([`TrustedPayees`]).
+//! ([`TrustedPayees`]) and its exemption orders
+//! ([`crate::Request::ListExemptionOrders`]).
 //!
 //! The orders travel ahead of the response, in batches
 //! ([`crate::protocol::ServiceMessage::HeldOrders`]): with their references
 //! one full list is larger than a frame.
 
 use kontofux_model::{
-    DebitDetails, HeldPayment, ListedStandingOrder, ListedTransfer, ReturnableDebit, StandingOrderSuspension,
-    TrustedPayee, TrustedPayeeParts,
+    DebitDetails, HeldPayment, ListedExemptionOrder, ListedStandingOrder, ListedTransfer, ReturnableDebit,
+    StandingOrderSuspension, TrustedPayee, TrustedPayeeParts,
 };
 use serde::{Deserialize, Serialize};
 
@@ -273,6 +274,16 @@ impl Validate for ReturnableDebit {
 impl Validate for TrustedPayee {
     fn validate(&self) -> validate::Result {
         ensure(self.is_usable(), "trusted_payee", "an entry that can't be named")
+    }
+}
+
+/// Of bounded texts; what an order can name is a question of its own
+/// ([`ListedExemptionOrder::held`]).
+impl Validate for ListedExemptionOrder {
+    fn validate(&self) -> validate::Result {
+        ensure(self.is_usable(), "exemption_order", "a text that can't be shown")?;
+        let amounts = [&self.amount, &self.used, &self.remaining];
+        amounts.into_iter().flatten().try_for_each(|amount| validate::money("exemption_order.amount", amount))
     }
 }
 

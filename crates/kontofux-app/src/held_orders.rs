@@ -17,13 +17,13 @@
 // twice, the user picks in the new list. Once an order was sent, the fetched
 // list counts as a kept one too: what it names may have changed.
 //
-// "Returnable Direct Debits" and "Trusted Recipients" show their lists the
-// same way, but keep none: a `ListedItem`, no `HeldOrder`.
+// "Returnable Direct Debits", "Trusted Recipients" and "Exemption Orders" show
+// their lists the same way, but keep none: a `ListedItem`, no `HeldOrder`.
 
 use kontofux_banking::HeldListing;
 use kontofux_core::{
-    Database, Date, HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, ListedStandingOrder, ListedTransfer,
-    ReadHeldOrders, ReturnableDebit, StandingOrderSchedule, Timestamp, TrustedPayee,
+    Database, Date, HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, ListedExemptionOrder, ListedStandingOrder,
+    ListedTransfer, ReadHeldOrders, ReturnableDebit, StandingOrderSchedule, Timestamp, TrustedPayee,
 };
 
 use crate::application::App;
@@ -52,6 +52,12 @@ impl ListedItem for ReturnableDebit {
 impl ListedItem for TrustedPayee {
     fn may_hold_more() -> String {
         gettext("Your bank may trust more recipients than shown here.")
+    }
+}
+
+impl ListedItem for ListedExemptionOrder {
+    fn may_hold_more() -> String {
+        gettext("Your bank may have more exemption orders than shown here.")
     }
 }
 

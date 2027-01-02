@@ -56,6 +56,7 @@ pub mod depot_rows;
 pub mod detail_row;
 pub mod dev_mode;
 pub mod development;
+pub mod exemption_orders;
 pub mod flicker;
 pub mod forecast_chart;
 pub mod forecast_text;

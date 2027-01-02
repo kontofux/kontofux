@@ -23,7 +23,7 @@ use gettextrs::gettext;
 use gtk::glib;
 use kontofux_banking::{Request, Response};
 use kontofux_core::{
-    OtherOrderKind, PaymentOrder, Timestamp, TrustedPayee, TrustedPayeeOrder, TrustedPayeeParts, TrustedPayeeRefusal,
+    LoginOrderRefusal, OtherOrderKind, PaymentOrder, Timestamp, TrustedPayee, TrustedPayeeOrder, TrustedPayeeParts,
     MAX_ENTRY_NAME_LEN,
 };
 
@@ -117,7 +117,7 @@ struct View {
 
 impl View {
     fn takes(&self, app: &KontofuxApplication, kind: OtherOrderKind) -> bool {
-        app.with_database(|db| db.takes_trusted_payee_order(self.connection_id, kind)) == Some(true)
+        app.with_database(|db| db.takes_login_order(self.connection_id, kind)) == Some(true)
     }
 
     /// Fetches the list and shows it.
@@ -184,7 +184,7 @@ impl View {
         // Said before the form is filled in rather than after.
         if current_list(&self.entries.borrow()).is_none() {
             let heading = if entry.is_some() { not_changed() } else { not_added() };
-            alert(&self.base.dialog, &heading, &refusal_text(TrustedPayeeRefusal::NoList));
+            alert(&self.base.dialog, &heading, &refusal_text(LoginOrderRefusal::NoList));
             return;
         }
         let view = Rc::clone(self);

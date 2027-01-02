@@ -60,6 +60,10 @@ fn of_login(capabilities: &Capabilities<'_>) -> MoreServices {
         (BankService::TrustedPayeeList, Service::TrustedPayees),
         (BankService::TrustedPayeeAddition, Service::AddTrustedPayee),
         (BankService::TrustedPayeeRemoval, Service::RemoveTrustedPayee),
+        (BankService::ExemptionOrderList, Service::ExemptionOrders),
+        (BankService::ExemptionOrderCreation, Service::CreateExemptionOrder),
+        (BankService::ExemptionOrderChange, Service::ChangeExemptionOrder),
+        (BankService::ExemptionOrderRemoval, Service::DeleteExemptionOrder),
     ];
     for (service, order) in offered {
         note(&mut services, service, capabilities.service(order, None));

@@ -50,6 +50,7 @@ mod detail_row;
 #[cfg(test)]
 mod display_test;
 mod edit_group_dialog;
+mod exemption_orders_view;
 mod first_screen;
 mod flicker;
 mod forecast_chart;

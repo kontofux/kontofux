@@ -44,6 +44,7 @@ use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
 use kontofux_app::debit_returns;
 use kontofux_app::detail_row::DetailTexts;
+use kontofux_app::exemption_orders;
 use kontofux_app::instant_status;
 use kontofux_app::payment_dialog::PayeeResult;
 use kontofux_app::payment_form::format_amount;
@@ -374,6 +375,7 @@ impl View {
 
     /// Adds the detail rows of `order`, sent `from` there, to its `row`.
     fn add_details(self: &Rc<Self>, row: &adw::ExpanderRow, order: &PaymentOrder, from: (String, String)) {
+        let Some(app) = self.app.upgrade() else { return };
         if let Some(previous) = order.executed_despite() {
             let warning = plain_row(&gettext("Executed After All"), Some(&executed_despite_text(previous)));
             warning.add_css_class("warning");
@@ -393,7 +395,12 @@ impl View {
             detail.add_css_class("property");
             row.add_row(&detail);
         }
-        for (title, value) in debit_returns::order_rows(order).into_iter().chain(trusted_payees::order_rows(order)) {
+        let more = [
+            debit_returns::order_rows(order),
+            trusted_payees::order_rows(order),
+            exemption_orders::order_rows(app.settings(), order),
+        ];
+        for (title, value) in more.into_iter().flatten() {
             let detail = plain_row(&title, Some(&value));
             detail.add_css_class("property");
             row.add_row(&detail);

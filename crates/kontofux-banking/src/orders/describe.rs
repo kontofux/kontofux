@@ -8,7 +8,7 @@
 //! The one rule that holds a prepared order to the order the app stores:
 //! what was reviewed is what is sent.
 
-use kontofux_model::{Currency, HeldPayment, Money, TrustedPayeeOrder};
+use kontofux_model::{Currency, ExemptionChange, HeldPayment, Money, TrustedPayeeOrder};
 
 use super::{OrderField, OrderRequest, PreparedOrder};
 
@@ -47,6 +47,7 @@ impl<'a> Written<'a> {
             OrderRequest::DeleteScheduled { held, .. } => Self::held(&held.payment),
             OrderRequest::ReturnDebit { payment, .. } => Self::held(payment),
             OrderRequest::TrustedPayee { order, .. } => Self::trusted(order),
+            OrderRequest::Exemption { order, .. } => Self::exemption(order),
         }
     }
 
@@ -65,6 +66,19 @@ impl<'a> Written<'a> {
             payee_iban: iban.map_or("", String::as_str),
             payee_bic: bic.as_deref(),
             amount: Money::zero(Currency::EUR),
+            purpose: "",
+            end_to_end_reference: None,
+        }
+    }
+
+    /// The amount exempted from then on, or no longer; everything else is in the
+    /// kind of the order.
+    fn exemption(order: &ExemptionChange) -> Self {
+        Self {
+            payee_name: "",
+            payee_iban: "",
+            payee_bic: None,
+            amount: order.amount(),
             purpose: "",
             end_to_end_reference: None,
         }
@@ -91,7 +105,8 @@ impl PreparedOrder {
     /// each conversion says what it changed. A suspension or deletion
     /// names the held order, and the return of a direct debit the debit,
     /// exactly as the bank listed it, converting nothing; an order on the
-    /// trusted payees names the entry as listed and says what the user wrote.
+    /// trusted payees or the exemption orders names the entry as listed and
+    /// says what the user wrote.
     /// The error names what doesn't fit (for the log).
     ///
     /// # Errors

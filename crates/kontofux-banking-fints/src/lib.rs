@@ -68,7 +68,7 @@ use kontofux_banking::{
     BankBackend, BankError, FileContent, HeldListing, ImportFileKind, Operation, OrderRequest, OrderResult,
     PreparedOrder, SetupRequest, SetupResponse, TrustedPayees,
 };
-use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer, ReturnableDebit};
+use kontofux_model::{BackendId, ListedExemptionOrder, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 
 pub use crate::access::{Connector, HttpsConnector};
 pub use crate::demo::DemoBank;
@@ -122,6 +122,7 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
                 standing_order_changes: true,
                 debit_returns: true,
                 trusted_payees: true,
+                exemption_orders: true,
             },
             tan_kinds: SupportedTanKinds {
                 text: true,
@@ -210,6 +211,14 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
 
     fn list_trusted_payees(&mut self, op: &Operation, connection: &ConnectionRef) -> Result<TrustedPayees, BankError> {
         listed::trusted_payees(&self.connector, op, connection)
+    }
+
+    fn list_exemption_orders(
+        &mut self,
+        op: &Operation,
+        connection: &ConnectionRef,
+    ) -> Result<HeldListing<ListedExemptionOrder>, BankError> {
+        listed::exemption_orders(&self.connector, op, connection)
     }
 }
 

@@ -23,11 +23,12 @@ use kontofux_banking::{
     ConnectionRef, DecoupledPrompt, OrderRequest, PayeeVerificationPrompt, PaymentKind, Request, TanChallenge,
 };
 use kontofux_core::{
-    ConnectionKind, Date, HeldPayment, Money, PayeeVerification, StandingOrderSchedule, StandingOrderSuspension,
-    TrustedPayeeOrder,
+    ConnectionKind, Date, ExemptionChange, HeldPayment, Money, PayeeVerification, StandingOrderSchedule,
+    StandingOrderSuspension, TrustedPayeeOrder,
 };
 
 use crate::bank_progress::BeforeOrder;
+use crate::exemption_orders::{self, ShowAmount};
 use crate::i18n::{gettext, ngettext};
 use crate::trusted_payees;
 
@@ -38,6 +39,8 @@ pub enum OrderContext {
     Payment(PaymentFacts),
     /// Pays nothing.
     TrustedPayee(TrustedPayeeOrder),
+    /// Pays nothing either; its amount is one exempted from tax.
+    Exemption(ExemptionChange),
 }
 
 /// A payment, or an action on one the bank holds or booked.
@@ -134,28 +137,26 @@ impl OrderContext {
                 held(OrderAction::ReturnDebit, payment, Execution::Booked(details.booked_on))
             }
             OrderRequest::TrustedPayee { order, .. } => return Some(Self::TrustedPayee(order.clone())),
+            OrderRequest::Exemption { order, .. } => return Some(Self::Exemption(order.clone())),
         }))
-    }
-
-    /// What it pays, if it is about a payment.
-    pub fn amount(&self) -> Option<Money> {
-        match self {
-            Self::Payment(payment) => Some(payment.amount),
-            Self::TrustedPayee(_) => None,
-        }
     }
 }
 
-/// The rows restating `order` (title, value); `amount` is its amount
-/// ([`OrderContext::amount`]) as the user's number format shows it. With `entered_name_title`, the payee
+/// The rows restating `order` (title, value), its amounts as `show` writes
+/// them: in the user's number format. With `entered_name_title`, the payee
 /// row is titled that way (the payee warning compares it with the account
 /// holder's name).
-pub fn order_rows(order: &OrderContext, amount: &str, entered_name_title: Option<&str>) -> Vec<(String, String)> {
+pub fn order_rows(order: &OrderContext, show: ShowAmount, entered_name_title: Option<&str>) -> Vec<(String, String)> {
+    let named = |kind: String, details: Vec<(String, String)>| {
+        std::iter::once((gettext("Order"), kind)).chain(details).collect::<Vec<_>>()
+    };
     let order = match order {
         OrderContext::Payment(order) => order,
         OrderContext::TrustedPayee(order) => {
-            let action = (gettext("Order"), trusted_payees::kind_label(order));
-            return std::iter::once(action).chain(trusted_payees::detail_rows(order)).collect();
+            return named(trusted_payees::kind_label(order), trusted_payees::detail_rows(order));
+        }
+        OrderContext::Exemption(order) => {
+            return named(exemption_orders::kind_label(order), exemption_orders::detail_rows(order, show));
         }
     };
     let action = match order.action {
@@ -196,7 +197,7 @@ pub fn order_rows(order: &OrderContext, amount: &str, entered_name_title: Option
         (gettext("Order"), action),
         (name_title, order.payee_name.clone()),
         (gettext("IBAN"), kontofux_core::sepa::normalize_iban(&order.payee_iban)),
-        (gettext("Amount"), amount.to_owned()),
+        (gettext("Amount"), show(order.amount)),
         execution,
     ]
 }
@@ -398,11 +399,12 @@ pub fn skip_hint() -> String {
 }
 
 /// What a TAN or approval the bank wants before an order is for, while the order
-/// waits to be sent ([`crate::bank_service::shell::Question::before_order`]).
+/// waits to be sent (`before_order` of the bank service's `Question`).
 pub fn before_order_hint(before: BeforeOrder) -> String {
     match before {
         BeforeOrder::Login => gettext("This is only for logging in, which your bank wants confirmed before Kontofux sends your order. If your bank shows an order here, cancel."),
         BeforeOrder::TrustedPayees => gettext("This is only for reading the list of trusted recipients, which Kontofux checks before it sends your order. If your bank shows an order here, cancel."),
+        BeforeOrder::ExemptionOrders => gettext("This is only for reading the list of exemption orders, which Kontofux checks before it sends your order. If your bank shows an order here, cancel."),
     }
 }
 
@@ -580,7 +582,7 @@ mod tests {
     #[test]
     fn the_order_is_restated_from_the_request_the_app_sent() {
         let order = OrderContext::of(&payment_request(None)).unwrap();
-        let rows = order_rows(&order, "123,45 €", None);
+        let rows = order_rows(&order, &|_| "123,45 €".to_owned(), None);
         let values: Vec<&str> = rows.iter().map(|(_, value)| value.as_str()).collect();
         assert_eq!(
             values,
@@ -590,7 +592,7 @@ mod tests {
         let OrderContext::Payment(dated) = dated else { panic!("a payment") };
         assert_eq!(dated.execution, Execution::On(Date::new(2026, 12, 1).unwrap()));
         // The payee warning titles the name as the user's own entry.
-        let rows = order_rows(&order, "123,45 €", Some("You Entered"));
+        let rows = order_rows(&order, &|_| "123,45 €".to_owned(), Some("You Entered"));
         assert_eq!(rows[1], ("You Entered".to_owned(), "Erika Mustermann".to_owned()));
         assert_eq!(OrderContext::of(&Request::Capabilities), None);
     }
@@ -641,7 +643,7 @@ mod tests {
             (facts.action, &facts.execution),
             (OrderAction::DeleteStandingOrder, &Execution::Schedule(schedule))
         );
-        let rows = order_rows(&context, "123,45 €", None);
+        let rows = order_rows(&context, &|_| "123,45 €".to_owned(), None);
         assert_eq!(rows.last().unwrap().1, "Every month on day 15");
     }
 
@@ -657,7 +659,7 @@ mod tests {
             amount: Money::from_minor(7_800, kontofux_core::Currency::EUR),
             execution: Execution::Booked(day),
         });
-        let rows = order_rows(&order, "78,00 €", None);
+        let rows = order_rows(&order, &|_| "78,00 €".to_owned(), None);
         assert_eq!(rows[0].1, "Return of a direct debit");
         assert_eq!(rows[1], ("Creditor".to_owned(), "Stadtwerke".to_owned()));
         assert_eq!(rows[4], ("Booking Date".to_owned(), crate::dates::format_date(day)));
@@ -669,12 +671,51 @@ mod tests {
     fn an_order_on_a_trusted_recipient_is_restated_without_an_amount() {
         let [entry, _] = kontofux_core::offline_demo::trusted_payees();
         let order = OrderContext::TrustedPayee(TrustedPayeeOrder::Remove(entry.clone()));
-        assert_eq!(order.amount(), None);
-        let rows = order_rows(&order, "0,00 €", None);
+        let rows = order_rows(&order, &|_| "0,00 €".to_owned(), None);
         assert_eq!(rows[0], ("Order".to_owned(), "Trusted recipient removal".to_owned()));
         assert!(rows.contains(&("Recipient".to_owned(), entry.name.unwrap())));
         assert!(rows.contains(&("IBAN".to_owned(), entry.iban.unwrap())));
         assert!(!rows.iter().any(|(title, value)| title == "Amount" || value.contains("0,00")), "{rows:?}");
+    }
+
+    /// Everything the order tells the bank, also the amount it replaces.
+    #[test]
+    fn an_exemption_order_is_restated_with_what_it_declares() {
+        let entry = kontofux_core::offline_demo::exemption_orders(Date::new(2027, 1, 2).unwrap()).remove(0);
+        let held = entry.held().unwrap();
+        let details = kontofux_core::ExemptionDetails {
+            amount: Money::from_minor(100, kontofux_core::Currency::EUR),
+            valid_from: held.valid_from,
+            valid_to: None,
+            marital_status: held.marital_status.unwrap(),
+            partner_consent: false,
+        };
+        let change = ExemptionChange::Change { held, details };
+        let order = OrderRequest::Exemption { order_ref: 1, order: change.clone(), listed_times: 2 };
+        let prepared = kontofux_banking::PreparedOrder {
+            summary: kontofux_banking::OrderSummary {
+                kind: order.kind(),
+                account_iban: None,
+                ordering_name: String::new(),
+                payee_name: String::new(),
+                payee_iban: String::new(),
+                payee_bic: None,
+                amount: change.amount(),
+                purpose: String::new(),
+                end_to_end_reference: None,
+                price: None,
+            },
+            conversions: vec![],
+            recipe: vec![],
+        };
+        let order = OrderContext::of(&Request::SubmitOrder { connection: connection(), order, prepared }).unwrap();
+        assert!(order == OrderContext::Exemption(change.clone()));
+        let show = |amount: Money| amount.to_plain_string();
+        let rows = order_rows(&order, &show, None);
+        assert_eq!(rows[0], ("Order".to_owned(), "Exemption order change".to_owned()));
+        assert_eq!(rows[1..], exemption_orders::detail_rows(&change, &show));
+        assert!(rows.contains(&("Amount Before".to_owned(), "400.00".to_owned())));
+        assert!(!format!("{order:?}").contains("400"));
     }
 
     #[test]
@@ -690,7 +731,7 @@ mod tests {
             amount: Money::from_minor(1, kontofux_core::Currency::EUR),
             execution: Execution::AsSoonAsPossible,
         });
-        assert!(order_rows(&order, "0,01 €", None)[0].1.contains("the next 2 executions"));
+        assert!(order_rows(&order, &|_| "0,01 €".to_owned(), None)[0].1.contains("the next 2 executions"));
     }
 
     #[test]

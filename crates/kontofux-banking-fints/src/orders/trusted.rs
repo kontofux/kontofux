@@ -178,10 +178,6 @@ pub fn check_entry<C: Connector>(
     entry: &TrustedPayee,
 ) -> Result<(), PaymentOutcome> {
     login.op().emit(Event::Progress(Progress::TrustedPayees));
-    let not_sent = |error: BankError| match error.kind {
-        BankErrorKind::Cancelled => PaymentOutcome::Cancelled,
-        _ => PaymentOutcome::NotSent(error),
-    };
     let account = any_account(login.bank.known_accounts()).map_err(not_sent)?;
     let listed = trusted_entries(login, &account).map_err(|failure| not_sent(failure.into()))?;
     let with_id: Vec<&BankPayee> = listed.iter().filter(|listed| listed.id().as_str() == entry.id).collect();
@@ -190,6 +186,14 @@ pub fn check_entry<C: Connector>(
         return Err(not_sent(changed()));
     }
     Ok(())
+}
+
+/// What `error`, before an order left, means for it.
+pub(super) fn not_sent(error: BankError) -> PaymentOutcome {
+    match error.kind {
+        BankErrorKind::Cancelled => PaymentOutcome::Cancelled,
+        _ => PaymentOutcome::NotSent(error),
+    }
 }
 
 fn changed() -> BankError {

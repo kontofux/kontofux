@@ -325,11 +325,14 @@ pub enum Progress {
     Statements { account: u32 },
     /// The payees the login trusts, read to compare them before an order on
     /// one of them is sent
-    /// ([`crate::OrderRequest::is_compared_before_sending`]). Until
+    /// ([`crate::OrderRequest::compared_list`]). Until
     /// [`Progress::Order`], what the bank asks for is not about the order.
     TrustedPayees,
     /// The order itself, after the login and what was read before it.
     Order,
+    /// The exemption orders of the login, read as [`Progress::TrustedPayees`]
+    /// are.
+    ExemptionOrders,
 }
 
 /// What a backend left out of a list of the bank's ([`Event::LeftOut`]).

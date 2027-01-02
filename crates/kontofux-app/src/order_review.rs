@@ -36,10 +36,10 @@ pub fn conversion_rows(prepared: &PreparedOrder) -> Vec<(String, String, String)
         .collect()
 }
 
-/// What the review page of an order on the trusted recipients says; see
+/// What the review page of an order on a list of the login says; see
 /// [`review_texts`].
-fn trusted_payee_texts(kind: OtherOrderKind) -> Option<(String, String, bool)> {
-    Some(match kind {
+fn login_order_texts(kind: OtherOrderKind) -> (String, String, bool) {
+    match kind {
         OtherOrderKind::TrustedPayeeAddition => (
             gettext("Please make sure that the IBAN really is the recipient's. Your bank may no longer ask for a TAN for transfers to it."),
             gettext("_Trust Recipient"),
@@ -55,10 +55,23 @@ fn trusted_payee_texts(kind: OtherOrderKind) -> Option<(String, String, bool)> {
             gettext("_Remove Trusted Recipient"),
             true,
         ),
-        OtherOrderKind::ExemptionOrderCreation
-        | OtherOrderKind::ExemptionOrderChange
-        | OtherOrderKind::ExemptionOrderRemoval => return None,
-    })
+        // No amount of the law is named: it changes.
+        OtherOrderKind::ExemptionOrderCreation => (
+            gettext("Please check every detail. Your bank reports exemption orders to the tax authorities. Those at all banks together may not exceed the legal limit."),
+            gettext("_Submit Exemption Order"),
+            false,
+        ),
+        OtherOrderKind::ExemptionOrderChange => (
+            gettext("Please check every detail. Your bank reports exemption orders to the tax authorities. Those at all banks together may not exceed the legal limit. Your bank may refuse an amount below what was used this year. If it lists the order more than once, for several years, the change is for all of them."),
+            gettext("_Change Exemption Order"),
+            false,
+        ),
+        OtherOrderKind::ExemptionOrderRemoval => (
+            gettext("Your bank will deduct tax from interest and other investment income again. If it lists the order more than once, for several years, all of them are deleted. This can't be undone."),
+            gettext("_Delete Exemption Order"),
+            true,
+        ),
+    }
 }
 
 /// What the review page of an order of `kind` warns of, and what its
@@ -113,7 +126,7 @@ pub fn review_texts(kind: &PaymentOrderKind) -> (String, String, bool) {
             true,
         ),
         PaymentOrderKind::Other(other) => {
-            other.kind().and_then(trusted_payee_texts).unwrap_or_else(unsent_texts)
+            other.kind().map_or_else(unsent_texts, login_order_texts)
         }
         PaymentOrderKind::CollectiveTransfer { .. } => unsent_texts(),
     }
@@ -143,7 +156,7 @@ pub fn begin_error_text(error: &BeginError) -> Option<String> {
         BeginError::Order(PaymentOrderError::AlreadyReturned) => Some(gettext(
             "The return of this direct debit, or of one with the same details, was accepted already, or was sent and it isn't known whether your bank has carried it out. See Payment Orders. Nothing was sent now.",
         )),
-        BeginError::TrustedPayeesNotOffered => Some(gettext("Your bank doesn't offer this for your login.")),
+        BeginError::LoginOrderNotOffered => Some(gettext("Your bank doesn't offer this for your login.")),
         BeginError::Order(PaymentOrderError::SameOrderOpen) => Some(gettext(
             "You already sent an order that comes to the same, and it isn't known whether your bank has carried it out. See Payment Orders. Nothing was sent now.",
         )),
@@ -246,9 +259,12 @@ mod tests {
             PaymentOrderKind::ScheduledTransferChange { held: transfer.clone() },
             PaymentOrderKind::ScheduledTransferDeletion { held: transfer },
             debit_return(),
-            trusted(OtherOrderKind::TrustedPayeeAddition),
-            trusted(OtherOrderKind::TrustedPayeeChange),
-            trusted(OtherOrderKind::TrustedPayeeRemoval),
+            for_login(OtherOrderKind::TrustedPayeeAddition),
+            for_login(OtherOrderKind::TrustedPayeeChange),
+            for_login(OtherOrderKind::TrustedPayeeRemoval),
+            for_login(OtherOrderKind::ExemptionOrderCreation),
+            for_login(OtherOrderKind::ExemptionOrderChange),
+            for_login(OtherOrderKind::ExemptionOrderRemoval),
         ];
         let texts: Vec<(String, String, bool)> = kinds.iter().map(review_texts).collect();
         let mut buttons: Vec<&String> = texts.iter().map(|(_, button, _)| button).collect();
@@ -256,12 +272,20 @@ mod tests {
         buttons.dedup();
         assert_eq!(buttons.len(), kinds.len(), "each button says what it does");
         let destroying: Vec<bool> = texts.iter().map(|(_, _, destructive)| *destructive).collect();
-        assert_eq!(destroying, [false, false, false, false, false, true, false, true, true, false, false, true]);
+        let destroys = |kind: &usize| [5, 7, 8, 11, 14].contains(kind);
+        assert_eq!(destroying, (0..kinds.len()).map(|kind| destroys(&kind)).collect::<Vec<_>>());
         assert!(texts[1].0.contains("without a check of the recipient's name"), "{}", texts[1].0);
         assert!(texts[4].0.contains("the next 2 executions"), "{}", texts[4].0);
         assert!(texts[8].0.contains("If you owe the amount, you still owe it."), "{}", texts[8].0);
         for text in [&texts[9].0, &texts[10].0] {
             assert!(text.contains("IBAN") && text.contains("no longer ask for a TAN"), "{text}");
+        }
+        for text in [&texts[12].0, &texts[13].0] {
+            assert!(text.contains("at all banks together may not exceed the legal limit"), "{text}");
+        }
+        assert!(texts[13].0.contains("for all of them") && texts[14].0.contains("all of them are deleted"));
+        for (text, ..) in &texts[12..] {
+            assert!(!text.contains(char::is_numeric), "no amount of the law: {text}");
         }
     }
 
@@ -279,7 +303,7 @@ mod tests {
         })
     }
 
-    fn trusted(kind: OtherOrderKind) -> PaymentOrderKind {
+    fn for_login(kind: OtherOrderKind) -> PaymentOrderKind {
         PaymentOrderKind::Other(OtherOrder {
             number: kind.number(),
             connection_id: Some(1),
@@ -292,8 +316,8 @@ mod tests {
     fn an_order_that_cant_begin_says_why() {
         let open = begin_error_text(&BeginError::Order(PaymentOrderError::SameOrderOpen)).unwrap();
         assert!(open.contains("it isn't known"), "{open}");
-        let not_offered = not_offered_text(&trusted(OtherOrderKind::TrustedPayeeChange));
-        assert_eq!(begin_error_text(&BeginError::TrustedPayeesNotOffered).as_ref(), Some(&not_offered));
+        let not_offered = not_offered_text(&for_login(OtherOrderKind::TrustedPayeeChange));
+        assert_eq!(begin_error_text(&BeginError::LoginOrderNotOffered).as_ref(), Some(&not_offered));
         assert!(not_offered_text(&PaymentOrderKind::Transfer).contains("this account"));
         let again = begin_error_text(&BeginError::Order(PaymentOrderError::AlreadyReturned)).unwrap();
         assert!(again.contains("accepted already"), "{again}");

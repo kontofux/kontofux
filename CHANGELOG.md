@@ -48,6 +48,11 @@ A release's section is also its release notes on GitHub.
   fetch the list, add a recipient, change or remove one. You see every detail
   before anything is sent. Before a change or removal Kontofux reads the list
   again, and sends nothing if the entry isn't exactly as you saw it.
+- **Exemption orders** ("Freistellungsaufträge"). Where your bank offers it, a
+  bank connection has **Exemption Orders**: see what you have exempted from tax
+  and how much of it is used, submit a new order, change or delete one. A joint
+  order needs you to say that your partner agrees. Before a change or deletion
+  Kontofux reads the list again, as for trusted recipients.
 - **Did the instant transfer arrive?** If your bank had no final answer right
   after sending, Kontofux asks again with each synchronization, for two weeks
   and never with a TAN. A transfer that failed after all is told after the

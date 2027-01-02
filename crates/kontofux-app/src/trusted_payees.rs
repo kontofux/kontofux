@@ -18,8 +18,8 @@
 use kontofux_banking::{HeldListing, OrderKind, OrderSummary};
 use kontofux_core::sepa;
 use kontofux_core::{
-    PaymentOrder, PaymentProblem, Settings, Timestamp, TrustedPayee, TrustedPayeeDetails, TrustedPayeeList,
-    TrustedPayeeOrder, TrustedPayeeParts, TrustedPayeeProblem, TrustedPayeeRefusal, MAX_ENTRY_NAME_LEN,
+    LoginOrderRefusal, PaymentOrder, PaymentProblem, Settings, Timestamp, TrustedPayee, TrustedPayeeDetails,
+    TrustedPayeeList, TrustedPayeeOrder, TrustedPayeeParts, TrustedPayeeProblem, MAX_ENTRY_NAME_LEN,
 };
 
 use crate::application::App;
@@ -258,16 +258,16 @@ pub fn current_list(shown: &ListState<TrustedPayee>) -> Option<TrustedPayeeList<
 }
 
 /// Why an order can't be given by the list shown, as a sentence.
-pub fn refusal_text(refusal: TrustedPayeeRefusal) -> String {
+pub fn refusal_text(refusal: LoginOrderRefusal) -> String {
     match refusal {
-        TrustedPayeeRefusal::AlreadyListed => gettext("Your bank's list has the same entry already."),
-        TrustedPayeeRefusal::NotListed => {
+        LoginOrderRefusal::AlreadyListed => gettext("Your bank's list has the same entry already."),
+        LoginOrderRefusal::NotListed => {
             gettext("Your bank's list may have changed, or has this entry twice. Fetch it again.")
         }
-        TrustedPayeeRefusal::NoList => {
+        LoginOrderRefusal::NoList => {
             gettext("Fetch your bank's list first: Kontofux compares your order with what the list has now.")
         }
-        TrustedPayeeRefusal::Invalid => gettext("The order is not valid."),
+        LoginOrderRefusal::Invalid => gettext("The order is not valid."),
     }
 }
 

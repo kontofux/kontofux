@@ -77,11 +77,13 @@ use std::path::Path;
 // helper uses without this crate's storage and cryptography; re-exported so
 // the app sees one crate.
 pub use kontofux_model::{
-    exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras, BankService,
-    BookingStatus, Currency, CurrencyError, DebitDetails, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin,
-    Money, MoneyError, NotReturnable, ParseMoneyError, PendingListFailure, PendingReport, PriceUnit, Quantity,
-    QuantityKind, ReturnReason, ReturnableDebit, SecurityPrice, TrustedPayee, TrustedPayeeDetails, TrustedPayeeOrder,
-    TrustedPayeeParts, TrustedPayeeProblem, Wkn, MAX_ENTRY_NAME_LEN, MAX_SUSPENDED_EXECUTIONS,
+    exact_bytes, extras, fints, import_profile, listed_times, offline_demo, plugin, sepa, text, BankAccount,
+    BankExtras, BankService, BookingStatus, Currency, CurrencyError, DebitDetails, Decimal, DecimalError,
+    ExemptionChange, ExemptionDetails, ExemptionPlace, ExemptionProblem, HeldExemptionOrder, InvalidDate,
+    InvalidIdentifier, Isin, ListedExemptionOrder, MaritalStatus, Money, MoneyError, NotReturnable, ParseMoneyError,
+    PendingListFailure, PendingReport, PriceUnit, Quantity, QuantityKind, ReturnReason, ReturnableDebit, SecurityPrice,
+    TrustedPayee, TrustedPayeeDetails, TrustedPayeeOrder, TrustedPayeeParts, TrustedPayeeProblem, Wkn,
+    MAX_ENTRY_NAME_LEN, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -123,8 +125,8 @@ pub use model::{
 };
 pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
-    generate_end_to_end_reference, InstantReport, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem,
-    PaymentRules, Reconciliation, TrustedPayeeList, TrustedPayeeRefusal,
+    generate_end_to_end_reference, ExemptionList, InstantReport, LoginOrder, LoginOrderRefusal, PaymentDraft,
+    PaymentOrderError, PaymentOutcome, PaymentProblem, PaymentRules, Reconciliation, TrustedPayeeList,
 };
 pub use plugins::{
     ApprovalError, LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey,

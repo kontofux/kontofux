@@ -29,7 +29,8 @@ use kontofux_model::extras::keys;
 use kontofux_model::offline_demo::{self, DemoAccount, ACCOUNTS};
 use kontofux_model::sepa::{self, ScheduleError, MAX_SCHEDULE_DAYS};
 use kontofux_model::{
-    BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule, TrustedPayeeOrder,
+    BankExtras, Currency, Date, ExemptionChange, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule,
+    TrustedPayeeOrder,
 };
 
 use crate::{demo_account, log_in, payee, returnable_debits, serves, standing_orders, CHANGEABLE_PARTS};
@@ -60,6 +61,7 @@ pub fn prepare(today: Date, connection: &ConnectionRef, order: &OrderRequest) ->
     let account = order.account().map(demo_account).transpose()?;
     match (order, account) {
         (OrderRequest::TrustedPayee { order, .. }, _) => check_trusted(order)?,
+        (OrderRequest::Exemption { order, listed_times, .. }, _) => check_exemption(order, *listed_times, today)?,
         (_, Some(account)) => check(order, account, today)?,
         (_, None) => return Err(BankError::new(BankErrorKind::NotFound, "an order without its account")),
     }
@@ -120,8 +122,8 @@ pub fn submit(
     if log_in(op).is_err() {
         return result(PaymentOutcome::Cancelled, None);
     }
-    if order.is_compared_before_sending() {
-        op.emit(Event::Progress(Progress::TrustedPayees));
+    if let Some(list) = order.compared_list() {
+        op.emit(Event::Progress(list));
         match authorize_list(op) {
             Ok(()) => {}
             Err(error) if error.kind == BankErrorKind::Cancelled => return result(PaymentOutcome::Cancelled, None),
@@ -277,6 +279,14 @@ fn payment_of(order: &OrderRequest) -> HeldPayment {
         OrderRequest::DeleteScheduled { held, .. } => held.payment.clone(),
         OrderRequest::ReturnDebit { payment, .. } => payment.clone(),
         OrderRequest::TrustedPayee { order, .. } => trusted_payee(order),
+        OrderRequest::Exemption { order, .. } => HeldPayment {
+            payee_name: String::new(),
+            payee_iban: String::new(),
+            payee_bic: None,
+            amount: order.amount(),
+            purpose: String::new(),
+            end_to_end_reference: None,
+        },
     }
 }
 
@@ -309,7 +319,18 @@ fn check_trusted(order: &TrustedPayeeOrder) -> Result<(), BankError> {
     Ok(())
 }
 
-/// Asks for the TAN of the list of trusted payees.
+/// The demo bank's rules for an order on the exemption orders.
+fn check_exemption(order: &ExemptionChange, listed_times: u32, today: Date) -> Result<(), BankError> {
+    let Some(held) = order.held() else { return Ok(()) };
+    let listed = offline_demo::exemption_orders(today);
+    let unchanged = listed.iter().any(|entry| entry.is_still(held));
+    if !unchanged || kontofux_model::listed_times(&listed, held) != listed_times {
+        return Err(BankError::new(BankErrorKind::NotFound, "the demo bank lists no such exemption order"));
+    }
+    Ok(())
+}
+
+/// Asks for the TAN of a list of the login.
 pub(crate) fn authorize_list(op: &Operation) -> Result<(), BankError> {
     match enter_tan(op, None) {
         Authorization::Given => Ok(()),
@@ -349,6 +370,7 @@ fn check(order: &OrderRequest, account: &DemoAccount, today: Date) -> Result<(),
             .then_some(())
             .ok_or_else(|| BankError::new(BankErrorKind::NotFound, "the demo bank lists no such direct debit")),
         OrderRequest::TrustedPayee { order, .. } => check_trusted(order),
+        OrderRequest::Exemption { order, listed_times, .. } => check_exemption(order, *listed_times, today),
     }
 }
 
@@ -702,6 +724,40 @@ mod tests {
         assert_eq!(refused(&change(&bare, "Wohnung")), BankErrorKind::Unsupported, "the account can't be changed");
         let unknown = kontofux_model::TrustedPayee { id: "2".into(), ..landlord.clone() };
         assert_eq!(refused(&order(TrustedPayeeOrder::Remove(unknown))), BankErrorKind::NotFound);
+    }
+
+    #[test]
+    fn exemption_orders_are_submitted_changed_and_deleted() {
+        let listed = offline_demo::exemption_orders(today());
+        let held = listed[0].held().unwrap();
+        let details = kontofux_model::ExemptionDetails {
+            amount: Money::from_minor(25_000, Currency::EUR),
+            valid_from: today(),
+            valid_to: None,
+            marital_status: kontofux_model::MaritalStatus::MarriedJointly,
+            partner_consent: true,
+        };
+        let order = |order, listed_times| OrderRequest::Exemption { order_ref: 9, order, listed_times };
+        let delete = |held: &kontofux_model::HeldExemptionOrder| ExemptionChange::Delete {
+            held: held.clone(),
+            partner_consent: false,
+        };
+        for (order, tans) in [
+            (order(ExemptionChange::Create(details.clone()), 0), 1),
+            (order(ExemptionChange::Change { held: held.clone(), details }, 2), 2),
+            (order(delete(&held), 2), 2),
+        ] {
+            let script = ScriptedInteraction::new();
+            script.answer(pin());
+            (0..tans).for_each(|_| script.answer(tan("222222")));
+            let (result, prompts) = send(&order, &script);
+            assert_eq!((result.outcome, result.payee_verification), (PaymentOutcome::Accepted, None));
+            assert_eq!(prompts.len(), 1 + tans, "the list wants its own TAN");
+        }
+        let other = kontofux_model::HeldExemptionOrder { amount: Money::from_minor(1, Currency::EUR), ..held.clone() };
+        for unlisted in [order(delete(&other), 2), order(delete(&held), 1)] {
+            assert_eq!(prepare(today(), &connection(), &unlisted).unwrap_err().kind, BankErrorKind::NotFound);
+        }
     }
 
     #[test]

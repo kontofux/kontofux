@@ -18,8 +18,8 @@
 // order the list is marked as possibly outdated. Where the list is kept, the
 // view says whether a synchronization fetches it, and "Automatic Fetching…"
 // changes that (`held_fetching_dialog`). "Returnable Direct Debits" uses the
-// same frame for a list that isn't kept, and "Trusted Recipients" for one that
-// belongs to a login, not to an account.
+// same frame for a list that isn't kept, and "Trusted Recipients" and
+// "Exemption Orders" for one that belongs to a login, not to an account.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
