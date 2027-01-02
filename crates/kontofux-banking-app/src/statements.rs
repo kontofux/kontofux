@@ -318,23 +318,30 @@ pub fn outcome_with_sync(outcome: &SyncStatements) -> Option<StatementOutcome> {
 }
 
 /// How the statements a sync fetched along count for their schedules, by
-/// account ([`outcome_with_sync`]), in the plan's order. A failure after a
+/// account ([`outcome_with_sync`]), in the plan's order. A refusal after a
 /// skipped TAN of the same request (one bank dialog) counts as skipped as
 /// well: a bank may refuse the next account while the skipped challenge is
-/// open, and skipping one account must not pause another.
-pub fn attempts_with_sync(fetched: &[FetchedWithSync]) -> Vec<(u64, Option<StatementOutcome>)> {
-    let mut skipped = false;
+/// open, and skipping one account must not pause another. Any other failure,
+/// such as a refused TAN, counts as one. `skipped_before`:
+/// the user skipped the TAN for something the sync read before them.
+pub fn attempts_with_sync(fetched: &[FetchedWithSync], skipped_before: bool) -> Vec<(u64, Option<StatementOutcome>)> {
+    let mut skipped = skipped_before;
     fetched
         .iter()
         .map(|FetchedWithSync { account_id, outcome }| {
             let attempt = match outcome_with_sync(outcome) {
-                Some(StatementOutcome::Failed) if skipped => Some(StatementOutcome::NeedsTan),
+                Some(StatementOutcome::Failed) if skipped && is_refusal(outcome) => Some(StatementOutcome::NeedsTan),
                 attempt => attempt,
             };
             skipped |= *outcome == SyncStatements::Skipped;
             (*account_id, attempt)
         })
         .collect()
+}
+
+/// Whether the bank refused the statements, over nothing the user entered.
+fn is_refusal(outcome: &SyncStatements) -> bool {
+    matches!(outcome, SyncStatements::Failed(error) if error.kind == BankErrorKind::Rejected)
 }
 
 /// [`outcome_with_sync`] for a fetch by hand. Its results don't tell an
@@ -560,21 +567,27 @@ mod tests {
     /// pause another. Before the skip, and with no skip, a failure counts.
     #[test]
     fn a_failure_after_a_skipped_tan_counts_as_skipped() {
-        let of = |outcomes: Vec<SyncStatements>| {
+        let after = |skipped_before, outcomes: Vec<SyncStatements>| {
             let fetched: Vec<FetchedWithSync> =
                 (1..).zip(outcomes).map(|(account_id, outcome)| FetchedWithSync { account_id, outcome }).collect();
-            attempts_with_sync(&fetched).into_iter().map(|(_, attempt)| attempt).collect::<Vec<_>>()
+            attempts_with_sync(&fetched, skipped_before).into_iter().map(|(_, attempt)| attempt).collect::<Vec<_>>()
         };
+        let of = |outcomes| after(false, outcomes);
         let (rejected, skipped) = (|| failed(BankErrorKind::Rejected), || SyncStatements::Skipped);
         let (failed_day, skip) = (Some(StatementOutcome::Failed), Some(StatementOutcome::NeedsTan));
         assert_eq!(of(vec![rejected(), skipped(), rejected(), rejected()]), [failed_day, skip, skip, skip]);
         assert_eq!(of(vec![rejected(), rejected()]), [failed_day, failed_day]);
+        let wrong_tan = failed(BankErrorKind::TanRefused);
+        assert_eq!(of(vec![skipped(), wrong_tan]), [skip, failed_day], "a wrong TAN is no skip");
         let cancelled = failed(BankErrorKind::Cancelled);
         assert_eq!(
             of(vec![skipped(), cancelled, SyncStatements::NotTried]),
             [skip, None, None],
             "no attempt stays one"
         );
+        let fetched = SyncStatements::Fetched(AccountStatements::default());
+        let after_a_list = after(true, vec![rejected(), fetched, SyncStatements::NotTried]);
+        assert_eq!(after_a_list, [skip, Some(StatementOutcome::Done), None], "a list of orders skipped before them");
     }
 
     #[test]

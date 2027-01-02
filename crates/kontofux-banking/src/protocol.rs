@@ -22,7 +22,7 @@ use kontofux_model::{BackendId, BackendState, ConnectionKind, ListedStandingOrde
 use serde::{Deserialize, Serialize};
 
 use crate::error::BankError;
-use crate::held::{HeldListing, HeldOrdersBatch};
+use crate::held::{HeldListing, HeldOrdersBatch, TrustedPayees};
 use crate::import::{FileContent, ImportFileKind, TableRow};
 use crate::orders::{OrderRequest, OrderResult, PreparedOrder, MAX_SETTLED_ORDERS};
 use crate::plugin::{LoadedPlugin, PluginCode};
@@ -39,7 +39,7 @@ use crate::validate::{self, ensure, Validate};
 /// Version of this protocol. Client and service must speak the same one;
 /// both are built from the same source, so any change to a message type
 /// bumps it.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// The handshake both sides send first (client) and in reply (service):
 /// [`Handshake::MAGIC`], then the protocol version as `u32` little-endian,
@@ -294,6 +294,10 @@ pub enum Request {
         connection: ConnectionRef,
         account: AccountRef,
     },
+    /// The payees the login trusts. May prompt for PIN and TAN.
+    ListTrustedPayees {
+        connection: ConnectionRef,
+    },
 }
 
 impl Request {
@@ -327,13 +331,13 @@ impl Request {
     }
 
     /// Whether the backend may offer to skip a TAN or approval
-    /// ([`Prompt::is_skippable`]): only for the statements fetched along
-    /// with a sync, which another day's sync fetches again. Whatever else a
-    /// request asks a TAN for is what the user started it for; the lists of
-    /// held orders a sync brings along never ask for one
-    /// ([`crate::SyncHeldOrders`]).
+    /// ([`Prompt::is_skippable`]): only for what comes along with a sync and
+    /// another day's sync fetches again, the statements and the lists of held
+    /// orders that may ask for one ([`crate::HeldOrdersFetch::ask_for_tan`]).
+    /// Whatever else a request asks a TAN for is what the user started it for.
     pub fn may_skip(&self) -> bool {
-        matches!(self, Request::FetchAccountData { fetch, .. } if !fetch.statements.is_empty())
+        let Request::FetchAccountData { fetch, .. } = self else { return false };
+        !fetch.statements.is_empty() || fetch.held_orders.iter().any(|lists| lists.ask_for_tan)
     }
 
     /// For how many accounts the request fetches electronic statements: a
@@ -382,7 +386,8 @@ impl Request {
             | Request::SubmitOrder { .. }
             | Request::ListStandingOrders { .. }
             | Request::ListScheduledTransfers { .. }
-            | Request::ListReturnableDebits { .. } => true,
+            | Request::ListReturnableDebits { .. }
+            | Request::ListTrustedPayees { .. } => true,
         }
     }
 
@@ -398,7 +403,7 @@ impl Request {
 
     /// Whether this request sends an order the bank may execute (a
     /// payment, a standing order, a change of an order the bank holds, the
-    /// return of a direct debit).
+    /// return of a direct debit, a change of the trusted payees).
     /// Stopping it half-way leaves its outcome unknown, so the UI warns
     /// about exactly that before cancelling.
     pub fn sends_order(&self) -> bool {
@@ -492,6 +497,7 @@ impl Request {
             Request::ListStandingOrders { .. } => K::StandingOrders,
             Request::ListScheduledTransfers { .. } => K::ScheduledTransfers,
             Request::ListReturnableDebits { .. } => K::ReturnableDebits,
+            Request::ListTrustedPayees { .. } => K::TrustedPayees,
         };
         ExpectedResponse { kind, order_ref: None, protocol: self.connection_kind().map(ConnectionProtocol::of) }
     }
@@ -521,7 +527,8 @@ impl Request {
             | Request::SubmitOrder { connection, .. }
             | Request::ListStandingOrders { connection, .. }
             | Request::ListScheduledTransfers { connection, .. }
-            | Request::ListReturnableDebits { connection, .. } => Some(connection),
+            | Request::ListReturnableDebits { connection, .. }
+            | Request::ListTrustedPayees { connection } => Some(connection),
         }
     }
 }
@@ -542,6 +549,7 @@ pub enum Response {
     StandingOrders(HeldListing<ListedStandingOrder>),
     ScheduledTransfers(HeldListing<ListedTransfer>),
     ReturnableDebits(HeldListing<ReturnableDebit>),
+    TrustedPayees(TrustedPayees),
 }
 
 /// What answers a request: the [`Response`] variant, for a submitted order
@@ -597,6 +605,7 @@ enum ResponseKind {
     StandingOrders,
     ScheduledTransfers,
     ReturnableDebits,
+    TrustedPayees,
 }
 
 impl ExpectedResponse {
@@ -619,7 +628,8 @@ impl ExpectedResponse {
             | (K::Prepared, Response::Prepared(_))
             | (K::StandingOrders, Response::StandingOrders(_))
             | (K::ScheduledTransfers, Response::ScheduledTransfers(_))
-            | (K::ReturnableDebits, Response::ReturnableDebits(_)) => true,
+            | (K::ReturnableDebits, Response::ReturnableDebits(_))
+            | (K::TrustedPayees, Response::TrustedPayees(_)) => true,
             _ => false,
         }
     }
@@ -887,6 +897,7 @@ impl Validate for Request {
                 connection.validate()?;
                 account.validate()
             }
+            Request::ListTrustedPayees { connection } => connection.validate(),
             Request::PrepareOrder { connection, order } => {
                 connection.validate()?;
                 order.validate()
@@ -913,6 +924,7 @@ impl Validate for Response {
             Response::StandingOrders(listing) => listing.validate(),
             Response::ScheduledTransfers(listing) => listing.validate(),
             Response::ReturnableDebits(listing) => listing.validate(),
+            Response::TrustedPayees(payees) => payees.validate(),
         }
     }
 }
@@ -1444,6 +1456,7 @@ mod tests {
             Request::ListStandingOrders { connection: connection(), account: account.clone() },
             Request::ListScheduledTransfers { connection: connection(), account: account.clone() },
             Request::ListReturnableDebits { connection: connection(), account },
+            Request::ListTrustedPayees { connection: connection() },
         ];
         for request in online {
             assert!(request.contacts_bank(), "{request:?}");
@@ -1460,6 +1473,7 @@ mod tests {
             Request::ListStandingOrders { connection: connection.clone(), account: account.clone() },
             Request::ListScheduledTransfers { connection: connection.clone(), account: account.clone() },
             Request::ListReturnableDebits { connection: connection.clone(), account },
+            Request::ListTrustedPayees { connection: connection.clone() },
         ] {
             assert!(!listing.sends_order() && !listing.may_checkpoint(), "{listing:?}");
             assert!(listing.may_prompt(), "listing may need a TAN");

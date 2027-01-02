@@ -1616,7 +1616,12 @@ fn a_sync_with_everything_at_its_maximum_arrives_complete() {
             .collect(),
         held_orders: accounts
             .clone()
-            .map(|n| HeldOrdersFetch { account: account(n), standing_orders: true, scheduled_transfers: true })
+            .map(|n| HeldOrdersFetch {
+                account: account(n),
+                standing_orders: true,
+                scheduled_transfers: true,
+                ask_for_tan: true,
+            })
             .collect(),
         instant_orders: (0..validate::MAX_INSTANT_ORDERS)
             .map(|n| InstantOrder {

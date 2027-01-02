@@ -15,7 +15,8 @@
 //!
 //! 1. [`PaymentOrder::validate_draft`] checks what the user entered (a
 //!    suspension or deletion is made by [`PaymentOrder::for_held_order`]
-//!    from the order the bank listed); [`prepare_request`] reserves the
+//!    from the order the bank listed, an order on the payees the login trusts
+//!    by [`PaymentOrder::for_trusted_payee`]); [`prepare_request`] reserves the
 //!    order's id (the backend names the order by it in its record) and asks
 //!    the backend to prepare it: the backend checks it against the bank's
 //!    rules (lead days, what a change may touch) and writes it as it would
@@ -91,12 +92,20 @@ pub fn order_target(database: &Database, order: &PaymentOrder) -> Result<Payment
     }
     let connection_id = order.login_connection().ok_or(TargetError::NotLinked)?;
     let connection = database.bank_connection(connection_id).ok_or(TargetError::NotLinked)?;
+    let target = login_target(database, connection_id)?;
     // The bank account is named only if the order has one of this login.
     let link = database.account_link(order.account_id()).filter(|link| link.connection_id == connection_id);
+    Ok(PaymentTarget { account: link.map(|link| account_ref(connection, link)).unwrap_or_default(), ..target })
+}
+
+/// Where what the user asks for the login of `connection_id` goes, without an
+/// account.
+pub fn login_target(database: &Database, connection_id: u64) -> Result<PaymentTarget, TargetError> {
+    let connection = database.bank_connection(connection_id).ok_or(TargetError::NotLinked)?;
     Ok(PaymentTarget {
         connection_id,
         connection: ConnectionRef { kind: connection.kind.clone(), backend_ref: connection.backend_ref.clone() },
-        account: link.map(|link| account_ref(connection, link)).unwrap_or_default(),
+        account: AccountRef::default(),
     })
 }
 
@@ -132,10 +141,12 @@ pub fn order_request(order: &PaymentOrder, target: &PaymentTarget) -> Result<Ord
             let (payment, details, reason) = order.debit_to_return().ok_or(BeginError::Unsupported)?;
             OrderRequest::ReturnDebit { order_ref, account, payment, details, reason }
         }
-        // Never sent as something else, e.g. as a transfer.
-        PaymentOrderKind::CollectiveTransfer { .. } | PaymentOrderKind::Other(_) => {
-            return Err(BeginError::Unsupported)
+        PaymentOrderKind::Other(_) => {
+            let order = order.trusted_payee_order().ok_or(BeginError::Unsupported)?;
+            OrderRequest::TrustedPayee { order_ref, order }
         }
+        // Never sent as something else, e.g. as a transfer.
+        PaymentOrderKind::CollectiveTransfer { .. } => return Err(BeginError::Unsupported),
     })
 }
 
@@ -198,6 +209,9 @@ pub enum BeginError {
     /// The bank doesn't let the user return direct debits of the account (any
     /// more).
     ReturnsNotOffered,
+    /// The bank doesn't take this order on the trusted payees from the login
+    /// (any more).
+    TrustedPayeesNotOffered,
 }
 
 /// Whether an internal transfer may go to its payee
@@ -223,12 +237,38 @@ fn check_return(database: &Database, order: &PaymentOrder) -> Result<(), BeginEr
     Ok(())
 }
 
+/// Whether an order on the trusted payees may be given: the bank takes it from
+/// the login, and no other that comes to the same may have been carried out.
+/// Any other order may.
+fn check_trusted_payee(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
+    let PaymentOrderKind::Other(other) = order.kind() else { return Ok(()) };
+    if order.trusted_payee_order().is_none() {
+        // Refused as unsupported.
+        return Ok(());
+    }
+    let takes =
+        |connection_id| other.kind().is_some_and(|kind| database.takes_trusted_payee_order(connection_id, kind));
+    if !other.connection_id.is_some_and(takes) {
+        return Err(BeginError::TrustedPayeesNotOffered);
+    }
+    if database.open_trusted_payee_order(order).is_some() {
+        return Err(BeginError::Order(PaymentOrderError::SameOrderOpen));
+    }
+    Ok(())
+}
+
+/// Whether the bank and the user's earlier orders allow `order`.
+fn check_allowed(database: &Database, order: &PaymentOrder) -> Result<(), BeginError> {
+    check_internal(database, order)?;
+    check_return(database, order)?;
+    check_trusted_payee(database, order)
+}
+
 /// Reserves `order`'s id and returns the request that prepares the
 /// validated order for review.
 pub fn prepare_request(database: &mut Database, order: &mut PaymentOrder) -> Result<Request, BeginError> {
     let target = order_target(database, order).map_err(BeginError::Target)?;
-    check_internal(database, order)?;
-    check_return(database, order)?;
+    check_allowed(database, order)?;
     database.reserve_payment_order_id(order).map_err(BeginError::Order)?;
     Ok(Request::PrepareOrder { connection: target.connection.clone(), order: order_request(order, &target)? })
 }
@@ -256,8 +296,7 @@ pub fn begin_sending(
     if order.id() == 0 {
         return Err(BeginError::NotReviewed("no id was reserved for the order"));
     }
-    check_internal(database, &order)?;
-    check_return(database, &order)?;
+    check_allowed(database, &order)?;
     let request = order_request(&order, &target)?;
     prepared.check_describes(&request).map_err(BeginError::NotReviewed)?;
     let id = database.add_payment_order(order, at).map_err(BeginError::Order)?;
@@ -354,6 +393,7 @@ pub fn not_sent_reason(kind: BankErrorKind) -> NotSentReason {
         BankErrorKind::BadCredentials => NotSentReason::BadCredentials,
         BankErrorKind::AccessBlocked => NotSentReason::AccessBlocked,
         BankErrorKind::Rejected
+        | BankErrorKind::TanRefused
         | BankErrorKind::ProductNotRegistered
         | BankErrorKind::TanMethodRequired
         | BankErrorKind::LoginDataChanged

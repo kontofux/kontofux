@@ -101,6 +101,8 @@ fn problem(error: &Error) -> Option<RequestProblem> {
             let unlisted = matches!(field.problem(), FieldProblem::NotListed | FieldProblem::ListIncomplete);
             let order_field = match field.field() {
                 Field::PayeeIban | Field::PayeeBic if unlisted => return Some(RequestProblem::NotAnInternalRecipient),
+                Field::TrustedPayee if unlisted => return Some(RequestProblem::ListedEntryChanged),
+                Field::EntryName => OrderField::EntryName,
                 Field::OrderingName => OrderField::OrderingName,
                 Field::PayeeName => OrderField::PayeeName,
                 Field::Purpose => OrderField::Purpose,
@@ -117,6 +119,7 @@ fn problem(error: &Error) -> Option<RequestProblem> {
                     match order_field {
                         OrderField::Purpose => RequestProblem::PurposeTooLong { max_len },
                         OrderField::OrderingName | OrderField::PayeeName => RequestProblem::NameTooLong { max_len },
+                        OrderField::EntryName => RequestProblem::NotAccepted,
                     }
                 }
                 _ => RequestProblem::NotAccepted,
@@ -214,7 +217,8 @@ fn kind(error: &Error) -> BankErrorKind {
         // A TAN method or medium to choose first (none chosen, or the bank
         // refused the one chosen), whatever form the refusal took.
         _ if error.remedy() == Remedy::ChooseTanMethod => BankErrorKind::TanMethodRequired,
-        Error::WrongTan(_) | Error::Rejected(_) => BankErrorKind::Rejected,
+        Error::WrongTan(_) => BankErrorKind::TanRefused,
+        Error::Rejected(_) => BankErrorKind::Rejected,
         Error::NotOffered(_) => BankErrorKind::Unsupported,
         Error::OrdersUnsettled(_) => BankErrorKind::OrdersUnsettled,
         Error::Stale => BankErrorKind::Stale,

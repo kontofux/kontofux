@@ -747,4 +747,33 @@ keys! {
     /// until the bank answers: the next time, asking ends for good. Added by
     /// the app only.
     INSTANT_STATUS_PAUSED_UNTIL = 255: Date in [];
+    /// Of an account's link to its bank: when the user wants its lists of
+    /// standing orders and scheduled transfers fetched: 1 with each
+    /// synchronization, 2 only by hand; not there if nobody chose
+    /// (`held_orders.rs` of `kontofux-core`, which writes and reads it). Added
+    /// by the app only.
+    HELD_ORDERS_FETCHING = 256: Number in [];
+    /// Of an order that changes the trusted payees: the name of the new,
+    /// changed or removed entry (`payments/trusted.rs` of `kontofux-core`,
+    /// which writes and reads this key and those up to 262). Added by the app
+    /// only.
+    TRUSTED_ENTRY_NAME = 257: Text in [];
+    /// Of the change of a trusted payee: the name of the entry before.
+    TRUSTED_FORMER_ENTRY_NAME = 258: Text in [];
+    /// The payee's name before.
+    TRUSTED_FORMER_NAME = 259: Text in [];
+    /// The payee's IBAN before.
+    TRUSTED_FORMER_IBAN = 260: Text in [];
+    /// The BIC before.
+    TRUSTED_FORMER_BIC = 261: Text in [];
+    /// Of a new or changed trusted payee: the bank's complete list had no
+    /// entry that says the same before, so one that does afterwards shows that
+    /// the order was carried out.
+    TRUSTED_WAS_NOT_LISTED = 262: Flag in [];
+    /// Of an account's link to its bank: for which lists of held orders the
+    /// bank turned out to want a TAN, whether it announces that or not: 1 for
+    /// standing orders, 2 for scheduled transfers, 3 for both
+    /// (`held_orders.rs` of `kontofux-core`, which writes and reads it). Added
+    /// by the app only.
+    HELD_ORDERS_WANT_TAN = 263: Number in [];
 }

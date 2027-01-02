@@ -26,7 +26,7 @@ use kontofux_banking::{Answer, Prompt, Severity};
 
 use super::driver::ProgressCancel;
 use super::BankMessage;
-use crate::bank_progress::CancelWarning;
+use crate::bank_progress::{BeforeOrder, CancelWarning};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::host::LocalFuture;
 use crate::sign_in_window::{AccessibilityChannel, ScreenReading, SignInCommand, SignInTrust};
@@ -106,7 +106,13 @@ pub struct Question {
     pub prompt: Prompt,
     /// The order the operation sends, as the app built it: what a TAN,
     /// approval or payee warning dialog restates.
+    /// `None` too while [`Question::before_order`].
     pub order: Option<OrderContext>,
+    /// The bank asks for the login, or before it lets the backend read the list
+    /// the order is compared with; the order comes after that, with its own TAN
+    /// if the bank wants one. The dialog says so
+    /// (`bank_prompts::before_order_hint`).
+    pub before_order: Option<BeforeOrder>,
     /// Whose PIN a PIN dialog asks for: the operation's connection, as the
     /// app knows it.
     pub pin: Option<PinContext>,

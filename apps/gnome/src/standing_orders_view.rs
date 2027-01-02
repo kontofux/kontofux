@@ -54,7 +54,7 @@ pub(crate) fn present(window: &KontofuxWindow, account_id: u64) {
         texts(),
     );
     let Some(opened) = opened else { return };
-    let base = HeldOrdersView::new(window, opened, account_id);
+    let base = HeldOrdersView::new(window, opened, account_id, Some(HeldKind::StandingOrders));
     let kept = base.app.upgrade().and_then(|app| app.with_database(|db| kept_standing_orders(db, account_id)));
     let view = Rc::new(View { base: Rc::clone(&base), orders: RefCell::new(kept.unwrap_or_default()) });
     let new = view.may_change().then(|| {
@@ -133,7 +133,7 @@ impl View {
             connection: self.base.target.connection.clone(),
             account: self.base.target.account.clone(),
         };
-        match self.base.fetch(request, Some(HeldKind::StandingOrders)).await {
+        match self.base.fetch(request).await {
             Ok(Response::StandingOrders(listing)) => {
                 self.orders.replace(self.base.keep(listing));
                 self.refresh();

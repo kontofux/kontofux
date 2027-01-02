@@ -33,7 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
-use kontofux_app::bank_progress::{CancelWarning, StepNames};
+use kontofux_app::bank_progress::{BeforeOrder, CancelWarning, StepNames};
 use kontofux_app::bank_service::{
     Answering, BankFailure, BankNotice, BankService, BankShell, HelperChannels, HelperLauncher, HelperProcess,
     OutcomeRecorder, ProgressCancel, ProgressView, Question, Reply, WindowLauncher,
@@ -62,10 +62,10 @@ use kontofux_banking_app::sync::{self, ConnectionPlan, SyncOptions, SyncScope};
 use kontofux_banking_demo::DemoBackend;
 use kontofux_core::extras::keys;
 use kontofux_core::{
-    generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, Currency, Database, Date,
-    HeldAttempt, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus, ListedTransfer, LoginSecret, Money,
-    PaymentDraft, PaymentOrderKind, PaymentOrderState, PaymentRules, PinChange, StatementOutcome, StatementSchedule,
-    Timestamp,
+    generate_end_to_end_reference, offline_demo, Availability, BackendId, BankExtras, BankService as Offer, Currency,
+    Database, Date, HeldAttempt, HeldFetching, HeldKind, HeldList, HeldOutcome, HeldPayment, InstantStatus,
+    ListedTransfer, LoginSecret, Money, MoreServices, PaymentDraft, PaymentOrder, PaymentOrderKind, PaymentOrderState,
+    PaymentRules, PinChange, StatementOutcome, StatementSchedule, Timestamp, TrustedPayeeList, TrustedPayeeOrder,
 };
 use kontofux_platform::helper::{Input, Output};
 
@@ -133,6 +133,11 @@ struct Bank {
     login_fails: Option<BankErrorKind>,
     /// It gives these lists only with a TAN.
     lists_want_tan: bool,
+    /// Before any order it says that it reads the trusted recipients, and
+    /// asks for a TAN then.
+    reads_list_first: bool,
+    /// It wants a TAN for the login before an order.
+    login_wants_tan: bool,
     /// The statements the app kept ([`Operation::store_statements`]).
     acknowledged: Vec<u32>,
     /// Where the bank waits for the test, by name; see [`Bank::pause`].
@@ -259,18 +264,33 @@ impl TestBackend {
     /// The lists of the request's place `index`: no standing orders, and one
     /// scheduled transfer.
     fn held_orders(&self, op: &Operation, index: u32, asked: &HeldOrdersFetch) -> AccountHeldOrders {
-        fn list<T>((refused, wants_tan): (bool, bool), orders: Vec<T>) -> SyncHeldOrders<T> {
-            if refused {
-                SyncHeldOrders::failed(BankError::new(BankErrorKind::Rejected, "9010"))
-            } else if wants_tan {
-                SyncHeldOrders::NeedsTan
-            } else {
-                SyncHeldOrders::Read(HeldListing::all(orders))
+        enum Given {
+            List,
+            NeedsTan,
+            Refused,
+            Interrupted(Interrupted),
+        }
+        fn list<T>(given: Given, orders: Vec<T>) -> SyncHeldOrders<T> {
+            match given {
+                Given::List => SyncHeldOrders::Read(HeldListing::all(orders)),
+                Given::NeedsTan => SyncHeldOrders::NeedsTan,
+                Given::Refused => SyncHeldOrders::failed(BankError::new(BankErrorKind::Rejected, "9010")),
+                Given::Interrupted(Interrupted::Skipped) => SyncHeldOrders::Skipped,
+                Given::Interrupted(_) => SyncHeldOrders::NotTried,
             }
         }
-        let refused = {
-            let bank = lock(&self.bank);
-            (bank.refuses_lists, bank.lists_want_tan)
+        // Whether the bank gives a list; asks for its TAN if that may be.
+        let given = || {
+            let (refused, wants_tan) = {
+                let bank = lock(&self.bank);
+                (bank.refuses_lists, bank.lists_want_tan)
+            };
+            match (refused, wants_tan, asked.ask_for_tan) {
+                (true, ..) => Given::Refused,
+                (false, true, true) => self.ask_tan(op, true).map_or_else(Given::Interrupted, |()| Given::List),
+                (false, true, false) => Given::NeedsTan,
+                (false, false, _) => Given::List,
+            }
         };
         let transfer = || ListedTransfer {
             payment: HeldPayment {
@@ -291,11 +311,11 @@ impl TestBackend {
             account: asked.account.clone(),
             standing_orders: asked.standing_orders.then(|| {
                 op.emit(Event::Progress(Progress::StandingOrders { account: index }));
-                list(refused, vec![])
+                list(given(), vec![])
             }),
             scheduled_transfers: asked.scheduled_transfers.then(|| {
                 op.emit(Event::Progress(Progress::ScheduledTransfers { account: index }));
-                list(refused, vec![transfer()])
+                list(given(), vec![transfer()])
             }),
         }
     }
@@ -431,11 +451,22 @@ impl BankBackend for TestBackend {
         _prepared: &PreparedOrder,
     ) -> Result<OrderResult, BankError> {
         lock(&self.bank).requests += 1;
+        op.emit(Event::Progress(Progress::LoggingIn));
         self.log_in(op)?;
+        let login_wants_tan = lock(&self.bank).login_wants_tan;
+        if login_wants_tan {
+            self.ask_tan(op, false)?;
+        }
         // What the backend must remember once the order has left.
         op.store_state(offline_demo::LOGIN, 1, b"before the order leaves".to_vec());
         op.checkpoint()?;
         Bank::pause(&self.bank, LEAVING);
+        let reads_list_first = lock(&self.bank).reads_list_first;
+        if reads_list_first {
+            op.emit(Event::Progress(Progress::TrustedPayees));
+            self.ask_tan(op, false)?;
+        }
+        op.emit(Event::Progress(Progress::Order));
         self.ask_tan(op, false)?;
         Ok(OrderResult {
             order_ref: order.order_ref(),
@@ -1015,7 +1046,6 @@ impl Banking {
 
     /// As [`Self::order_to_send`], of the `kind` given.
     fn order_of_kind_to_send(&self, kind: PaymentOrderKind) -> (u64, Request) {
-        let app = &self.fixture.app;
         let account = self.read(|database| database.account_by_iban(offline_demo::ACCOUNTS[0].iban).unwrap().id);
         let draft = PaymentDraft {
             account_id: account,
@@ -1029,9 +1059,32 @@ impl Banking {
             requested_execution_date: None,
         };
         let rules = PaymentRules { today: self.today, instant_transfers: true, dated_transfers: false };
-        let mut order =
-            kontofux_core::PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now())
-                .unwrap();
+        self.ready_to_send(
+            PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now()).unwrap(),
+        )
+    }
+
+    /// The removal of the first trusted recipient, as
+    /// [`Self::order_to_send`].
+    fn trusted_removal_to_send(&self) -> (u64, Request) {
+        let connection = self.connection_id();
+        let offered = |database: &mut Database| {
+            let mut services = MoreServices::default();
+            for service in [Offer::TrustedPayeeList, Offer::TrustedPayeeRemoval] {
+                services.set(service, Availability::Offered, false);
+            }
+            database.bank_connections.iter_mut().for_each(|bank| bank.services = Some(services));
+        };
+        self.fixture.app.mutate(Change::Hidden, offered).unwrap();
+        let entries = offline_demo::trusted_payees();
+        let removal = TrustedPayeeOrder::Remove(entries[0].clone());
+        let list = TrustedPayeeList { entries: &entries, complete: true };
+        self.ready_to_send(PaymentOrder::for_trusted_payee(connection, &removal, Some(list), Timestamp::now()).unwrap())
+    }
+
+    /// Prepares, reviews and stores the validated `order`.
+    fn ready_to_send(&self, mut order: PaymentOrder) -> (u64, Request) {
+        let app = &self.fixture.app;
         let prepare = app.mutate(Change::Hidden, |database| payments::prepare_request(database, &mut order)).unwrap();
         let Ok(Response::Prepared(prepared)) = self.run(prepare.unwrap()) else { panic!("prepared") };
         self.read(|database| payments::check_prepared(database, &order, &prepared)).unwrap();
@@ -1389,6 +1442,35 @@ fn sending_an_instant_transfer_says_that_kontofux_waits_for_its_status() {
         let calls = banking.shell.views.borrow().last().unwrap().1.calls.borrow().join("\n");
         assert_eq!(calls.contains("Sending Instant Transfer…"), waits, "{calls}");
         assert_eq!(calls.contains("waits for your bank to confirm"), waits, "{calls}");
+    }
+}
+
+/// The TANs for the login, and for the list the bank wants before a trusted
+/// recipient is removed, aren't shown as the order's, and say what they are for.
+/// Where the app sends an order that reads no list first, every TAN after the
+/// login restates it, whatever the helper says it is doing.
+#[test]
+fn a_tan_before_the_order_isnt_shown_as_the_orders() {
+    for removes in [true, false] {
+        let banking = Banking::new("bank-order-list", full_sandbox());
+        banking.bank().reads_list_first = true;
+        banking.bank().login_wants_tan = true;
+        let (order_id, request) = if removes { banking.trusted_removal_to_send() } else { banking.order_to_send() };
+        banking.shell.answers([PIN, TAN, TAN, TAN].map(|text| Scripted::Types(text, false)));
+        let result = banking.send_order(order_id, request, &Rc::new(Cell::new(0)));
+        banking.fixture.host.run_until(|| result.borrow().is_some());
+
+        assert_eq!(banking.order_state(order_id), PaymentOrderState::Accepted);
+        let asked = banking.shell.asked.borrow();
+        let [_, login, list, order] = asked.as_slice() else { panic!("{} questions", asked.len()) };
+        assert_eq!((login.before_order, login.order.is_none()), (Some(BeforeOrder::Login), true));
+        assert_eq!(list.before_order, removes.then_some(BeforeOrder::TrustedPayees));
+        assert_eq!(list.order.is_none(), removes);
+        assert!(order.before_order.is_none() && order.order.is_some());
+        let steps = [login, list, order].map(|question| question.step.as_deref());
+        let (reading, sending) = ("Reading the list of trusted recipients", "Sending your order");
+        let listing = if removes { reading } else { sending };
+        assert_eq!(steps, ["Logging in to your bank", listing, sending].map(Some));
     }
 }
 
@@ -1919,6 +2001,102 @@ fn a_list_that_wants_a_tan_comes_only_by_hand() {
     assert!(state.is_current() && state.doubts().is_empty());
     assert_eq!(banking.scheduled_transfers_of(list.account_id), (Some(vec![]), attempt(HeldOutcome::Done)));
     assert_eq!(planned().1, list);
+}
+
+/// Chosen for an account whose bank wants a TAN for its lists, each list's TAN is
+/// asked for with the list's name, and may be skipped: no failure, and asked
+/// again tomorrow.
+#[test]
+fn a_tan_for_a_list_is_asked_for_only_where_the_user_chose_that_and_may_be_skipped() {
+    let banking = Banking::new("held-orders-tan", full_sandbox());
+    banking.bank().lists_want_tan = true;
+    let both = |plan: &ConnectionPlan| {
+        let lists = plan.held_orders.iter();
+        lists.filter(|planned| planned.fetch.standing_orders && planned.fetch.scheduled_transfers).count()
+    };
+    let plan = banking.sync_plan();
+    assert!(both(&plan) > 0);
+    let account =
+        plan.held_orders.iter().find(|p| p.fetch.standing_orders && p.fetch.scheduled_transfers).unwrap().account_id;
+    banking.fixture.app.set_held_fetching(account, HeldFetching::Always);
+
+    let report = banking.start_sync(banking.sync_plan());
+    banking.shell.answers([Scripted::Skips, Scripted::Types(TAN, false)]);
+    banking.fixture.host.run_until(|| report.borrow().is_some());
+    let report = report.take().unwrap();
+
+    let name = banking.read(|db| db.account(account).unwrap().name.clone());
+    let asked: Vec<(Option<String>, bool)> = banking.shell.asked.borrow()[2..]
+        .iter()
+        .map(|question| (question.step.clone(), question.prompt.is_skippable()))
+        .collect();
+    let step = |list: &str| (Some(format!("Fetching {list} for {name}")), true);
+    assert_eq!(asked, [step("standing orders"), step("scheduled transfers")]);
+    assert!(report.failures.is_empty() && report.notices.is_empty() && !report.stopped, "{report:?}");
+    let skipped = format!("Standing orders or scheduled transfers of {name} were skipped; asked again tomorrow.");
+    assert!(report.summary().ends_with(&skipped), "{}", report.summary());
+    let (standing, _) = banking.read(|db| db.held_orders_attempt(account, HeldKind::StandingOrders));
+    assert_eq!(standing, Some(HeldAttempt { day: banking.today, outcome: HeldOutcome::Declined }));
+    assert!(banking.scheduled_transfers_of(account).0.is_some());
+
+    let planned_on = |day| banking.sync_plan_on(day).held_orders.into_iter().find(|p| p.account_id == account).unwrap();
+    assert!(!planned_on(banking.today).fetch.standing_orders, "not today");
+    let tomorrow = planned_on(banking.today.add_days(1)).fetch;
+    assert!(tomorrow.standing_orders && tomorrow.ask_for_tan);
+    banking.fixture.app.set_held_fetching(account, HeldFetching::ByHand);
+    let plan = banking.sync_plan_on(banking.today.add_days(1));
+    assert!(plan.held_orders.iter().all(|planned| planned.account_id != account), "only by hand");
+}
+
+/// Cancel at a list's TAN is not Skip: the synchronization stops, the account
+/// data are kept, and neither the lists nor the statements count as tried.
+#[test]
+fn cancelling_at_a_list_s_tan_cancels_the_synchronization_and_keeps_the_account_data() {
+    let banking = Banking::new("held-orders-tan-cancel", full_sandbox());
+    let accounts = banking.fetch_statements_daily();
+    banking.bank().lists_want_tan = true;
+    banking.fixture.app.set_held_fetching(accounts[0], HeldFetching::Always);
+    let attempts = || {
+        let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
+        banking.read(|db| kinds.map(|kind| db.held_orders_attempt(accounts[0], kind)))
+    };
+    let before = attempts();
+
+    // The script runs out at the first list's TAN: the user cancels.
+    let report = banking.synchronize();
+
+    assert!(report.updated_accounts > 0 && report.failures.is_empty(), "{report:?}");
+    assert!(report.cancelled && report.stopped);
+    assert!(report.held_orders_failed.is_empty() && report.held_orders_skipped.is_empty(), "{report:?}");
+    assert_eq!(attempts(), before);
+    let asks_again = banking.sync_plan().held_orders.iter().any(|planned| planned.account_id == accounts[0]);
+    assert!(asks_again && banking.statements_are_due(), "tried again with the next sync");
+}
+
+/// A bank may refuse the statements while the TAN skipped for a list is open:
+/// they count as skipped, too, which pauses nothing.
+#[test]
+fn a_tan_skipped_for_a_list_makes_no_failure_of_the_statements() {
+    for (answers, outcome) in [
+        ([Scripted::Skips, Scripted::Skips], StatementOutcome::NeedsTan),
+        ([Scripted::Types(TAN, false), Scripted::Types(TAN, false)], StatementOutcome::Failed),
+    ] {
+        let banking = Banking::new("held-orders-skipped", full_sandbox());
+        let accounts = banking.fetch_statements_daily();
+        banking.fixture.app.set_held_fetching(accounts[0], HeldFetching::Always);
+        {
+            let mut bank = banking.bank();
+            bank.lists_want_tan = true;
+            bank.statements = Statements::Refuses;
+        }
+
+        let report = banking.start_sync(banking.sync_plan());
+        banking.shell.answers(answers);
+        banking.fixture.host.run_until(|| report.borrow().is_some());
+
+        assert!(report.take().unwrap().updated_accounts > 0);
+        assert_eq!(banking.statements_of(accounts[0]), (Some(outcome), 0));
+    }
 }
 
 /// Sends an instant transfer the bank hadn't settled when Kontofux stopped

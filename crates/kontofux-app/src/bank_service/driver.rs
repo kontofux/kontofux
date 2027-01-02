@@ -94,7 +94,7 @@ use kontofux_banking::sandbox::{Protection, SandboxReport};
 use kontofux_banking::validate::Validate;
 use kontofux_banking::{
     Answer, BankDirectoryEntry, BankError, BankErrorKind, Capabilities, ClientInfo, ComponentVersion, Event,
-    LoginReport, Prompt, Request, Response, SetupRequest, SetupResponse, StateLogin, Statement,
+    LoginReport, Progress, Prompt, Request, Response, SetupRequest, SetupResponse, StateLogin, Statement,
 };
 use kontofux_banking_app::finished::{self, ConsentReport, FinishedRequest, StateStored};
 use kontofux_banking_app::login_states;
@@ -115,7 +115,9 @@ use super::{
 };
 use crate::application::{App, OrderHold, UnlockHold};
 use crate::asked_once::AskedOnce;
-use crate::bank_progress::{instant_transfer_status, step_subtitle, CancelWarning, StepNames, UserTurn};
+use crate::bank_progress::{
+    instant_transfer_status, order_step, step_subtitle, BeforeOrder, CancelWarning, StepNames, UserTurn,
+};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
@@ -957,6 +959,13 @@ struct Active {
     /// The order it sends, as the app built the request: what the TAN,
     /// approval and payee dialogs restate.
     order: Option<OrderContext>,
+    /// The backend reads a list before it sends the order
+    /// ([`kontofux_banking::OrderRequest::is_compared_before_sending`]): only then does it count
+    /// that it says it is reading it.
+    compares_first: bool,
+    /// Where an operation that sends an order is ([`order_step`]); `None`
+    /// before its first step.
+    order_step: Cell<Option<Progress>>,
     /// Whose PIN its PIN dialogs ask for: its connection, as the app knows
     /// it.
     pin_context: Option<PinContext>,
@@ -1079,6 +1088,8 @@ impl Active {
             stop_silently: request.is_interruptible_without_asking(),
             sends_order: request.sends_order(),
             order: OrderContext::of(request),
+            compares_first: matches!(request, Request::SubmitOrder { order, .. } if order.is_compared_before_sending()),
+            order_step: Cell::new(None),
             pin_context,
             plugin,
             plugin_code: RefCell::new(plugin_code),
@@ -1090,7 +1101,10 @@ impl Active {
             asking: RefCell::default(),
             pin: RefCell::default(),
             bank_messages: RefCell::default(),
-            steps: RefCell::default(),
+            steps: RefCell::new(match request {
+                Request::SubmitOrder { order, .. } => StepNames::of_order(order),
+                _ => StepNames::default(),
+            }),
             step: RefCell::default(),
             pin_declined: Cell::new(false),
             user_cancelled: Cell::new(false),
@@ -1215,8 +1229,13 @@ impl Active {
             return;
         }
         if let Event::Progress(step) = event {
+            let mut step = *step;
+            if self.sends_order {
+                step = order_step(self.order_step.get(), step, self.compares_first);
+                self.order_step.set(Some(step));
+            }
             // A step the request doesn't have leaves the last one shown.
-            let Some(name) = self.steps.borrow().of(*step).map(str::to_owned) else { return };
+            let Some(name) = self.steps.borrow().of(step).map(str::to_owned) else { return };
             if let Some(display) = &self.display {
                 display.set_status(Some(name.clone()));
             }
@@ -1306,7 +1325,8 @@ impl Active {
             display.begin_turn(UserTurn::Prompt(id));
         }
         let weak = Rc::downgrade(self);
-        let order = self.order.clone();
+        let before_order = BeforeOrder::asked_by(&prompt, self.order_step.get());
+        let order = self.order.clone().filter(|_| before_order.is_none());
         let pin_context = self.pin_context.clone();
         let step = self.step.borrow().clone();
         // The address is the approval's: the plugin only names which page.
@@ -1340,7 +1360,8 @@ impl Active {
             drop(active);
             // "Remember PIN" goes with a PIN prompt only.
             let remember = offer.filter(|_| matches!(prompt, Prompt::Secret(_)));
-            let question = Question { prompt: prompt.clone(), order, pin: pin_context, remember, step, link };
+            let question =
+                Question { prompt: prompt.clone(), order, before_order, pin: pin_context, remember, step, link };
             let reply = shell.ask(id, question).await;
             if let Some(active) = weak.upgrade() {
                 if remember.is_some() {

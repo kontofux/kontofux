@@ -29,10 +29,10 @@
 //! fails the account ([`LoginOperation::list_failed`]).
 //!
 //! The lists of the orders the bank holds come after all of that
-//! ([`listed::fetch_with_sync`]), then where instant transfers sent before
-//! stand ([`instant::fetch_with_sync`]), and electronic statements last
-//! ([`documents::fetch_with_sync`]), as the request wants them. Each account's turn is
-//! reported ([`Progress`]), so the app can name what it is waiting for.
+//! ([`listed::Along`]), then where instant transfers sent before stand
+//! ([`instant::fetch_with_sync`]). What may ask for a TAN comes last: the lists
+//! the user wants also with one, and electronic statements
+//! ([`documents::fetch_with_sync`]). Each account's turn is reported ([`Progress`]), so the app can name what it is waiting for.
 //!
 //! Only counts are logged, never what a depot holds or a transaction says.
 //! One line per account says how many entries the bank sent, whether it sent a
@@ -98,8 +98,11 @@ fn fetch_in<C: Connector>(login: &mut LoginOperation<'_, C>, fetch: &FetchReques
     if !fetch.held_orders.is_empty() || !fetch.instant_orders.is_empty() || !fetch.statements.is_empty() {
         // Listed already for the account data.
         let known = login.accounts()?;
-        held_orders = listed::fetch_with_sync(login, &known, &fetch.held_orders);
+        let mut lists = listed::Along::new(&fetch.held_orders);
+        lists.read(login, &known, false);
         instant_orders = instant::fetch_with_sync(login, &known, &fetch.instant_orders);
+        lists.read(login, &known, true);
+        held_orders = lists.into_results();
         if !fetch.statements.is_empty() {
             statements = documents::fetch_with_sync(login, &known, &fetch.statements);
         }

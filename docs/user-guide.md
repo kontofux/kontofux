@@ -1507,10 +1507,31 @@ it (to a later one only if there is none before). Kontofux says so below the dat
 schedule afterwards, the day you entered counts again.
 
 **Standing Orders** and **Scheduled Transfers** open at once with the list
-your bank last sent; below the title, "As of …" says when that was. A synchronization
-brings new lists along where your bank offers them, and never asks you for a
-TAN or an approval because of them. If your bank wants one for a list, the
-synchronization leaves that list out; fetch it with the button at the top left.
+your bank last sent; below the title, "As of …" says when that was. Fetch a new
+list with the button at the top left. A synchronization brings new lists along
+where your bank offers them without a TAN, unless you choose otherwise.
+
+**Automatic Fetching…** in either list is the choice for both lists of the
+account:
+
+- **If No TAN Is Needed** (until you choose): with each synchronization, which
+  leaves out a list your bank asks for a TAN for.
+- **With Each Synchronization**: also if your bank asks for a TAN (or an
+  approval). The synchronization window then asks for it after your transactions
+  have been fetched, naming the list. Banks ask **for each list on its own**, so
+  it may be two TANs for one account, and some ask again for each further page
+  of a long list. Each time you can choose **Skip**: the synchronization goes on
+  without that list and asks again on the next day you synchronize.
+- **Only by Hand**: when you fetch a list yourself.
+
+The list says which of these applies, and the dialog for which lists your bank
+asks for a TAN, as far as it said so or asked for one before.
+
+If a TAN is wrong or too late, or you refuse the approval in your bank's app, the
+synchronization asks for no further one: the other lists and the statements due
+wait for the next one, and the summary says so. Enter it with care then: banks
+may lock a TAN method after a few wrong TANs.
+
 An older list stays when a new one can't be fetched, or when your bank sends
 only a part of it. A note above the list says when it may not be up to date: after you sent
 an order that changes it, after restoring a backup, when the last fetch
@@ -1552,6 +1573,43 @@ that is shown, too. Only **Return Direct Debit** sends the return.
   Kontofux records it itself, unless it could be another debit's.
 - Kontofux can't tell two debits apart that have the same day, amount, creditor and
   references. After returning one, return the other in your bank's online banking.
+
+### Trusted recipients
+
+Many banks keep a list of recipients you trust, and may carry out transfers to
+them without asking for a TAN. Where your bank offers this online, open **Bank
+Connections** in the main menu, choose the connection and press **Trusted
+Recipients**. The row appears once Kontofux has talked to the bank, e.g. after a
+synchronization. The list belongs to your login, not to one account.
+**Fetch Trusted Recipients** gets it from your bank, which may ask for your PIN
+and a TAN. Kontofux doesn't keep it.
+
+- **New Trusted Recipient** (the plus button) takes a name for the entry, the
+  recipient's name and the IBAN. Fetch the list first: Kontofux compares your
+  order with it, so that nothing is added twice. Check the IBAN well: whoever can use your online
+  banking may then send money there without a TAN.
+- The pencil changes an entry. Some banks let you change only parts of it, or
+  nothing; the other fields can't be edited then. To change anything else, remove
+  the entry and add a new one. Kontofux never does that by itself.
+- The bin removes an entry. Your bank then asks for a TAN again for transfers to
+  this recipient.
+
+Before anything is sent you see every detail, for a change also what the entry
+said before. Your bank usually asks for a TAN for each of these orders. Before a change or a
+removal Kontofux reads your bank's list once more; if your bank wants a TAN for
+that, too, it asks twice, and each time the window says what the TAN is for. If
+the entry is no longer exactly as you saw it, nothing is sent: fetch the list
+again and look at it first. If your bank sent only a part of the list, Kontofux
+says so; whether the rest has another entry with the same number can't be seen
+then.
+
+If your bank doesn't answer, it isn't known whether it has carried the order out.
+Kontofux never sends it again by itself. **Payment Orders** shows it, and the next
+list you fetch settles it if it shows what became of it. Otherwise, e.g. if your
+bank sent only a part of the list before you added the recipient, look it up in
+your bank's online banking and record it there yourself. Until then the same
+order can't be sent again with this login. Kontofux never suggests
+trusting somebody, and trusts nobody by itself, e.g. after a transfer.
 
 ### Choosing a recipient
 
@@ -1663,7 +1721,8 @@ order ID and the reference the bank gave it, if it did.
 Always check payee and amount on your TAN device or in your banking app
 before confirming: that confirmation is what the bank executes. Kontofux
 shows the payment you are authorising in its TAN and approval dialogs for
-comparison.
+comparison. Some banks want a TAN for logging in first: that dialog says so and
+shows no payment. If your bank shows one then, cancel.
 
 ## Address book
 
@@ -1790,7 +1849,8 @@ transactions. It never touches your real data, and its window title starts
 with "DEMO". Online banking in this mode talks to no real bank. The demo
 database comes with a bank connection "Demo Bank (offline)" for its
 checking and savings accounts, so you can try transfers and standing
-orders, and return a direct debit, with every step a bank asks for: any PIN and any six-digit TAN are
+orders, return a direct debit, and change the trusted recipients of the connection
+(after a synchronization), with every step a bank asks for: any PIN and any six-digit TAN are
 accepted (except `000000`, which the demo bank refuses), larger amounts
 are approved "on another device" by themselves after a few seconds, and
 the payee check warns about a name that doesn't fit. After a synchronization

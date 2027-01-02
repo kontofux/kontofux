@@ -10,10 +10,12 @@
 //! is bounded.
 
 use kontofux_model::extras::Scope;
-use kontofux_model::{sepa, HeldStandingOrder, HeldTransfer, StandingOrderSuspension};
+use kontofux_model::{
+    sepa, Currency, HeldStandingOrder, HeldTransfer, Money, StandingOrderSuspension, TrustedPayeeOrder,
+};
 
 use super::{
-    FieldConversion, OrderRequest, OrderResult, OrderSummary, PaymentKind, PaymentOutcome, PaymentRequest,
+    FieldConversion, OrderKind, OrderRequest, OrderResult, OrderSummary, PaymentKind, PaymentOutcome, PaymentRequest,
     PreparedOrder, StandingOrderRequest, MAX_RECIPE_LEN,
 };
 use crate::held::{debit_payment, held_payment};
@@ -62,6 +64,12 @@ fn suspension(suspension: &StandingOrderSuspension) -> validate::Result {
     ensure(suspension.is_valid(), "suspension", "out of range")
 }
 
+impl Validate for TrustedPayeeOrder {
+    fn validate(&self) -> validate::Result {
+        ensure(self.is_valid(), "trusted_payee", "an entry that can't be named or sent")
+    }
+}
+
 impl Validate for OrderRequest {
     fn validate(&self) -> validate::Result {
         match self {
@@ -98,6 +106,7 @@ impl Validate for OrderRequest {
                 details.validate()?;
                 ensure(!details.is_business_to_business(), "debit.transaction_code", "not returnable")
             }
+            Self::TrustedPayee { order, .. } => order.validate(),
         }
     }
 }
@@ -116,7 +125,12 @@ impl Validate for OrderSummary {
         validate::short("summary.payee_name", &self.payee_name)?;
         validate::short("summary.payee_iban", &self.payee_iban)?;
         validate::opt_short("summary.payee_bic", &self.payee_bic)?;
-        positive("summary.amount", &self.amount)?;
+        match &self.kind {
+            OrderKind::TrustedPayee(_) => {
+                ensure(self.amount == Money::zero(Currency::EUR), "summary.amount", "for an order that pays nothing")?;
+            }
+            _ => positive("summary.amount", &self.amount)?,
+        }
         validate::short("summary.purpose", &self.purpose)?;
         validate::opt_short("summary.end_to_end_reference", &self.end_to_end_reference)?;
         if let Some(price) = &self.price {
@@ -124,11 +138,10 @@ impl Validate for OrderSummary {
             ensure(price.minor() >= 0, "summary.price", "negative")?;
         }
         match &self.kind {
-            super::OrderKind::StandingOrder(schedule) | super::OrderKind::ChangeStandingOrder { schedule, .. } => {
-                schedule.validate()
-            }
-            super::OrderKind::SuspendStandingOrder(skipped) => suspension(skipped),
-            super::OrderKind::ReturnDebit { details, .. } => details.validate(),
+            OrderKind::StandingOrder(schedule) | OrderKind::ChangeStandingOrder { schedule, .. } => schedule.validate(),
+            OrderKind::SuspendStandingOrder(skipped) => suspension(skipped),
+            OrderKind::ReturnDebit { details, .. } => details.validate(),
+            OrderKind::TrustedPayee(order) => order.validate(),
             _ => Ok(()),
         }
     }

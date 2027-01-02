@@ -14,13 +14,14 @@ use kontofux_banking_app::orders::UnrecognisedOrder;
 use kontofux_core::extras::keys;
 use kontofux_core::{
     BankExtras, Database, InstantStatus, NotSentReason, OtherOrderKind, PaymentOrder, PaymentOrderKind,
-    PaymentOrderState, TrackedStatus,
+    PaymentOrderState, Settings, TrackedStatus,
 };
 
 use crate::bank_details::plain_row as plain_row_of;
 use crate::dates::format_timestamp;
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::payment_form::format_amount;
 
 /// What kind of payment order `kind` is, e.g. "Instant transfer".
 pub fn kind_label(kind: &PaymentOrderKind) -> String {
@@ -76,6 +77,36 @@ pub fn sent_from(database: &Database, order: &PaymentOrder) -> (String, String) 
     }
     let connection = order.login_connection().and_then(|id| database.bank_connection(id));
     (gettext("Bank"), connection.map(|connection| connection.name.clone()).unwrap_or_default())
+}
+
+/// The line below an order's title: what it moves (or, for an order that
+/// pays nothing, what kind it is), its state and when it was made.
+pub fn order_line(settings: Settings, order: &PaymentOrder) -> String {
+    let what = if order.is_for_login() { kind_label(order.kind()) } else { format_amount(settings, order.amount()) };
+    // Translators: "<amount> · <state> · <date>" of a payment order.
+    gettext("{amount} · {state} · {date}")
+        .replace("{amount}", &what)
+        .replace("{state}", &order_state_label(order))
+        .replace("{date}", &format_timestamp(order.created_at()))
+}
+
+/// What the user does about an order whose outcome is unknown: a title and a
+/// text.
+pub fn unknown_texts(order: &PaymentOrder) -> (String, String) {
+    if order.trusted_payee_order().is_some() {
+        return (
+            gettext("Check Your Bank's List"),
+            gettext(
+                "Kontofux couldn't tell whether the bank has carried out this order. Fetch your bank's list of trusted recipients, then record what you found. Don't send the order again before.",
+            ),
+        );
+    }
+    (
+        gettext("Check Your Account"),
+        gettext(
+            "Kontofux couldn't tell whether the bank executed this order. Check your account, then record what you found. Don't send the order again before.",
+        ),
+    )
 }
 
 /// A state's label.
@@ -263,6 +294,29 @@ mod tests {
             database.record_payment_outcome(id, outcome, now).unwrap();
             assert_eq!(order_state_label(database.payment_order(id).unwrap()), label, "{instant_status:?}");
         }
+    }
+
+    /// An order that pays nothing has no amount, and the bank's list tells
+    /// what became of it, not an account.
+    #[test]
+    fn an_order_on_a_trusted_recipient_says_what_it_is() {
+        use kontofux_core::{offline_demo, TrustedPayeeList, TrustedPayeeOrder};
+        let entries = offline_demo::trusted_payees();
+        let list = TrustedPayeeList { entries: &entries, complete: true };
+        let removal = |entry: usize| {
+            let order = TrustedPayeeOrder::Remove(entries[entry].clone());
+            PaymentOrder::for_trusted_payee(1, &order, Some(list), Timestamp(1_794_830_400)).unwrap()
+        };
+        let line = order_line(Settings::default(), &removal(0));
+        assert!(line.starts_with("Trusted recipient removal · Checked · "), "{line}");
+        assert_eq!(Some(order_title(&removal(0))), entries[0].name);
+        assert_eq!(order_title(&removal(1)), "Trusted recipient removal");
+        assert!(unknown_texts(&removal(0)).1.contains("list of trusted recipients"));
+
+        let transfer = order_of(PaymentOrderKind::Transfer, 1);
+        let line = order_line(Settings::default(), &transfer);
+        assert!(line.contains("123") && !line.contains("Transfer"), "{line}");
+        assert!(unknown_texts(&transfer).1.contains("Check your account"));
     }
 
     /// An order of the history, of `kind` for `account_id`.

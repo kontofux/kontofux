@@ -129,7 +129,9 @@ fn write_new_copy_with(
     options.mode(0o600);
     let mut file = match options.open(&path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        // Where a directory has the name, Windows only says that access is
+        // denied.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists || fs::symlink_metadata(&path).is_ok() => {
             if !holds(&path, data) {
                 return Ok(Copied::NameTaken);
             }

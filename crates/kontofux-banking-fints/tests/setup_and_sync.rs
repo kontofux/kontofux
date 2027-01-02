@@ -631,7 +631,7 @@ fn a_refused_tan_that_closes_the_dialog_ends_the_sync_for_the_accounts_not_read_
     let results = app.fetch(&connection(&login), twice);
 
     let error = results[0].as_ref().unwrap_err();
-    assert_eq!(error.kind, BankErrorKind::Rejected);
+    assert_eq!(error.kind, BankErrorKind::TanRefused);
     assert_eq!(results[1].as_ref().unwrap_err(), error, "not tried in a dialog that's gone");
     assert_eq!(app.tan_prompts(), 1);
 }

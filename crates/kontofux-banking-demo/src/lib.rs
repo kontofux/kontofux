@@ -26,7 +26,10 @@
 //!   arrives by itself after a short pause;
 //! - the main account lists one standing order (the demo data's rent),
 //!   so changing, suspending and deleting one can be tried;
-//! - it also lists direct debits, so returning one can be tried.
+//! - it also lists direct debits, so returning one can be tried;
+//! - the login trusts two payees, so adding, changing and removing one can be
+//!   tried. The list needs a TAN of its own, also where it is read again before
+//!   a change or removal.
 //!
 //! Nothing is stored (no backend state, no record of orders) and nothing
 //! leaves the process: an accepted order changes nothing, anywhere. The
@@ -46,12 +49,12 @@ use kontofux_banking::types::{
 use kontofux_banking::{
     AccountData, AccountHeldOrders, BankBackend, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch,
     InstantAnswer, InstantOutcome, LoginInfo, LoginStatus, Operation, OrderRequest, OrderResult, PreparedOrder,
-    Progress, RemoteAccount, SecretPrompt, SetupRequest, SetupResponse, SyncHeldOrders, TanMethodInfo,
+    Progress, RemoteAccount, SecretPrompt, SetupRequest, SetupResponse, SyncHeldOrders, TanMethodInfo, TrustedPayees,
 };
 use kontofux_model::offline_demo::{self, DemoAccount};
 use kontofux_model::{
     AccountServices, Availability, BackendId, BankExtras, BankService, Currency, Date, InstantStatus,
-    ListedStandingOrder, ListedTransfer, MoreServices, ReturnableDebit,
+    ListedStandingOrder, ListedTransfer, MoreServices, ReturnableDebit, TrustedPayeeParts,
 };
 
 /// What the capabilities call the backend.
@@ -225,6 +228,7 @@ impl BankBackend for DemoBackend {
                 standing_orders: true,
                 standing_order_changes: true,
                 debit_returns: true,
+                trusted_payees: true,
             },
             tan_kinds: SupportedTanKinds { text: true, decoupled: true, ..SupportedTanKinds::default() },
         })
@@ -391,10 +395,25 @@ impl BankBackend for DemoBackend {
         log_in(op)?;
         Ok(HeldListing::all(returnable_debits(demo, self.today)))
     }
+
+    fn list_trusted_payees(&mut self, op: &Operation, connection: &ConnectionRef) -> Result<TrustedPayees, BankError> {
+        serves(connection)?;
+        log_in(op)?;
+        orders::authorize_list(op)?;
+        Ok(TrustedPayees {
+            listing: HeldListing::all(offline_demo::trusted_payees().into()),
+            changeable: Some(CHANGEABLE_PARTS),
+        })
+    }
 }
 
-/// What the demo bank offers for its accounts, as a real one reports it: what
-/// can be tried here, for every account alike.
+/// What of a trusted payee the demo bank lets a change touch: not the account,
+/// as some banks do.
+pub(crate) const CHANGEABLE_PARTS: TrustedPayeeParts =
+    TrustedPayeeParts { entry_name: true, name: true, account: false };
+
+/// What the demo bank offers for its login and accounts, as a real one reports
+/// it: what can be tried here, for every account alike.
 fn login_report() -> LoginReport {
     use Availability::{NotOffered, Offered};
     let mut more = MoreServices::default();
@@ -435,7 +454,14 @@ fn login_report() -> LoginReport {
         services,
     };
     let accounts = offline_demo::ACCOUNTS.iter().map(account).collect();
-    LoginReport { accounts, services: MoreServices::default(), tracked_orders: Vec::new() }
+    let mut services = MoreServices::default();
+    services.set(BankService::TrustedPayeeList, Offered, true);
+    for service in
+        [BankService::TrustedPayeeAddition, BankService::TrustedPayeeChange, BankService::TrustedPayeeRemoval]
+    {
+        services.set(service, Offered, true);
+    }
+    LoginReport { accounts, services, tracked_orders: Vec::new() }
 }
 
 #[cfg(test)]
@@ -593,7 +619,8 @@ pub(crate) mod tests {
             depot_movements: None,
         };
         let stranger = AccountRef { iban: Some("DE53123456780000004300".into()), ..AccountRef::default() };
-        let both = |account| HeldOrdersFetch { account, standing_orders: true, scheduled_transfers: true };
+        let both =
+            |account| HeldOrdersFetch { account, standing_orders: true, scheduled_transfers: true, ask_for_tan: false };
         let fetch = FetchRequest {
             accounts: vec![data],
             held_orders: vec![both(account(0)), both(stranger)],
@@ -638,6 +665,17 @@ pub(crate) mod tests {
         let savings = backend.list_returnable_debits(&operation(&script), &connection(), &account(3)).unwrap();
         assert_eq!(savings, HeldListing::all(vec![]));
         assert_eq!(script.prompts().len(), 2, "each asks for the PIN");
+    }
+
+    #[test]
+    fn the_login_lists_trusted_payees_with_a_tan() {
+        let script = ScriptedInteraction::new();
+        script.answer(pin());
+        script.answer(kontofux_banking::Answer::Secret(kontofux_banking::Secret::new("222222".into())));
+        let payees = DemoBackend::on(today()).list_trusted_payees(&operation(&script), &connection()).unwrap();
+        assert_eq!(payees.validate(), Ok(()));
+        assert_eq!(payees.listing.orders, offline_demo::trusted_payees());
+        assert_eq!(script.prompts().len(), 2);
     }
 
     #[test]

@@ -6,7 +6,7 @@
  */
 
 use super::*;
-use crate::extras::keys;
+use crate::extras::{keys, Scope};
 use crate::{
     AccountType, Availability, BackendId, BankAccount, BankExtras, ConnectionKind, Currency, FinTsPinTan, HeldPayment,
     HeldStandingOrder, HeldTransfer, LinkDecision, ListedSuspension, Money, PaymentDraft, PaymentOrder,
@@ -409,6 +409,120 @@ fn a_sync_stops_asking_for_a_list_that_keeps_failing_or_wants_a_tan() {
         attempt(&mut db, 29, outcome);
         assert!(asks(&db, 29), "{outcome:?}: asking costs nobody a TAN");
     }
+}
+
+/// A TAN the user skipped is asked for again on the next day, however often.
+#[test]
+fn a_sync_asks_for_a_skipped_list_again_on_the_next_day() {
+    let Setup { mut db, giro, .. } = setup();
+    let kind = HeldKind::StandingOrders;
+    db.set_held_fetching(giro, HeldFetching::Always);
+    for on in 1..=5 {
+        db.record_held_attempt(giro, FIRST, kind, HeldAttempt { day: day(on), outcome: HeldOutcome::Declined });
+        assert_eq!([on, on + 1].map(|on| db.asks_for_held_orders(giro, kind, day(on))), [false, true]);
+        assert_eq!(db.held_orders_left_alone_until(giro, kind, day(on)), Some(day(on + 1)));
+    }
+    assert_eq!(db.held_orders_attempt(giro, kind).1, 0, "no failed day");
+}
+
+/// Not every bank announces a TAN: what one wanted is known until a list comes
+/// that nobody could be asked a TAN for.
+#[test]
+fn a_bank_that_wanted_a_tan_is_remembered_until_it_wants_none() {
+    let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
+    for (kind, other) in [(kinds[0], kinds[1]), (kinds[1], kinds[0])] {
+        for outcome in [HeldOutcome::NeedsTan, HeldOutcome::Declined] {
+            let Setup { mut db, giro, .. } = setup();
+            let needs = |db: &Database| [kind, other].map(|kind| db.held_orders_need_tan(giro, kind));
+            let attempt = HeldAttempt { day: day(1), outcome };
+            db.record_held_attempt(giro, FIRST + 1, kind, attempt);
+            assert_eq!(needs(&db), [false, false], "another connection");
+            db.record_held_attempt(giro, FIRST, kind, attempt);
+            assert_eq!(needs(&db), [true, false]);
+            db.record_held_attempt(giro, FIRST, other, HeldAttempt { outcome: HeldOutcome::Failed, ..attempt });
+            db.store_held_orders(giro, read(HeldItems::StandingOrders(vec![])));
+            db.set_held_fetching(giro, HeldFetching::Always);
+            assert_eq!(needs(&db), [true, false], "{kind:?}: a list that came may have cost a TAN");
+
+            db.note_held_orders_want_tan(giro, FIRST, other, true);
+            db.note_held_orders_want_tan(giro, FIRST, kind, false);
+            assert_eq!(needs(&db), [false, true]);
+            db.note_held_orders_want_tan(giro, FIRST, other, false);
+            let extras = &db.account_link(giro).unwrap().extras;
+            assert_eq!(extras.get(keys::HELD_ORDERS_WANT_TAN), None);
+            assert_eq!(db.held_fetching(giro), HeldFetching::Always, "the choice stays");
+        }
+    }
+}
+
+#[test]
+fn the_user_chooses_when_the_lists_are_fetched() {
+    let Setup { mut db, giro, second, .. } = setup();
+    let kinds = [HeldKind::StandingOrders, HeldKind::ScheduledTransfers];
+    assert_eq!(db.held_fetching(giro), HeldFetching::WithoutTan, "nobody chose");
+    let name = |db: &Database| db.account_link(giro).unwrap().extras.text(keys::PRODUCT_NAME).map(str::to_owned);
+    let before = name(&db);
+    for (chosen, asks) in
+        [(HeldFetching::ByHand, false), (HeldFetching::Always, true), (HeldFetching::WithoutTan, true)]
+    {
+        assert!(db.set_held_fetching(giro, chosen));
+        assert!(!db.set_held_fetching(giro, chosen), "nothing changed");
+        assert_eq!(db.held_fetching(giro), chosen);
+        assert_eq!(kinds.map(|kind| db.asks_for_held_orders(giro, kind, day(29))), [asks; 2], "{chosen:?}");
+        assert_eq!(db.held_fetching(second), HeldFetching::WithoutTan, "one account's choice");
+        assert_eq!(name(&db), before, "what else the link keeps stays");
+    }
+    let cash = db.add_account("Bank", "Cash".to_string(), AccountType::Cash, Money::zero(Currency::EUR));
+    assert!(!db.set_held_fetching(cash, HeldFetching::Always), "no bank");
+
+    // A later version's choice asks nobody for a TAN.
+    let link = db.account_links.iter_mut().find(|link| link.account_id == giro).unwrap();
+    let mut extras = BankExtras::builder();
+    extras.put(keys::HELD_ORDERS_FETCHING, 3);
+    link.extras = extras.build();
+    assert_eq!(db.held_fetching(giro), HeldFetching::WithoutTan);
+}
+
+/// The choice is the user's: nothing a bank helper sends may hold it.
+#[test]
+fn no_bank_can_set_when_the_lists_are_fetched() {
+    let Setup { mut db, giro, .. } = setup();
+    db.set_held_fetching(giro, HeldFetching::Always);
+    let extras = &db.account_link(giro).unwrap().extras;
+    for scope in [Scope::Account, Scope::Transaction, Scope::Statement, Scope::Order] {
+        let mut sent = BankExtras::builder();
+        sent.put(keys::HELD_ORDERS_FETCHING, 2);
+        assert!(sent.build().check(scope).is_err(), "{scope:?}");
+        let kept = extras.updated(scope, &BankExtras::default());
+        assert_eq!(kept.get(keys::HELD_ORDERS_FETCHING), Some(1), "{scope:?}");
+    }
+}
+
+/// The choice belongs to the link: it stays when the same one is made again,
+/// and goes with it.
+#[test]
+fn the_choice_goes_with_the_link() {
+    let chosen = || {
+        let mut setup = setup();
+        setup.db.set_held_fetching(setup.giro, HeldFetching::Always);
+        setup
+    };
+    let Setup { mut db, first, other, giro, second } = chosen();
+    db.link_bank_accounts(first, &[(remote(GIRO), LinkDecision::Link(giro))]).unwrap();
+    assert_eq!(db.held_fetching(giro), HeldFetching::Always);
+    db.link_bank_accounts(first, &[(remote(GIRO), LinkDecision::Skip)]).unwrap();
+    assert_eq!(db.held_fetching(giro), HeldFetching::WithoutTan);
+    db.link_bank_accounts(first, &[(remote(GIRO), LinkDecision::Link(giro))]).unwrap();
+    assert_eq!(db.held_fetching(giro), HeldFetching::WithoutTan, "a new link");
+
+    let Setup { mut db, .. } = chosen();
+    db.switch_account_source(giro, other, &remote(GIRO), crate::SwitchStart::From(day(29))).unwrap();
+    assert_eq!(db.held_fetching(giro), HeldFetching::WithoutTan, "another bank");
+
+    let Setup { mut db, .. } = chosen();
+    let decisions = [(remote(GIRO), LinkDecision::Link(second)), (remote(SECOND), LinkDecision::Link(giro))];
+    db.link_bank_accounts(first, &decisions).unwrap();
+    assert_eq!([giro, second].map(|account| db.held_fetching(account)), [HeldFetching::WithoutTan; 2]);
 }
 
 /// The account went to another connection while the list was read: it is the

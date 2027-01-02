@@ -66,7 +66,7 @@ use kontofux_banking::types::{
 };
 use kontofux_banking::{
     BankBackend, BankError, FileContent, HeldListing, ImportFileKind, Operation, OrderRequest, OrderResult,
-    PreparedOrder, SetupRequest, SetupResponse,
+    PreparedOrder, SetupRequest, SetupResponse, TrustedPayees,
 };
 use kontofux_model::{BackendId, ListedStandingOrder, ListedTransfer, ReturnableDebit};
 
@@ -121,6 +121,7 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
                 standing_orders: true,
                 standing_order_changes: true,
                 debit_returns: true,
+                trusted_payees: true,
             },
             tan_kinds: SupportedTanKinds {
                 text: true,
@@ -205,6 +206,10 @@ impl<C: Connector> BankBackend for FintsBackend<C> {
         account: &AccountRef,
     ) -> Result<HeldListing<ReturnableDebit>, BankError> {
         listed::returnable_debits(&self.connector, op, connection, account)
+    }
+
+    fn list_trusted_payees(&mut self, op: &Operation, connection: &ConnectionRef) -> Result<TrustedPayees, BankError> {
+        listed::trusted_payees(&self.connector, op, connection)
     }
 }
 

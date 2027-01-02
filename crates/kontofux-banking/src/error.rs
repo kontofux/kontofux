@@ -91,6 +91,9 @@ pub enum BankErrorKind {
     RateLimited,
     /// The provider's service is not available now.
     ServiceUnavailable,
+    /// The bank refused a TAN (wrong, used before, too late), or the approval
+    /// in its app was refused. Nothing was carried out.
+    TanRefused,
 }
 
 /// What about a request breaks the bank's rules, where the backend can
@@ -130,6 +133,9 @@ pub enum RequestProblem {
     /// A file's dates could be read day first or month first, and none of
     /// them tells which: the user says ([`crate::ReadHints::date_order`]).
     AmbiguousDateOrder,
+    /// The bank doesn't list the entry the order changes or removes as it was
+    /// shown to the user, or not for sure: the user looks at the list again.
+    ListedEntryChanged,
 }
 
 /// A failed bank operation.

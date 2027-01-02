@@ -7,15 +7,17 @@
 
 //! The lists of the orders a bank holds, read along with a sync, against
 //! the library's mock bank: in the sync's own dialog, after all account
-//! data and before the statements. Nobody is ever asked for a TAN for them,
-//! and whatever goes wrong with them, the account data arrive.
+//! data and before the statements. Nobody is asked for a TAN for them unless the
+//! user wants them with one, and whatever goes wrong with them, the account
+//! data arrive.
 
 mod support;
 
+use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::{AccountFetch, AccountRef, DateRange, FetchRequest, FetchedData, SyncStatements};
 use kontofux_banking::{
-    AccountHeldOrders, BankBackend, BankErrorKind, Event, HeldOrdersFetch, OrderRequest, PaymentKind, PaymentOutcome,
-    PaymentRequest, Progress, Prompt, SyncHeldOrders, Validate,
+    AccountHeldOrders, Answer, BankBackend, BankErrorKind, Event, HeldOrdersFetch, Interrupted, OrderRequest,
+    PaymentKind, PaymentOutcome, PaymentRequest, Progress, Prompt, SyncHeldOrders, Validate,
 };
 use kontofux_banking_fints::mapping::bank_date;
 use kontofux_fints_banking::ops::{SepaDocument, StandingOrderSchedule as BankSchedule};
@@ -71,7 +73,12 @@ fn account(iban: &str) -> AccountRef {
 }
 
 fn both_lists(iban: &str) -> HeldOrdersFetch {
-    HeldOrdersFetch { account: account(iban), standing_orders: true, scheduled_transfers: true }
+    HeldOrdersFetch { account: account(iban), standing_orders: true, scheduled_transfers: true, ask_for_tan: false }
+}
+
+/// Both lists, also where the bank asks for a TAN.
+fn both_lists_with_a_tan(iban: &str) -> HeldOrdersFetch {
+    HeldOrdersFetch { ask_for_tan: true, ..both_lists(iban) }
 }
 
 /// A sync of both accounts with their lists and statements.
@@ -131,7 +138,9 @@ enum Became {
     NotOffered,
     NeedsTan,
     Failed(BankErrorKind),
+    Ended(BankErrorKind),
     NotTried,
+    Skipped,
 }
 
 fn became<T>(list: &Option<SyncHeldOrders<T>>) -> Became {
@@ -140,7 +149,9 @@ fn became<T>(list: &Option<SyncHeldOrders<T>>) -> Became {
         SyncHeldOrders::NotOffered => Became::NotOffered,
         SyncHeldOrders::NeedsTan => Became::NeedsTan,
         SyncHeldOrders::Failed(error) => Became::Failed(error.kind),
+        SyncHeldOrders::Ended(error) => Became::Ended(error.kind),
         SyncHeldOrders::NotTried => Became::NotTried,
+        SyncHeldOrders::Skipped => Became::Skipped,
     }
 }
 
@@ -328,19 +339,24 @@ fn a_tan_nobody_announced_is_never_caused_and_the_dialog_goes_on() {
         MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
         MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
     ];
-    for method in methods {
-        let scenario =
-            bank().tan_methods(vec![method.clone()]).sca(STANDING, Sca::Required).hipins_without_tan(STANDING);
+    for (method, list, segment) in
+        methods.iter().flat_map(|method| [(method, STANDING, "HKCDB"), (method, SCHEDULED, "HKCSB")])
+    {
+        let scenario = bank().tan_methods(vec![method.clone()]).sca(list, Sca::Required).hipins_without_tan(list);
         let mut app = App::with_method(scenario, method.id());
         let dialogs = app.mock.ledger().dialogs_opened();
 
         let data = sync(&mut app, &request());
 
-        assert_eq!(lists(&data), [(Became::NeedsTan, all(0)), (Became::NeedsTan, all(0))], "{method:?}");
+        let expected = match list {
+            STANDING => [(Became::NeedsTan, all(0)), (Became::NeedsTan, all(0))],
+            _ => [(all(3), Became::NeedsTan), (all(1), Became::NeedsTan)],
+        };
+        assert_eq!(lists(&data), expected, "{method:?} {segment}");
         assert!(statements_fetched(&data), "after them, in the same dialog");
         let ledger = app.mock.ledger();
         assert_eq!((ledger.dialogs_opened() - dialogs, ledger.status_requests()), (1, 0));
-        let asked: Vec<_> = ledger.messages().iter().filter(|message| message.contains("HKCDB")).collect();
+        let asked: Vec<_> = ledger.messages().iter().filter(|message| message.contains(segment)).collect();
         assert!(matches!(&asked[..], [once] if !once.contains("HKTAN")), "{asked:?}");
     }
 }
@@ -358,7 +374,7 @@ fn a_refusal_that_closes_the_dialog_leaves_the_rest_untried() {
     let data = sync(&mut App::new(scenario), &request());
 
     let lists = lists(&data);
-    assert!(lists[0].0 == all(3) && matches!(lists[0].1, Became::Failed(_)), "{lists:?}");
+    assert!(lists[0].0 == all(3) && matches!(lists[0].1, Became::Ended(_)), "{lists:?}");
     assert_eq!(lists[1], (Became::NotTried, Became::NotTried));
     assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
 }
@@ -403,7 +419,7 @@ fn a_list_that_ends_the_dialog_costs_no_account_data() {
 
         let lists = lists(&data);
         assert_eq!(lists[0].0, all(3), "read before");
-        assert!(matches!(lists[0].1, Became::Failed(_)), "{lists:?}");
+        assert!(matches!(lists[0].1, Became::Ended(_)), "{lists:?}");
         assert_eq!(lists[1], (Became::NotTried, Became::NotTried));
         assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried));
     }
@@ -422,6 +438,185 @@ fn lists_never_log_in_again() {
 
     assert_eq!(lists(&data), [(Became::NotTried, Became::NotTried), (Became::NotTried, Became::NotTried)]);
     assert!(statements_fetched(&data), "the statements log in for themselves, as before");
+}
+
+/// Runs the sync `request` with the PIN and what `script` adds; only the PIN and
+/// TANs or approvals that may be skipped are asked for. The number of those.
+fn sync_asking(
+    app: &mut App,
+    request: &FetchRequest,
+    script: impl FnOnce(&ScriptedInteraction),
+) -> (FetchedData, usize) {
+    let data = app
+        .run(
+            |interaction| {
+                answers(interaction, &[fixtures::PIN]);
+                script(interaction);
+            },
+            |backend, op| backend.fetch_account_data(op, &connection(), request),
+        )
+        .unwrap();
+    assert!(data.answers(request), "{data:?}");
+    assert_eq!(data.validate(), Ok(()));
+    let prompts = app.script.prompts();
+    let (pin, others) = prompts.split_first().unwrap();
+    assert!(matches!(pin, Prompt::Secret(_)) && others.iter().all(Prompt::is_skippable), "{prompts:?}");
+    assert!(data.accounts.iter().all(|result| result.outcome.as_ref().is_ok_and(|data| data.booked_balance.is_some())));
+    (data, others.len())
+}
+
+/// Both accounts' lists, with a TAN where the bank wants one.
+fn asking_request() -> FetchRequest {
+    let ibans = [fixtures::IBAN, fixtures::SECOND_IBAN];
+    FetchRequest { held_orders: ibans.map(both_lists_with_a_tan).into(), ..request() }
+}
+
+/// Where the user wants the lists with a TAN, each list the bank wants one for
+/// asks for it, announced or not.
+#[test]
+fn a_list_the_user_wants_with_a_tan_comes_once_it_is_given() {
+    let methods = [
+        MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
+        MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
+    ];
+    for (method, announced) in methods.iter().flat_map(|method| [(method, true), (method, false)]) {
+        let mut scenario =
+            bank().standing_orders_per_page(50).tan_methods(vec![method.clone()]).sca(STANDING, Sca::Required);
+        if !announced {
+            scenario = scenario.hipins_without_tan(STANDING);
+        }
+        let mut app = App::with_method(scenario, method.id());
+        let dialogs = app.mock.ledger().dialogs_opened();
+
+        let (data, asked) = sync_asking(&mut app, &asking_request(), |script| {
+            for _ in 0..2 {
+                match method.id() == fixtures::decoupled_method() {
+                    true => script.answer(Answer::CheckNow),
+                    false => answers(script, &[fixtures::TAN]),
+                }
+            }
+        });
+
+        assert_eq!((lists(&data), asked), (vec![(all(3), all(0)), (all(1), all(0))], 2), "{method:?} {announced}");
+        assert!(statements_fetched(&data));
+        assert_eq!(app.mock.ledger().dialogs_opened() - dialogs, 1);
+        let Some(SyncHeldOrders::Read(standing)) = &data.held_orders[0].standing_orders else { panic!("{data:?}") };
+        assert!(standing.orders.iter().all(|order| order.backend_ref.is_none()), "nothing that names them");
+    }
+}
+
+/// A skipped TAN costs its own list and nothing else, and leaves nothing behind
+/// for the next sync.
+#[test]
+fn a_skipped_tan_costs_only_its_list() {
+    for method in [
+        MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
+        MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
+    ] {
+        let scenario = bank().tan_methods(vec![method.clone()]).sca(STANDING, Sca::Required);
+        let mut app = App::with_method(scenario, method.id());
+        let dialogs = app.mock.ledger().dialogs_opened();
+
+        let (data, asked) = sync_asking(&mut app, &asking_request(), |script| {
+            script.answer(Answer::Skip);
+            script.answer(Answer::Skip);
+        });
+
+        assert_eq!((lists(&data), asked), (vec![(Became::Skipped, all(0)), (Became::Skipped, all(0))], 2));
+        assert!(statements_fetched(&data), "after them, in the same dialog");
+        let ledger = app.mock.ledger();
+        assert_eq!((ledger.dialogs_opened() - dialogs, ledger.status_requests()), (1, 0));
+        drop(ledger);
+        assert_eq!(lists(&sync(&mut app, &request()))[0], (Became::NeedsTan, all(0)));
+    }
+}
+
+/// Whatever else becomes of the TAN, the account data and the lists read before
+/// are there.
+#[test]
+fn a_tan_that_goes_wrong_never_costs_the_account_data() {
+    let asking = || App::new(bank().sca(STANDING, Sca::Required));
+    let without = both_lists(fixtures::SECOND_IBAN);
+    let mixed = FetchRequest { held_orders: vec![both_lists_with_a_tan(fixtures::IBAN), without], ..request() };
+    let not_asked = (Became::NeedsTan, all(0));
+
+    let (data, _) = sync_asking(&mut asking(), &mixed, |script| answers(script, &["000000"]));
+    assert_eq!(lists(&data), [(Became::Ended(BankErrorKind::TanRefused), Became::NotTried), not_asked]);
+
+    let (data, _) = sync_asking(&mut asking(), &mixed, |script| script.answer(Answer::Cancel));
+    assert_eq!(lists(&data), [(Became::NotTried, Became::NotTried), not_asked], "cancelled");
+
+    let (data, _) = sync_asking(&mut asking(), &mixed, |script| script.fail(Interrupted::TimedOut));
+    assert_eq!(lists(&data), [(Became::Skipped, Became::NotTried), not_asked], "nobody answered in time");
+}
+
+/// How a status request is answered when the user refuses the approval in the
+/// bank's app: 9941 for the `HKTAN`.
+fn approval_refused() -> Vec<Reshape> {
+    let hktan = Target::Segment(SegmentId::from_static("HKTAN"));
+    vec![
+        Reshape::MessageCode(ReturnCode::PARTLY_FAULTY),
+        Reshape::Clear(hktan),
+        Reshape::add(hktan, ReturnCode::TAN_INVALID),
+        Reshape::Omit(SegmentId::from_static("HITAN")),
+    ]
+}
+
+/// After a refused TAN or approval nothing that could ask for another one has
+/// its turn: a generator out of step would give only wrong ones, and a bank
+/// may lock the TAN method after a few.
+#[test]
+fn after_a_refused_tan_nobody_is_asked_for_another_one() {
+    let methods = [
+        MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
+        MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
+    ];
+    for method in methods {
+        let decoupled = method.id() == fixtures::decoupled_method();
+        let mut scenario = bank()
+            .standing_orders_per_page(50)
+            .tan_methods(vec![method.clone()])
+            .sca(STANDING, Sca::Required)
+            .sca(SCHEDULED, Sca::Required)
+            .sca(Transaction::ElectronicStatementPdf, Sca::Required);
+        if decoupled {
+            scenario = scenario.reshape(At::StatusRequest, approval_refused());
+        }
+        let mut app = App::with_method(scenario, method.id());
+
+        let (data, asked) = sync_asking(&mut app, &asking_request(), |script| match decoupled {
+            true => script.answer(Answer::CheckNow),
+            false => answers(script, &["000000"]),
+        });
+
+        assert_eq!(asked, 1, "{method:?}");
+        let refused = (Became::Ended(BankErrorKind::TanRefused), Became::NotTried);
+        assert_eq!(lists(&data), [refused, (Became::NotTried, Became::NotTried)], "{method:?}");
+        assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
+    }
+}
+
+/// What may ask comes after everything that never does, whatever the order in
+/// the request.
+#[test]
+fn lists_that_may_ask_come_after_those_that_dont() {
+    let mut app = App::new(bank());
+    let held_orders = vec![both_lists_with_a_tan(fixtures::IBAN), both_lists(fixtures::SECOND_IBAN)];
+
+    let (data, asked) = sync_asking(&mut app, &FetchRequest { held_orders, ..request() }, |_| {});
+
+    assert_eq!((lists(&data), asked), (vec![(all(3), all(0)), (all(1), all(0))], 0), "each in its place");
+    let expected = [
+        Progress::StandingOrders { account: 1 },
+        Progress::ScheduledTransfers { account: 1 },
+        Progress::StandingOrders { account: 0 },
+        Progress::ScheduledTransfers { account: 0 },
+        Progress::Statements { account: 0 },
+        Progress::Statements { account: 1 },
+    ];
+    let steps = steps(&app);
+    let first = steps.iter().position(|step| matches!(step, Progress::StandingOrders { .. })).unwrap();
+    assert_eq!(steps[first..], expected, "and each read once");
 }
 
 /// Beyond what a list takes the orders are left out and counted: the bank

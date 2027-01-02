@@ -304,11 +304,12 @@ pub enum Event {
     ConsentExpires { until: Date },
 }
 
-/// A step of a fetch ([`Event::Progress`]). Accounts are named by their
+/// A step of a fetch, or of sending an order ([`Event::Progress`]). Accounts are named by their
 /// index in the request, so only the app words them, from its own data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Progress {
-    /// Logging in, before anything is fetched.
+    /// Logging in, before anything is fetched or an order is sent. Until the
+    /// next step, what the bank asks for is not about the order.
     LoggingIn,
     /// The balances, transactions or securities of account `account` of
     /// [`crate::FetchRequest::accounts`].
@@ -322,6 +323,13 @@ pub enum Progress {
     /// [`crate::FetchRequest::statements`] or
     /// [`crate::StatementsRequest::accounts`].
     Statements { account: u32 },
+    /// The payees the login trusts, read to compare them before an order on
+    /// one of them is sent
+    /// ([`crate::OrderRequest::is_compared_before_sending`]). Until
+    /// [`Progress::Order`], what the bank asks for is not about the order.
+    TrustedPayees,
+    /// The order itself, after the login and what was read before it.
+    Order,
 }
 
 /// What a backend left out of a list of the bank's ([`Event::LeftOut`]).

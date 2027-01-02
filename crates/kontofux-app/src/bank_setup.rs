@@ -148,7 +148,12 @@ pub fn tan_media_of(result: Result<SetupResponse, BankFailure>) -> Result<Vec<Ta
     match result {
         Ok(SetupResponse::TanMedia(media)) => Ok(media),
         Ok(_) => Err(BankFailure::Interrupted("unexpected response".into())),
-        Err(BankFailure::Bank(error)) if matches!(error.kind, BankErrorKind::Unsupported | BankErrorKind::Rejected) => {
+        Err(BankFailure::Bank(error))
+            if matches!(
+                error.kind,
+                BankErrorKind::Unsupported | BankErrorKind::Rejected | BankErrorKind::TanRefused
+            ) =>
+        {
             log::info!("The bank did not list the TAN media: {error}");
             Ok(Vec::new())
         }

@@ -19,7 +19,7 @@ use std::time::Duration;
 use kontofux_model::BackendState;
 
 use crate::operation::{Interaction, Interrupted};
-use crate::prompt::{Answer, Event, Prompt};
+use crate::prompt::{Answer, Event, Progress, Prompt};
 use crate::types::Statement;
 
 /// What the scripted user does when asked: answer, let the time pass
@@ -35,6 +35,8 @@ enum Reply {
 struct Script {
     replies: VecDeque<Reply>,
     prompts: Vec<Prompt>,
+    /// The step reported last when each prompt was shown.
+    prompted_during: Vec<Option<Progress>>,
     /// Prompts closed by the backend before they were answered.
     closed: usize,
     open: bool,
@@ -119,6 +121,11 @@ impl ScriptedInteraction {
         self.script.borrow().prompts.clone()
     }
 
+    /// The step the backend had reported last when it showed each prompt.
+    pub fn prompted_during(&self) -> Vec<Option<Progress>> {
+        self.script.borrow().prompted_during.clone()
+    }
+
     /// How many prompts the backend closed before they were answered.
     pub fn closed_prompts(&self) -> usize {
         self.script.borrow().closed
@@ -140,6 +147,11 @@ impl Interaction for ScriptedInteraction {
         let mut script = self.script.borrow_mut();
         assert!(!script.open, "a prompt while another one is open");
         script.prompts.push(prompt.clone());
+        let step = script.events.iter().rev().find_map(|event| match event {
+            Event::Progress(step) => Some(*step),
+            _ => None,
+        });
+        script.prompted_during.push(step);
         script.open = true;
         Ok(())
     }

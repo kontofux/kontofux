@@ -22,6 +22,10 @@
 //! marks it outdated in the change that stores the order as being sent; the
 //! list itself is never changed by guess.
 //!
+//! When the lists are fetched is the user's choice for the account
+//! ([`HeldFetching`]), kept with its link to the bank. So is for which the bank
+//! wanted a TAN ([`Database::held_orders_need_tan`]).
+//!
 //! A list belongs to the link between an account and its bank: it goes with
 //! that link (`Database::end_links`), whichever way that ends. A backup's
 //! lists may be old, so a restore marks them outdated
@@ -34,8 +38,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::extras::keys;
 use crate::reports::awaited_transfers;
-use crate::{Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
+use crate::{AccountLink, BankService, Database, Date, ListedStandingOrder, ListedTransfer, Timestamp};
 
 /// The most orders kept of one list; the bank's others are counted.
 pub const MAX_HELD_ORDERS: usize = 1_000;
@@ -151,14 +156,64 @@ pub enum HeldOutcome {
     /// The bank answered with an error, or with a list cut short that
     /// couldn't take the place of the last one.
     Failed,
-    /// The bank gives the list only with a TAN; a sync leaves it out without
-    /// asking for one. No failure.
+    /// The bank gives the list only with a TAN, and the sync was not to ask
+    /// for one ([`HeldFetching`]). No failure.
     NeedsTan,
-    /// The user skipped the TAN or the PIN. No failure. A sync asks for
-    /// neither on behalf of a list, so nothing notes this now.
+    /// The user skipped the TAN a sync asked for. No failure; a sync asks
+    /// again on the next day.
     Declined,
     /// The bank doesn't offer the list for this account.
     NotOffered,
+}
+
+/// When an account's lists are fetched, one choice for both kinds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeldFetching {
+    /// Nobody chose: with each synchronization, which goes without a list the
+    /// bank wants a TAN for.
+    #[default]
+    WithoutTan,
+    /// With each synchronization, which asks for a TAN where the bank wants
+    /// one.
+    Always,
+    /// Only when the user asks for a list.
+    ByHand,
+}
+
+impl HeldFetching {
+    /// As [`keys::HELD_ORDERS_FETCHING`] has it; a number of a later version
+    /// counts as no choice, which asks nobody for a TAN.
+    fn of(number: Option<i64>) -> Self {
+        match number {
+            Some(1) => Self::Always,
+            Some(2) => Self::ByHand,
+            _ => Self::WithoutTan,
+        }
+    }
+
+    fn number(self) -> Option<i64> {
+        match self {
+            Self::WithoutTan => None,
+            Self::Always => Some(1),
+            Self::ByHand => Some(2),
+        }
+    }
+}
+
+impl HeldKind {
+    /// In [`keys::HELD_ORDERS_WANT_TAN`].
+    fn bit(self) -> i64 {
+        match self {
+            Self::StandingOrders => 1,
+            Self::ScheduledTransfers => 2,
+        }
+    }
+}
+
+/// The lists the bank behind `link` turned out to want a TAN for, as
+/// [`keys::HELD_ORDERS_WANT_TAN`] has them.
+fn lists_wanting_a_tan(link: &AccountLink) -> i64 {
+    link.extras.get(keys::HELD_ORDERS_WANT_TAN).unwrap_or(0)
 }
 
 /// What Kontofux knows about the orders of one kind an account's bank holds.
@@ -366,19 +421,85 @@ impl Database {
         }
     }
 
-    /// Whether a sync on `today` asks the account's bank for the list: not
-    /// again on a day it failed, so that a list over which the whole sync
-    /// breaks down can't cost the next one its data too; and for a week not
-    /// after it failed on several days. One that needs a TAN is asked for
-    /// again: that causes none, and tells when the bank wants it no more.
+    /// Whether a sync on `today` asks the account's bank for the list: unless
+    /// the user fetches it by hand, or it is left alone for now
+    /// ([`Self::held_orders_left_alone_until`]).
     pub fn asks_for_held_orders(&self, account_id: u64, kind: HeldKind, today: Date) -> bool {
-        match self.held_orders_attempt(account_id, kind) {
-            (Some(HeldAttempt { day, outcome: HeldOutcome::Failed }), failed_days) => {
-                let pause = if failed_days >= MAX_FAILED_DAYS { PAUSE_DAYS } else { 1 };
-                // Asks also if the clock was wrong and the attempt lies ahead.
-                !(0..pause).contains(&(today.day_number() - day.day_number()))
-            }
-            _ => true,
+        self.held_fetching(account_id) != HeldFetching::ByHand
+            && self.held_orders_left_alone_until(account_id, kind, today).is_none()
+    }
+
+    /// The day from which a sync asks for the list again, if it doesn't on
+    /// `today`: not again on a day it failed, so that a list over which the
+    /// whole sync breaks down can't cost the next one its data too, and for a
+    /// week not after it failed on several days; nor on the day the user
+    /// skipped its TAN. One that needs a TAN nobody was asked for is asked for
+    /// again: that causes none, and tells when the bank wants it no more.
+    pub fn held_orders_left_alone_until(&self, account_id: u64, kind: HeldKind, today: Date) -> Option<Date> {
+        let (attempt, failed_days) = self.held_orders_attempt(account_id, kind);
+        let attempt = attempt?;
+        let pause = match attempt.outcome {
+            HeldOutcome::Failed if failed_days >= MAX_FAILED_DAYS => PAUSE_DAYS,
+            HeldOutcome::Failed | HeldOutcome::Declined => 1,
+            HeldOutcome::Done | HeldOutcome::NeedsTan | HeldOutcome::NotOffered => return None,
+        };
+        // Asks also if the clock was wrong and the attempt lies ahead.
+        let since = attempt.day.days_until(today);
+        (0..pause).contains(&since).then(|| today.add_days(pause - since))
+    }
+
+    /// When the lists of the account are fetched, as the user chose.
+    pub fn held_fetching(&self, account_id: u64) -> HeldFetching {
+        let chosen = self.account_link(account_id).and_then(|link| link.extras.get(keys::HELD_ORDERS_FETCHING));
+        HeldFetching::of(chosen)
+    }
+
+    /// Keeps when the user wants the lists of the account fetched. Whether
+    /// that changed anything: not for an account without a link to a bank.
+    pub fn set_held_fetching(&mut self, account_id: u64, chosen: HeldFetching) -> bool {
+        if self.held_fetching(account_id) == chosen {
+            return false;
+        }
+        let Some(link) = self.account_links.iter_mut().find(|link| link.account_id == account_id) else {
+            return false;
+        };
+        let mut extras = link.extras.edit();
+        extras.remove(keys::HELD_ORDERS_FETCHING.number());
+        extras.put(keys::HELD_ORDERS_FETCHING, chosen.number());
+        link.extras = extras.build();
+        true
+    }
+
+    /// Whether the account's bank wants a TAN for the list: it announces one,
+    /// or wanted one the last time anything showed it
+    /// ([`Self::note_held_orders_want_tan`]).
+    pub fn held_orders_need_tan(&self, account_id: u64, kind: HeldKind) -> bool {
+        let service = match kind {
+            HeldKind::StandingOrders => BankService::StandingOrderList,
+            HeldKind::ScheduledTransfers => BankService::ScheduledTransferList,
+        };
+        self.account_link(account_id).is_some_and(|link| {
+            link.services.is_some_and(|services| services.more.needs_tan(service))
+                || lists_wanting_a_tan(link) & kind.bit() != 0
+        })
+    }
+
+    /// Takes note whether the bank behind `connection_id` wants a TAN for the
+    /// account's list, as reading it showed: it asked for one, or gave the list
+    /// where nobody could be asked. A list read after a TAN may have been asked
+    /// for shows nothing. Nothing for an account that isn't linked to that
+    /// connection (any more).
+    pub fn note_held_orders_want_tan(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, wants: bool) {
+        let links = self.account_links.iter_mut();
+        let mut links = links.filter(|link| link.connection_id == connection_id);
+        let Some(link) = links.find(|link| link.account_id == account_id) else { return };
+        let before = lists_wanting_a_tan(link);
+        let now = if wants { before | kind.bit() } else { before & !kind.bit() };
+        if now != before {
+            let mut extras = link.extras.edit();
+            extras.remove(keys::HELD_ORDERS_WANT_TAN.number());
+            extras.put(keys::HELD_ORDERS_WANT_TAN, (now != 0).then_some(now));
+            link.extras = extras.build();
         }
     }
 
@@ -386,6 +507,9 @@ impl Database {
     /// the last list stays. Nothing for an account that isn't linked to that
     /// connection (any more).
     pub fn record_held_attempt(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, attempt: HeldAttempt) {
+        if matches!(attempt.outcome, HeldOutcome::NeedsTan | HeldOutcome::Declined) {
+            self.note_held_orders_want_tan(account_id, connection_id, kind, true);
+        }
         let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else { return };
         held.record(attempt);
     }

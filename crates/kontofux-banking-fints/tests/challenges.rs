@@ -242,7 +242,7 @@ fn a_wrong_tan_is_the_banks_refusal_and_the_pin_was_accepted() {
     run.script.answer(pin(fixtures::PIN));
     run.script.answer(pin("000000"));
 
-    assert_eq!(kind(read_balance(&mut run).unwrap_err()), BankErrorKind::Rejected);
+    assert_eq!(kind(read_balance(&mut run).unwrap_err()), BankErrorKind::TanRefused);
     assert_eq!(pin_verdicts(&run), [true]);
 }
 

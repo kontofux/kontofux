@@ -23,13 +23,16 @@
 //!
 //! The user asks for one list ([`standing_orders`],
 //! [`scheduled_transfers`], and of the direct debits that can be returned
-//! [`returnable_debits`]). A sync brings those of several accounts along
-//! ([`fetch_with_sync`]), in its dialog and after all account data, and
-//! whatever goes wrong with one is only its own result. They never cause a TAN
-//! or an approval: a list the bank announces one for isn't asked for, and the
-//! others are asked for without one, so that a bank that wants one all the same
-//! can only refuse. Nor do they log in again where something before them ended
-//! the dialog.
+//! [`returnable_debits`]; of the payees the login trusts [`trusted_payees`]).
+//! A sync brings those of several accounts along
+//! ([`Along`]), in its dialog and after all account data, and whatever goes
+//! wrong with one is only its own result. They cause a TAN or an approval only
+//! where the user wants that for the account
+//! ([`HeldOrdersFetch::ask_for_tan`]), and it can be skipped; a wrong one ends
+//! everything of the sync that is still to come. Otherwise a list
+//! the bank announces one for isn't asked for, and the others are asked for
+//! without one, so that a bank that wants one all the same can only refuse.
+//! None of them logs in again where something before them ended the dialog.
 //!
 //! Only counts and times are logged, never what an order says.
 
@@ -39,19 +42,21 @@ use kontofux_banking::types::{AccountRef, ConnectionRef};
 use kontofux_banking::validate::{MAX_HELD_ORDERS, MAX_HELD_ORDERS_TOTAL};
 use kontofux_banking::{
     AccountHeldOrders, BankError, BankErrorKind, Event, HeldListing, HeldOrdersFetch, LeftOut, Operation, Progress,
-    SyncHeldOrders,
+    SyncHeldOrders, TrustedPayees,
 };
 use kontofux_fints_banking::ops::{PendingTransfer, StandingOrder as BankStanding, Suspension};
-use kontofux_fints_banking::{Account, Error, Gap, Listed, NotOffered, Payment, Period, Reply};
+use kontofux_fints_banking::{
+    Account, Error, Gap, Listed, NotOffered, Payment, Period, Reply, TrustedPayee as BankPayee,
+};
 use kontofux_model::{
     Availability, BankExtras, HeldPayment, ListedStandingOrder, ListedSuspension, ListedTransfer, ReturnableDebit,
-    StandingOrderSuspension,
+    StandingOrderSuspension, TrustedPayee, TrustedPayeeParts,
 };
 
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::login::{LoginOperation, Turn};
-use crate::orders::{listed_debit, listed_schedule};
+use crate::orders::{any_account, listed_debit, listed_payee, listed_schedule};
 use crate::services::{self, HeldList};
 use crate::store::Checkpoints;
 use crate::{held_ref, identity, mapping};
@@ -106,6 +111,43 @@ pub fn returnable_debits<C: Connector>(
     })
 }
 
+/// The payees the login trusts, and what of them the bank lets a change touch.
+///
+/// # Errors
+///
+/// As [`standing_orders`].
+pub fn trusted_payees<C: Connector>(
+    connector: &C,
+    op: &Operation,
+    connection: &ConnectionRef,
+) -> Result<TrustedPayees, BankError> {
+    let mut login = LoginOperation::open(connector, op, connection, Checkpoints::Unavailable)?;
+    let read = trusted_payees_in(&mut login);
+    login.finish();
+    let (read, changeable) = read?;
+    Ok(TrustedPayees { listing: read.up_to(MAX_HELD_ORDERS), changeable })
+}
+
+fn trusted_payees_in<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+) -> Result<(Read<TrustedPayee>, Option<TrustedPayeeParts>), BankError> {
+    login.log_in()?;
+    let account = any_account(&login.accounts()?)?;
+    let listed = login.session().run(|bank, credentials| bank.trusted_payees(credentials, &account));
+    let read = read(listed, listed_payee)?;
+    Ok((read, services::changeable_parts(&login.bank.capabilities())))
+}
+
+/// The entries of the trusted payees as the library has them, as far as they
+/// could be read, in the open dialog of `login`.
+pub(crate) fn trusted_entries<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    account: &Account,
+) -> Result<Vec<BankPayee>, Failure> {
+    let listed = login.session().run(|bank, credentials| bank.trusted_payees(credentials, account));
+    Ok(read(listed, |entry: &BankPayee| Some(entry.clone()))?.orders)
+}
+
 /// Lists with `read` what the bank holds for `wanted`, in one operation;
 /// says what is missing in the list.
 fn list<C: Connector, T>(
@@ -143,52 +185,83 @@ fn list_in<C: Connector, T>(
     Ok(read(login, &account)?)
 }
 
-/// Reads the lists `wanted` names of those of the login's `accounts`, in the
-/// open dialog of `login`; one result per entry, in its order. The orders
-/// come without references, and at most as many as a response may carry.
-pub fn fetch_with_sync<C: Connector>(
-    login: &mut LoginOperation<'_, C>,
-    accounts: &[Account],
-    wanted: &[HeldOrdersFetch],
-) -> Vec<AccountHeldOrders> {
-    let mut room = Room(MAX_HELD_ORDERS_TOTAL);
-    (0_u32..)
-        .zip(wanted)
-        .map(|(account, fetch)| AccountHeldOrders {
-            account: fetch.account.clone(),
-            standing_orders: fetch.standing_orders.then(|| {
-                read_along(login, accounts, &fetch.account, HeldList::StandingOrders, &mut room, |login, known| {
-                    login.op().emit(Event::Progress(Progress::StandingOrders { account }));
-                    let listed = login
-                        .session()
-                        .run_without_tan(|bank, credentials| bank.standing_orders_without_tan(credentials, known));
-                    let mut read = read(listed, standing_order)?;
-                    read.orders.iter_mut().for_each(|order| order.backend_ref = None);
-                    Ok(read)
-                })
-            }),
-            scheduled_transfers: fetch.scheduled_transfers.then(|| {
-                read_along(login, accounts, &fetch.account, HeldList::ScheduledTransfers, &mut room, |login, known| {
-                    login.op().emit(Event::Progress(Progress::ScheduledTransfers { account }));
-                    let listed = login
-                        .session()
-                        .run_without_tan(|bank, credentials| bank.scheduled_transfers_without_tan(credentials, known));
-                    let mut read = read(listed, scheduled_transfer)?;
-                    read.orders.iter_mut().for_each(|transfer| transfer.backend_ref = None);
-                    Ok(read)
-                })
-            }),
-        })
-        .collect()
+/// The lists a sync brings along, read in two goes: what may ask the user for
+/// something comes after everything that never does.
+pub struct Along<'a> {
+    wanted: &'a [HeldOrdersFetch],
+    /// One per entry of `wanted`, not tried until its go.
+    results: Vec<AccountHeldOrders>,
+    room: Room,
 }
 
-/// Reads one `list` of the account `wanted` with `read` along with a sync,
-/// where the bank gives it without a TAN; as many orders as there is `room`
-/// for in the response.
+impl<'a> Along<'a> {
+    pub fn new(wanted: &'a [HeldOrdersFetch]) -> Self {
+        let not_tried = |fetch: &HeldOrdersFetch| AccountHeldOrders {
+            account: fetch.account.clone(),
+            standing_orders: fetch.standing_orders.then_some(SyncHeldOrders::NotTried),
+            scheduled_transfers: fetch.scheduled_transfers.then_some(SyncHeldOrders::NotTried),
+        };
+        Self { wanted, results: wanted.iter().map(not_tried).collect(), room: Room(MAX_HELD_ORDERS_TOTAL) }
+    }
+
+    /// Reads the lists of those of the login's `accounts` for which a TAN may
+    /// be asked for or may not, as `ask_for_tan` says, in the open dialog of
+    /// `login`. Where it may, the user may skip it, from now on for whatever
+    /// the operation still asks.
+    pub fn read<C: Connector>(&mut self, login: &mut LoginOperation<'_, C>, accounts: &[Account], ask_for_tan: bool) {
+        let turns = (0_u32..).zip(self.wanted).zip(&mut self.results);
+        for ((index, fetch), result) in turns.filter(|((_, fetch), _)| fetch.ask_for_tan == ask_for_tan) {
+            if ask_for_tan {
+                login.let_user_skip();
+            }
+            let room = &mut self.room;
+            if let Some(result) = &mut result.standing_orders {
+                *result = read_along(login, accounts, fetch, HeldList::StandingOrders, room, |login, account| {
+                    login.op().emit(Event::Progress(Progress::StandingOrders { account: index }));
+                    let mut read = if ask_for_tan {
+                        read_standing_orders(login, account)?
+                    } else {
+                        let listed = login.session().run_without_tan(|bank, credentials| {
+                            bank.standing_orders_without_tan(credentials, account)
+                        });
+                        read(listed, standing_order)?
+                    };
+                    read.orders.iter_mut().for_each(|order| order.backend_ref = None);
+                    Ok(read)
+                });
+            }
+            if let Some(result) = &mut result.scheduled_transfers {
+                *result = read_along(login, accounts, fetch, HeldList::ScheduledTransfers, room, |login, account| {
+                    login.op().emit(Event::Progress(Progress::ScheduledTransfers { account: index }));
+                    let mut read = if ask_for_tan {
+                        read_scheduled_transfers(login, account)?
+                    } else {
+                        let listed = login.session().run_without_tan(|bank, credentials| {
+                            bank.scheduled_transfers_without_tan(credentials, account)
+                        });
+                        read(listed, scheduled_transfer)?
+                    };
+                    read.orders.iter_mut().for_each(|transfer| transfer.backend_ref = None);
+                    Ok(read)
+                });
+            }
+        }
+    }
+
+    /// One result per entry, in its order. The orders have no references, and
+    /// are at most as many as a response may carry.
+    pub fn into_results(self) -> Vec<AccountHeldOrders> {
+        self.results
+    }
+}
+
+/// Reads one `list` of the account `wanted` names with `read` along with a
+/// sync, unless the bank wants a TAN nobody is to be asked for; as many orders
+/// as there is `room` for in the response.
 fn read_along<C: Connector, T>(
     login: &mut LoginOperation<'_, C>,
     accounts: &[Account],
-    wanted: &AccountRef,
+    wanted: &HeldOrdersFetch,
     list: HeldList,
     room: &mut Room,
     mut read: impl FnMut(&mut LoginOperation<'_, C>, &Account) -> Result<Read<T>, Failure>,
@@ -199,19 +272,20 @@ fn read_along<C: Connector, T>(
     let started = Instant::now();
     let mut turns = login.each_account(
         accounts,
-        std::slice::from_ref(wanted),
+        std::slice::from_ref(&wanted.account),
         |account| account,
         |login, _, _, account| {
             let (offer, needs_tan) = services::held_list(&login.bank.capabilities(), account, list);
             match offer {
                 Availability::NotOffered => Ok(SyncHeldOrders::NotOffered),
-                _ if needs_tan => Ok(SyncHeldOrders::NeedsTan),
+                _ if needs_tan && !wanted.ask_for_tan => Ok(SyncHeldOrders::NeedsTan),
                 _ => match read(login, account) {
                     Ok(read) => Ok(SyncHeldOrders::Read(room.take(read))),
                     Err(Failure::Bank(Error::NotOffered(NotOffered::AuthenticationRequired { .. }))) => {
                         Ok(SyncHeldOrders::NeedsTan)
                     }
                     Err(Failure::Bank(Error::NotOffered(_))) => Ok(SyncHeldOrders::NotOffered),
+                    Err(Failure::Skipped) => Ok(SyncHeldOrders::Skipped),
                     Err(failure) => Err(failure),
                 },
             }
@@ -219,7 +293,11 @@ fn read_along<C: Connector, T>(
     );
     let result = match turns.pop() {
         Some(Turn::Taken(Ok(result))) => result,
-        Some(Turn::Taken(Err(error))) if error.kind != BankErrorKind::Cancelled => SyncHeldOrders::failed(error),
+        Some(Turn::Taken(Err(error))) if error.kind != BankErrorKind::Cancelled => match login.has_ended() {
+            // It hadn't before, or the turn would never have come.
+            true => SyncHeldOrders::ended(error),
+            false => SyncHeldOrders::failed(error),
+        },
         // The operation ended, or the user cancelled it meanwhile.
         _ => SyncHeldOrders::NotTried,
     };
@@ -255,7 +333,9 @@ fn outcome_text<T>(result: &SyncHeldOrders<T>) -> String {
         SyncHeldOrders::NotOffered => "not offered".into(),
         SyncHeldOrders::NeedsTan => "not read, the bank wants a TAN".into(),
         SyncHeldOrders::Failed(error) => format!("failed ({:?})", error.kind),
+        SyncHeldOrders::Ended(error) => format!("failed ({:?}), nothing after it is tried", error.kind),
         SyncHeldOrders::NotTried => "not read, the operation ended".into(),
+        SyncHeldOrders::Skipped => "not read, the user skipped the TAN".into(),
     }
 }
 

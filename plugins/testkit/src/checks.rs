@@ -125,6 +125,14 @@ const KONTOFUX_ONLY: &[&str] = &[
     "instant-status",
     "instant-status-asked",
     "instant-status-paused-until",
+    "held-orders-fetching",
+    "held-orders-want-tan",
+    "trusted-entry-name",
+    "trusted-former-entry-name",
+    "trusted-former-name",
+    "trusted-former-iban",
+    "trusted-former-bic",
+    "trusted-was-not-listed",
 ];
 
 /// Whether `c` is invisible formatting the plugin host refuses in a text

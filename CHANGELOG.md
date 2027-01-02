@@ -42,6 +42,11 @@ A release's section is also its release notes on GitHub.
   shows every detail before anything is sent. If you owe the money, you still
   owe it. If your bank doesn't answer, the return is never sent again until you
   have checked what became of it.
+- **Trusted recipients.** Many banks ask for no TAN for transfers to recipients you
+  trust. Where your bank offers it, a bank connection has **Trusted Recipients**:
+  fetch the list, add a recipient, change or remove one. You see every detail
+  before anything is sent. Before a change or removal Kontofux reads the list
+  again, and sends nothing if the entry isn't exactly as you saw it.
 - **Did the instant transfer arrive?** If your bank had no final answer right
   after sending, Kontofux asks again with each synchronization, for two weeks
   and never with a TAN. A transfer that failed after all is told after the
@@ -82,7 +87,15 @@ A release's section is also its release notes on GitHub.
   bank at once, with its date, also without a connection. A synchronization
   brings new lists along where your bank offers them without a TAN; a list
   that fails or comes only in part never replaces a complete one. An order
-  is changed or deleted only after the list was fetched again.
+  is changed or deleted only after the list was fetched again. With
+  **Automatic Fetching…** you choose for each account whether its lists come
+  with each synchronization if no TAN is needed, also if your bank asks for
+  one for each list (which you can skip), or only when you fetch them.
+- After a wrong TAN or a refused approval for a list or a statement, a
+  synchronization asks for no further one. Before, it went on with the next
+  account, which could lock your TAN method.
+- If your bank wants a TAN for logging in before it takes an order, the dialog
+  says so. Before, it showed the order, as if the TAN were for that.
 - The database format is now version 6, with room for the standing orders
   and scheduled transfers your bank lists and for more kinds of orders. Your
   database is converted the first time Kontofux 0.0.10 opens it, without
@@ -95,7 +108,7 @@ A release's section is also its release notes on GitHub.
   free name (`database.kfxdb.v5-2.bak`, …), and the message after the
   conversion names it.
 
-## [0.0.9] - 2026-12-28
+## [0.0.9] - 2027-01-02
 
 ### Added
 
@@ -276,6 +289,8 @@ A release's section is also its release notes on GitHub.
   your password without clicking into it first. The first start and the page
   that offers a backup also begin at their first field.
 - **Category Trend** in the reports names no category while it shows none.
+- Importing a table could close Kontofux if a date with a time was followed
+  by a damaged time zone.
 
 ## [0.0.8] - 2026-12-27
 

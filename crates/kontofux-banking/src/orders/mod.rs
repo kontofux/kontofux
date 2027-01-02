@@ -22,6 +22,13 @@
 //! the held order as the bank listed it. So does the return of a direct
 //! debit ([`crate::Request::ListReturnableDebits`]).
 //!
+//! An order on the payees a login trusts
+//! ([`crate::Request::ListTrustedPayees`]) pays nothing and belongs to the
+//! login, not to an account. It names the entry it changes or removes by
+//! everything the bank listed about it; right before such an order is sent,
+//! the backend reads the list again, and sends it only if the entry is still
+//! there unchanged ([`RequestProblem::ListedEntryChanged`](crate::RequestProblem)).
+//!
 //! The app can't read the prepared order's `recipe` (the backend's own
 //! bytes), so both sides hold it to the request with one rule,
 //! [`PreparedOrder::check_describes`]: the app before the review page, the
@@ -33,7 +40,7 @@ mod validation;
 
 use kontofux_model::{
     BankExtras, Date, DebitDetails, HeldPayment, HeldStandingOrder, HeldTransfer, Money, PayeeVerification,
-    ReturnReason, StandingOrderSchedule, StandingOrderSuspension,
+    ReturnReason, StandingOrderSchedule, StandingOrderSuspension, TrustedPayeeOrder,
 };
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +166,11 @@ pub enum OrderRequest {
         details: DebitDetails,
         reason: ReturnReason,
     },
+    /// Adds, changes or removes an entry of the payees the login trusts.
+    TrustedPayee {
+        order_ref: u64,
+        order: TrustedPayeeOrder,
+    },
 }
 
 impl OrderRequest {
@@ -170,20 +182,29 @@ impl OrderRequest {
             Self::SuspendStandingOrder { order_ref, .. }
             | Self::DeleteStandingOrder { order_ref, .. }
             | Self::DeleteScheduled { order_ref, .. }
-            | Self::ReturnDebit { order_ref, .. } => *order_ref,
+            | Self::ReturnDebit { order_ref, .. }
+            | Self::TrustedPayee { order_ref, .. } => *order_ref,
         }
     }
 
-    /// The account the order is for.
-    pub fn account(&self) -> &AccountRef {
-        match self {
+    /// The account the order is for; `None` for an order of the login.
+    pub fn account(&self) -> Option<&AccountRef> {
+        Some(match self {
             Self::Transfer(payment) | Self::ChangeScheduled { order: payment, .. } => &payment.account,
             Self::StandingOrder(order) | Self::ChangeStandingOrder { order, .. } => &order.account,
             Self::SuspendStandingOrder { account, .. }
             | Self::DeleteStandingOrder { account, .. }
             | Self::DeleteScheduled { account, .. }
             | Self::ReturnDebit { account, .. } => account,
-        }
+            Self::TrustedPayee { .. } => return None,
+        })
+    }
+
+    /// Whether the backend reads what the bank lists before it sends the
+    /// order, to see that the entry it names is unchanged. The bank may want a
+    /// TAN for that alone, before the order's ([`crate::Progress::TrustedPayees`]).
+    pub fn is_compared_before_sending(&self) -> bool {
+        matches!(self, Self::TrustedPayee { order, .. } if order.entry().is_some())
     }
 
     /// What the order does, as a prepared order of it says
@@ -206,6 +227,7 @@ impl OrderRequest {
             Self::ReturnDebit { details, reason, .. } => {
                 OrderKind::ReturnDebit { details: details.clone(), reason: *reason }
             }
+            Self::TrustedPayee { order, .. } => OrderKind::TrustedPayee(Box::new(order.clone())),
         }
     }
 }
@@ -236,13 +258,16 @@ pub enum OrderKind {
         details: DebitDetails,
         reason: ReturnReason,
     },
+    /// Changes the payees the login trusts.
+    TrustedPayee(Box<TrustedPayeeOrder>),
 }
 
 impl OrderKind {
     /// Whether the order sends a payment the backend wrote (a transfer, a
     /// new or changed standing order or transfer on a later date): its
     /// texts may be sent other than written. A suspension, a deletion or the
-    /// return of a direct debit only names what the bank holds.
+    /// return of a direct debit only names what the bank holds, and an entry
+    /// of the trusted payees says what the user wrote or nothing is sent.
     pub fn sends_payment(&self) -> bool {
         !matches!(
             self,
@@ -250,6 +275,7 @@ impl OrderKind {
                 | Self::DeleteStandingOrder { .. }
                 | Self::DeleteScheduled
                 | Self::ReturnDebit { .. }
+                | Self::TrustedPayee(_)
         )
     }
 }
@@ -261,6 +287,8 @@ pub enum OrderField {
     OrderingName,
     PayeeName,
     Purpose,
+    /// The user's name for an entry of the trusted payees.
+    EntryName,
 }
 
 /// A text that will be sent other than written: converted to the
@@ -276,14 +304,17 @@ pub struct FieldConversion {
 
 /// What a prepared order will send: for a suspension or deletion, the
 /// order the bank holds that it names; for the return of a direct debit, the
-/// debit, with its creditor as payee.
+/// debit, with its creditor as payee; for an order on the trusted payees, the
+/// payee trusted from then on or no longer, with an amount of zero.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderSummary {
     pub kind: OrderKind,
-    /// The IBAN of the account the money leaves, if the backend knows it.
+    /// The IBAN of the account the money leaves, if the backend knows it;
+    /// `None` for an order of the login.
     pub account_iban: Option<String>,
     /// The account holder's name as it will be sent (for a suspension or
     /// deletion: as the held order names it, where the backend knows it).
+    /// Empty for an order of the login.
     pub ordering_name: String,
     pub payee_name: String,
     pub payee_iban: String,

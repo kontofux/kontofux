@@ -43,7 +43,7 @@ mod tests {
     use kontofux_banking::types::{AccountRef, AccountServicesReport};
     use kontofux_core::{
         AccountServices, AccountType, Availability, BackendId, BankService, ConnectionKind, Currency, FinTsPinTan,
-        LinkDecision, Money, MoreServices,
+        HeldFetching, LinkDecision, Money, MoreServices,
     };
 
     use super::*;
@@ -124,6 +124,19 @@ mod tests {
         let link = db.account_link(account).unwrap();
         assert_eq!(link.services, Some(services(Availability::NotOffered)));
         assert_eq!(db.bank_connection(connection).unwrap().services, Some(of_login));
+    }
+
+    /// What the user chose for the link is none of the bank's business.
+    #[test]
+    fn a_report_leaves_the_user_s_choice_for_the_lists_alone() {
+        let (mut db, connection, account) = linked();
+        for chosen in [HeldFetching::Always, HeldFetching::ByHand] {
+            db.set_held_fetching(account, chosen);
+            let accounts = vec![entry("f1.a", IBAN, Availability::NotOffered)];
+            let report = LoginReport { services: Default::default(), accounts, tracked_orders: vec![] };
+            assert_eq!(apply_report(&mut db, connection, &report), 1);
+            assert_eq!(db.held_fetching(account), chosen);
+        }
     }
 
     #[test]

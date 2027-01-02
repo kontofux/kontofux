@@ -8,7 +8,8 @@
 use kontofux_core::{
     generate_end_to_end_reference, AccountType, BackendId, BankAccount, ConnectionKind, Currency, Date, FinTsPinTan,
     HeldPayment, HeldStandingOrder, HeldTransfer, LinkDecision, Money, NotSentReason, PayeeVerification, PaymentDraft,
-    PaymentRules, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension,
+    PaymentRules, StandingOrderPeriod, StandingOrderSchedule, StandingOrderSuspension, TrustedPayee,
+    TrustedPayeeDetails, TrustedPayeeList, TrustedPayeeOrder,
 };
 
 use super::*;
@@ -713,4 +714,112 @@ fn a_debit_reviewed_twice_is_returned_once() {
     begin_sending(&mut db, first.0, first.1, NOW).unwrap();
     let refused = begin_sending(&mut db, second.0, second.1, NOW).map(|_| ());
     assert_eq!(refused, Err(BeginError::Order(PaymentOrderError::AlreadyReturned)));
+}
+
+// -- The payees a login trusts -------------------------------------------------
+
+/// The first login's bank lists its trusted payees and takes new ones and
+/// changes, and `removals`.
+fn offer_trusted_payees(db: &mut Database, removals: kontofux_core::Availability) {
+    use kontofux_core::{Availability, BankService, MoreServices};
+    let mut more = MoreServices::default();
+    for service in [BankService::TrustedPayeeList, BankService::TrustedPayeeAddition, BankService::TrustedPayeeChange] {
+        more.set(service, Availability::Offered, false);
+    }
+    more.set(BankService::TrustedPayeeRemoval, removals, false);
+    db.bank_connections[0].services = Some(more);
+}
+
+fn trusted_entry(id: &str) -> TrustedPayee {
+    TrustedPayee {
+        id: id.into(),
+        entry_name: Some(format!("Miete {id}")),
+        name: Some("Max Vermieter".into()),
+        iban: Some(if id == "1" { "DE02120300000000202051" } else { "DE89370400440532013000" }.into()),
+        bic: None,
+    }
+}
+
+fn trusted_order(db: &Database, order: &TrustedPayeeOrder) -> PaymentOrder {
+    let entries = [trusted_entry("1"), trusted_entry("2")];
+    let list = TrustedPayeeList { entries: &entries, complete: true };
+    PaymentOrder::for_trusted_payee(db.bank_connections[0].id, order, Some(list), NOW).unwrap()
+}
+
+/// Has the order prepared and reviewed.
+fn reviewed_trusted(db: &mut Database, order: &TrustedPayeeOrder) -> Result<(PaymentOrder, PreparedOrder), BeginError> {
+    let mut order = trusted_order(db, order);
+    let Request::PrepareOrder { order: request, .. } = prepare_request(db, &mut order)? else { panic!("prepared") };
+    let mut prepared = prepared_for(&request, &order);
+    (prepared.summary.account_iban, prepared.summary.ordering_name) = (None, String::new());
+    check_prepared(db, &order, &prepared).unwrap();
+    Ok((order, prepared))
+}
+
+fn sent_trusted(db: &mut Database, order: &TrustedPayeeOrder) -> Result<(u64, Request), BeginError> {
+    let (order, prepared) = reviewed_trusted(db, order)?;
+    begin_sending(db, order, prepared, NOW)
+}
+
+#[test]
+fn an_order_on_a_trusted_payee_names_the_entry_as_listed_and_is_stored_first() {
+    let mut db = database();
+    offer_trusted_payees(&mut db, kontofux_core::Availability::Offered);
+    let details = TrustedPayeeDetails {
+        entry_name: "Wohnung".into(),
+        name: "Max Vermieter".into(),
+        iban: "DE02120300000000202051".into(),
+        bic: None,
+    };
+    for order in [
+        TrustedPayeeOrder::Add(TrustedPayeeDetails { entry_name: "Neu".into(), ..details.clone() }),
+        TrustedPayeeOrder::Change { entry: trusted_entry("1"), details },
+        TrustedPayeeOrder::Remove(trusted_entry("2")),
+    ] {
+        let (id, request) = sent_trusted(&mut db, &order).unwrap();
+        assert_eq!(*db.payment_order(id).unwrap().state(), PaymentOrderState::Sending);
+        let Request::SubmitOrder { order: sent, connection, .. } = &request else { panic!("{request:?}") };
+        assert_eq!(*sent, OrderRequest::TrustedPayee { order_ref: id, order });
+        assert_eq!(connection.backend_ref.as_deref(), Some("7"));
+        kontofux_banking::Validate::validate(&request).unwrap();
+    }
+}
+
+/// Also not after the review, if the bank stopped meanwhile; and never as
+/// something else.
+#[test]
+fn a_trusted_payee_order_isnt_sent_where_the_bank_doesnt_offer_it() {
+    use kontofux_core::Availability::{NotOffered, Offered};
+    let refused = Err(BeginError::TrustedPayeesNotOffered);
+    let removal = TrustedPayeeOrder::Remove(trusted_entry("1"));
+    let mut db = database();
+    assert_eq!(reviewed_trusted(&mut db, &removal).map(drop), refused, "nothing reported yet");
+    offer_trusted_payees(&mut db, NotOffered);
+    assert_eq!(reviewed_trusted(&mut db, &removal).map(drop), refused);
+    offer_trusted_payees(&mut db, Offered);
+    let (order, prepared) = reviewed_trusted(&mut db, &removal).unwrap();
+    offer_trusted_payees(&mut db, NotOffered);
+    assert_eq!(begin_sending(&mut db, order, prepared, NOW).map(drop), refused);
+    assert_eq!(db.payment_orders().count(), 0, "nothing stored");
+}
+
+/// No answer means unknown, and the same isn't sent again until the user
+/// found out what became of it; neither are two reviews of the same.
+#[test]
+fn a_trusted_payee_order_without_an_answer_is_unknown_and_never_sent_again() {
+    let again = Err(BeginError::Order(PaymentOrderError::SameOrderOpen));
+    let removal = TrustedPayeeOrder::Remove(trusted_entry("1"));
+    let mut db = database();
+    offer_trusted_payees(&mut db, kontofux_core::Availability::Offered);
+    let (second, second_prepared) = reviewed_trusted(&mut db, &removal).unwrap();
+    let (id, _) = sent_trusted(&mut db, &removal).unwrap();
+    assert_eq!(sent_trusted(&mut db, &removal).map(drop), again, "being sent");
+    assert_eq!(begin_sending(&mut db, second, second_prepared, NOW).map(drop), again, "reviewed before");
+    let outcome = finish_sending(&mut db, id, Delivery::Failed, NOW).unwrap();
+    assert_eq!(outcome.state, PaymentOrderState::Unknown);
+    assert_eq!(reviewed_trusted(&mut db, &removal).map(drop), again, "refused before the review");
+    assert!(sent_trusted(&mut db, &TrustedPayeeOrder::Remove(trusted_entry("2"))).is_ok(), "another entry");
+
+    db.resolve_unknown_payment(id, false, NOW).unwrap();
+    assert!(sent_trusted(&mut db, &removal).is_ok());
 }

@@ -80,7 +80,8 @@ pub use kontofux_model::{
     exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras, BankService,
     BookingStatus, Currency, CurrencyError, DebitDetails, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin,
     Money, MoneyError, NotReturnable, ParseMoneyError, PendingListFailure, PendingReport, PriceUnit, Quantity,
-    QuantityKind, ReturnReason, ReturnableDebit, SecurityPrice, Wkn, MAX_SUSPENDED_EXECUTIONS,
+    QuantityKind, ReturnReason, ReturnableDebit, SecurityPrice, TrustedPayee, TrustedPayeeDetails, TrustedPayeeOrder,
+    TrustedPayeeParts, TrustedPayeeProblem, Wkn, MAX_ENTRY_NAME_LEN, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -99,7 +100,7 @@ pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
 pub use fs_atomic::write_new_private_file;
 pub use held_orders::{
-    HeldAttempt, HeldItems, HeldKind, HeldList, HeldOutcome, HeldStored, ReadHeldOrders, MAX_HELD_ORDERS,
+    HeldAttempt, HeldFetching, HeldItems, HeldKind, HeldList, HeldOutcome, HeldStored, ReadHeldOrders, MAX_HELD_ORDERS,
 };
 pub use import::{
     displayable_file_name, DuplicateConfidence, DuplicateDecision, DuplicateDecisions, ImportAccountMatch, ImportBatch,
@@ -123,7 +124,7 @@ pub use model::{
 pub use number_format::{NumberFormat, ParseDecimalError};
 pub use payments::{
     generate_end_to_end_reference, InstantReport, PaymentDraft, PaymentOrderError, PaymentOutcome, PaymentProblem,
-    PaymentRules, Reconciliation,
+    PaymentRules, Reconciliation, TrustedPayeeList, TrustedPayeeRefusal,
 };
 pub use plugins::{
     ApprovalError, LoginPermission, PluginApproval, PluginLinks, PluginPermissions, PluginRegistry, TrustedKey,

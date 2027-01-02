@@ -649,6 +649,7 @@ pub(crate) async fn send_order(
             return SendResult::NotInternal;
         }
         Some(Err(BeginError::Order(PaymentOrderError::AlreadyReturned))) => return SendResult::AlreadyReturned,
+        Some(Err(BeginError::Order(PaymentOrderError::SameOrderOpen))) => return SendResult::SameOrderOpen,
         Some(Err(e)) => {
             let why = begin_error_text(&e).unwrap_or_else(|| {
                 log::error!("A payment order could not be stored: {e:?}");

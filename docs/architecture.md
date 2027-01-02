@@ -477,10 +477,32 @@ new list was read is therefore kept although that list lacks it
 with Kontofux, or 15 days have passed. Nothing marks it: its execution date
 tells it. One of a later day is gone.
 
+When an account's lists are fetched is the user's choice, one for both
+(`HeldFetching`): with each sync what the bank gives without a TAN
+(`WithoutTan`, also if nobody chose), with each sync, also if the bank wants a
+TAN (`Always`; one per list, for some banks one per page), or only by hand
+(`ByHand`). It is kept in `AccountLink.extras`
+(`HELD_ORDERS_FETCHING`), a key only the app writes: no helper message may hold
+it, a login's report changes only the link's services, and the key goes with the
+link. An unknown number counts as no choice, which asks nobody for a TAN.
+
+Not every bank announces that it wants a TAN for a list. What one wanted is kept
+with the link, too (`HELD_ORDERS_WANT_TAN`, `held_orders_need_tan`): set when a
+list wasn't read for want of a TAN, or its TAN was skipped or refused, and
+cleared when a sync read the list where nobody could be asked for one. A list
+read where a TAN may have been asked for changes nothing. Plugin connections have
+neither lists nor a choice.
+
 A sync asks for a list (`asks_for_held_orders`), but not again on a day reading
 it failed (so a helper that dies over it can't cost the next sync its data),
-and for a week not after it failed on three days. One that needs a TAN is asked
-for each time: that never causes one.
+for a week not after it failed on three days, and not again on the day the user
+skipped its TAN (`Declined`, no failure). After a skipped TAN a plain refusal of
+the next list counts as skipped, too: the bank may refuse it only because the
+skipped challenge is still open. A list that ended what the sync still asks for
+(`SyncHeldOrders::Ended`: the dialog is gone, or a TAN or an approval was refused)
+always counts as failed, and with it those not tried after it, so that they pause
+together and the statements have their turn. One that needs a TAN nobody is to be
+asked for is asked for each time: that never causes one.
 
 A list belongs to the link between an account and its bank and goes with it,
 whichever way it ends (`Database::end_links`: the account or the connection is
@@ -494,8 +516,9 @@ third parties: `Debug` of these types prints counts, dates and states only.
 `PaymentOrderKind` decides what is sent, whether an order pays someone
 (`pays`) and which bookings it matches. Whatever depends on it names every
 kind, without a catch-all arm: a new kind must not be taken for a transfer.
-`CollectiveTransfer` and `Other` can be stored but are not entered or sent yet
-(`BeginError::Unsupported`); Payment Orders shows them with a title:
+`CollectiveTransfer` and the exemption orders among `Other` can be stored but are
+not entered or sent yet (`BeginError::Unsupported`); Payment Orders shows them with
+a title:
 
 - `InternalTransfer`: a transfer to an account the bank lists as the user's.
 - `CollectiveTransfer`: one order with several payments, each with its own
@@ -510,6 +533,7 @@ kind, without a catch-all arm: a new kind must not be taken for a transfer.
   for one that doesn't pay. Such an order is given to a login: it has a
   connection, and account 0 (none) unless the bank asks for one. It stays, as
   the record of what was ordered, when its account or connection is removed.
+  The orders on trusted payees are sent; see "Payments", "Trusted payees".
 
 ### Securities accounts
 
@@ -2730,7 +2754,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (50). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (53). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -3351,8 +3375,10 @@ on its own (`sync::apply` → `Database::apply_sync_batch`), then saves. One
 failing account (the bank refusing it, a service it doesn't offer, an
 unreadable document, a wrong TAN) doesn't stop the others; a failure of the
 whole dialog gives every account not read yet that failure (the ones read
-keep their data); a cancel stops the run but keeps what was already
-fetched. Summary toast, or a dialog listing failures with the bank's own
+keep their data); a refused TAN or approval for something the user may skip (a
+list of held orders, statements; `BankErrorKind::TanRefused`) leaves everything
+after it untried, so that a TAN generator out of step can't lock the TAN method;
+a cancel stops the run but keeps what was already fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
 synced without their movements, for a TAN are a sentence of the summary, and
@@ -4174,11 +4200,11 @@ as delivered that the app hasn't stored:
   bank allows no further check of, a prompt unanswered in time) skips it the
   same way (`Session::give_up`); an unanswered prompt still ends the
   operation, so the accounts after it are `NotTried`. A bank may refuse the
-  next account while the skipped challenge is open: a failure after a skip in
-  the same request counts as skipped too (`statements::attempts_with_sync`),
+  next account while the skipped challenge is open: a failure after a skip (also
+  of a list of held orders) in the same request counts as skipped too (`statements::attempts_with_sync`),
   so skipping one account can't pause another. Documents stored and acknowledged before stay so; stored ones
-  not acknowledged come again and are known by their content. Only a request
-  that fetches statements along with a sync may mark a prompt skippable
+  not acknowledged come again and are known by their content. Only a sync that
+  fetches statements along, or lists of held orders that may ask, may mark a prompt skippable
   (`Request::may_skip`, checked by the client). Each account's result is
   `Fetched`, `Skipped`, `Failed` or `NotTried` (the operation ended before
   its turn); none of them changes the account data's results. Cancel ends
@@ -4259,8 +4285,9 @@ instant_transfers, dated_transfers, standing_orders,
 standing_order_changes}`; `Capabilities` validation refuses payment
 operations without VoP), and per account where the bank's `AccountServices`
 don't say `NotOffered` (`BankDecides` and not yet reported are offered). Returning a direct debit
-(`SupportedOperations::debit_returns`) pays nobody: it needs no VoP, but the
-bank must have reported it.
+(`SupportedOperations::debit_returns`) and changing the trusted payees
+(`SupportedOperations::trusted_payees`) pay nobody: they need no VoP, but the
+bank must have reported them.
 Without VoP the UI explains why (`payment_dialog::unavailable_reason`).
 
 **Rules (pure, `kontofux-model/src/sepa.rs`).** IBAN of a SEPA country
@@ -4282,14 +4309,20 @@ change, dated changes) when it prepares.
 
 **Held orders with a sync.** `FetchRequest::held_orders` names accounts and
 which of their two lists to read (only along with account data; the answer is
-`FetchedData::held_orders`). The adapter reads them (`listed::fetch_with_sync`)
+`FetchedData::held_orders`). The adapter reads them (`listed::Along`)
 in the sync's dialog, after the data of all accounts and before the statements,
-and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). It asks
-with the library's calls that never cause a challenge
+and reports each (`Progress::{StandingOrders, ScheduledTransfers}`). Unless the
+user wants an account's lists with a TAN (`HeldOrdersFetch::ask_for_tan`), it
+asks with the library's calls that never cause a challenge
 (`standing_orders_without_tan`, `scheduled_transfers_without_tan`): where
 `HIPINS` demands a TAN for `HKCDB` or `HKCSB` the bank isn't asked at all, and
 one that wants one all the same refuses (9075), which the library remembers, so
-that it isn't asked again; both are `NeedsTan`. An answer without orders is a
+that it isn't asked again; both are `NeedsTan`. The lists that may ask for a TAN
+come after those and after the questions about instant transfers, so that they
+cost nothing that never asks. Their TAN is asked for as the statements' is: the
+prompt may be skipped (`Request::may_skip`), the list is then `Skipped`, and the
+dialog goes on. What the bank refuses after a skip, a list or statements, counts
+as skipped, too, and pauses nothing. An answer without orders is a
 list of none only if the bank says so (3010) or that it did what was asked
 (0xxx): the library refuses any other, which is then `Failed`. A list for which
 the response has no more room is `cut_short`. After a dialog lost over the pending transactions they don't log in again
@@ -4301,7 +4334,7 @@ The log says how many orders a list has and how long it took, nothing else. The
 app plans the lists for the accounts whose balances or transactions it reads
 (no plugin's, no depot's, not for older transactions;
 `kontofux_banking_app::held_orders`), each where bank and backend offer it and
-it isn't left alone (`asks_for_held_orders`), and keeps what comes. If the
+a sync asks for it (`asks_for_held_orders`), and keeps what comes. If the
 helper breaks down, the planned lists count as failed, and so do lists
 `NotTried` after one that failed. Only the sync's summary says that a list
 failed or that an older complete one stayed; no dialog opens for it.
@@ -4422,6 +4455,54 @@ The view is
 `returnable_debits_view.rs` in the frame of the held orders' views (its
 `ListedItem` is no `HeldOrder`, as nothing is kept), its texts and rows
 `kontofux_app::debit_returns`.
+
+**Trusted payees** (`OrderRequest::TrustedPayee { order_ref, order }`, `HKPWE`,
+`HKPWA`, `HKPWL`; the list is `HKPWB`): "Trusted Recipients", for which the bank may ask no
+TAN. They belong to a login, so these requests name no account
+(`OrderRequest::account` is `None`) and the stored order is a
+`PaymentOrderKind::Other` with the connection and account 0.
+`ListTrustedPayees` answers with a `HeldListing<TrustedPayee>` (the bank's id, the
+entry's name, the payee's name, IBAN and BIC, each as far as the bank says it)
+and what of an entry the bank lets a change touch (`TrustedPayeeParts`; `None` if
+nothing). The list is never fetched with a sync and never kept.
+`TrustedPayeeOrder::{Add, Change, Remove}` is the same type in the request, the
+prepared order's summary and the review.
+
+A change or removal carries the entry by its values as listed, no reference:
+preparing stays offline in its own helper run. Sending logs in and reads the list
+in the same dialog (`OrderRequest::is_compared_before_sending`). Unless
+exactly one entry has the id, and it is equal in every field, nothing is sent
+(`NotSent`, `RequestProblem::ListedEntryChanged`); nor if the list can't be read, the
+entry isn't in the part that could be read, or its TAN isn't given. In a list the
+bank cut short, a second entry with the same id beyond the cut can't be seen: the
+entry is then compared with the part that was read. An addition is compared with
+nothing at the bank. The bank may so ask twice, and the TAN dialog says each time
+what it is for (`Question::before_order`, see "Sending" below).
+
+Where it is offered: `Database::lists_trusted_payees` and
+`takes_trusted_payee_order`, by the login's last report (nothing reported means
+no); `payments::check_trusted_payee` checks it again when it prepares and when it
+stores and sends. `PaymentOrder::for_trusted_payee` makes the order from the list
+just fetched only, also an addition (`TrustedPayeeRefusal::NoList`): the entry to
+change or remove must be in it exactly once, and no other entry may say already
+what is wanted. `add_payment_order` refuses one that comes to the same as another
+of the same login that may have reached the bank and whose outcome isn't known
+(`PaymentOrderError::SameOrderOpen`). The same login is the same bank code and
+user id, not the same connection: one that was removed and set up again counts,
+and an order whose connection is gone blocks every login, as nobody can tell
+whose it was. Two orders come to the same even if only one of them names a BIC
+(`TrustedPayeeOrder::has_result_of`).
+
+An unknown outcome is settled only by a list fetched later
+(`Database::confirm_trusted_payees`), never as "not carried out": an addition or
+change by an entry that says what it wanted, if the list read before was complete
+and had none (`keys::TRUSTED_WAS_NOT_LISTED`, kept with the order), a change only
+if the new list is complete, too, and the former entry is gone; a removal by a
+complete list without any entry for that account; and none of them if another order
+came to the same. A list that looks as before
+proves nothing. The view is `trusted_payees_view.rs`, opened from the connection's
+page, in the frame of the held orders' views; its texts, rows and form
+`kontofux_app::trusted_payees`.
 
 The GUI: transfer dialog with an optional execution date, instant and internal
 transfers where offered (`payment_dialog::InternalOffer` proposes the last for
@@ -4619,7 +4700,14 @@ bank's rules, unsettled orders, stale, cancelled, other).
    to the request's kind; `finish_sending` takes only a result naming the
    order, otherwise `Unknown`. The TAN, approval and payee dialogs restate
    the order from the request the app sent (`kontofux_app::bank_prompts::OrderContext`),
-   not from the helper. While it runs, the progress dialog's "Cancel" (and
+   not from the helper. A bank may want a TAN before it, for the login or for
+   the list a trusted payee is compared with: the backend says where it is
+   (`Progress::{LoggingIn, TrustedPayees, Order}`), and until the order's turn
+   the dialog restates no order but says what the TAN is for
+   (`Question::before_order`, `BeforeOrder`). The app believes the steps only in
+   that order, and the list only of a request it knows to be compared
+   (`bank_progress::order_step`): everything else counts as the order's turn,
+   which is never taken back. The payee check always restates the order. While it runs, the progress dialog's "Cancel" (and
    closing the window) warns that the bank may already have the order.
 7. `finish_sending` records the outcome, in the same change of the
    database as the backend's state and login report of the request

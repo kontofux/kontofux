@@ -36,6 +36,7 @@ use kontofux_banking::protocol::PromptId;
 use kontofux_banking::Prompt;
 
 use crate::application::KontofuxApplication;
+use crate::bank_prompts::Purpose;
 
 /// Asks, shows progress and tells with GTK; see the module documentation.
 pub(crate) struct GtkBankShell {
@@ -84,12 +85,13 @@ impl BankShell for GtkBankShell {
                     Reply { answer, remember }
                 }
                 _ => {
+                    let purpose = Purpose { step: question.step.as_deref(), before_order: question.before_order };
                     let answer = crate::bank_prompts::ask(
                         parent.upcast_ref(),
                         &question.prompt,
                         question.order.as_ref(),
+                        purpose,
                         question.pin.as_ref(),
-                        question.step.as_deref(),
                         question.link.as_deref(),
                         register,
                     )

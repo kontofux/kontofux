@@ -21,16 +21,18 @@ use std::time::Duration;
 
 use kontofux_banking::types::ConnectionRef;
 use kontofux_banking::{
-    BankError, BankErrorKind, DecoupledPrompt, InstantStatus, Operation, OrderKind, OrderRequest, OrderResult,
+    BankError, BankErrorKind, DecoupledPrompt, Event, InstantStatus, Operation, OrderKind, OrderRequest, OrderResult,
     OrderSummary, PayeeCheck, PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder,
-    RequestProblem, StandingOrderRequest, TanChallenge, TanPrompt,
+    Progress, RequestProblem, StandingOrderRequest, TanChallenge, TanPrompt,
 };
 use kontofux_model::extras::keys;
-use kontofux_model::offline_demo::{DemoAccount, ACCOUNTS};
+use kontofux_model::offline_demo::{self, DemoAccount, ACCOUNTS};
 use kontofux_model::sepa::{self, ScheduleError, MAX_SCHEDULE_DAYS};
-use kontofux_model::{BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule};
+use kontofux_model::{
+    BankExtras, Currency, Date, HeldPayment, HeldStandingOrder, Money, StandingOrderSchedule, TrustedPayeeOrder,
+};
 
-use crate::{demo_account, log_in, payee, returnable_debits, serves, standing_orders};
+use crate::{demo_account, log_in, payee, returnable_debits, serves, standing_orders, CHANGEABLE_PARTS};
 
 /// From this amount on an order is approved on "another device"
 /// (decoupled) instead of with a TAN: 1,000.00 €.
@@ -55,8 +57,12 @@ const RECIPE_TAG: &[u8] = b"kontofux-demo/1\0";
 /// ([`BankErrorKind::InvalidRequest`] with the problem).
 pub fn prepare(today: Date, connection: &ConnectionRef, order: &OrderRequest) -> Result<PreparedOrder, BankError> {
     serves(connection)?;
-    let account = demo_account(order.account())?;
-    check(order, account, today)?;
+    let account = order.account().map(demo_account).transpose()?;
+    match (order, account) {
+        (OrderRequest::TrustedPayee { order, .. }, _) => check_trusted(order)?,
+        (_, Some(account)) => check(order, account, today)?,
+        (_, None) => return Err(BankError::new(BankErrorKind::NotFound, "an order without its account")),
+    }
     let payment = payment_of(order);
     let mut recipe = RECIPE_TAG.to_vec();
     recipe.extend(
@@ -66,8 +72,8 @@ pub fn prepare(today: Date, connection: &ConnectionRef, order: &OrderRequest) ->
     let prepared = PreparedOrder {
         summary: OrderSummary {
             kind: order.kind(),
-            account_iban: order.account().iban.clone(),
-            ordering_name: account.owner.into(),
+            account_iban: order.account().and_then(|account| account.iban.clone()),
+            ordering_name: account.map(|account| account.owner.into()).unwrap_or_default(),
             payee_name: payment.payee_name,
             payee_iban: payment.payee_iban,
             payee_bic: payment.payee_bic,
@@ -110,9 +116,19 @@ pub fn submit(
         }
         Err(error) => return result(PaymentOutcome::NotSent(error), None),
     }
+    op.emit(Event::Progress(Progress::LoggingIn));
     if log_in(op).is_err() {
         return result(PaymentOutcome::Cancelled, None);
     }
+    if order.is_compared_before_sending() {
+        op.emit(Event::Progress(Progress::TrustedPayees));
+        match authorize_list(op) {
+            Ok(()) => {}
+            Err(error) if error.kind == BankErrorKind::Cancelled => return result(PaymentOutcome::Cancelled, None),
+            Err(error) => return result(PaymentOutcome::NotSent(error), None),
+        }
+    }
+    op.emit(Event::Progress(Progress::Order));
 
     let payment = payment_of(order);
     let internal = order.kind() == OrderKind::Transfer(PaymentKind::Internal);
@@ -260,6 +276,47 @@ fn payment_of(order: &OrderRequest) -> HeldPayment {
         }
         OrderRequest::DeleteScheduled { held, .. } => held.payment.clone(),
         OrderRequest::ReturnDebit { payment, .. } => payment.clone(),
+        OrderRequest::TrustedPayee { order, .. } => trusted_payee(order),
+    }
+}
+
+/// The payee `order` is about, paid nothing.
+fn trusted_payee(order: &TrustedPayeeOrder) -> HeldPayment {
+    let (payee_name, payee_iban, payee_bic) = match order.clone() {
+        TrustedPayeeOrder::Add(to) | TrustedPayeeOrder::Change { details: to, .. } => (to.name, to.iban, to.bic),
+        TrustedPayeeOrder::Remove(entry) => (entry.name.unwrap_or_default(), entry.iban.unwrap_or_default(), entry.bic),
+    };
+    HeldPayment {
+        payee_name,
+        payee_iban,
+        payee_bic,
+        amount: Money::zero(Currency::EUR),
+        purpose: String::new(),
+        end_to_end_reference: None,
+    }
+}
+
+/// The demo bank's rules for an order on the payees the login trusts.
+fn check_trusted(order: &TrustedPayeeOrder) -> Result<(), BankError> {
+    if order.entry().is_some_and(|entry| !offline_demo::trusted_payees().contains(entry)) {
+        return Err(BankError::new(BankErrorKind::NotFound, "the demo bank lists no such trusted payee"));
+    }
+    if let TrustedPayeeOrder::Change { entry, details } = order {
+        if !CHANGEABLE_PARTS.allow(entry.changed_to(details)) {
+            return Err(BankError::unsupported("changing this part of a trusted payee"));
+        }
+    }
+    Ok(())
+}
+
+/// Asks for the TAN of the list of trusted payees.
+pub(crate) fn authorize_list(op: &Operation) -> Result<(), BankError> {
+    match enter_tan(op, None) {
+        Authorization::Given => Ok(()),
+        Authorization::Refused(reason) => {
+            Err(BankError::new(BankErrorKind::TanRefused, "the TAN was refused").with_bank_message(reason))
+        }
+        Authorization::Declined => Err(BankError::cancelled()),
     }
 }
 
@@ -291,6 +348,7 @@ fn check(order: &OrderRequest, account: &DemoAccount, today: Date) -> Result<(),
             .any(|listed| listed.check_returnable().is_ok() && listed.payment == *payment && listed.details == *details)
             .then_some(())
             .ok_or_else(|| BankError::new(BankErrorKind::NotFound, "the demo bank lists no such direct debit")),
+        OrderRequest::TrustedPayee { order, .. } => check_trusted(order),
     }
 }
 
@@ -607,6 +665,43 @@ mod tests {
             let refused = prepare(today(), &connection(), &return_of(debit)).unwrap_err();
             assert_eq!(refused.kind, BankErrorKind::NotFound);
         }
+    }
+
+    #[test]
+    fn trusted_payees_are_added_changed_and_removed() {
+        let [landlord, bare] = offline_demo::trusted_payees();
+        let order = |order| OrderRequest::TrustedPayee { order_ref: 9, order };
+        let details = |entry_name: &str| kontofux_model::TrustedPayeeDetails {
+            entry_name: entry_name.into(),
+            name: landlord.name.clone().unwrap(),
+            iban: landlord.iban.clone().unwrap(),
+            bic: None,
+        };
+        let change = |entry: &kontofux_model::TrustedPayee, entry_name| {
+            order(TrustedPayeeOrder::Change { entry: entry.clone(), details: details(entry_name) })
+        };
+        for (order, tans) in [
+            (order(TrustedPayeeOrder::Add(details("Wohnung"))), 1),
+            (change(&landlord, "Wohnung"), 2),
+            (order(TrustedPayeeOrder::Remove(bare.clone())), 2),
+        ] {
+            let script = ScriptedInteraction::new();
+            script.answer(pin());
+            (0..tans).for_each(|_| script.answer(tan("222222")));
+            let (result, prompts) = send(&order, &script);
+            assert_eq!((result.outcome, result.payee_verification), (PaymentOutcome::Accepted, None));
+            assert_eq!(prompts.len(), 1 + tans, "the list wants its own TAN");
+        }
+        let script = ScriptedInteraction::new();
+        script.answer(pin());
+        script.answer(tan(REFUSED_TAN));
+        let (result, _) = send(&order(TrustedPayeeOrder::Remove(landlord.clone())), &script);
+        assert!(matches!(result.outcome, PaymentOutcome::NotSent(_)), "{result:?}");
+
+        let refused = |order: &OrderRequest| prepare(today(), &connection(), order).unwrap_err().kind;
+        assert_eq!(refused(&change(&bare, "Wohnung")), BankErrorKind::Unsupported, "the account can't be changed");
+        let unknown = kontofux_model::TrustedPayee { id: "2".into(), ..landlord.clone() };
+        assert_eq!(refused(&order(TrustedPayeeOrder::Remove(unknown))), BankErrorKind::NotFound);
     }
 
     #[test]

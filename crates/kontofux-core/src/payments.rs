@@ -34,9 +34,11 @@
 
 mod instant;
 mod returned;
+mod trusted;
 pub(crate) use returned::may_give_back;
 
 pub use instant::InstantReport;
+pub use trusted::{TrustedPayeeList, TrustedPayeeRefusal};
 
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +118,8 @@ pub enum PaymentProblem {
     DateRequired,
     /// Suspensions and deletions of orders the bank holds aren't entered
     /// ([`PaymentOrder::for_held_order`] makes them), nor are returns of
-    /// direct debits ([`PaymentOrder::for_returned_debit`]).
+    /// direct debits ([`PaymentOrder::for_returned_debit`]) or changes of the
+    /// trusted payees ([`PaymentOrder::for_trusted_payee`]).
     NotEntered,
 }
 
@@ -137,6 +140,9 @@ pub enum PaymentOrderError {
     /// The direct debit is being returned, was returned, or may have been
     /// ([`Database::earlier_return`]).
     AlreadyReturned,
+    /// Another order comes to the same, and nobody knows whether it was
+    /// carried out ([`Database::open_trusted_payee_order`]).
+    SameOrderOpen,
     InvalidTransition {
         from: PaymentOrderState,
         to: PaymentOrderState,
@@ -155,6 +161,7 @@ impl std::fmt::Display for PaymentOrderError {
             Self::DuplicateReference => f.write_str("the end-to-end reference is already used"),
             Self::IdTaken => f.write_str("the reserved id is already used"),
             Self::AlreadyReturned => f.write_str("the direct debit is returned already, or may be"),
+            Self::SameOrderOpen => f.write_str("an order that comes to the same is still open"),
             Self::InvalidTransition { from, to } => write!(f, "a payment order can't go from {from:?} to {to:?}"),
             Self::StillOpen => f.write_str("the payment order's outcome is still open"),
         }
@@ -969,6 +976,9 @@ impl Database {
         }
         if self.is_returned_again(&order) {
             return Err(PaymentOrderError::AlreadyReturned);
+        }
+        if self.open_trusted_payee_order(&order).is_some() {
+            return Err(PaymentOrderError::SameOrderOpen);
         }
         order.transition(PaymentOrderState::Sending, at)?;
         if order.id == 0 {

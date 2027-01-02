@@ -34,7 +34,9 @@ use kontofux_fints_banking::{
     Account, Availability as Offer, Capabilities, Permission, SegmentId, Service, StandingOrderChanges,
     StatementFormat, TanNeed,
 };
-use kontofux_model::{AccountServices, Availability, BankService, LeadDays, MoreServices, StandingOrderChangeRules};
+use kontofux_model::{
+    AccountServices, Availability, BankService, LeadDays, MoreServices, StandingOrderChangeRules, TrustedPayeeParts,
+};
 
 use crate::identity;
 
@@ -53,8 +55,27 @@ pub fn report(capabilities: &Capabilities<'_>, accounts: &[Account]) -> LoginRep
 /// What the bank offers for the login itself, of what the library can do.
 fn of_login(capabilities: &Capabilities<'_>) -> MoreServices {
     let mut services = MoreServices::default();
-    note(&mut services, BankService::PinChange, capabilities.service(Service::PinChange, None));
+    let offered = [
+        (BankService::PinChange, Service::PinChange),
+        (BankService::TrustedPayeeList, Service::TrustedPayees),
+        (BankService::TrustedPayeeAddition, Service::AddTrustedPayee),
+        (BankService::TrustedPayeeRemoval, Service::RemoveTrustedPayee),
+    ];
+    for (service, order) in offered {
+        note(&mut services, service, capabilities.service(order, None));
+    }
+    if changeable_parts(capabilities).is_some() {
+        note(&mut services, BankService::TrustedPayeeChange, capabilities.service(Service::ChangeTrustedPayee, None));
+    }
     services
+}
+
+/// What of a trusted payee the bank lets a change touch; `None` if nothing.
+pub fn changeable_parts(capabilities: &Capabilities<'_>) -> Option<TrustedPayeeParts> {
+    let offer = availability(capabilities.service(Service::ChangeTrustedPayee, None));
+    let changes = capabilities.trusted_payee_changes().filter(|_| offer.is_usable())?;
+    let parts = TrustedPayeeParts { entry_name: changes.entry_name, name: changes.name, account: changes.account };
+    (!parts.is_empty()).then_some(parts)
 }
 
 /// Notes the bank's `offer` of `service`.

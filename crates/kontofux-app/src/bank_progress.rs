@@ -22,7 +22,7 @@
 use std::collections::HashSet;
 
 use kontofux_banking::protocol::PromptId;
-use kontofux_banking::{Event, LeftOut, OrderRequest, PaymentKind, Progress, Request, Severity};
+use kontofux_banking::{Event, LeftOut, OrderRequest, PaymentKind, Progress, Prompt, Request, Severity};
 
 use crate::i18n::{gettext, ngettext};
 
@@ -54,16 +54,78 @@ pub struct StepNames {
     /// By the index of the request's accounts to fetch statements for.
     pub statements: Vec<String>,
     /// While logging in, if the login is for something to name (it is for
-    /// everything that follows).
+    /// everything that follows), or comes before an order.
     pub logging_in: Option<String>,
+    /// Reading the list an order is compared with before it is sent, and
+    /// sending the order then.
+    pub comparing: Option<String>,
+    pub sending: Option<String>,
+}
+
+/// What an operation that sends an order does before the order's turn: a TAN or
+/// approval the bank wants then is not the order's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeforeOrder {
+    /// Logging in.
+    Login,
+    /// Reading the trusted payees, which the order is compared with.
+    TrustedPayees,
+}
+
+impl BeforeOrder {
+    /// What comes before the order while `step` runs; `None` for the order
+    /// itself.
+    pub fn during(step: Progress) -> Option<Self> {
+        match step {
+            Progress::LoggingIn => Some(Self::Login),
+            Progress::TrustedPayees => Some(Self::TrustedPayees),
+            _ => None,
+        }
+    }
+
+    /// What `prompt`, asked at `step`, is for instead of the order; `None` if it
+    /// is about the order, as the payee check always is.
+    pub fn asked_by(prompt: &Prompt, step: Option<Progress>) -> Option<Self> {
+        if matches!(prompt, Prompt::PayeeVerification(_)) {
+            return None;
+        }
+        step.and_then(Self::during)
+    }
+}
+
+/// The step an operation that sends an order is at, after `last`, when the
+/// helper reports `reported`. The helper is believed only in this order: the
+/// login, the list for an order that `compares_first`, the order. Anything else
+/// counts as the order itself, and nothing comes after that, so that a question
+/// about the order is always shown with it.
+pub fn order_step(last: Option<Progress>, reported: Progress, compares_first: bool) -> Progress {
+    match (last, reported) {
+        (None, Progress::LoggingIn) => reported,
+        (None | Some(Progress::LoggingIn), Progress::TrustedPayees) if compares_first => reported,
+        _ => Progress::Order,
+    }
 }
 
 impl StepNames {
+    /// The steps of sending `order`.
+    pub fn of_order(order: &OrderRequest) -> Self {
+        let instant = matches!(order, OrderRequest::Transfer(payment) if payment.kind == PaymentKind::Instant);
+        let sending = if instant { gettext("Sending Instant Transfer…") } else { gettext("Sending your order") };
+        Self {
+            logging_in: Some(gettext("Logging in to your bank")),
+            comparing: order.is_compared_before_sending().then(|| gettext("Reading the list of trusted recipients")),
+            sending: Some(sending),
+            ..Self::default()
+        }
+    }
+
     /// What `step` is called; `None` for an account the request doesn't
     /// have.
     pub fn of(&self, step: Progress) -> Option<&str> {
         let (names, account) = match step {
             Progress::LoggingIn => return self.logging_in.as_deref(),
+            Progress::TrustedPayees => return self.comparing.as_deref(),
+            Progress::Order => return self.sending.as_deref(),
             Progress::AccountData { account } => (&self.account_data, account),
             Progress::StandingOrders { account } => (&self.standing_orders, account),
             Progress::ScheduledTransfers { account } => (&self.scheduled_transfers, account),
@@ -283,6 +345,9 @@ impl ProgressGate {
 
 #[cfg(test)]
 mod tests {
+    use kontofux_banking::{DecoupledPrompt, PayeeCheck, PayeeVerificationPrompt};
+    use kontofux_core::{TrustedPayeeDetails, TrustedPayeeOrder};
+
     use super::*;
 
     #[test]
@@ -308,7 +373,7 @@ mod tests {
             standing_orders: vec![standing_orders_step("Giro")],
             scheduled_transfers: vec![scheduled_transfers_step("Giro")],
             statements: vec![statements_step("Giro")],
-            logging_in: None,
+            ..StepNames::default()
         };
         assert_eq!(names.of(Progress::AccountData { account: 0 }), Some("Fetching transactions for Giro"));
         assert_eq!(names.of(Progress::AccountData { account: 1 }), Some("Fetching securities for Depot"));
@@ -324,6 +389,80 @@ mod tests {
         let alone = StepNames { logging_in: Some(bank_statements_step("Sparkasse")), ..names };
         assert_eq!(alone.of(Progress::LoggingIn), Some("Fetching statements from Sparkasse"));
         assert_eq!(log_line(&Event::Progress(Progress::Statements { account: 0 })), None, "no log line");
+    }
+
+    /// The step before an order names what is read, so that a TAN asked for then
+    /// isn't taken for the order's.
+    #[test]
+    fn an_order_compared_with_a_list_first_names_both_steps() {
+        let of = |order| StepNames::of_order(&OrderRequest::TrustedPayee { order_ref: 1, order });
+        let [entry, _] = kontofux_core::offline_demo::trusted_payees();
+        let details = TrustedPayeeDetails {
+            entry_name: "Miete".into(),
+            name: "Max Vermieter".into(),
+            iban: "DE89370400440532013000".into(),
+            bic: None,
+        };
+        let add = of(TrustedPayeeOrder::Add(details));
+        assert_eq!(add.of(Progress::TrustedPayees), None, "no list is read");
+        assert_eq!(add.of(Progress::Order), Some("Sending your order"));
+        let names = of(TrustedPayeeOrder::Remove(entry));
+        assert_eq!(names.of(Progress::TrustedPayees), Some("Reading the list of trusted recipients"));
+        assert_eq!(names.of(Progress::Order), Some("Sending your order"));
+        assert_eq!(names.of(Progress::LoggingIn), Some("Logging in to your bank"));
+    }
+
+    /// Whatever the helper reports, the order's turn is never taken back, and a
+    /// list is believed only where the app knows that it is read.
+    #[test]
+    fn the_steps_before_an_order_are_believed_only_in_their_order() {
+        use Progress::{AccountData, LoggingIn, Order, TrustedPayees};
+        let steps = |reported: &[Progress], compares_first| {
+            let mut last = None;
+            let mut before = |&step| {
+                let now = order_step(last, step, compares_first);
+                last = Some(now);
+                BeforeOrder::during(now)
+            };
+            reported.iter().map(&mut before).collect::<Vec<_>>()
+        };
+        let (login, list) = (Some(BeforeOrder::Login), Some(BeforeOrder::TrustedPayees));
+        for (reported, compares_first, before) in [
+            (&[LoggingIn, TrustedPayees, Order][..], true, &[login, list, None][..]),
+            (&[LoggingIn, Order], false, &[login, None]),
+            (&[TrustedPayees, Order], true, &[list, None]),
+            (&[LoggingIn, TrustedPayees], false, &[login, None]),
+            (&[LoggingIn, LoggingIn], false, &[login, None]),
+            (&[Order, LoggingIn, TrustedPayees], true, &[None, None, None]),
+            (&[LoggingIn, TrustedPayees, LoggingIn], true, &[login, list, None]),
+            (&[LoggingIn, TrustedPayees, TrustedPayees], true, &[login, list, None]),
+            (&[AccountData { account: 0 }, LoggingIn], true, &[None, None]),
+        ] {
+            assert_eq!(steps(reported, compares_first), before, "{reported:?}");
+        }
+    }
+
+    #[test]
+    fn a_payee_check_is_about_the_order_at_any_step() {
+        let check = PayeeCheck { result: None, detail: String::new() };
+        let payee = Prompt::PayeeVerification(PayeeVerificationPrompt { bank_message: "x".into(), check });
+        let approval = Prompt::Decoupled(DecoupledPrompt {
+            text: "x".into(),
+            polls_left: None,
+            automatic: true,
+            retry: false,
+            payee_check: None,
+            skippable: false,
+        });
+        for (step, before) in [
+            (Some(Progress::LoggingIn), Some(BeforeOrder::Login)),
+            (Some(Progress::TrustedPayees), Some(BeforeOrder::TrustedPayees)),
+            (Some(Progress::Order), None),
+            (None, None),
+        ] {
+            assert_eq!(BeforeOrder::asked_by(&approval, step), before);
+            assert_eq!(BeforeOrder::asked_by(&payee, step), None, "{step:?}");
+        }
     }
 
     #[test]
