@@ -1453,8 +1453,9 @@ the account from another.
 
 One source may report a collective transfer as one booking, another each of its
 payments. Kontofux adds both and marks what came second: the total, or each of
-the payments. Keep one of the two: delete the total, or all of the payments,
-and mark what you keep reviewed.
+the payments. The details of a marked one name the other version. Keep one of
+the two: delete the total, or all of the payments, and mark what you keep
+reviewed.
 
 The synchronization's summary says how many were left out and names up
 to three, first those where one of the two names no person or shop (worth a

@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::extras::ExactAmount;
-use crate::{BankExtras, ImportFormat};
+use crate::{BankExtras, ImportFormat, PossibleDuplicateOf};
 
 const TOTAL: i64 = -60_000;
 const AMOUNTS: [i64; 3] = [-10_000, -20_000, -30_000];
@@ -354,4 +354,165 @@ fn a_total_in_another_statement_of_the_file_is_that_one() {
     let outcome = db.import_parts(&parts, &crate::import::DuplicateDecisions::default(), IMPORT_DAY, Timestamp(0));
     let counts = outcome.summaries.iter().map(|summary| (summary.imported, summary.possible_duplicates));
     assert_eq!(counts.collect::<Vec<_>>(), [(3, 0), (0, 0)]);
+}
+
+/// What each transaction of `db` may be there twice as, by amount.
+fn versions(db: &Database) -> Vec<(i64, Option<PossibleDuplicateOf>)> {
+    let mut versions: Vec<_> =
+        db.transactions.iter().map(|tx| (tx.amount.minor(), db.possible_duplicate_of(tx))).collect();
+    versions.sort_by_key(|(amount, _)| *amount);
+    versions
+}
+
+/// Checks `second` marked beside `first`, a file first and a sync first.
+fn in_either_order(first: &[Transaction], second: &[Transaction], check: impl Fn(Database)) {
+    let (mut db, account) = setup();
+    import_as(&mut db, account, ImportFormat::Camt, first.to_vec());
+    db.apply_sync_batch(batch(account, second.to_vec())).unwrap();
+    check(db);
+    let (mut db, account) = setup();
+    db.apply_sync_batch(batch(account, first.to_vec())).unwrap();
+    import_as(&mut db, account, ImportFormat::Camt, second.to_vec());
+    check(db);
+}
+
+fn id_of(db: &Database, amount: i64) -> u64 {
+    db.transactions.iter().find(|tx| tx.amount == eur(amount)).unwrap().id
+}
+
+#[test]
+fn a_marked_payment_names_the_total_and_a_marked_total_its_payments() {
+    let of_total = Some(PossibleDuplicateOf::Total { amount: eur(TOTAL), day: day(13) });
+    in_either_order(&[total(13)], &parts(12), |db| {
+        assert_eq!(versions(&db), [(TOTAL, None), (-30_000, of_total), (-20_000, of_total), (-10_000, of_total)]);
+    });
+    in_either_order(&parts(12), &[total(13)], |db| {
+        let of_payments = Some(PossibleDuplicateOf::Payments { count: 3 });
+        assert_eq!(versions(&db), [(TOTAL, of_payments), (-30_000, None), (-20_000, None), (-10_000, None)]);
+    });
+    // Of two, the nearer one.
+    in_either_order(&[total(15), total(13)], &parts(12), |db| {
+        assert_eq!(db.possible_duplicate_of(db.transaction(id_of(&db, -10_000)).unwrap()), of_total);
+    });
+}
+
+/// Once a version is gone or no longer whole, nothing says any more that one
+/// of two is to be deleted.
+#[test]
+fn a_payment_whose_total_is_gone_is_no_longer_there_twice() {
+    use PossibleDuplicateOf::Gone;
+    let left = |db: &Database| {
+        let marked = versions(db).into_iter().filter_map(|(amount, version)| Some((amount, version?)));
+        marked.collect::<Vec<_>>()
+    };
+    in_either_order(&[total(13)], &parts(12), |mut db| {
+        db.remove_transaction(id_of(&db, TOTAL)).unwrap();
+        assert_eq!(left(&db), [(-30_000, Gone), (-20_000, Gone), (-10_000, Gone)]);
+    });
+    in_either_order(&[total(13)], &parts(12), |mut db| {
+        db.remove_transaction(id_of(&db, -10_000)).unwrap();
+        assert_eq!(left(&db), [(-30_000, Gone), (-20_000, Gone)], "the rest isn't the total");
+    });
+    in_either_order(&parts(12), &[total(13)], |mut db| {
+        db.remove_transaction(id_of(&db, -10_000)).unwrap();
+        assert_eq!(left(&db), [(TOTAL, Gone)]);
+    });
+    in_either_order(&parts(12), &[total(13)], |mut db| {
+        let payments: HashSet<u64> = AMOUNTS.iter().map(|&amount| id_of(&db, amount)).collect();
+        db.remove_transactions(&payments).unwrap();
+        assert_eq!(left(&db), [(TOTAL, Gone)]);
+    });
+    // Moved to another account, it isn't this one's.
+    in_either_order(&[total(13)], &parts(12), |mut db| {
+        let other = db.add_account("Bank", "Other".into(), crate::AccountType::Checking, eur(0));
+        let id = id_of(&db, TOTAL);
+        db.transaction_mut(id).unwrap().account_id = other;
+        assert_eq!(left(&db), [(-30_000, Gone), (-20_000, Gone), (-10_000, Gone)]);
+    });
+}
+
+/// A payment that may be another booking of its own amount is marked for that
+/// one; so is every transaction that is no payment of a booking.
+#[test]
+fn what_looks_like_a_single_booking_names_none() {
+    let same = |on| booked("Somebody", -10_000, day(on), None);
+    let valued = Transaction { value_date: Some(day(12)), ..same(17) };
+    let cases = [
+        (same(15), PossibleDuplicateOf::Booking),
+        (same(16), PossibleDuplicateOf::Gone),
+        (valued, PossibleDuplicateOf::Booking),
+    ];
+    for (single, expected) in cases {
+        in_either_order(&[single, total(12)], &parts(12), |mut db| {
+            db.remove_transaction(id_of(&db, TOTAL)).unwrap();
+            let payment = db.transactions.iter().find(|tx| tx.counterparty == "Payee 0").unwrap();
+            assert_eq!(db.possible_duplicate_of(payment), Some(expected));
+        });
+    }
+    // Dated earlier itself, and valued on the other's day; one of its own
+    // source is none.
+    let earlier = changed(parts(12), |_, tx| tx.value_date = Some(day(17)));
+    in_either_order(&[same(17), total(12)], &earlier, |mut db| {
+        db.remove_transaction(id_of(&db, TOTAL)).unwrap();
+        let payment = db.transactions.iter().find(|tx| tx.counterparty == "Payee 0").unwrap();
+        assert_eq!(db.possible_duplicate_of(payment), Some(PossibleDuplicateOf::Booking));
+    });
+    in_either_order(&[total(12)], &[parts(12), vec![same(12)]].concat(), |mut db| {
+        db.remove_transaction(id_of(&db, TOTAL)).unwrap();
+        let payment = db.transactions.iter().find(|tx| tx.counterparty == "Payee 0").unwrap();
+        assert_eq!(db.possible_duplicate_of(payment), Some(PossibleDuplicateOf::Gone));
+    });
+}
+
+/// Any other transaction is there twice while a booked one from another
+/// source looks the same, also if one of them was moved to another account.
+#[test]
+fn a_marked_booking_is_there_twice_while_another_looks_the_same() {
+    use PossibleDuplicateOf::{Booking, Gone};
+    let (mut db, account) = setup();
+    import_as(&mut db, account, ImportFormat::Camt, vec![booked("Shop", -500, day(12), None)]);
+    db.apply_sync_batch(batch(account, vec![booked("SHOP 12", -500, day(14), None)])).unwrap();
+    let (filed, synced) = (find(&db, "Shop")[0].id, find(&db, "SHOP 12")[0].id);
+    let version = |db: &Database| db.possible_duplicate_of(db.transaction(synced).unwrap());
+    assert_eq!(db.possible_duplicate_of(db.transaction(filed).unwrap()), None, "not marked");
+    assert_eq!(version(&db), Some(Booking));
+    let other = db.add_account("Bank", "Other".into(), crate::AccountType::Checking, eur(0));
+    for moved in [filed, synced] {
+        let mut db = db.clone();
+        db.transaction_mut(moved).unwrap().account_id = other;
+        assert_eq!(version(&db), Some(Booking));
+    }
+    let gone: [&dyn Fn(&mut Transaction); 3] = [
+        &|tx| (tx.account_id, tx.provenance.origin_account_id) = (other, Some(other)),
+        &|tx| tx.status = BookingStatus::Pending,
+        &|tx| tx.amount = eur(-501),
+    ];
+    for change in gone {
+        let mut db = db.clone();
+        change(db.transaction_mut(filed).unwrap());
+        assert_eq!(version(&db), Some(Gone));
+    }
+    db.remove_transaction(filed).unwrap();
+    assert_eq!(version(&db), Some(Gone));
+}
+
+/// An entry made by hand is no other source for what the bank sent, as in a
+/// sync, but for what a file brought.
+#[test]
+fn a_total_made_by_hand_is_one_for_a_file_only() {
+    let version = |source| {
+        let (mut db, account) = setup();
+        db.add_transaction(account, total(12)).unwrap();
+        for (amount, index) in AMOUNTS.iter().zip(0..) {
+            let id = db.add_transaction(account, booked("Payee", *amount, day(12), None)).unwrap();
+            let tx = db.transaction_mut(id).unwrap();
+            tx.provenance.source = source;
+            tx.provenance.bank_ref = Some(format!("B1#{index}"));
+            tx.extras = BankExtras::builder().mark(keys::POSSIBLE_DUPLICATE, true).clone().build();
+        }
+        db.possible_duplicate_of(db.transaction(id_of(&db, -10_000)).unwrap())
+    };
+    let total = PossibleDuplicateOf::Total { amount: eur(TOTAL), day: day(12) };
+    assert_eq!(version(TransactionSource::FileImport(ImportFormat::Camt)), Some(total));
+    assert_eq!(version(TransactionSource::BankSync { connection_id: CONNECTION }), Some(PossibleDuplicateOf::Gone));
 }

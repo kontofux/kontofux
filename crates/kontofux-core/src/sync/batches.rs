@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::extras::keys;
-use crate::{Date, Money, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
+use crate::{Database, Date, Money, Transaction, TransactionSource, POSSIBLE_DUPLICATE_DAYS};
 
 /// What the payments of one booking have in common.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -135,4 +135,81 @@ pub(super) fn twice<'a>(
         }
     }
     found
+}
+
+/// What a transaction marked as a possible duplicate may be there twice as,
+/// by what the account has now ([`Database::possible_duplicate_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PossibleDuplicateOf {
+    /// Another booking that looks the same.
+    Booking,
+    /// It is one payment of a booking the account also has as one total.
+    Total { amount: Money, day: Date },
+    /// It is the total of a booking whose payments the account also has, so
+    /// many.
+    Payments { count: usize },
+    /// None of these is there (any more): nothing is to be deleted for it.
+    Gone,
+}
+
+impl Database {
+    /// What `tx` may be there twice as; `None` if it isn't marked as a
+    /// possible duplicate. Worked out by the rules the marks come from.
+    pub fn possible_duplicate_of(&self, tx: &Transaction) -> Option<PossibleDuplicateOf> {
+        tx.extras
+            .has(keys::POSSIBLE_DUPLICATE)
+            .then(|| other_version(tx, self.transactions.iter().filter(|other| other.status.is_booked())))
+    }
+}
+
+/// What `tx` may be there twice as among the `booked` transactions.
+fn other_version<'a>(tx: &Transaction, booked: impl Iterator<Item = &'a Transaction> + Clone) -> PossibleDuplicateOf {
+    // An entry made by hand is no other source for a sync, only for a file.
+    let from_bank = matches!(tx.provenance.source, TransactionSource::BankSync { .. });
+    let other_source = |other: &Transaction| {
+        let source = other.provenance.source;
+        source != tx.provenance.source && !(from_bank && source == TransactionSource::Manual)
+    };
+    let near = booked.clone().filter(|other| other.account_id == tx.account_id);
+    let near: Vec<&Transaction> = near.filter(|other| is_near(other.booking_date, tx.booking_date)).collect();
+    let version =
+        near.iter().position(|other| other.id == tx.id).and_then(|own| batched_version(&near, own, other_source));
+    version.unwrap_or_else(|| {
+        // Also a booking in the account one of the two was moved away from.
+        let accounts = |tx: &Transaction| [Some(tx.account_id), tx.provenance.origin_account_id];
+        let of_account =
+            |other: &Transaction| accounts(other).iter().flatten().any(|id| accounts(tx).contains(&Some(*id)));
+        let looks_the_same = |other: &Transaction| {
+            let on_value_date = other.value_date == Some(tx.booking_date) || tx.value_date == Some(other.booking_date);
+            other.amount == tx.amount && (on_value_date || is_near(other.booking_date, tx.booking_date))
+        };
+        match booked.into_iter().any(|other| of_account(other) && other_source(other) && looks_the_same(other)) {
+            true => PossibleDuplicateOf::Booking,
+            false => PossibleDuplicateOf::Gone,
+        }
+    })
+}
+
+/// The total of the booking that the one at `own` among the transactions
+/// `near` it is a payment of, or the payments of the one it is the total of,
+/// from an `other_source`.
+fn batched_version(
+    near: &[&Transaction],
+    own: usize,
+    other_source: impl Fn(&Transaction) -> bool,
+) -> Option<PossibleDuplicateOf> {
+    let days_away = |day: Date| near[own].booking_date.days_until(day).abs();
+    let Booked { totals, batches } = Booked::of(near.iter().copied().enumerate());
+    let amount = near[own].amount;
+    if totals.get(&amount).is_some_and(|totals| totals.iter().any(|(_, index)| *index == own)) {
+        let of_others = |(_, payments): &&(Date, Vec<usize>)| payments.iter().all(|&index| other_source(near[index]));
+        let batches = batches.get(&amount)?.iter().filter(of_others);
+        let (_, payments) = batches.min_by_key(|(day, payments)| (days_away(*day), payments.first().copied()))?;
+        return Some(PossibleDuplicateOf::Payments { count: payments.len() });
+    }
+    let of_own = |batches: &[(Date, Vec<usize>)]| batches.iter().any(|(_, payments)| payments.contains(&own));
+    let (sum, _) = batches.iter().find(|(_, batches)| of_own(batches))?;
+    let totals = totals.get(sum)?.iter().filter(|(_, index)| other_source(near[*index]));
+    let (day, _) = totals.min_by_key(|(day, index)| (days_away(*day), *index))?;
+    Some(PossibleDuplicateOf::Total { amount: *sum, day: *day })
 }

@@ -117,6 +117,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use also_reported::{also_reported, AlsoReportedAs};
+pub use batches::PossibleDuplicateOf;
 use complete::{completed, inherit};
 pub(crate) use earlier::mark as mark_read_earlier;
 use earlier::EarlierReading;

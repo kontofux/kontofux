@@ -3735,7 +3735,11 @@ vanished meanwhile):
   deleted total (the money is there once), or for one an entry of the same data
   is known to be. Of two equal totals it can't be told which it is, so the
   payments are marked, or both totals. A total is one whatever it says of its
-  payments (`PARTS`). Known limits: in an import such an entry is marked but has
+  payments (`PARTS`). The details of a marked transaction work out by the same
+  rule what the account has now (`Database::possible_duplicate_of`): at a
+  payment they name the total, at the total the number of payments, and say to
+  keep the one or all of the others. Deleting one of two is only advised while a
+  booking that looks the same is there: otherwise it would lose the money. Known limits: in an import such an entry is marked but has
   no switch among the possible duplicates; a bank that names another number of
   payments than it lists, or two runs of one batch reference and number on a
   day, are missed.
