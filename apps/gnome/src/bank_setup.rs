@@ -55,6 +55,7 @@ use kontofux_core::{
 };
 
 use crate::application::KontofuxApplication;
+use crate::date_row::DateRow;
 use crate::iban_text;
 use crate::plain_text::{self, PlainDescriptionExt, PlainTitleExt};
 use crate::widgets::{alert, close_alert, mark_invalid, release_focus_within};
@@ -520,25 +521,21 @@ pub(crate) async fn confirm_switches(
         };
         let question = app.with_database(|database| SwitchQuestion::of(database, *account, source, kind, *start))??;
         let dialog = adw::AlertDialog::new(Some(&question.heading), Some(&question.body));
-        let calendar = question.first_day.map(|day| {
-            let calendar = gtk::Calendar::new();
-            if let Some(date) = crate::dates::to_glib(day) {
-                calendar.select_day(&date);
-            }
-            calendar.update_property(&[gtk::accessible::Property::Label(&source_switch::first_day_label())]);
-            calendar
-        });
-        dialog.set_extra_child(calendar.as_ref());
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("switch", &question.confirm);
         dialog.set_response_appearance("switch", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
+        let first_day = question.first_day.map(|day| {
+            let row = DateRow::new(&source_switch::first_day_label(), source_switch::first_day_rules(day), "");
+            row.set_date(Some(day));
+            row.ask_in(&dialog, "switch");
+            row
+        });
         if dialog.choose_future(parent).await != "switch" {
             return None;
         }
-        let picked = calendar.and_then(|calendar| crate::dates::from_glib(&calendar.date()));
-        *start = question.start(picked);
+        *start = question.start(first_day.and_then(|row| row.date()));
     }
     Some(decisions)
 }

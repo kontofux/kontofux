@@ -25,7 +25,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
-use kontofux_app::accounts::AccountFilter;
+use kontofux_app::add_button::AddOptions;
 use kontofux_core::recipients::{RecipientChoice, RecipientSource};
 
 /// The window action that opens New Transfer from an account to a
@@ -135,53 +135,61 @@ impl TransferToSlot {
     }
 }
 
-/// The account whose transactions the "+" button's menu sends from: the
-/// one selected, if it sends transfers (`sends_transfers`). A group or all
-/// accounts have none.
-pub(crate) fn sender_of(filter: AccountFilter, sends_transfers: impl Fn(u64) -> bool) -> Option<u64> {
-    match filter {
-        AccountFilter::Account(id) if sends_transfers(id) => Some(id),
-        AccountFilter::Account(_) | AccountFilter::All | AccountFilter::Group(_) => None,
-    }
-}
-
-/// The transactions' "+" button: "Add Transaction", and while an account
-/// that sends transfers is shown a split button whose menu adds "New
-/// Transfer…" from it and "Transfer To".
+/// The transactions' "+" button: adds a transaction or starts a transfer,
+/// with the other one in the menu of a split button, as [`AddOptions`] says
+/// for the accounts shown. Its name says which, since its icon is the same.
 pub(crate) struct AddButton {
     root: gtk::Box,
     plain: gtk::Button,
     split: adw::SplitButton,
     menu: gio::Menu,
     targets: TargetsSource,
-    sender: Cell<Option<u64>>,
+    on_add: Box<dyn Fn()>,
+    options: Cell<AddOptions>,
 }
+
+/// The action of the button's menu that adds a transaction.
+const ADD_TRANSACTION_ACTION: &str = "transaction";
 
 impl AddButton {
     pub(crate) fn new(on_add: impl Fn() + 'static, targets: TargetsSource) -> Rc<Self> {
-        let add = gettext("Add Transaction");
-        let plain = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text(&add).build();
+        let plain = gtk::Button::builder().icon_name("list-add-symbolic").build();
         plain.add_css_class("flat");
-        plain.update_property(&[gtk::accessible::Property::Label(&add)]);
         let menu = gio::Menu::new();
         let split = adw::SplitButton::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text(&add)
             .dropdown_tooltip(gettext("More Ways to Add"))
             .menu_model(&menu)
-            .visible(false)
             .build();
         split.add_css_class("flat");
-        split.update_property(&[gtk::accessible::Property::Label(&add)]);
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.append(&plain);
         root.append(&split);
 
-        let button = Rc::new(AddButton { root, plain, split, menu, targets, sender: Cell::new(None) });
-        let on_add = Rc::new(on_add);
-        let add = Rc::clone(&on_add);
-        button.plain.connect_clicked(move |_| add());
-        button.split.connect_clicked(move |_| on_add());
+        let options = Cell::new(AddOptions::default());
+        let button = Rc::new(AddButton { root, plain, split, menu, targets, on_add: Box::new(on_add), options });
+        let weak: Weak<Self> = Rc::downgrade(&button);
+        button.plain.connect_clicked(move |_| {
+            if let Some(button) = weak.upgrade() {
+                button.press();
+            }
+        });
+        let weak: Weak<Self> = Rc::downgrade(&button);
+        button.split.connect_clicked(move |_| {
+            if let Some(button) = weak.upgrade() {
+                button.press();
+            }
+        });
+        let add = gio::SimpleAction::new(ADD_TRANSACTION_ACTION, None);
+        let weak: Weak<Self> = Rc::downgrade(&button);
+        add.connect_activate(move |_, _| {
+            if let Some(button) = weak.upgrade() {
+                (button.on_add)();
+            }
+        });
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&add);
+        button.root.insert_action_group("add", Some(&actions));
         let weak: Weak<Self> = Rc::downgrade(&button);
         if let Some(popover) = button.split.popover() {
             popover.connect_show(move |_| {
@@ -190,6 +198,7 @@ impl AddButton {
                 }
             });
         }
+        button.show_options();
         button
     }
 
@@ -197,30 +206,66 @@ impl AddButton {
         &self.root
     }
 
-    /// Offers transfers from `sender` (see [`sender_of`]), or only "Add
-    /// Transaction" with `None`.
-    pub(crate) fn set_sender(&self, sender: Option<u64>) {
-        if self.sender.replace(sender) == sender {
-            return;
+    /// Offers `options` from now on.
+    pub(crate) fn set_options(&self, options: AddOptions) {
+        if self.options.replace(options) != options {
+            self.show_options();
         }
-        self.plain.set_visible(sender.is_none());
-        self.split.set_visible(sender.is_some());
+    }
+
+    /// Does what the button is named after.
+    fn press(&self) {
+        match self.options.get() {
+            AddOptions::Transaction | AddOptions::TransactionFirst { .. } => (self.on_add)(),
+            AddOptions::TransferFirst { from, .. } => {
+                let action = format!("win.{NEW_TRANSFER_FROM_ACTION}");
+                if let Err(e) = self.root.activate_action(&action, Some(&from.to_variant())) {
+                    log::error!("Could not open a new transfer: {e}");
+                }
+            }
+        }
+    }
+
+    fn show_options(&self) {
+        let options = self.options.get();
+        let has_menu = options != AddOptions::Transaction;
+        self.plain.set_visible(!has_menu);
+        self.split.set_visible(has_menu);
+        let label = options.label();
+        for button in [self.plain.upcast_ref::<gtk::Widget>(), self.split.upcast_ref()] {
+            button.set_tooltip_text(Some(&label));
+            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+        }
         self.fill_menu();
     }
 
-    /// "New Transfer…" and "Transfer To" for the sender shown.
+    /// What the button itself doesn't do.
     fn fill_menu(&self) {
         self.menu.remove_all();
-        let Some(from) = self.sender.get() else { return };
-        let item = gio::MenuItem::new(Some(&gettext("New _Transfer…")), None);
-        item.set_action_and_target_value(Some(&format!("win.{NEW_TRANSFER_FROM_ACTION}")), Some(&from.to_variant()));
-        self.menu.append_item(&item);
-        TransferToSlot::new(&self.menu).fill(from, &(self.targets)(from));
+        match self.options.get() {
+            AddOptions::Transaction => {}
+            AddOptions::TransactionFirst { from } => {
+                let item = gio::MenuItem::new(Some(&gettext("New _Transfer…")), None);
+                item.set_action_and_target_value(
+                    Some(&format!("win.{NEW_TRANSFER_FROM_ACTION}")),
+                    Some(&from.to_variant()),
+                );
+                self.menu.append_item(&item);
+            }
+            AddOptions::TransferFirst { from, transfer_to } => {
+                if transfer_to {
+                    TransferToSlot::new(&self.menu).fill(from, &(self.targets)(from));
+                }
+                self.menu.append(Some(&gettext("_Add Transaction…")), Some(&format!("add.{ADD_TRANSACTION_ACTION}")));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     fn choice(source: RecipientSource, label: &str, iban: &str) -> RecipientChoice {
@@ -302,12 +347,62 @@ mod tests {
         assert_eq!(menu.n_items(), 2);
     }
 
+    /// The button's look and what it does, for each of its options.
     #[test]
-    fn only_a_single_account_that_sends_transfers_gets_the_split_button() {
-        let sends = |id: u64| id == 1;
-        assert_eq!(sender_of(AccountFilter::Account(1), sends), Some(1));
-        assert_eq!(sender_of(AccountFilter::Account(2), sends), None);
-        assert_eq!(sender_of(AccountFilter::Group(1), sends), None);
-        assert_eq!(sender_of(AccountFilter::All, sends), None);
+    fn the_add_button_does_what_its_name_says_and_has_the_rest_in_its_menu() {
+        crate::display_test::with_gtk(|| {
+            let done: Rc<RefCell<Vec<String>>> = Rc::default();
+            let log = Rc::clone(&done);
+            let giro = choice(RecipientSource::Account(1), "Giro", "DE89370400440532013000");
+            let button =
+                AddButton::new(move || log.borrow_mut().push("add".into()), Rc::new(move |_| vec![giro.clone()]));
+            let transfer = gio::SimpleAction::new(NEW_TRANSFER_FROM_ACTION, Some(&u64::static_variant_type()));
+            let log = Rc::clone(&done);
+            transfer.connect_activate(move |_, from| {
+                log.borrow_mut().push(format!("transfer from {}", from.and_then(u64::from_variant).unwrap()));
+            });
+            let window = gio::SimpleActionGroup::new();
+            window.add_action(&transfer);
+            let parent = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            parent.insert_action_group("win", Some(&window));
+            parent.append(button.widget());
+
+            let from = 7;
+            let cases = [
+                (AddOptions::Transaction, "Add Transaction", "add", vec![]),
+                (AddOptions::TransactionFirst { from }, "Add Transaction", "add", vec!["New _Transfer…"]),
+                (
+                    AddOptions::TransferFirst { from, transfer_to: true },
+                    "New Transfer",
+                    "transfer from 7",
+                    vec!["T_ransfer To", "_Add Transaction…"],
+                ),
+                (
+                    AddOptions::TransferFirst { from, transfer_to: false },
+                    "New Transfer",
+                    "transfer from 7",
+                    vec!["_Add Transaction…"],
+                ),
+            ];
+            for (options, name, pressed, menu) in cases {
+                button.set_options(options);
+                assert_eq!(button.plain.is_visible(), menu.is_empty(), "{options:?}");
+                assert_eq!(button.split.is_visible(), !menu.is_empty(), "{options:?}");
+                assert_eq!(button.plain.tooltip_text().as_deref(), Some(name));
+                assert_eq!(button.split.tooltip_text().as_deref(), Some(name));
+                let labels: Vec<String> =
+                    items(button.menu.upcast_ref()).into_iter().map(|(label, ..)| label).collect();
+                assert_eq!(labels, menu, "{options:?}");
+                if menu.is_empty() {
+                    button.plain.emit_clicked();
+                } else {
+                    button.split.emit_by_name::<()>("clicked", &[]);
+                }
+                assert_eq!(done.take(), [pressed], "{options:?}");
+            }
+
+            button.widget().activate_action("add.transaction", None).expect("the menu's action");
+            assert_eq!(done.take(), ["add"]);
+        });
     }
 }

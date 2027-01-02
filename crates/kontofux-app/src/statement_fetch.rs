@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use kontofux_banking::{Response, Statement};
 use kontofux_banking_app::statements::{self, PlannedStatements, ReceivedStatement, StatementPlan, StatementScope};
-use kontofux_core::{AttachmentError, Date, StatementSchedule, Timestamp};
+use kontofux_core::{AttachmentError, AttachmentKind, Database, Date, StatementSchedule, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
@@ -28,6 +28,7 @@ use crate::bank_progress::{statements_step, StepNames};
 use crate::bank_service::{BankFailure, BankService, DocumentStore, ProgressScope};
 use crate::change::Change;
 use crate::i18n::{gettext, ngettext};
+use crate::undo::UndoToken;
 use crate::worker;
 
 /// What became of a statement the database was asked to record.
@@ -243,6 +244,23 @@ impl App {
     pub fn mark_statement_viewed(&self, id: u64) {
         // Refused, and so not saved, if it is marked already.
         let _ = self.try_mutate(Change::Sidebar, |db| db.mark_statement_viewed(id).then_some(()).ok_or(()));
+    }
+
+    /// Deletes the statement stored as attachment `id`, with a backup before
+    /// it or before the run of deletions it is part of; `None` if there is none (any more). Its document stays on disk as
+    /// long as the undo or a backup may need it. Ask first (see
+    /// [`crate::statements_view::delete_question`]).
+    pub fn delete_statement(&self, id: u64) -> Option<UndoToken> {
+        let statement = |db: &Database| {
+            db.attachment(id).filter(|stored| stored.kind == AttachmentKind::BankStatement).map(|stored| stored.blob_id)
+        };
+        let document = self.with_database(statement)??;
+        let (_, undo) = self
+            .with_statement_backup(document, |app| {
+                app.mutate_with_undo(Change::Sidebar, |db| db.remove_attachment(id).ok_or(()))
+            })?
+            .ok()?;
+        Some(undo)
     }
 
     /// Sets when a sync fetches the statements of `account_id` (`None`: only

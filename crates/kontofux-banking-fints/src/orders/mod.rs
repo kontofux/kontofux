@@ -51,7 +51,7 @@ use kontofux_model::extras::keys;
 use kontofux_model::{BankExtras, TrackedStatus};
 
 use crate::access::Connector;
-use crate::challenge::{payee, Failure};
+use crate::challenge::{CheckedPayment, Failure};
 use crate::errors::{bank_error, order_outcome};
 use crate::login::LoginOperation;
 use crate::mapping;
@@ -156,7 +156,7 @@ pub fn submit<C: Connector>(
         Ok(login) => login,
         Err(error) => return not_sent(error),
     };
-    let result = send(&mut login, order, reviewed);
+    let result = send(&mut login, order, &prepared.summary, reviewed);
     login.finish();
     result
 }
@@ -232,13 +232,22 @@ fn mismatch(what: &str) -> BankError {
     BankError::new(BankErrorKind::InvalidRequest, format!("the reviewed order doesn't match the order: {what}"))
 }
 
-/// Logs in and submits `reviewed`.
-fn send<C: Connector>(login: &mut LoginOperation<'_, C>, order: &OrderRequest, reviewed: Reviewed) -> OrderResult {
+/// Logs in and submits `reviewed`, which sends what `summary` says.
+fn send<C: Connector>(
+    login: &mut LoginOperation<'_, C>,
+    order: &OrderRequest,
+    summary: &OrderSummary,
+    reviewed: Reviewed,
+) -> OrderResult {
     let order_ref = order.order_ref();
     if let Err(failure) = login.log_in() {
         // Nothing of the order left: the login's failure says why.
         return result(order_ref, order_outcome(&failure));
     }
+    login.checks_payee_of(CheckedPayment {
+        end_to_end_reference: summary.end_to_end_reference.clone(),
+        payee_iban: summary.payee_iban.clone(),
+    });
     let submitted = match reviewed {
         Reviewed::Now(prepared) => submit_order(login, prepared),
         Reviewed::Dated(prepared) => submit_order(login, prepared),
@@ -265,20 +274,23 @@ fn send<C: Connector>(login: &mut LoginOperation<'_, C>, order: &OrderRequest, r
         }
         _ => None,
     };
+    // An order that needed neither a TAN nor an approval brings the check
+    // only with its receipt.
+    if let Some(check) = receipt.as_ref().and_then(OrderReceipt::payee).filter(|_| !login.payee().is_noted()) {
+        login.session().note_payee(check);
+    }
     let note = login.payee();
-    let checked = note.result.clone().map(|result| (result, note.text.clone()));
-    let checked = checked.or_else(|| receipt.as_ref().and_then(OrderReceipt::payee).and_then(payee::result_of));
-    let (payee_verification, payee_text) = checked.unzip();
     let mut extras = BankExtras::builder();
     extras
         .text(keys::ORDER_ID, receipt.as_ref().and_then(OrderReceipt::order_id).map(OrderId::as_str))
         .text(keys::PROCESSING_REFERENCE, receipt.as_ref().and_then(OrderReceipt::processing_reference))
         .put(keys::PAYMENT_STATUS, status.map(instant::status_number))
-        .text(keys::PAYEE_CHECK_TEXT, payee_text.as_deref());
+        .text(keys::PAYEE_CHECK_TEXT, note.text.as_str())
+        .mark(keys::PAYEE_CHECK_UNREADABLE, note.unreadable);
     OrderResult {
         order_ref,
         outcome,
-        payee_verification,
+        payee_verification: note.result.clone(),
         payee_warning_accepted: note.confirmed,
         instant_status,
         extras: extras.build(),

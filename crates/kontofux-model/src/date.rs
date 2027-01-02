@@ -81,30 +81,6 @@ impl fmt::Display for InvalidDate {
 
 impl std::error::Error for InvalidDate {}
 
-/// Why typed text is not a date (see [`Date::parse_input`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DateInputError {
-    /// Not written as `YYYY-MM-DD` or `DD.MM.YYYY`.
-    Format,
-    /// Written correctly, but no such day exists (e.g. 30 February, or
-    /// month 13).
-    NoSuchDay,
-    /// A real day, but outside [`Date::MIN`]..=[`Date::MAX`].
-    OutOfRange,
-}
-
-impl fmt::Display for DateInputError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            DateInputError::Format => "not written as YYYY-MM-DD or DD.MM.YYYY",
-            DateInputError::NoSuchDay => "no such day",
-            DateInputError::OutOfRange => "year out of range",
-        })
-    }
-}
-
-impl std::error::Error for DateInputError {}
-
 impl Date {
     /// The earliest date: nothing a bank, a statement or a user enters
     /// for this app lies before it.
@@ -197,32 +173,6 @@ impl Date {
         Date::new(i32::try_from(year).ok()?, month, day)
     }
 
-    /// Reads a date typed by the user: `YYYY-MM-DD` or the German
-    /// `DD.MM.YYYY` (day and month may have one digit). Both are
-    /// unambiguous, unlike `DD/MM/YYYY` vs. `MM/DD/YYYY`, so both are always
-    /// accepted, whatever the language. Surrounding white space is ignored.
-    pub fn parse_input(text: &str) -> Result<Date, DateInputError> {
-        let text = text.trim();
-        let (year, month, day) = if let Some((year, month, day)) = split_three(text, '-') {
-            (year, month, day)
-        } else if let Some((day, month, year)) = split_three(text, '.') {
-            (year, month, day)
-        } else {
-            return Err(DateInputError::Format);
-        };
-        let (Some(year), Some(month), Some(day)) =
-            ((year.len() == 4).then(|| digits(year)).flatten(), month_or_day(month), month_or_day(day))
-        else {
-            return Err(DateInputError::Format);
-        };
-        // Four digits always fit.
-        let year = year as i32;
-        if days_in_month(year, month).is_none_or(|days| !(1..=days).contains(&day)) {
-            return Err(DateInputError::NoSuchDay);
-        }
-        Date::new(year, month, day).ok_or(DateInputError::OutOfRange)
-    }
-
     /// Days since 1970-01-01 (negative before it).
     pub fn day_number(self) -> i64 {
         days_from_civil(self.year, self.month, self.day)
@@ -246,7 +196,8 @@ impl Date {
     }
 }
 
-/// `YYYY-MM-DD`.
+/// `YYYY-MM-DD`, for machines (files, logs): what people see goes through
+/// kontofux-app's `dates`.
 impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
@@ -285,18 +236,6 @@ fn easter_sunday(year: i32) -> Option<Date> {
     let month = (h + l - 7 * m + 114) / 31;
     let day = (h + l - 7 * m + 114) % 31 + 1;
     Date::new(year, u32::try_from(month).ok()?, u32::try_from(day).ok()?)
-}
-
-/// Splits `text` at exactly two `separator`s.
-fn split_three(text: &str, separator: char) -> Option<(&str, &str, &str)> {
-    let mut parts = text.split(separator);
-    let parts3 = (parts.next()?, parts.next()?, parts.next()?);
-    parts.next().is_none().then_some(parts3)
-}
-
-/// A month or day of one or two digits.
-fn month_or_day(text: &str) -> Option<u32> {
-    (1..=2).contains(&text.len()).then(|| digits(text)).flatten()
 }
 
 /// A non-empty run of ASCII digits (no sign, no white space).
@@ -403,31 +342,6 @@ mod tests {
         }
         assert_eq!(d(2026, 5, 1).to_string(), "2026-05-01");
         assert_eq!(Date::MIN.to_string(), "1900-01-01");
-    }
-
-    #[test]
-    fn typed_dates_accept_iso_and_the_german_form() {
-        assert_eq!(Date::parse_input("2026-05-01"), Ok(d(2026, 5, 1)));
-        assert_eq!(Date::parse_input(" 2026-5-1 "), Ok(d(2026, 5, 1)));
-        assert_eq!(Date::parse_input("01.05.2026"), Ok(d(2026, 5, 1)));
-        assert_eq!(Date::parse_input("1.5.2026"), Ok(d(2026, 5, 1)));
-        assert_eq!(Date::parse_input("29.02.2024"), Ok(d(2024, 2, 29)));
-    }
-
-    #[test]
-    fn typed_dates_report_why_they_are_refused() {
-        for malformed in
-            ["", "not a date", "2026/05/01", "05/01/2026", "1.5.26", "20226-05-01", "2026-05-01-", "1.5.2026."]
-        {
-            assert_eq!(Date::parse_input(malformed), Err(DateInputError::Format), "{malformed}");
-        }
-        for impossible in ["2026-02-30", "31.04.2026", "29.02.2026", "2026-13-01", "00.01.2026"] {
-            assert_eq!(Date::parse_input(impossible), Err(DateInputError::NoSuchDay), "{impossible}");
-        }
-        for far in ["1850-05-01", "01.01.0999"] {
-            assert_eq!(Date::parse_input(far), Err(DateInputError::OutOfRange), "{far}");
-        }
-        assert_eq!(Date::parse_input("1850-02-30"), Err(DateInputError::NoSuchDay));
     }
 
     #[test]

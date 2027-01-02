@@ -117,9 +117,12 @@ jobs:
       - name: Validate metadata
         run: meson test -C _build --suite metadata --print-errorlogs
 
-      # The app starts the bank helper from libexecdir.
-      - name: Bank helper installed
-        run: test -x _install/libexec/kontofux-bank-helper
+      # The app starts them from libexecdir.
+      - name: Bank helper, plugin host and sign-in window installed
+        run: |
+          test -x _install/libexec/kontofux-bank-helper
+          test -x _install/libexec/kontofux-plugin-host
+          test -x _install/libexec/kontofux-login-window
 
   # The same Rust checks on 64-bit ARM Linux, natively: the seccomp filter
   # and the Landlock policy of the sandbox have an aarch64 variant that runs
@@ -497,6 +500,8 @@ jobs:
           find "$files/share" -path '*/de/LC_MESSAGES/kontofux.mo' | grep -q .
           test -x "$files/bin/kontofux"
           test -x "$files/libexec/kontofux-bank-helper"
+          test -x "$files/libexec/kontofux-plugin-host"
+          test -x "$files/libexec/kontofux-login-window"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

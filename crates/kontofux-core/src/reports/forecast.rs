@@ -28,8 +28,10 @@
 //   `Analysis`). Those dated later are listed (`Forecast::ahead`) but not
 //   counted: the money is still there when the period ends.
 // - Still due: the next payments of reliable recurring series (active,
-//   confidence at least 60) up to the period's end. A payment already
-//   booked moved the series' next date past it, so it isn't counted
+//   confidence at least 60) up to the period's end, a late one for at most
+//   `MAX_LATE_DAYS` after its day (a yearly series stays active for half a
+//   year, but its payment isn't expected any day all that time). A payment
+//   already booked moved the series' next date past it, so it isn't counted
 //   twice. In salary periods the salary itself starts the next period and
 //   is left out; transfers between two of these accounts don't change
 //   their total and are left out too.
@@ -53,10 +55,11 @@ use super::aggregate::money;
 use super::aggregate::Filter;
 use super::analysis::{Analysis, Counterpart, Row, NONE};
 use super::model::{Cadence, Direction, PeriodMode, SeriesKey};
-use super::recurring::MIN_FORECAST_CONFIDENCE;
+use super::recurring::{missed, MIN_FORECAST_CONFIDENCE};
 use super::scope::ReportScope;
 use super::stats::{div_round, quantile};
 use super::usual::typical;
+use crate::known_balance::{BalanceTrace, KnownSince};
 use crate::{AccountType, Currency, Date, Money, MoneyError};
 
 /// The chart covers at most this many days of a period.
@@ -333,7 +336,8 @@ impl Analysis {
         account != NONE && accounts.spendable[account as usize]
     }
 
-    /// The payments of projected series due by `end`, by date.
+    /// The payments of projected series due by `end`, by date, without
+    /// those too late to be waited for.
     fn due_payments(&self, accounts: &Accounts, end: Date) -> Result<Vec<DuePayment>, MoneyError> {
         let mut due = Vec::new();
         for (index, detected) in self.recurring.iter().enumerate() {
@@ -353,14 +357,16 @@ impl Analysis {
                 if date > end {
                     break;
                 }
-                due.push(DuePayment {
-                    date,
-                    amount,
-                    name: series.name.clone(),
-                    category: series.category,
-                    cadence: series.cadence,
-                    key: series.key.clone(),
-                });
+                if !missed(date, self.today) {
+                    due.push(DuePayment {
+                        date,
+                        amount,
+                        name: series.name.clone(),
+                        category: series.category,
+                        cadence: series.cadence,
+                        key: series.key.clone(),
+                    });
+                }
                 date = detected.next_after(date);
             }
         }
@@ -447,28 +453,41 @@ impl Analysis {
     }
 
     /// The accounts' balance at the end of each day from `start` (at most
-    /// 400 days back) to today, back from `now`.
+    /// 400 days back), or from the first day all of them are known on
+    /// (`crate::known_balance`, those kept by hand as in the balance
+    /// history), to today's, which is `now`. A pending entry counts
+    /// from its day on.
     fn actual_balances(&self, accounts: &Accounts, start: Date, now: i128) -> Result<Vec<ForecastDay>, MoneyError> {
         let today = self.today;
-        let start = start.max(today.add_days(-(MAX_CHART_DAYS - 1))).min(today);
-        let rows = self.rows_between(start, today);
+        let shown = self.traces.iter().enumerate().filter_map(|(index, trace)| {
+            trace.as_ref().filter(|trace| accounts.spendable[index] && trace.currency == accounts.currency)
+        });
+        // One kept by hand counts before its first entry, too, but as in the
+        // chart it starts no line then.
+        let first_known = shown.clone().map(|trace| match trace.since {
+            KnownSince::Always => Date::MIN,
+            KnownSince::Day(day) => day,
+            KnownSince::Never => today,
+        });
+        let first_known = first_known.min().unwrap_or(today);
+        let traces: Vec<BalanceTrace> = shown.map(|trace| trace.clone().in_sum()).collect();
+        let start = start.max(today.add_days(-(MAX_CHART_DAYS - 1))).max(first_known).min(today);
+        let pending = |row: &&Row| row.pending && self.counts_now(row, accounts);
+        let earlier = self.rows_between(Date::MIN, start.add_days(-1));
+        let mut provisional: i128 = earlier.iter().filter(pending).map(|row| i128::from(row.amount)).sum();
         let mut balances = Vec::with_capacity(usize::try_from(start.days_until(today) + 1).unwrap_or(0));
-        let mut running = now;
-        let mut rows = rows.iter().rev().peekable();
-        let mut date = today;
-        loop {
-            balances.push(ForecastDay { date, balance: money(running, accounts.currency)? });
-            while let Some(row) = rows.next_if(|row| row.day == date) {
-                if self.counts_now(row, accounts) {
-                    running -= i128::from(row.amount);
-                }
+        for offset in 0..start.days_until(today) {
+            let date = start.add_days(offset);
+            let rows = self.rows_between(date, date);
+            provisional += rows.iter().filter(pending).map(|row| i128::from(row.amount)).sum::<i128>();
+            let booked: Option<i128> = traces.iter().map(|trace| trace.at_end_of(date)).sum();
+            // An account is known from some day on, so no day is left out
+            // after the first one that isn't.
+            if let Some(booked) = booked {
+                balances.push(ForecastDay { date, balance: money(booked + provisional, accounts.currency)? });
             }
-            if date <= start {
-                break;
-            }
-            date = date.add_days(-1);
         }
-        balances.reverse();
+        balances.push(ForecastDay { date: today, balance: money(now, accounts.currency)? });
         Ok(balances)
     }
 }

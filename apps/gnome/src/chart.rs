@@ -42,8 +42,8 @@
 // apply), the series in the accent colour. Labels use the desktop's font
 // family at a size that follows its text scaling. The plot describes the series to assistive
 // technology (first, last, lowest and highest balance). The summary, the
-// labels, the gridlines and which points are in view are
-// `kontofux_app::chart`.
+// labels, the gridlines, which points are in view and where the line is
+// interrupted are `kontofux_app::chart`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -54,7 +54,7 @@ use crate::chart_pan::ChartPan;
 use crate::chart_style::ChartStyle;
 use kontofux_app::chart::{
     axis_label, content_width, format_k, has_development, label_stride_for, nice_grid_values, representative_label,
-    summary, visible_range, PAD_LEFT, PAD_RIGHT,
+    strokes, summary, visible_range, Stroke, PAD_LEFT, PAD_RIGHT,
 };
 
 /// Fixed width of the sticky Y-axis widget.
@@ -284,31 +284,40 @@ fn render_plot(
     let draw_count = draw_end - draw_start + 1;
     let visible_points = || balances.iter().enumerate().skip(draw_start).take(draw_count);
 
-    // --- Filled area under the data line ---
-    cr.move_to(x_of(draw_start), y_of(balances[draw_start].balance.to_major_f64()));
-    for (i, b) in visible_points().skip(1) {
-        cr.line_to(x_of(i), y_of(b.balance.to_major_f64()));
-    }
-    cr.line_to(x_of(draw_end), pad_top + chart_h);
-    cr.line_to(x_of(draw_start), pad_top + chart_h);
-    cr.close_path();
-    style.accent(cr, 0.15);
-    let _ = cr.fill();
-
-    // --- Data line ---
-    style.accent(cr, 1.0);
-    cr.set_line_width(2.0);
-    cr.move_to(x_of(draw_start), y_of(balances[draw_start].balance.to_major_f64()));
-    for (i, b) in visible_points().skip(1) {
-        cr.line_to(x_of(i), y_of(b.balance.to_major_f64()));
-    }
-    let _ = cr.stroke();
-
-    // --- Dots at each visible data point ---
-    for (i, b) in visible_points() {
-        cr.arc(x_of(i), y_of(b.balance.to_major_f64()), 3.5, 0.0, std::f64::consts::TAU);
-        style.accent(cr, 1.0);
+    // --- The data line with the area under it and its dots ---
+    //
+    // Interrupted where an account joins. Where some are missing it is
+    // lighter and, not to depend on the colour, dashed.
+    let position = |i: usize| (x_of(i), y_of(balances[i].balance.to_major_f64()));
+    for Stroke { first, last, whole } in strokes(balances, draw_start, draw_end) {
+        let (area, line) = if whole { (0.15, 1.0) } else { (0.07, 0.65) };
+        let trace = || {
+            let (x, y) = position(first);
+            cr.move_to(x, y);
+            for (x, y) in (first + 1..=last).map(position) {
+                cr.line_to(x, y);
+            }
+        };
+        trace();
+        cr.line_to(x_of(last), pad_top + chart_h);
+        cr.line_to(x_of(first), pad_top + chart_h);
+        cr.close_path();
+        style.accent(cr, area);
         let _ = cr.fill();
+
+        trace();
+        style.accent(cr, line);
+        cr.set_line_width(2.0);
+        if !whole {
+            cr.set_dash(&[6.0, 4.0], 0.0);
+        }
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+
+        for (x, y) in (first..=last).map(position) {
+            cr.arc(x, y, if whole { 3.5 } else { 2.5 }, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
     }
 
     // --- Period labels, rotated 45° under each shown data point ---

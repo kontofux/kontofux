@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
@@ -32,11 +32,10 @@ use crate::model::ReferenceChoice;
 use crate::plugins::PluginRegistry;
 use crate::reports::{default_categories, Budget, CategoryRule, ReportSettings, RuleCondition};
 use crate::sepa::normalize_iban;
-use crate::MAX_BALANCE_POINTS;
 use crate::{
-    Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod, BalancePoint,
-    BankConnection, BankExtras, Category, Currency, Date, DismissedBooking, Money, MoneyError, PaymentOrder,
-    StatementRecord, Transaction, TransactionSource, Transactions,
+    Account, AccountGroup, AccountLink, AccountType, Attachment, BackendId, BackendState, BalancePeriod,
+    BankConnection, BankExtras, Category, Date, DismissedBooking, Money, MoneyError, PaymentOrder, StatementRecord,
+    Transaction, TransactionSource, Transactions,
 };
 use kontofux_model::money::CurrencyTotals;
 
@@ -45,9 +44,11 @@ use kontofux_model::money::CurrencyTotals;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AccountDeletion {
     pub transactions: usize,
-    /// Stored documents: bank statements and files attached to its
+    /// Its stored bank statements.
+    pub statements: usize,
+    /// Its other stored documents, such as files attached to its
     /// transactions.
-    pub documents: usize,
+    pub other_documents: usize,
     /// Linked to an account at a bank.
     pub linked: bool,
     pub payment_orders: usize,
@@ -692,13 +693,16 @@ impl Database {
     pub fn account_deletion(&self, id: u64) -> Option<AccountDeletion> {
         self.account(id)?;
         let removed: HashSet<u64> = self.transactions.iter().filter(|tx| tx.account_id == id).map(|tx| tx.id).collect();
+        let documents = self
+            .attachments
+            .iter()
+            .filter(|a| a.account_id == Some(id) || a.transaction_id.is_some_and(|tx| removed.contains(&tx)))
+            .count();
+        let statements = self.statements_of(id).len();
         Some(AccountDeletion {
             transactions: removed.len(),
-            documents: self
-                .attachments
-                .iter()
-                .filter(|a| a.account_id == Some(id) || a.transaction_id.is_some_and(|tx| removed.contains(&tx)))
-                .count(),
+            statements,
+            other_documents: documents - statements,
             linked: self.account_links.iter().any(|link| link.account_id == id),
             payment_orders: self.payment_orders.iter().filter(|order| order.account_id() == id).count(),
             security_entries: self.security_entries(id).count(),
@@ -720,142 +724,21 @@ impl Database {
     /// Forgets the deleted bookings remembered for `account_id`, so the
     /// next sync or import may bring them back. Returns how many there
     /// were.
+    ///
+    /// The next sync of a linked account reads the days of a first one again
+    /// for them ([`AccountLink::backfill_due`]): it would read only the last
+    /// few else, and leave a gap where many were deleted.
     pub fn forget_dismissed_bookings(&mut self, account_id: u64) -> usize {
         let before = self.dismissed_bookings.len();
         self.dismissed_bookings.retain(|dismissed| dismissed.account_id != account_id);
-        before - self.dismissed_bookings.len()
-    }
-
-    /// What the Overview shows of the given accounts at once: the
-    /// [`Self::total_balances`] and the [`Self::balance_history`] by
-    /// `period`. Each figure fails on its own, as the separate functions
-    /// do. (Income, spending and the change of the balance come from the
-    /// report analysis, as in the Reports tab.)
-    pub fn overview_figures(&self, account_ids: Option<&[u64]>, period: BalancePeriod) -> OverviewFigures {
-        let scope = BalanceScope::of(self, account_ids);
-        let mut sums = PeriodSums::new(period);
-        for tx in self.transactions.iter().filter(|tx| matches_filter(tx.account_id, account_ids)) {
-            if !scope.depots.contains(&tx.account_id) {
-                sums.add(tx);
+        let forgotten = before - self.dismissed_bookings.len();
+        if forgotten > 0 {
+            // One never read is read that far anyway.
+            for link in self.account_links.iter_mut().filter(|link| link.account_id == account_id) {
+                link.backfill_due |= link.synced_through.is_some();
             }
         }
-        OverviewFigures {
-            totals: self.total_balances(account_ids),
-            history: sums.finish().and_then(|sums| self.history_from(&scope, &sums, period)),
-        }
-    }
-
-    /// One data point per (currency, period) pair for *every* period
-    /// between the currency's earliest and latest data at the given
-    /// granularity — including periods without any, whose balance is
-    /// simply carried over unchanged from the period before, so a chart
-    /// plotting this renders a flat line across any gap rather than
-    /// skipping straight over it. Currencies are never mixed: each
-    /// currency's series is computed independently. At most the newest
-    /// [`MAX_BALANCE_POINTS`] periods per currency.
-    ///
-    /// Cash accounts store only their current balance and individual
-    /// transactions, so their history is reconstructed backwards from the
-    /// current total: the most recent period's end-balance is the current
-    /// balance, and each earlier period's end-balance is the next period's
-    /// end-balance minus that next period's transactions (zero, for a
-    /// period with none).
-    ///
-    /// Depots (see `crate::depot`) have no transactions but snapshots of
-    /// their holdings: each period adds the total of the newest snapshot on
-    /// or before its end. Before a depot's first snapshot with a total it
-    /// adds nothing; history is never invented for it.
-    ///
-    /// `account_ids` restricts this to the given accounts (`None`: all).
-    pub fn balance_history(
-        &self,
-        account_ids: Option<&[u64]>,
-        period: BalancePeriod,
-    ) -> Result<Vec<BalancePoint>, MoneyError> {
-        let scope = BalanceScope::of(self, account_ids);
-        let mut sums = PeriodSums::new(period);
-        for tx in self
-            .transactions
-            .iter()
-            .filter(|tx| matches_filter(tx.account_id, account_ids) && !scope.depots.contains(&tx.account_id))
-        {
-            sums.add(tx);
-        }
-        self.history_from(&scope, &sums.finish()?, period)
-    }
-
-    /// [`Self::balance_history`] of `scope`, given the sums of its cash
-    /// accounts' transactions per currency and period.
-    fn history_from(
-        &self,
-        scope: &BalanceScope<'_>,
-        sums_by_currency: &BTreeMap<Currency, BTreeMap<i64, i128>>,
-        period: BalancePeriod,
-    ) -> Result<Vec<BalancePoint>, MoneyError> {
-        let mut cash_totals = CurrencyTotals::default();
-        for account in scope.accounts.iter().filter(|account| !scope.depots.contains(&account.id)) {
-            cash_totals.add(account.balance)?;
-        }
-        // Per currency, each depot's (period, total) in date order.
-        let mut depot_series: BTreeMap<Currency, Vec<Vec<(i64, i128)>>> = BTreeMap::new();
-        for &depot in &scope.depots {
-            let mut by_currency: BTreeMap<Currency, Vec<(i64, i128)>> = BTreeMap::new();
-            for snapshot in self.depot_snapshots(depot) {
-                if let Some(total) = snapshot.total {
-                    let point = (period_key(snapshot.as_of, period), i128::from(total.minor()));
-                    by_currency.entry(total.currency()).or_default().push(point);
-                }
-            }
-            for (currency, series) in by_currency {
-                depot_series.entry(currency).or_default().push(series);
-            }
-        }
-
-        let currencies: std::collections::BTreeSet<Currency> =
-            sums_by_currency.keys().chain(depot_series.keys()).copied().collect();
-        let mut result = Vec::new();
-        for currency in currencies {
-            let no_sums = BTreeMap::new();
-            let period_sums = sums_by_currency.get(&currency).unwrap_or(&no_sums);
-            let depots = depot_series.get(&currency).map(Vec::as_slice).unwrap_or_default();
-            let keys =
-                period_sums.keys().copied().chain(depots.iter().flat_map(|series| series.iter().map(|(key, _)| *key)));
-            let (Some(min_key), Some(max_key)) = (keys.clone().min(), keys.max()) else {
-                continue;
-            };
-
-            // Only the newest periods: one absurd date (e.g. year 999999)
-            // must not make this allocate and draw millions of points.
-            let first_key = min_key.max(max_key.saturating_sub(MAX_BALANCE_POINTS as i64 - 1));
-            let len = usize::try_from(max_key - first_key + 1).unwrap_or(0);
-            let mut balances = Vec::with_capacity(len);
-            let mut running = cash_totals.get(currency);
-            for key in (first_key..=max_key).rev() {
-                balances.push(running);
-                let period_sum = period_sums.get(&key).copied().unwrap_or(0);
-                running = running.checked_sub(period_sum).ok_or(MoneyError::Overflow)?;
-            }
-            balances.reverse();
-            for series in depots {
-                let mut points = series.iter().peekable();
-                let mut value = None;
-                for (key, balance) in (first_key..=max_key).zip(&mut balances) {
-                    while let Some((_, total)) = points.next_if(|(snapshot_key, _)| *snapshot_key <= key) {
-                        value = Some(*total);
-                    }
-                    if let Some(value) = value {
-                        *balance = balance.checked_add(value).ok_or(MoneyError::Overflow)?;
-                    }
-                }
-            }
-            for (key, balance) in (first_key..=max_key).zip(balances) {
-                result.push(BalancePoint {
-                    period_start: period_start(key, period),
-                    balance: Money::from_minor_i128(balance, currency)?,
-                });
-            }
-        }
-        Ok(result)
+        forgotten
     }
 
     /// The transactions of the given accounts (`None`: all), newest booking
@@ -1140,64 +1023,6 @@ fn moves_balance(tx: &Transaction) -> bool {
     tx.status.is_booked() && tx.provenance.source == TransactionSource::Manual
 }
 
-/// What the Overview shows of some accounts; see
-/// [`Database::overview_figures`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverviewFigures {
-    /// See [`Database::total_balances`].
-    pub totals: Result<Vec<Money>, MoneyError>,
-    /// See [`Database::balance_history`].
-    pub history: Result<Vec<BalancePoint>, MoneyError>,
-}
-
-/// The accounts a balance history covers, and which of them are depots
-/// (valued by their snapshots, not their transactions).
-struct BalanceScope<'a> {
-    accounts: Vec<&'a Account>,
-    depots: HashSet<u64>,
-}
-
-impl<'a> BalanceScope<'a> {
-    fn of(database: &'a Database, account_ids: Option<&[u64]>) -> Self {
-        let accounts: Vec<&Account> =
-            database.accounts().filter(|account| matches_filter(account.id, account_ids)).collect();
-        let depots = accounts
-            .iter()
-            .filter(|account| account.account_type == AccountType::Depot)
-            .map(|account| account.id)
-            .collect();
-        BalanceScope { accounts, depots }
-    }
-}
-
-/// The sums of transactions per currency and `period` bucket (see
-/// [`period_key`]), for a balance history.
-struct PeriodSums {
-    period: BalancePeriod,
-    /// `None` once a sum overflowed.
-    sums: Option<BTreeMap<Currency, BTreeMap<i64, i128>>>,
-}
-
-impl PeriodSums {
-    fn new(period: BalancePeriod) -> Self {
-        PeriodSums { period, sums: Some(BTreeMap::new()) }
-    }
-
-    fn add(&mut self, tx: &Transaction) {
-        let Some(sums) = &mut self.sums else { return };
-        let sum =
-            sums.entry(tx.amount.currency()).or_default().entry(period_key(tx.booking_date, self.period)).or_insert(0);
-        match sum.checked_add(i128::from(tx.amount.minor())) {
-            Some(new) => *sum = new,
-            None => self.sums = None,
-        }
-    }
-
-    fn finish(self) -> Result<BTreeMap<Currency, BTreeMap<i64, i128>>, MoneyError> {
-        self.sums.ok_or(MoneyError::Overflow)
-    }
-}
-
 /// Whether `account_id` passes an optional account-id filter: every id
 /// passes `None` (the "show everything" case), otherwise only ids present
 /// in the given slice do.
@@ -1262,7 +1087,7 @@ mod tests {
     use super::*;
     use crate::reports::{PeriodMode, PeriodOwner};
     use crate::test_util::DEMO_DAY;
-    use crate::{AttachmentKind, BlobId, Timestamp};
+    use crate::{AttachmentKind, BlobId, Currency, Timestamp};
 
     fn eur(minor: i64) -> Money {
         Money::from_minor(minor, Currency::EUR)
@@ -1985,25 +1810,6 @@ mod tests {
     }
 
     #[test]
-    fn the_overviews_figures_from_one_pass_equal_the_separate_ones() {
-        let generated = crate::test_support::big_database(crate::test_support::BigDatabase {
-            accounts: 3,
-            years: 2,
-            per_month: 10,
-        });
-        for database in [Database::seeded(DEMO_DAY), generated, Database::default()] {
-            for scope in [None, Some(&[1][..]), Some(&[2, 3][..])] {
-                for period in [BalancePeriod::Day, BalancePeriod::Month, BalancePeriod::Year] {
-                    let figures = database.overview_figures(scope, period);
-
-                    assert_eq!(figures.totals, database.total_balances(scope));
-                    assert_eq!(figures.history, database.balance_history(scope, period));
-                }
-            }
-        }
-    }
-
-    #[test]
     fn the_overviews_income_and_spending_leave_out_transfers_between_the_accounts_shown() {
         let mut database = Database::empty();
         let giro = database.add_account("Bank", "Giro".into(), AccountType::Checking, eur(0));
@@ -2026,143 +1832,6 @@ mod tests {
 
         assert_eq!((change.income, change.spending), (eur(300_000), eur(0)));
         assert_eq!(change.moved.map(|moved| (moved.moved_in, moved.moved_out)), Ok((eur(0), eur(0))));
-    }
-
-    #[test]
-    fn balance_history_ends_on_the_current_total_balance() {
-        let database = Database::seeded(DEMO_DAY);
-        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
-        let totals = database.total_balances(None).unwrap();
-
-        assert_eq!(balances.last().map(|b| b.balance), Some(totals[0]));
-    }
-
-    #[test]
-    fn balance_history_has_one_point_per_month_between_earliest_and_latest_transaction() {
-        let database = Database {
-            transactions: vec![
-                tx(eur(10_000), (2026, 3, 1)),
-                tx(eur(-5_000), (2026, 4, 1)),
-                tx(eur(2_500), (2026, 4, 15)),
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
-
-        assert_eq!(balances.len(), 2);
-        assert_eq!(balances[0].period_start, Date::new(2026, 3, 1).unwrap());
-        assert_eq!(balances[1].period_start, Date::new(2026, 4, 1).unwrap());
-        // Ending balance is 0 (no accounts); April's transactions net to
-        // -25, so March's end-balance must be 25 higher than April's.
-        assert_eq!(balances[1].balance, eur(0));
-        assert_eq!(balances[0].balance, eur(2_500));
-    }
-
-    #[test]
-    fn balance_history_fills_a_gap_period_with_a_flat_carried_over_balance() {
-        let database = Database {
-            // February has no transactions at all.
-            transactions: vec![tx(eur(1_000), (2026, 1, 15)), tx(eur(3_000), (2026, 3, 15))].into(),
-            ..Database::default()
-        };
-
-        let balances = database.balance_history(None, BalancePeriod::Month).unwrap();
-
-        assert_eq!(balances.len(), 3);
-        assert_eq!(balances[1].period_start, Date::new(2026, 2, 1).unwrap());
-        assert_eq!(balances[2].balance, eur(0));
-        assert_eq!(balances[1].balance, balances[0].balance);
-        assert_eq!(balances[0].balance, eur(-3_000));
-    }
-
-    #[test]
-    fn balance_history_groups_by_the_requested_period() {
-        let database = Database {
-            transactions: vec![
-                tx(eur(1_000), (2026, 1, 5)),
-                tx(eur(2_000), (2026, 2, 10)),
-                tx(eur(3_000), (2027, 1, 1)),
-            ]
-            .into(),
-            ..Database::default()
-        };
-
-        // January and February 2026 fall in the same quarter; the three
-        // gap quarters before 2027's Q1 are filled in flat.
-        let quarters = database.balance_history(None, BalancePeriod::Quarter).unwrap();
-        let starts: Vec<(i32, u32)> =
-            quarters.iter().map(|q| (q.period_start.year(), q.period_start.month())).collect();
-        assert_eq!(starts, vec![(2026, 1), (2026, 4), (2026, 7), (2026, 10), (2027, 1)]);
-        assert!(quarters[1..4].iter().all(|q| q.balance == quarters[0].balance));
-
-        let years = database.balance_history(None, BalancePeriod::Year).unwrap();
-        assert_eq!(years.len(), 2);
-        assert_eq!(years[0].period_start, Date::new(2026, 1, 1).unwrap());
-        assert_eq!(years[0].balance, eur(-3_000));
-        assert_eq!(years[1].balance, eur(0));
-    }
-
-    #[test]
-    fn balance_history_daily_and_weekly_grouping_agree_on_a_single_transaction() {
-        let database = Database { transactions: vec![tx(eur(4_200), (2026, 5, 6))].into(), ..Database::default() };
-
-        let daily = database.balance_history(None, BalancePeriod::Day).unwrap();
-        assert_eq!(daily.len(), 1);
-        assert_eq!(daily[0].period_start, Date::new(2026, 5, 6).unwrap());
-
-        // 2026-05-04 is the Monday of that week.
-        let weekly = database.balance_history(None, BalancePeriod::Week).unwrap();
-        assert_eq!(weekly.len(), 1);
-        assert_eq!(weekly[0].period_start, Date::new(2026, 5, 4).unwrap());
-    }
-
-    #[test]
-    fn weekly_balance_history_has_one_point_per_week() {
-        let mut database = Database::default();
-        let account = database.add_account("A", "Giro".to_string(), AccountType::Checking, eur(0));
-        database.add_transaction(account, tx(eur(100), (2026, 5, 6))).unwrap();
-        database.add_transaction(account, tx(eur(50), (2026, 5, 21))).unwrap();
-
-        let weekly = database.balance_history(None, BalancePeriod::Week).unwrap();
-
-        let starts: Vec<Date> = weekly.iter().map(|point| point.period_start).collect();
-        let monday = |day| Date::new(2026, 5, day).unwrap();
-        assert_eq!(starts, [monday(4), monday(11), monday(18)]);
-        let balances: Vec<Money> = weekly.iter().map(|point| point.balance).collect();
-        assert_eq!(balances, [eur(100), eur(100), eur(150)]);
-    }
-
-    #[test]
-    fn balance_history_is_bounded_whatever_the_dates() {
-        let mut database = Database::default();
-        let account = database.add_account("A", "Giro".to_string(), AccountType::Checking, eur(0));
-        for date in [(1900, 1, 1), (2026, 5, 6), (9999, 12, 31)] {
-            database.add_transaction(account, tx(eur(1), date)).unwrap();
-        }
-
-        for period in [BalancePeriod::Day, BalancePeriod::Week, BalancePeriod::Month, BalancePeriod::Quarter] {
-            let history = database.balance_history(None, period).unwrap();
-            assert_eq!(history.len(), MAX_BALANCE_POINTS, "{period:?}");
-            assert_eq!(history.last().unwrap().balance, eur(3), "{period:?}: ends at the current balance");
-        }
-        let yearly = database.balance_history(None, BalancePeriod::Year).unwrap();
-        assert_eq!(yearly.len(), MAX_BALANCE_POINTS);
-        assert_eq!(yearly.last().unwrap().period_start, Date::new(9999, 1, 1).unwrap());
-    }
-
-    #[test]
-    fn balance_history_keeps_each_currency_in_its_own_series() {
-        let mut database = Database::default();
-        let usd_account = database.add_account("A", "Dollar".to_string(), AccountType::Checking, usd(1_000));
-        database.add_transaction(usd_account, tx(usd(300), (2026, 5, 1))).unwrap();
-        database.transactions.push(tx(eur(500), (2026, 5, 2)));
-
-        let history = database.balance_history(None, BalancePeriod::Month).unwrap();
-
-        let balances: Vec<Money> = history.iter().map(|b| b.balance).collect();
-        assert_eq!(balances, vec![eur(0), usd(1_300)]);
     }
 
     #[test]
@@ -2192,6 +1861,23 @@ mod tests {
         database.add_transaction(giro, tx(eur(100), (2026, 5, 1))).unwrap();
         database.add_transaction(giro, tx(eur(200), (2026, 5, 2))).unwrap();
         database.add_transaction(other, tx(eur(300), (2026, 5, 3))).unwrap();
+        for (n, account_id) in [(1, giro), (2, giro), (3, other)] {
+            let new = crate::NewStatement {
+                account_id,
+                file_name: "a.pdf".into(),
+                media_type: "application/pdf".into(),
+                info: crate::StatementInfo::default(),
+            };
+            let blob = crate::StoredBlob {
+                id: crate::BlobId([n; 16]),
+                key: crate::BlobKey::from_bytes(&[n; 32]),
+                size: 5,
+                content_hash: [n; 32],
+            };
+            database.add_statement(new, blob, crate::Timestamp(0)).unwrap();
+        }
+        // A receipt of one of its transactions.
+        database.attachments[1].kind = crate::AttachmentKind::Receipt;
 
         let deletion = database.account_deletion(giro).unwrap();
 
@@ -2199,7 +1885,8 @@ mod tests {
             deletion,
             AccountDeletion {
                 transactions: 2,
-                documents: 0,
+                statements: 1,
+                other_documents: 1,
                 linked: false,
                 payment_orders: 0,
                 ..AccountDeletion::default()

@@ -42,6 +42,7 @@ use kontofux_core::{
 };
 
 use crate::amount_entry::{amount_error_message, parse_amount_text, parse_currency, strip_currency_symbol};
+use crate::date_row::{DateRules, Entered};
 use crate::dates;
 use crate::depot_rows::{self, decimal_text, KINDS};
 use crate::i18n;
@@ -262,12 +263,12 @@ pub fn counted_change(extra: EntryExtra, count_switch: bool) -> Option<bool> {
 // The entry form
 // ---------------------------------------------------------------------------
 
-/// The texts of the entry dialog's rows.
+/// What the entry dialog's rows hold: their texts, and the dates.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntryForm {
     pub security_id: Option<u64>,
-    pub date: String,
-    pub settlement_date: String,
+    pub date: Entered,
+    pub settlement_date: Entered,
     pub quantity: String,
     pub price: String,
     pub fees: String,
@@ -363,7 +364,7 @@ pub(crate) fn price_input(price: &SecurityPrice, settings: Settings) -> String {
 
 /// A blank form for a new entry of `security` (if chosen) on `today`.
 pub(crate) fn blank_form(security_id: Option<u64>, today: Date) -> EntryForm {
-    EntryForm { security_id, date: dates::format_date(today), ..EntryForm::default() }
+    EntryForm { security_id, date: Entered::Day(today), ..EntryForm::default() }
 }
 
 /// What a new entry starts with, besides its kind and security: from a
@@ -388,9 +389,9 @@ pub fn prefilled_form(security_id: Option<u64>, prefill: &EntryPrefill, today: D
     let format = settings.number_format();
     let mut form = blank_form(security_id, today);
     if let Some(date) = prefill.date {
-        form.date = dates::format_date(date);
+        form.date = Entered::Day(date);
     }
-    form.settlement_date = prefill.settlement_date.map(dates::format_date).unwrap_or_default();
+    form.settlement_date = prefill.settlement_date.map(Entered::Day).unwrap_or_default();
     form.quantity = prefill.quantity.map(|value| decimal_text(value, 0, settings)).unwrap_or_default();
     form.cost = prefill.cost.map(|cost| format.format_amount(cost)).unwrap_or_default();
     form.settlement = prefill.settlement.map(|settlement| format.format_amount(settlement)).unwrap_or_default();
@@ -410,8 +411,8 @@ pub fn form_of(entry: &SecurityEntry, context: &EntryContext, settings: Settings
     let amount = |amount: Option<Money>| amount.map(|amount| format.format_amount(amount)).unwrap_or_default();
     let mut form = EntryForm {
         security_id: Some(entry.security_id),
-        date: dates::format_date(entry.date),
-        settlement_date: entry.settlement_date.map(dates::format_date).unwrap_or_default(),
+        date: Entered::Day(entry.date),
+        settlement_date: entry.settlement_date.map(Entered::Day).unwrap_or_default(),
         note: entry.note.clone().unwrap_or_default(),
         ..EntryForm::default()
     };
@@ -745,30 +746,28 @@ impl AmountRow {
     }
 }
 
+/// What the trade date and the settlement date take.
+pub fn date_rules() -> (DateRules, DateRules) {
+    let in_future = gettext("The trade date can’t be in the future.");
+    let too_late = gettext("The settlement date is too far in the future.");
+    (
+        DateRules::new(&gettext("Trade date")).until(|today| today, &in_future),
+        DateRules::new(&gettext("Settlement date")).until(dates::latest_booking_date, &too_late),
+    )
+}
+
 fn read_dates(form: &EntryForm, today: Date) -> Result<(Date, Option<Date>), FieldError<EntryField>> {
-    let date = dates::parse_entry(&form.date, today).map_err(|error| {
-        let too_late = gettext("The trade date can’t be in the future.");
-        field_error(EntryField::Date, dates::entry_error_message(error, &gettext("Trade date"), &too_late, today))
-    })?;
-    let settlement_date = if form.settlement_date.trim().is_empty() {
-        None
-    } else {
-        let latest = dates::latest_booking_date(today);
-        let settled = dates::parse_entry(&form.settlement_date, latest).map_err(|error| {
-            let too_late = gettext("The settlement date is too far in the future.");
-            field_error(
-                EntryField::SettlementDate,
-                dates::entry_error_message(error, &gettext("Settlement date"), &too_late, today),
-            )
-        })?;
-        if settled < date {
-            return Err(field_error(
-                EntryField::SettlementDate,
-                gettext("The settlement date can’t be before the trade date."),
-            ));
-        }
-        Some(settled)
-    };
+    let (trade, settlement) = date_rules();
+    let date = trade.check_required(form.date, today).map_err(|message| field_error(EntryField::Date, message))?;
+    let settlement_date = settlement
+        .check(form.settlement_date, today)
+        .map_err(|message| field_error(EntryField::SettlementDate, message))?;
+    if settlement_date.is_some_and(|settled| settled < date) {
+        return Err(field_error(
+            EntryField::SettlementDate,
+            gettext("The settlement date can’t be before the trade date."),
+        ));
+    }
     Ok((date, settlement_date))
 }
 
@@ -900,14 +899,15 @@ impl MismatchAction {
 }
 
 /// The banner's actions: for fewer entries than the bank's quantity a
-/// purchase, a split where a simple one explains the difference, and the
-/// bank's average price where it reports one (`can_estimate`); for more, a
-/// sale.
-pub fn mismatch_actions(matched: Option<QuantityMatch>, can_estimate: bool) -> Vec<MismatchAction> {
+/// purchase, a split where a simple one explains the difference (`warns`:
+/// not where nothing is wrong, see `PositionFigures::needs_attention`; the
+/// ratio is chance then), and the bank's average price where it reports one
+/// (`can_estimate`); for more, a sale.
+pub fn mismatch_actions(matched: Option<QuantityMatch>, warns: bool, can_estimate: bool) -> Vec<MismatchAction> {
     match matched {
         Some(QuantityMatch::Fewer { split, .. }) => {
             let mut actions = vec![MismatchAction::AddPurchase];
-            if split.is_some() {
+            if warns && split.is_some() {
                 actions.push(MismatchAction::AddSplit);
             }
             if can_estimate {

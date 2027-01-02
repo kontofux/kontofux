@@ -38,8 +38,7 @@ use common::{code, plugin_id, signer, TestServer};
 /// Every file of every released world, by its path below `plugin-api/wit`,
 /// with its SHA-256. A released world never changes: a change to the
 /// interface is a new world in a folder of its own (docs/development.md,
-/// "Changing the plugin interface"). Until Kontofux 0.0.8 is released, 1.0
-/// may still change: then its pin changes and its plugin is built again.
+/// "Changing the plugin interface").
 const RELEASED: &[(&str, &str)] =
     &[("1.0/plugin.wit", "2cbe848902912cfb0948d1d760996381c3f70fe72f3e1627dae74237d2c67458")];
 
@@ -324,6 +323,7 @@ fn the_1_0_plugin_s_accounts_and_data_arrive_whole() {
         balances: true,
         transactions: Some(DateRange { from: Date::new(2026, 12, 1).unwrap(), to: None }),
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     };
     let fetch = FetchRequest {

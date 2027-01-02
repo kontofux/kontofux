@@ -83,6 +83,11 @@ const LONG_CADENCES: [Cadence; 2] = [Cadence::HalfYearly, Cadence::Yearly];
 pub(super) const LOOKAHEAD_DAYS: i64 = 45;
 /// The forecast relies on series at least this confident.
 pub const MIN_FORECAST_CONFIDENCE: u8 = 60;
+/// A payment is still waited for this many days after the day it was
+/// expected (as long as a monthly one stays active). A series of a longer
+/// cadence stays active for longer, but by then its payment was most likely
+/// made in a way Kontofux doesn't recognise, or won't come.
+pub const MAX_LATE_DAYS: i64 = 15;
 /// Least share of gaps a cadence must cover, in thousandths.
 const MIN_COVERED_PERMILLE: usize = 700;
 /// Fixed amounts are within 1/50 (2 %) of their median.
@@ -309,6 +314,12 @@ impl RecurringSeries {
         let (numerator, denominator) = self.cadence.per_month();
         let monthly = div_round(i128::from(self.expected_amount.minor()) * numerator, denominator);
         Money::from_minor_i128(monthly, self.expected_amount.currency())
+    }
+
+    /// Whether the next payment is so late on `today` that it isn't waited
+    /// for any more ([`MAX_LATE_DAYS`]); the series may well go on.
+    pub fn is_missed(&self, today: Date) -> bool {
+        missed(self.next_date, today)
     }
 
     /// Whether the forecast counts on it.
@@ -920,6 +931,12 @@ fn payee_text(payee: &PayeeKey) -> String {
         PayeeKey::Iban(iban) => iban.clone(),
         PayeeKey::Name(name) => name.clone(),
     }
+}
+
+/// Whether a payment expected on `date` isn't waited for on `today` any
+/// more.
+pub(super) fn missed(date: Date, today: Date) -> bool {
+    date.days_until(today) > MAX_LATE_DAYS
 }
 
 /// When a series due on `next` stands as of `today`.

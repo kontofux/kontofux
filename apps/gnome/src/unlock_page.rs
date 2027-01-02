@@ -46,7 +46,30 @@ use kontofux_app::unlock_page::{
     PasswordStrength, StartOverError, UnlockStage,
 };
 
+/// A page of the window before the database is unlocked.
+#[derive(Clone, Copy)]
+enum UnlockPage {
+    Login,
+    Setup,
+    Recover,
+}
+
 impl KontofuxWindow {
+    /// Shows `page` with the keyboard focus in its first field, so that the
+    /// user can type at once. The only way to one of these pages.
+    fn show_unlock_page(&self, page: UnlockPage) {
+        let imp = self.imp();
+        let (name, field): (_, &gtk::Widget) = match page {
+            UnlockPage::Login => ("login", imp.password_entry.upcast_ref()),
+            UnlockPage::Setup => ("setup", imp.setup_password_entry.upcast_ref()),
+            UnlockPage::Recover if imp.recover_restore_button.get_visible() => {
+                ("recover", imp.recover_restore_button.upcast_ref())
+            }
+            UnlockPage::Recover => ("recover", imp.recover_start_over_button.upcast_ref()),
+        };
+        crate::widgets::show_page_with_focus(self, &imp.stack, name, field);
+    }
+
     /// Wires the password and setup pages once.
     pub(crate) fn setup_unlock_pages(&self) {
         let imp = self.imp();
@@ -148,13 +171,13 @@ impl KontofuxWindow {
                 return;
             }
             match page {
-                FirstPage::Login => imp.stack.set_visible_child_name("login"),
-                FirstPage::Setup => imp.stack.set_visible_child_name("setup"),
+                FirstPage::Login => win.show_unlock_page(UnlockPage::Login),
+                FirstPage::Setup => win.show_unlock_page(UnlockPage::Setup),
                 FirstPage::Recover(left) => {
                     imp.recover_error_label.set_visible(false);
                     let backups = left.backup || left.migration_originals > 0 || left.backups > 0;
                     imp.recover_restore_button.set_visible(backups);
-                    imp.stack.set_visible_child_name("recover");
+                    win.show_unlock_page(UnlockPage::Recover);
                 }
             }
         });
@@ -181,7 +204,7 @@ impl KontofuxWindow {
                 imp.recover_restore_button.set_sensitive(true);
                 imp.recover_start_over_button.set_sensitive(true);
                 match result {
-                    Ok(()) => imp.stack.set_visible_child_name("setup"),
+                    Ok(()) => win.show_unlock_page(UnlockPage::Setup),
                     // Unlock it instead.
                     Err(StartOverError::DatabaseFound) => win.show_first_page(),
                     Err(error) => {
@@ -286,7 +309,7 @@ impl KontofuxWindow {
             imp.login_error_label.set_visible(false);
             imp.restore_backup_button.set_visible(false);
             imp.show_database_button.set_visible(false);
-            imp.stack.set_visible_child_name("login");
+            self.show_unlock_page(UnlockPage::Login);
         }
         self.hold_login_form(restoring);
         imp.login_button.set_label(&if restoring {
@@ -500,10 +523,9 @@ impl KontofuxWindow {
         let imp = self.imp();
         imp.sync_button.set_visible(false);
         imp.login_error_label.set_visible(false);
-        imp.stack.set_visible_child_name("login");
+        self.show_unlock_page(UnlockPage::Login);
         self.update_adaptive_chrome();
         self.set_session_actions_enabled(false);
-        imp.password_entry.grab_focus();
     }
 
     /// Tells the user that `count` payments were being sent when Kontofux

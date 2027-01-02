@@ -14,13 +14,20 @@
 //! the bank's parameters allow formatting marks, turned into plain text
 //! ([`notice_text`]). Cancelling abandons the order before it is
 //! authorised.
+//!
+//! Some banks give the result only in a payment status report
+//! ([`payee_report`]). A check the bank answered without a result that can be
+//! read is told to the user as just that, whether the bank wants it confirmed
+//! or not: it is neither a match nor a problem the bank found.
 
+use kontofux_banking::display::{self, MAX_LINE};
 use kontofux_banking::{PayeeCheck, PayeeVerificationPrompt};
 use kontofux_fints_banking::blocking::{Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{Challenge, PayeeChallenge, PayeeStatus, Request, Step};
 use kontofux_model::PayeeVerification;
 
+use super::payee_report::{self, CheckedPayment, Unclear};
 use super::{Failure, Session};
 use crate::registration;
 
@@ -39,63 +46,68 @@ pub(super) fn confirm<T: Transport, S: Store, O: Request + Call>(
             other => return Ok(other),
         }
     }
-    let check = challenge.check();
-    session.note_payee(check);
-    let prompt = PayeeVerificationPrompt {
-        bank_message: check
-            .notice()
-            .map(|notice| registration::scrub(&notice_text(notice, check.notice_is_structured())).into_owned())
-            .unwrap_or_default(),
-        check: neutral_check(check),
-    };
+    let check = session.note_payee(challenge.check());
+    let prompt = PayeeVerificationPrompt { bank_message: notice_of(challenge.check()).unwrap_or_default(), check };
+    let warning = prompt.is_warning();
     match session.op.confirm_payee(prompt) {
         Ok(()) => {
-            session.payee.confirmed = true;
+            session.payee.confirmed = warning;
             session.resume(challenge.confirm())
         }
         Err(_) => session.resume(challenge.cancel()),
     }
 }
 
-/// The result of `check` and the bank's text about it, if it has one.
-pub(crate) fn result_of(check: &kontofux_fints_banking::PayeeCheck) -> Option<(PayeeVerification, String)> {
-    let PayeeCheck { result, detail } = neutral_check(check);
-    Some((result?, detail))
+/// `check` as shown beside a TAN or an approval: with the bank's notice, if
+/// it sent one, below its text about the result.
+pub(super) fn with_notice(mut shown: PayeeCheck, check: &kontofux_fints_banking::PayeeCheck) -> PayeeCheck {
+    if let Some(notice) = notice_of(check) {
+        shown.detail =
+            [shown.detail, notice].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+    }
+    shown
 }
 
-/// The check shown beside a TAN or an approval: its result, and the
-/// bank's notice if it sent one.
-pub(super) fn shown_check(check: &kontofux_fints_banking::PayeeCheck) -> Option<PayeeCheck> {
-    let mut shown = neutral_check(check);
-    if shown.result.is_none() && check.notice().is_none() {
-        return None;
-    }
-    if let Some(notice) = check.notice() {
-        let notice = notice_text(notice, check.notice_is_structured());
-        shown.detail = [shown.detail.as_str(), notice.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-    }
-    Some(shown)
+/// The bank's notice, if it sent one, as plain text.
+fn notice_of(check: &kontofux_fints_banking::PayeeCheck) -> Option<String> {
+    let text = notice_text(check.notice()?, check.notice_is_structured());
+    Some(registration::scrub(&text).into_owned())
 }
 
-/// The result of `check` and the bank's text about it.
-fn neutral_check(check: &kontofux_fints_banking::PayeeCheck) -> PayeeCheck {
+/// What the bank's `check` of `payment` found, and its text about it; or why
+/// it gives no result.
+pub(super) fn result_of(
+    check: &kontofux_fints_banking::PayeeCheck,
+    payment: Option<&CheckedPayment>,
+) -> Result<(PayeeVerification, String), Unclear> {
     let (result, detail) = match check.status() {
-        PayeeStatus::Match => (Some(PayeeVerification::Match), None),
-        PayeeStatus::NoDeviationReported { text } => (Some(PayeeVerification::NoDeviationReported), text.as_deref()),
+        PayeeStatus::Match => (PayeeVerification::Match, None),
+        PayeeStatus::NoDeviationReported { text } => (PayeeVerification::NoDeviationReported, text.clone()),
         PayeeStatus::CloseMatch { actual_name } => {
-            (Some(PayeeVerification::CloseMatch { suggested_name: actual_name.clone() }), None)
+            (PayeeVerification::CloseMatch { suggested_name: actual_name.clone() }, None)
         }
-        PayeeStatus::NoMatch => (Some(PayeeVerification::NoMatch), None),
-        PayeeStatus::NotApplicable { reason } => (Some(PayeeVerification::NotPossible), reason.as_deref()),
-        // Batches only, still pending, or a status this backend doesn't
-        // know: no result of its own.
-        _ => (None, None),
+        PayeeStatus::NoMatch => (PayeeVerification::NoMatch, None),
+        PayeeStatus::NotApplicable { reason } => (PayeeVerification::NotPossible, reason.clone()),
+        PayeeStatus::SeeReport => {
+            let report = check.report().ok_or(Unclear::NoResult)?;
+            // What can't be compared with the payment is not known to be
+            // about it.
+            let payment = payment.ok_or(Unclear::AnotherPayment)?;
+            payee_report::read(report.bytes(), payment).map(|(result, detail)| (result, Some(detail)))?
+        }
+        // Still pending, batches only, or a status this backend doesn't know.
+        _ => return Err(Unclear::NoResult),
     };
-    PayeeCheck { result, detail: detail.unwrap_or_default().to_owned() }
+    let result = match result {
+        // The name comes back with the order's result, where one that is too
+        // long would make the whole answer invalid.
+        PayeeVerification::CloseMatch { suggested_name } => {
+            let name = suggested_name.map(|name| display::line(&registration::scrub(&name), MAX_LINE));
+            PayeeVerification::CloseMatch { suggested_name: name.filter(|name| !name.is_empty()) }
+        }
+        other => other,
+    };
+    Ok((result, registration::scrub(&detail.unwrap_or_default()).into_owned()))
 }
 
 /// The bank's notice as plain text. A notice the bank's parameters allow

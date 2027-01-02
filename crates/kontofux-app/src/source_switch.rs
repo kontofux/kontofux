@@ -24,9 +24,11 @@ use kontofux_core::{
 use crate::application::App;
 use crate::bank_setup::Choice;
 use crate::change::Change;
+use crate::date_row::DateRules;
 use crate::dates::format_date;
 use crate::i18n::{gettext, ngettext};
 use crate::undo::UndoToken;
+use kontofux_core::Settings;
 
 /// The accounts of `proposal` another connection keeps up to date that may
 /// switch to the connection `connection_id` (`None`: being set up), which
@@ -59,10 +61,17 @@ pub fn refusals(
         .collect()
 }
 
-/// The accessible name of the calendar choosing a switched account's
-/// first day.
+/// The title of the field for a switched account's first day.
 pub fn first_day_label() -> String {
     gettext("First Day of Bookings")
+}
+
+/// What that field takes: no day after `first`, the one preselected (see
+/// [`SwitchQuestion::start`]).
+pub fn first_day_rules(first: Date) -> DateRules {
+    // Translators: {date} is the latest day that can be chosen.
+    let too_late = gettext("The first day can be {date} at the latest.").replace("{date}", &format_date(first));
+    DateRules::new(&first_day_label()).until(move |_| first, &too_late)
 }
 
 fn linked_elsewhere(proposal: &LinkProposal) -> &[kontofux_core::LinkedAt] {
@@ -278,10 +287,14 @@ pub fn losses(database: &Database, account_id: u64, kind: &ConnectionKind) -> Ve
     losses
 }
 
-/// What a sync's summary notes about an account whose new source's first
-/// sync left out days (`left_out`, said once per switch) and that marked
-/// bookings of the days around the switch (`marked`), one sentence each.
-pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, marked: usize) -> Vec<String> {
+/// What a sync's summary notes about the bookings of an account that has
+/// some from another source, one sentence each: what a new source's first
+/// sync left out of the days before it (said once per switch), which
+/// bookings the sync took for ones from another source and left out, and how
+/// many it marked because they may be.
+pub fn sync_notes(summary: &kontofux_core::SyncSummary, settings: Settings) -> Vec<String> {
+    let (left_out, matched, marked) =
+        (summary.switch_left_out, &summary.matched_elsewhere, summary.possible_duplicates);
     let mut notes = Vec::new();
     if let Some(left_out) = left_out {
         if left_out.known > 0 {
@@ -307,17 +320,51 @@ pub fn sync_notes(left_out: Option<kontofux_core::SwitchLeftOut>, marked: usize)
             );
         }
     }
+    if matched.count > 0 {
+        let named: Vec<String> = matched.first.iter().map(|entry| left_out_entry(entry, settings)).collect();
+        let text = match matched.count > named.len() {
+            false => ngettext(
+                // Translators: {list} names each by day, amount and counterparty.
+                "{n} booking was left out as one the account has from another source: {list}",
+                "{n} bookings were left out as ones the account has from another source: {list}",
+                crate::bank_sync::count(matched.count),
+            ),
+            true => ngettext(
+                // Translators: {list} names three of them by day, amount and
+                // counterparty.
+                "{n} booking was left out as one the account has from another source, among them: {list}",
+                "{n} bookings were left out as ones the account has from another source, among them: {list}",
+                crate::bank_sync::count(matched.count),
+            ),
+        };
+        notes.push(text.replace("{n}", &matched.count.to_string()).replace("{list}", &named.join("; ")));
+    }
     if marked > 0 {
         notes.push(
             ngettext(
-                "{n} booking from the days around the switch may already be in the account from its earlier connection: it is marked as a possible duplicate.",
-                "{n} bookings from the days around the switch may already be in the account from its earlier connection: they are marked as possible duplicates.",
+                "{n} booking may already be in the account from another source: it is marked as a possible duplicate.",
+                "{n} bookings may already be in the account from another source: they are marked as possible duplicates.",
                 crate::bank_sync::count(marked),
             )
             .replace("{n}", &marked.to_string()),
         );
     }
     notes
+}
+
+/// The longest name in the list of what was left out, in characters.
+const MAX_NAME: usize = 40;
+
+/// "2026-05-12, -7,00 €, REWE": an entry the bank sent that was left out.
+fn left_out_entry(entry: &kontofux_core::LeftOutEntry, settings: Settings) -> String {
+    let words: Vec<&str> = entry.counterparty.split_whitespace().collect();
+    let mut name = words.join(" ");
+    if name.chars().count() > MAX_NAME {
+        name = name.chars().take(MAX_NAME - 1).chain(['…']).collect();
+    }
+    let mut parts = vec![format_date(entry.day), crate::report_text::money_text(settings, entry.amount)];
+    parts.extend((!name.is_empty()).then_some(name));
+    parts.join(", ")
 }
 
 fn account_name(database: &Database, id: u64) -> String {

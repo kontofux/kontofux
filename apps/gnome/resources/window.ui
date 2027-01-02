@@ -643,6 +643,19 @@
                                                                   </child>
                                                                 </object>
                                                               </child>
+                                                              <child>
+                                                                <!-- The accounts the chart leaves out before their
+                                                                     balance is known, and why. -->
+                                                                <object class="GtkLabel" id="chart_notes_label">
+                                                                  <property name="visible">False</property>
+                                                                  <property name="wrap">True</property>
+                                                                  <property name="xalign">0</property>
+                                                                  <style>
+                                                                    <class name="caption"/>
+                                                                    <class name="dim-label"/>
+                                                                  </style>
+                                                                </object>
+                                                              </child>
                                                             </object>
                                                           </property>
                                                         </object>

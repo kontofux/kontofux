@@ -46,6 +46,7 @@ pub enum BackupReason {
     BeforeImport,
     BeforeAccountDeletion,
     BeforeCategoryDeletion,
+    BeforeStatementDeletion,
     /// Before an account switched to another bank connection (one source
     /// per account).
     BeforeSourceSwitch,
@@ -65,12 +66,13 @@ pub enum BackupReason {
 
 impl BackupReason {
     /// Every reason, for parsing.
-    const ALL: [BackupReason; 10] = [
+    const ALL: [BackupReason; 11] = [
         BackupReason::Daily,
         BackupReason::Manual,
         BackupReason::BeforeImport,
         BackupReason::BeforeAccountDeletion,
         BackupReason::BeforeCategoryDeletion,
+        BackupReason::BeforeStatementDeletion,
         BackupReason::BeforeSourceSwitch,
         BackupReason::BeforePasswordChange,
         BackupReason::BeforeRestore,
@@ -85,6 +87,7 @@ impl BackupReason {
             BackupReason::BeforeImport => "before-import",
             BackupReason::BeforeAccountDeletion => "before-account-deletion",
             BackupReason::BeforeCategoryDeletion => "before-category-deletion",
+            BackupReason::BeforeStatementDeletion => "before-statement-deletion",
             BackupReason::BeforeSourceSwitch => "before-source-switch",
             BackupReason::BeforePasswordChange => "before-password-change",
             BackupReason::BeforeRestore => "before-restore",
@@ -104,6 +107,7 @@ impl BackupReason {
             BackupReason::BeforeImport
             | BackupReason::BeforeAccountDeletion
             | BackupReason::BeforeCategoryDeletion
+            | BackupReason::BeforeStatementDeletion
             | BackupReason::BeforeSourceSwitch
             | BackupReason::BeforePasswordChange
             | BackupReason::BeforeRestore => BackupClass::BeforeChange,
@@ -708,6 +712,7 @@ mod tests {
             BeforeImport,
             BeforeAccountDeletion,
             BeforeCategoryDeletion,
+            BeforeStatementDeletion,
             BeforeSourceSwitch,
             BeforePasswordChange,
             BeforeRestore,

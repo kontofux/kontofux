@@ -12,16 +12,17 @@
 // operation runs on a worker; the texts are `crate::backups`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_channel::oneshot;
 use kontofux_core::{
-    BackupCandidate, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, CopyError, DatabaseError,
-    ReplacedFile,
+    BackupCandidate, BackupClass, BackupError, BackupId, BackupReason, BackupSource, BackupUnlock, BlobId, CopyError,
+    DatabaseError, FileVersion, ReplacedFile,
 };
 use zeroize::Zeroizing;
 
@@ -43,7 +44,22 @@ pub(super) struct BackupJobs {
     /// Whether this session told already that a backup was skipped for
     /// lack of space (once per session).
     told_no_space: Cell<bool>,
+    /// The backup before the last run of deleted statements began.
+    before_statements: RefCell<Option<StatementBackup>>,
 }
+
+/// The backup made before a statement was deleted. It also does for the ones
+/// deleted soon after it: a backup for each would push out the few others
+/// kept from before a change (`kontofux_core::KEEP_BEFORE_CHANGE`), such as
+/// the one from before an account was deleted.
+struct StatementBackup {
+    started: Instant,
+    /// The documents of the version it holds.
+    documents: HashSet<BlobId>,
+}
+
+/// How long the backup before a deleted statement does for further ones.
+const STATEMENT_BACKUP_LASTS: Duration = Duration::from_secs(60 * 60);
 
 impl BackupJobs {
     /// Waits until no backup is being written.
@@ -58,6 +74,15 @@ impl BackupJobs {
                 let _ = receiver.await;
             }
         }
+    }
+
+    /// Whether the backup of a run of deleted statements holds `document`, so
+    /// that deleting its statement at `now` needs none of its own.
+    fn holds_statement(&self, document: BlobId, now: Instant) -> bool {
+        self.before_statements.borrow().as_ref().is_some_and(|backup| {
+            now.saturating_duration_since(backup.started) < STATEMENT_BACKUP_LASTS
+                && backup.documents.contains(&document)
+        })
     }
 
     fn started(&self) {
@@ -115,8 +140,9 @@ impl App {
         let taken = SystemTime::now();
         let before = self.settings().backups.automatic.then(|| self.save_snapshot()).flatten();
         // Nothing unsaved: the file on disk is that version, and a link of
-        // it costs no space.
-        let saved = self.saver().all_saved();
+        // it costs no space. Named before the change: a save of the change
+        // may replace the file before the backup is made.
+        let saved = before.as_ref().filter(|_| self.saver().all_saved()).map(|before| before.file.version());
         let generation = self.saver().generation();
         let result = change(self);
         if let Some(before) = before {
@@ -127,17 +153,40 @@ impl App {
         result
     }
 
+    /// Runs `delete`, which deletes the statement with the document
+    /// `document`, with a backup before it as [`Self::with_backup`]; without
+    /// one if that of a statement deleted just before holds it as well. Its
+    /// file is then dropped after that backup's time, so it is kept as long.
+    pub(crate) fn with_statement_backup<R>(&self, document: BlobId, delete: impl FnOnce(&App) -> R) -> R {
+        if self.0.backup_jobs.holds_statement(document, self.host().now()) {
+            return delete(self);
+        }
+        self.with_backup(BackupReason::BeforeStatementDeletion, delete)
+    }
+
+    /// The next deleted statement gets a backup of its own: the last one may
+    /// be gone, or be pushed out by others.
+    pub(super) fn forget_statement_backup(&self) {
+        self.0.backup_jobs.before_statements.take();
+    }
+
     /// Keeps the version `snapshot` holds, taken at `taken`, as a backup
-    /// for `reason`: a link of the file if `saved` (it is on disk) and the
-    /// file is still that version, else written.
-    fn spawn_backup(&self, reason: BackupReason, snapshot: Snapshot, taken: SystemTime, saved: bool) {
+    /// for `reason`: a link of the file if that version was on disk as
+    /// `saved` and the file still is it, else written.
+    fn spawn_backup(&self, reason: BackupReason, snapshot: Snapshot, taken: SystemTime, saved: Option<FileVersion>) {
         let jobs = &self.0.backup_jobs;
+        if reason.class() == BackupClass::BeforeChange {
+            // Another reason ends the run of deleted statements.
+            jobs.before_statements.replace((reason == BackupReason::BeforeStatementDeletion).then(|| {
+                StatementBackup { started: self.host().now(), documents: snapshot.database.referenced_blobs() }
+            }));
+        }
         jobs.started();
         let keep_alive: KeepAlive = self.host().keep_alive();
         let writing = worker::run("kontofux-backup", move || {
             let Snapshot { file, key, database } = snapshot;
             let version = BackupSource::Version { key: &key, database: &database };
-            match saved.then(|| file.back_up(reason, taken, BackupSource::File)) {
+            match saved.map(|saved| file.back_up(reason, taken, BackupSource::File(saved))) {
                 // Saved over meanwhile (or changed): the version itself.
                 None | Some(Err(BackupError::Changed)) => file.back_up(reason, taken, version),
                 Some(made) => made,
@@ -148,6 +197,9 @@ impl App {
             let made = writing.await;
             app.0.backup_jobs.ended();
             drop(keep_alive);
+            if reason == BackupReason::BeforeStatementDeletion && !matches!(made, Ok(Ok(()))) {
+                app.forget_statement_backup();
+            }
             match made {
                 Ok(Ok(())) => log::info!("Kept the database as a backup ({reason:?})"),
                 Ok(Err(error)) => app.backup_not_made(error),
@@ -182,11 +234,12 @@ impl App {
             let Some(snapshot) = app.save_snapshot() else {
                 return Err(BackupNowError::Locked);
             };
+            let saved = snapshot.file.version();
             // Holds the file (and its lock): a restore waits for it.
             app.0.backup_jobs.started();
             let made = worker::run("kontofux-backup", move || {
                 let Snapshot { file, key, database } = snapshot;
-                match file.back_up(BackupReason::Manual, taken, BackupSource::File) {
+                match file.back_up(BackupReason::Manual, taken, BackupSource::File(saved)) {
                     // The file is not what was written: the version itself.
                     Err(BackupError::Changed) => file.back_up(
                         BackupReason::Manual,
@@ -306,6 +359,7 @@ impl App {
 
     /// Deletes the backup `id`.
     pub fn delete_backup(&self, id: BackupId) -> impl Future<Output = Result<(), ()>> + 'static {
+        self.forget_statement_backup();
         let path = self.dirs().database_path();
         async move {
             let deleted = worker::run("kontofux-backups", move || kontofux_core::delete_backup(&path, &id)).await;
@@ -329,6 +383,7 @@ impl App {
     /// how many. Only while unlocked: the comparison needs the session's
     /// key.
     pub fn delete_backups_with_other_password(&self) -> impl Future<Output = Result<usize, ()>> + 'static {
+        self.forget_statement_backup();
         let path = self.dirs().database_path();
         let key = self.session().as_ref().map(|session| Arc::clone(&session.key));
         async move {
@@ -518,6 +573,6 @@ pub(super) fn restored_backup(restored: kontofux_core::Restored) -> RestoredBack
 }
 
 /// Whether `error` says there is no room left for the copy.
-fn is_disk_full(error: &io::Error) -> bool {
+pub(crate) fn is_disk_full(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }

@@ -21,11 +21,13 @@ use kontofux_platform::time;
 
 use crate::accounts::AccountFilter;
 use crate::bank_details::plain_row;
-use crate::dates::{format_date, format_long_date, format_timestamp};
+use crate::dates::{format_date, format_long_date, format_timestamp, in_words};
 use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::message::{Question, UserMessage};
 
-/// How a statement is listed: by number, else period, else arrival.
+/// How a statement is listed: by number, else period, else the day it was
+/// made or its period ended, else the name its file came with, else arrival.
 pub fn statement_title(info: Option<&StatementInfo>, received: Timestamp) -> String {
     let info = info.cloned().unwrap_or_default();
     match (info.number, info.year, info.period_start, info.period_end) {
@@ -42,7 +44,10 @@ pub fn statement_title(info: Option<&StatementInfo>, received: Timestamp) -> Str
                 .replace("{end}", &format_date(end))
         }
         _ => {
-            let created = info.extras.get(keys::CREATED_ON).map(format_date);
+            let created = info.extras.get(keys::CREATED_ON).or(info.period_end).map(format_date);
+            if let (None, Some(name)) = (&created, info.extras.text(keys::FILE_NAME)) {
+                return name.to_owned();
+            }
             // Translators: a statement without number or period, by when the
             // bank made it or it arrived.
             gettext("Statement of {date}").replace("{date}", &created.unwrap_or_else(|| format_timestamp(received)))
@@ -66,6 +71,29 @@ pub fn notes(info: Option<&StatementInfo>) -> Vec<DetailTexts> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Asks before the statement titled `title` is deleted.
+pub fn delete_question(title: &str) -> Question {
+    Question {
+        message: UserMessage::alert(
+            gettext("Delete This Statement?"),
+            // Translators: {statement} is a statement's title, e.g.
+            // "Statement 5/2026".
+            gettext(
+                "“{statement}”: your bank may not send it a second time. You can undo this right afterwards; later, only a backup brings it back.",
+            )
+            .replace("{statement}", title),
+        ),
+        cancel: gettext("_Cancel"),
+        confirm: gettext("_Delete"),
+        destructive: true,
+    }
+}
+
+/// What a toast says once it was deleted.
+pub fn deleted_text(title: &str) -> String {
+    gettext("“{statement}” deleted").replace("{statement}", title)
 }
 
 /// Whether an account's statements can be fetched.
@@ -180,9 +208,9 @@ pub struct StatementRow {
     /// The attachment.
     pub id: u64,
     /// See [`ScopeAccount::label`].
-    account: Option<Rc<str>>,
-    info: StatementInfo,
-    received: Timestamp,
+    pub(crate) account: Option<Rc<str>>,
+    pub(crate) info: StatementInfo,
+    pub(crate) received: Timestamp,
     /// The document's size in bytes.
     pub size: u64,
 }
@@ -216,6 +244,7 @@ impl StatementRow {
         if new {
             accessible = format!("{accessible}, {}", new_text());
         }
+        let accessible = in_words(&accessible).into_owned();
         StatementTexts { title, subtitle, new, accessible }
     }
 
@@ -235,7 +264,7 @@ pub fn new_text() -> String {
 }
 
 /// The local day `timestamp` is on.
-fn received_on(timestamp: Timestamp) -> Date {
+pub(crate) fn received_on(timestamp: Timestamp) -> Date {
     time::local_time(timestamp)
         .map_or_else(|| Date::from_day_number(timestamp.0.div_euclid(24 * 60 * 60)), |time| time.date)
 }
@@ -460,6 +489,17 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_statement_is_asked_with_its_title_and_what_it_means() {
+        let question = delete_question("Statement 5/2026");
+        assert!(question.destructive);
+        assert_eq!(question.message.heading.as_deref(), Some("Delete This Statement?"));
+        for part in ["“Statement 5/2026”", "may not send it a second time", "backup"] {
+            assert!(question.message.body.contains(part), "{part}");
+        }
+        assert_eq!(deleted_text("Statement 5/2026"), "“Statement 5/2026” deleted");
+    }
+
+    #[test]
     fn a_row_names_its_account_only_among_several() {
         let (mut db, giro, ..) = database();
         let id = store(&mut db, giro, numbered(2026, 5), JUNE);
@@ -505,5 +545,14 @@ mod tests {
         extras.put(keys::CREATED_ON, kontofux_core::Date::new(2026, 6, 1));
         let created = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
         assert_eq!(statement_title(Some(&created), Timestamp(1_780_000_000)), "Statement of 2026-06-01");
+        let named = |date| {
+            let mut extras = kontofux_core::BankExtras::builder();
+            extras.text(keys::FILE_NAME, "Auszug.pdf").put(keys::CREATED_ON, date);
+            let info = StatementInfo { extras: extras.build(), ..StatementInfo::default() };
+            statement_title(Some(&info), Timestamp(1_780_000_000))
+        };
+        assert_eq!(named(None), "Auszug.pdf");
+        assert_eq!(statement_title(Some(&until(2026, 5, 31)), Timestamp(0)), "Statement of 2026-05-31");
+        assert_eq!(named(kontofux_core::Date::new(2026, 6, 1)), "Statement of 2026-06-01");
     }
 }

@@ -22,7 +22,7 @@
 use std::collections::HashSet;
 
 use kontofux_banking::protocol::PromptId;
-use kontofux_banking::{Event, LeftOut, Progress, Severity};
+use kontofux_banking::{Event, LeftOut, OrderRequest, PaymentKind, Progress, Request, Severity};
 
 use crate::i18n::{gettext, ngettext};
 
@@ -117,6 +117,20 @@ pub fn left_out_text(left_out: LeftOut) -> String {
 /// What the dialog says while nothing more specific is known.
 pub fn default_status() -> String {
     gettext("Communicating with your bank…")
+}
+
+/// What the dialog says while `request` sends an instant transfer, and below
+/// it why that takes longer than for others: once the bank accepted it, the
+/// backend asks for its status for up to half a minute. `None` for any other
+/// request.
+pub fn instant_transfer_status(request: &Request) -> Option<(String, String)> {
+    let Request::SubmitOrder { order: OrderRequest::Transfer(payment), .. } = request else { return None };
+    (payment.kind == PaymentKind::Instant).then(|| {
+        (
+            gettext("Sending Instant Transfer…"),
+            gettext("This can take half a minute: Kontofux waits for your bank to confirm that the money arrived."),
+        )
+    })
 }
 
 /// "{name} ({n} of {total})": which of a series of operations runs, for

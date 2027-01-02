@@ -371,8 +371,9 @@ pub struct ClientSession {
     last_prompt: u64,
     /// The prompt waiting for an answer, if any (never more than one).
     open_prompt: Option<PromptId>,
-    /// The open prompt is the bank's payee warning.
-    payee_prompt_open: bool,
+    /// The open prompt is a payee warning (not a match the bank wants
+    /// confirmed).
+    payee_warning_open: bool,
     /// The user answered a payee warning of the running request with
     /// "send anyway".
     payee_warning_approved: bool,
@@ -420,7 +421,7 @@ impl ClientSession {
             last_request: 0,
             last_prompt: 0,
             open_prompt: None,
-            payee_prompt_open: false,
+            payee_warning_open: false,
             payee_warning_approved: false,
             login: None,
             plugin_login: None,
@@ -495,7 +496,7 @@ impl ClientSession {
 
     fn close_prompt(&mut self) {
         self.open_prompt = None;
-        self.payee_prompt_open = false;
+        self.payee_warning_open = false;
     }
 
     /// Forgets everything about the running request.
@@ -651,7 +652,7 @@ impl ClientSession {
         }
         self.last_prompt = prompt.0;
         self.open_prompt = Some(prompt);
-        self.payee_prompt_open = matches!(body, Prompt::PayeeVerification(_));
+        self.payee_warning_open = matches!(&body, Prompt::PayeeVerification(prompt) if prompt.is_warning());
         Ok(ClientEvent::Prompt { id: prompt, prompt: body })
     }
 
@@ -782,7 +783,7 @@ impl ClientSession {
         if self.open_prompt != Some(prompt) {
             return None;
         }
-        if self.payee_prompt_open && matches!(answer, Answer::Approved) {
+        if self.payee_warning_open && matches!(answer, Answer::Approved) {
             self.payee_warning_approved = true;
         }
         self.close_prompt();
@@ -1022,6 +1023,18 @@ mod tests {
         assert!(recorded_payee_decision(true, Answer::Approved, false), "the user did accept it");
         assert!(!recorded_payee_decision(true, Answer::Cancel, true));
         assert!(!recorded_payee_decision(false, Answer::Cancel, true), "no warning was shown");
+        // Nor does confirming a match: there was nothing to be warned of.
+        let (mut session, id) = running_request(submitting(5));
+        let Prompt::PayeeVerification(mut matched) = payee_prompt() else { unreachable!() };
+        matched.check.result = Some(PayeeVerification::Match);
+        let body = Prompt::PayeeVerification(matched);
+        session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body }).unwrap();
+        session.answer(PromptId(1), Answer::Approved).unwrap();
+        let response = ServiceMessage::Response { request: id, outcome: payment_result(5, true) };
+        let Ok(ClientEvent::Finished { outcome: Ok(Response::Order(result)), .. }) = session.receive(response) else {
+            panic!("not finished")
+        };
+        assert!(!result.payee_warning_accepted, "a match is no warning");
         // Approving another kind of prompt doesn't count.
         let (mut session, id) = running_request(submitting(5));
         session.receive(ServiceMessage::Prompt { request: id, prompt: PromptId(1), body: prompt() }).unwrap();
@@ -1614,6 +1627,7 @@ mod tests {
             balances: true,
             transactions: None,
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         };
         let request = Request::FetchAccountData {
@@ -1631,6 +1645,8 @@ mod tests {
             transactions,
             read_range: None,
             incomplete: false,
+            pending: kontofux_model::PendingReport::Listed,
+            pending_list_failure: None,
             skipped_entries: 0,
             holdings: None,
             depot_movements: None,

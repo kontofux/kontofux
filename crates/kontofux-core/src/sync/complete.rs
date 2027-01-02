@@ -94,7 +94,8 @@ const OF_THE_ENTRY: [u16; 8] = [
 ///
 /// Nor is the mark of a possible duplicate: a booking is marked only by its
 /// own verdict (the one a pending entry carried may have been about another
-/// booking, and the successor may be that very booking).
+/// booking, and the successor may be that very booking), nor where the pending
+/// entry came from.
 pub(super) fn inherit(successor: &mut Transaction, pending: &Transaction) {
     if successor.amount != pending.amount {
         return;
@@ -102,6 +103,7 @@ pub(super) fn inherit(successor: &mut Transaction, pending: &Transaction) {
     let mut extras = pending.extras.edit();
     OF_THE_ENTRY.iter().for_each(|key| extras.remove(*key));
     extras.remove(keys::POSSIBLE_DUPLICATE.number());
+    extras.remove(keys::FROM_PENDING_LIST.number());
     extras.remove(keys::LEARNED_PURPOSE.number());
     if successor.counterparty_iban.is_some() {
         extras.remove(keys::LEARNED_IBAN.number());

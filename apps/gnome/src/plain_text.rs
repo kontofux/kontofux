@@ -34,11 +34,12 @@ use adw::prelude::*;
 use gtk::glib;
 
 /// An action row showing `title` and `subtitle` (if not empty) as plain
-/// text.
+/// text; screen readers get the dates in them in words.
 pub(crate) fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
     let row = adw::ActionRow::builder().use_markup(false).build();
     row.set_title(title);
     row.set_subtitle(subtitle);
+    crate::iban_text::say_dates(&row, title, subtitle);
     row
 }
 

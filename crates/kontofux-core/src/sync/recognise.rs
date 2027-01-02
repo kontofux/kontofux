@@ -7,16 +7,19 @@
 
 //! Which entries of a batch are bookings the account has already, or had
 //! until the user deleted them (the rules are in the documentation of
-//! [`super`]). Three passes, each only over what the ones before left:
-//! the batch's own keys ([`KnownKeys`]), the same booking from another
-//! source ([`CrossSource`]), and bookings an earlier version of Kontofux
-//! read differently ([`super::earlier`]).
+//! [`super`]). Four passes, each only over what the ones before left:
+//! the batch's own keys ([`KnownKeys`]), a booking of another source the
+//! same entry was taken for before ([`super::also_reported`]), the same
+//! booking from another source ([`CrossSource`]), and bookings an earlier
+//! version of Kontofux read differently ([`super::earlier`]).
 //!
 //! Recognising never reads what a bank says beyond the fields
-//! (`Transaction::extras`), but for the last pass.
+//! (`Transaction::extras`), but for the last pass; the second reads the
+//! app's own note there.
 
 use std::collections::{HashMap, HashSet};
 
+use super::also_reported::{AlsoReported, NotedBookings};
 use super::earlier::{EarlierReading, TextLost};
 use super::PLACEHOLDER_REFERENCES;
 use crate::fingerprint::{FingerprintKey, TransactionFingerprint};
@@ -69,7 +72,10 @@ impl Found {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     New,
-    /// The account has the booking, or had it until the user deleted it.
+    /// The account has the booking, or had it until the user deleted it; or
+    /// it has the booking of another source the entry was taken for before
+    /// ([`super::also_reported`]), which learns nothing from it: that may
+    /// have been by its amount and day alone.
     Known,
     /// It is the stored transaction at `index`, and no other entry is, so
     /// that may learn from it; `text_lost`: an earlier version lost a part
@@ -112,12 +118,16 @@ pub(super) fn recognise(
     earlier: Option<&EarlierReading<'_>>,
 ) -> Recognised {
     let known = KnownKeys::of(bookings);
-    let mut cross_source = CrossSource::new(bookings, incoming);
+    let noted = NotedBookings::of(bookings);
+    let noted: Vec<Option<Found>> = incoming.iter().map(|tx| noted.find(tx)).collect();
+    let mut cross_source = CrossSource::new(bookings, incoming, &noted);
     let mut by_reference = vec![false; incoming.len()];
+    let mut by_note = vec![false; incoming.len()];
     let mut found: Vec<Option<Found>> = incoming
         .iter()
         .zip(&mut by_reference)
-        .map(|(tx, by_reference)| {
+        .zip(noted.into_iter().zip(&mut by_note))
+        .map(|((tx, by_reference), (noted, by_note))| {
             let known = known.find(tx).and_then(|(found, by)| match (by, earlier) {
                 (By::Fingerprint, Some(earlier)) => earlier.confirmed(bookings, found, tx),
                 (by, _) => {
@@ -125,7 +135,8 @@ pub(super) fn recognise(
                     Some(found)
                 }
             });
-            known.or_else(|| cross_source.claim(tx).map(Found::One))
+            *by_note = known.is_none() && noted.is_some();
+            known.or(noted).or_else(|| cross_source.claim(tx).map(Found::One))
         })
         .collect();
     let mut text_lost = vec![false; incoming.len()];
@@ -159,9 +170,10 @@ pub(super) fn recognise(
     let entries = found
         .into_iter()
         .zip(text_lost)
-        .zip(by_reference)
-        .map(|((found, text_lost), by_reference)| match found {
+        .zip(by_reference.into_iter().zip(by_note))
+        .map(|((found, text_lost), (by_reference, by_note))| match found {
             None => Entry::New,
+            Some(_) if by_note => Entry::Known,
             Some(Found::One(slot @ Slot::Stored(index)))
                 if entries.get(&slot) == Some(&1) && (by_reference || !unclear.contains(&slot)) =>
             {
@@ -389,6 +401,8 @@ struct CrossCandidate<'a> {
     bank_ref: Option<&'a str>,
     space: Option<TransactionSource>,
     keys: Vec<(CrossKey, KeyStrength)>,
+    /// How another source reports it, if that is known.
+    also: Option<AlsoReported>,
 }
 
 impl<'a> CrossCandidate<'a> {
@@ -400,6 +414,7 @@ impl<'a> CrossCandidate<'a> {
             bank_ref: tx.provenance.bank_ref.as_deref(),
             space: reference_space(tx.provenance.source),
             keys: cross_source_keys(tx),
+            also: AlsoReported::noted_on(tx),
         }
     }
 
@@ -411,6 +426,7 @@ impl<'a> CrossCandidate<'a> {
             bank_ref: booking.bank_ref.as_deref(),
             space: reference_space(booking.source),
             keys: keyed(booking.booking_date, booking.amount, booking.cross_keys.clone()),
+            also: AlsoReported::noted_on_deleted(booking),
         }
     }
 }
@@ -423,6 +439,9 @@ struct CrossSource {
     stored_keys: HashMap<CrossKey, Vec<usize>>,
     /// Each stored candidate, its source, and whether it was claimed.
     stored: Vec<(Slot, Option<TransactionSource>, bool)>,
+    /// The candidates (by index into `stored`) of which it is known how
+    /// another source reports them, and on which day.
+    also: HashMap<usize, AlsoReported>,
     /// How often each key occurs among the batch's booked entries.
     incoming_keys: HashMap<CrossKey, usize>,
     /// How many stored bookings (of any source) have each date and amount.
@@ -432,11 +451,14 @@ struct CrossSource {
 }
 
 impl CrossSource {
-    /// Of `bookings`, only booked ones count.
-    fn new(bookings: &Bookings<'_>, incoming: &[Transaction]) -> Self {
+    /// Of `bookings`, only booked ones count; `noted` are those entries of
+    /// the batch were taken for before.
+    fn new(bookings: &Bookings<'_>, incoming: &[Transaction], noted: &[Option<Found>]) -> Self {
         // Stored bookings an entry of the batch recognises by its own keys
-        // (as `KnownKeys` does) are taken: they still count when judging
-        // whether a key is unique, but can't absorb another entry.
+        // (as `KnownKeys` does) or was taken for before are taken: they
+        // still count when judging whether a key is unique, but can't
+        // absorb another entry.
+        let noted: HashSet<Slot> = noted.iter().flatten().flat_map(Found::slots).copied().collect();
         let mut incoming_refs: HashMap<&str, Vec<&Transaction>> = HashMap::new();
         for tx in incoming {
             if let Some(bank_ref) = tx.provenance.bank_ref.as_deref() {
@@ -454,6 +476,7 @@ impl CrossSource {
         let mut cross = Self {
             stored_keys: HashMap::new(),
             stored: Vec::new(),
+            also: HashMap::new(),
             incoming_keys: HashMap::new(),
             stored_bookings: HashMap::new(),
             incoming_bookings: HashMap::new(),
@@ -481,7 +504,10 @@ impl CrossSource {
                 None => all_fingerprints.contains(&fingerprint),
             };
             let index = cross.stored.len();
-            cross.stored.push((candidate.slot, Some(space), taken));
+            cross.stored.push((candidate.slot, Some(space), taken || noted.contains(&candidate.slot)));
+            if let Some(also) = candidate.also {
+                cross.also.insert(index, also);
+            }
             for (key, _) in candidate.keys {
                 cross.stored_keys.entry(key).or_default().push(index);
             }
@@ -514,6 +540,15 @@ impl CrossSource {
             let Some([index]) = self.stored_keys.get(&key).map(Vec::as_slice) else {
                 continue;
             };
+            // One this source reported on another day already: that entry is
+            // it, also where this batch doesn't reach back to that day.
+            if self
+                .also
+                .get(index)
+                .is_some_and(|also| also.source() == tx.provenance.source && also.day != tx.booking_date)
+            {
+                continue;
+            }
             let (slot, stored_space, claimed) = &mut self.stored[*index];
             if !*claimed && *stored_space != space {
                 *claimed = true;

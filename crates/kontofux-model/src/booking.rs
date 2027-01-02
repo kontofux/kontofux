@@ -46,6 +46,44 @@ impl BookingStatus {
     }
 }
 
+/// What a sync knows of an account's pending entries, beside those it read
+/// with the booked ones.
+///
+/// Some banks name them only in a list of their own (FinTS `HKVMK`), which can
+/// be missing while the booked entries are all there: an entry the app has is
+/// gone only where the bank was asked and said so (see `kontofux_core::sync`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PendingReport {
+    /// What came with the booked entries is all the bank says: it has no list
+    /// of its own, or that wasn't needed. Every source without such a list.
+    #[default]
+    WithBooked,
+    /// The pending entries come from the bank's own list and are all of it,
+    /// also where there are none.
+    Listed,
+    /// The bank has a list of its own, and what is on it now isn't known.
+    Unknown,
+    /// Like [`Self::Unknown`]: the bank wants a TAN for its list, so it
+    /// wasn't asked.
+    NeedsTan,
+}
+
+/// How asking a bank for its own list of pending transactions failed, for not
+/// asking it again right away (see `kontofux_core::sync`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PendingListFailure {
+    /// The bank refused it for the account, or sent something unreadable; the
+    /// dialog went on.
+    Refused,
+    /// No answer came, and the dialog was lost: the bank, or the network.
+    ConnectionLost,
+    /// The bank's answer ended the dialog.
+    DialogEnded,
+    /// The bank refused the login (the PIN, the access) with it or right
+    /// after it.
+    LoginRefused,
+}
+
 #[cfg(test)]
 mod tests {
     use super::BookingStatus::{self, Booked, Future, Pending};

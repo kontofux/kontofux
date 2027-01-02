@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Application-wide user preferences (language, number formatting), stored
+// Application-wide user preferences (language, number and date formats), stored
 // as plain, unencrypted XML alongside the database file. Unlike the
 // database these aren't secret and don't need a password to read or
 // change, so they're persisted completely independently of the database
@@ -74,6 +74,39 @@ impl DecimalSeparator {
             DecimalSeparator::Period => DecimalSeparator::Comma,
         }
     }
+}
+
+/// How a date in numbers is shown and typed: the order of day, month and
+/// year, and what separates them. Only for people: files, the bank and
+/// everything else machines read have formats of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DateStyle {
+    /// 31.12.2026
+    #[serde(rename = "dd.mm.yyyy")]
+    DayMonthYearDots,
+    /// 31/12/2026
+    #[serde(rename = "dd/mm/yyyy")]
+    DayMonthYearSlashes,
+    /// 31-12-2026
+    #[serde(rename = "dd-mm-yyyy")]
+    DayMonthYearDashes,
+    /// 12/31/2026
+    #[serde(rename = "mm/dd/yyyy")]
+    MonthDayYear,
+    /// 2026-12-31 (ISO 8601)
+    #[serde(rename = "yyyy-mm-dd")]
+    YearMonthDay,
+}
+
+impl DateStyle {
+    /// Every choice, in the order of the dropdown.
+    pub const ALL: [DateStyle; 5] = [
+        DateStyle::DayMonthYearDots,
+        DateStyle::DayMonthYearSlashes,
+        DateStyle::DayMonthYearDashes,
+        DateStyle::MonthDayYear,
+        DateStyle::YearMonthDay,
+    ];
 }
 
 /// How long Kontofux may go unused before it locks the database again.
@@ -330,6 +363,10 @@ pub struct Settings {
     pub thousands_separator_enabled: bool,
     #[serde(deserialize_with = "or_default")]
     pub decimal_separator: DecimalSeparator,
+    /// `None`: as the system writes dates. Added in 0.0.9, and written only
+    /// if chosen; an older build ignores it (and drops it on its next save).
+    #[serde(deserialize_with = "known_or_none", skip_serializing_if = "Option::is_none")]
+    pub date_style: Option<DateStyle>,
     pub flicker: FlickerSettings,
     #[serde(deserialize_with = "or_default")]
     pub auto_lock: AutoLock,
@@ -344,6 +381,7 @@ impl Default for Settings {
             language: Language::default(),
             thousands_separator_enabled: true,
             decimal_separator: DecimalSeparator::default(),
+            date_style: None,
             flicker: FlickerSettings::default(),
             auto_lock: AutoLock::default(),
             color_palette: ColorPalette::default(),
@@ -358,6 +396,12 @@ fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserial
     let name = String::deserialize(deserializer)?;
     let name: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = name.as_str().into_deserializer();
     Ok(T::deserialize(name).unwrap_or_default())
+}
+
+/// Reads a unit enum from its name; `None` for a name this build doesn't
+/// know.
+fn known_or_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    Ok(named(&String::deserialize(deserializer)?))
 }
 
 /// Why settings could not be read or written.
@@ -551,6 +595,7 @@ mod tests {
             language: Language::German,
             thousands_separator_enabled: false,
             decimal_separator: DecimalSeparator::Period,
+            date_style: Some(DateStyle::MonthDayYear),
             flicker: FlickerSettings::default(),
             auto_lock: AutoLock::Never,
             color_palette: ColorPalette::default(),
@@ -572,6 +617,7 @@ mod tests {
             language: Language::German,
             thousands_separator_enabled: false,
             decimal_separator: DecimalSeparator::Period,
+            date_style: Some(DateStyle::DayMonthYearDots),
             flicker: FlickerSettings { width: 300, frames_per_second: 20 },
             auto_lock: AutoLock::After1Hour,
             color_palette: ColorPalette::RedGreenSafe,
@@ -595,6 +641,34 @@ mod tests {
         assert_eq!(load(&path).unwrap().color_palette, ColorPalette::Standard);
         fs::write(&path, format!("{base}<color-palette>red-green-safe</color-palette></settings>")).unwrap();
         assert_eq!(load(&path).unwrap().color_palette, ColorPalette::RedGreenSafe);
+    }
+
+    /// Added in 0.0.9: older files have no `date-style`, and none is written
+    /// while the system's applies; a value this build doesn't know is the
+    /// system's too and costs nothing else.
+    #[test]
+    fn the_date_style_is_an_optional_element() {
+        let dir = TempDir::new("settings-date-style");
+        let path = dir.join("settings.xml");
+        let base = "<settings><language>german</language><auto-lock>never</auto-lock>";
+        fs::write(&path, format!("{base}</settings>")).unwrap();
+        let old = load(&path).unwrap();
+        assert_eq!((old.date_style, old.auto_lock), (None, AutoLock::Never));
+        save(&path, &old).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("date-style"));
+
+        for unknown in ["dd. month yyyy", "system", "", " "] {
+            fs::write(&path, format!("{base}<date-style>{unknown}</date-style></settings>")).unwrap();
+            assert_eq!(load(&path).unwrap(), old, "{unknown:?}");
+        }
+
+        let names = ["dd.mm.yyyy", "dd/mm/yyyy", "dd-mm-yyyy", "mm/dd/yyyy", "yyyy-mm-dd"];
+        for (style, name) in DateStyle::ALL.into_iter().zip(names) {
+            let chosen = Settings { date_style: Some(style), ..old };
+            save(&path, &chosen).unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains(&format!("<date-style>{name}</date-style>")));
+            assert_eq!(load(&path).unwrap(), chosen);
+        }
     }
 
     /// Settings files of earlier builds may hold the FinTS product
@@ -624,6 +698,7 @@ mod tests {
                     language: Language::German,
                     thousands_separator_enabled: false,
                     decimal_separator: DecimalSeparator::Period,
+                    date_style: None,
                     flicker: FlickerSettings { width: 300, frames_per_second: 20 },
                     auto_lock: AutoLock::After1Hour,
                     color_palette: ColorPalette::RedGreenSafe,

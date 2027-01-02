@@ -28,7 +28,7 @@ use std::rc::Rc;
 use kontofux_banking::{BankErrorKind, FetchedData, Response, SyncStatements};
 use kontofux_banking_app::statements::{self, FetchedWithSync};
 use kontofux_banking_app::sync::{self, AccountFailure, AccountReport, ConnectionPlan, SyncNotes};
-use kontofux_core::{Date, Pause, StatementOutcome, SyncError, Timestamp};
+use kontofux_core::{Date, Pause, Settings, StatementOutcome, SyncError, Timestamp};
 
 use crate::accounts::new_statements_text;
 use crate::application::App;
@@ -63,6 +63,7 @@ impl App {
         series_cancelled: impl Fn() -> bool,
         report: &mut SyncReport,
     ) {
+        report.settings = self.settings();
         let receiver = Receiver::new(self, plan.statements.clone(), today);
         let documents = (!plan.statements.is_empty()).then_some(&receiver as &dyn DocumentStore);
         let fetched = service.fetch(plan.request(), &self.sync_steps(plan), documents).await;
@@ -216,6 +217,9 @@ pub struct Failure {
 /// What a whole synchronization did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
+    /// How its texts write amounts: the app's, set by each connection's
+    /// synchronization.
+    pub settings: Settings,
     pub new_transactions: usize,
     /// Stored transactions that learned something the bank says about them.
     pub completed: usize,
@@ -237,6 +241,9 @@ pub struct SyncReport {
     /// Securities accounts it synchronized without their movements, for
     /// which their bank asks for a TAN every time.
     pub movements_left_out: usize,
+    /// Accounts whose bank turned out to want a TAN for its list of pending
+    /// transactions: they are synchronized without it from now on.
+    pub pending_lists_need_tan: Vec<String>,
     /// Accounts whose statements could not be fetched along (tried again
     /// on another day).
     pub statements_failed: Vec<String>,
@@ -278,6 +285,9 @@ impl SyncReport {
                 self.movements_left_out += usize::from(account.notes.movements_left_out);
                 self.updated_accounts += 1;
                 self.payments_executed_despite += summary.payments_executed_despite;
+                if summary.pending_list_needs_tan {
+                    self.pending_lists_need_tan.push(name.clone());
+                }
                 if summary.converted_to_depot {
                     self.notices.push(Failure {
                         subject: name.clone(),
@@ -324,8 +334,8 @@ impl SyncReport {
                 .replace("{}", &left_out.to_string());
                 self.failures.push(Failure { subject: name.clone(), message, bank_message: None });
             }
-            // What one source per account left out or marked.
-            for message in crate::source_switch::sync_notes(summary.switch_left_out, summary.possible_duplicates) {
+            // What was left out or marked as another source's.
+            for message in crate::source_switch::sync_notes(summary, self.settings) {
                 self.notices.push(Failure { subject: name.clone(), message, bank_message: None });
             }
         }
@@ -434,6 +444,12 @@ impl SyncReport {
         let left_out = [
             left_out_text(self.left_out_for_tan),
             movements_left_out_text(self.movements_left_out),
+            names_text(&self.pending_lists_need_tan, |names| {
+                // Translators: {accounts} are the names of one or more
+                // accounts. Said once per account.
+                gettext("Pending transactions of {accounts} may be missing: the bank asks for a TAN for them.")
+                    .replace("{accounts}", names)
+            }),
             (self.statements_left_at_bank > 0)
                 .then(|| crate::statement_fetch::left_at_bank_text(self.statements_left_at_bank)),
             names_text(&self.statements_failed, |names| {
@@ -563,7 +579,7 @@ fn database_failure_message(error: SyncError) -> String {
 #[cfg(test)]
 mod tests {
     use kontofux_banking::BankError;
-    use kontofux_core::{Date, SyncSummary};
+    use kontofux_core::{Currency, Date, LeftOutEntry, MatchedElsewhere, Money, SyncSummary};
 
     use super::*;
 
@@ -793,10 +809,17 @@ mod tests {
     fn what_a_switched_account_left_out_or_marked_is_noticed_without_failing() {
         let mut report = SyncReport::default();
         let left_out = kontofux_core::SwitchLeftOut { first_day: Date::new(2026, 5, 11).unwrap(), known: 2, other: 0 };
+        let entry = |day, minor, who: &str| LeftOutEntry {
+            day: Date::new(2026, 5, day).unwrap(),
+            amount: Money::from_minor(minor, Currency::EUR),
+            counterparty: who.into(),
+        };
+        let entries = vec![entry(12, -700, "REWE\nBerlin"), entry(11, 5_000, "")];
         let summary = SyncSummary {
             new_transactions: 3,
             left_out_before_source: 2,
             switch_left_out: Some(left_out),
+            matched_elsewhere: MatchedElsewhere { count: 2, first: entries.clone() },
             possible_duplicates: 1,
             ..SyncSummary::default()
         };
@@ -807,9 +830,12 @@ mod tests {
         );
 
         assert!(report.failures.is_empty());
-        assert_eq!(report.notices.len(), 2);
+        assert_eq!(report.notices.len(), 3);
         assert!(report.notices[0].message.starts_with("2 older bookings were left out"));
-        assert!(report.notices[1].message.starts_with("1 booking from the days around the switch"));
+        let expected = "2 bookings were left out as ones the account has from another source: \
+                        2026-05-12, -7,00 €, REWE Berlin; 2026-05-11, 50,00 €";
+        assert_eq!(report.notices[1].message, expected);
+        assert!(report.notices[2].message.starts_with("1 booking may already be in the account"));
         assert_eq!(report.notices[1].subject, "Giro");
         // Later syncs leave out silently what the first one said.
         let quiet = SyncSummary { new_transactions: 3, left_out_before_source: 4, ..SyncSummary::default() };
@@ -879,6 +905,22 @@ mod tests {
         assert_eq!(report.summary(), format!("0 new transactions, 1 account updated. {movements}"));
         report.left_out_for_tan = 2;
         assert!(report.summary().ends_with(&format!("Synchronize them on their own. {movements}")));
+    }
+
+    /// Not a failure and not a notice: nothing went wrong, and the booked
+    /// transactions are there.
+    #[test]
+    fn pending_transactions_left_out_for_a_tan_are_said_in_the_summary() {
+        let mut report = SyncReport::default();
+        let mut account = ok(2);
+        if let Ok(summary) = &mut account.result {
+            summary.pending_list_needs_tan = true;
+        }
+        report.add_account("Giro".into(), &account, Counterpart::Bank);
+        report.add_account("Savings".into(), &ok(0), Counterpart::Bank);
+        assert!(report.failures.is_empty() && report.notices.is_empty());
+        let left_out = "Pending transactions of Giro may be missing: the bank asks for a TAN for them.";
+        assert_eq!(report.summary(), format!("2 new transactions, 2 accounts updated. {left_out}"));
     }
 
     /// A bank that refuses statements would bring a dialog every day, and

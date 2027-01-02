@@ -37,7 +37,7 @@ use kontofux_core::{
 use crate::application::App;
 use crate::bank_service::{request_problem_text, BankFailure};
 use crate::change::Change;
-use crate::dates::format_date;
+use crate::dates::{format_date, format_long_date, in_words};
 use crate::i18n::{gettext, ngettext};
 use crate::undo::UndoToken;
 
@@ -338,13 +338,13 @@ pub fn date_order_text() -> String {
     request_problem_text(RequestProblem::AmbiguousDateOrder)
 }
 
-/// The orders of day and month offered, with how each reads 03/04/2026.
+/// The orders of day and month offered, with how each reads 03/04/2026: with
+/// the month's name, as in numbers the answer may look like the question.
 pub fn date_order_choices() -> [(kontofux_banking::DateOrder, String); 2] {
     use kontofux_banking::DateOrder;
-    let day = |date: Date| format_date(date);
+    let day = |date: Date| format_long_date(date);
     [
-        // Translators: {date} is the 3rd of April 2026, as the user's
-        // dates look.
+        // Translators: {date} is e.g. "3 April 2026".
         (
             DateOrder::DayMonth,
             gettext("Day First (03/04/2026 is {date})")
@@ -948,13 +948,15 @@ pub fn duplicates_explanation() -> String {
 pub fn pair_description(pair: &DuplicatePair) -> String {
     // Translators: describes an entry of an imported file and the stored
     // booking it may be, for screen readers.
-    gettext("{entry}, {entry_amount}, {entry_day}. Looks like: {existing}, {existing_amount}, {existing_day}.")
-        .replace("{entry}", &pair.entry.title)
-        .replace("{entry_amount}", &pair.entry.amount)
-        .replace("{entry_day}", &pair.entry.subtitle)
-        .replace("{existing}", &pair.existing.title)
-        .replace("{existing_amount}", &pair.existing.amount)
-        .replace("{existing_day}", &pair.existing.subtitle)
+    let text =
+        gettext("{entry}, {entry_amount}, {entry_day}. Looks like: {existing}, {existing_amount}, {existing_day}.")
+            .replace("{entry}", &pair.entry.title)
+            .replace("{entry_amount}", &pair.entry.amount)
+            .replace("{entry_day}", &pair.entry.subtitle)
+            .replace("{existing}", &pair.existing.title)
+            .replace("{existing_amount}", &pair.existing.amount)
+            .replace("{existing_day}", &pair.existing.subtitle);
+    in_words(&text).into_owned()
 }
 
 impl App {
@@ -1401,7 +1403,7 @@ mod tests {
             (day_first, month_first),
             (kontofux_banking::DateOrder::DayMonth, kontofux_banking::DateOrder::MonthDay)
         );
-        assert!(day_text.contains(&format_date(Date::new(2026, 4, 3).unwrap())), "{day_text}");
+        assert_eq!(day_text, "Day First (03/04/2026 is 3 April 2026)");
 
         let invalid = BankError::new(BankErrorKind::InvalidRequest, "broken");
         assert_eq!(

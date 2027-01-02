@@ -35,16 +35,19 @@
 // (`AccountChoice` and `TransactionDraft` are `kontofux_app::
 // transaction_dialog`.)
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::glib;
-use kontofux_core::{Category, Currency, Date, NumberFormat, Transaction};
+use kontofux_core::{Category, Currency, NumberFormat, Transaction};
 
 use crate::amount_entry::{connect_amount_formatting, reformat_amount};
+use crate::date_row::DateRow;
 use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
+use kontofux_app::date_row::DateRules;
 use kontofux_app::dates;
 use kontofux_app::transaction_dialog::{AccountChoice, TransactionDraft};
 
@@ -70,11 +73,7 @@ mod imp {
         #[template_child]
         pub date_row: TemplateChild<adw::EntryRow>,
         #[template_child]
-        pub date_picker_button: TemplateChild<gtk::Button>,
-        #[template_child]
         pub value_date_row: TemplateChild<adw::EntryRow>,
-        #[template_child]
-        pub value_date_picker_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub category_row: TemplateChild<adw::ComboRow>,
         #[template_child]
@@ -102,6 +101,10 @@ mod imp {
         /// of `0` means no category, and `n` means `categories[n - 1]`.
         pub(crate) categories: RefCell<Vec<Category>>,
 
+        /// `date_row` and `value_date_row` as rows for a date.
+        pub(crate) booking_date: OnceCell<Rc<DateRow>>,
+        pub(crate) value_date: OnceCell<Rc<DateRow>>,
+
         /// How the amount is shown and read.
         pub(crate) number_format: Cell<NumberFormat>,
 
@@ -121,6 +124,21 @@ mod imp {
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
             obj.init_template();
         }
+    }
+
+    impl KontofuxTransactionDialog {
+        pub(crate) fn booking_date(&self) -> &DateRow {
+            self.booking_date.get_or_init(|| date_row(&self.date_row, &gettext("Booking date")))
+        }
+
+        pub(crate) fn value_date(&self) -> &DateRow {
+            self.value_date.get_or_init(|| date_row(&self.value_date_row, &gettext("Value date")))
+        }
+    }
+
+    fn date_row(row: &adw::EntryRow, name: &str) -> Rc<DateRow> {
+        let too_late = gettext("The date may be at most 10 years ahead.");
+        DateRow::around(row, DateRules::new(name).until(dates::latest_booking_date, &too_late), "")
     }
 
     impl ObjectImpl for KontofuxTransactionDialog {}
@@ -163,7 +181,7 @@ impl KontofuxTransactionDialog {
         if let Some(index) = preselected_account_id.and_then(|id| accounts.iter().position(|a| a.id == id)) {
             imp.account_row.set_selected(index as u32);
         }
-        imp.date_row.set_text(&dates::format_date(dates::today()));
+        imp.booking_date().set_date(Some(dates::today()));
         dialog.follow_account();
         dialog
     }
@@ -204,6 +222,8 @@ impl KontofuxTransactionDialog {
         imp.categories.replace(ordered.clone());
         let categories = ordered.as_slice();
         imp.number_format.set(format);
+        imp.booking_date();
+        imp.value_date();
 
         let account_labels: Vec<&str> = accounts.iter().map(|a| a.label.as_str()).collect();
         imp.account_row.set_model(Some(&gtk::StringList::new(&account_labels)));
@@ -225,10 +245,8 @@ impl KontofuxTransactionDialog {
                 imp.counterparty_row.set_text(&transaction.counterparty);
                 imp.purpose_row.set_text(&transaction.purpose);
                 imp.amount_row.set_text(&format.format_amount(transaction.amount));
-                imp.date_row.set_text(&dates::format_date(transaction.booking_date));
-                if let Some(value_date) = transaction.value_date {
-                    imp.value_date_row.set_text(&dates::format_date(value_date));
-                }
+                imp.booking_date().set_date(Some(transaction.booking_date));
+                imp.value_date().set_date(transaction.value_date);
                 let category_index = transaction
                     .category_id
                     .and_then(|id| categories.iter().position(|c| c.id == id))
@@ -258,9 +276,6 @@ impl KontofuxTransactionDialog {
         // submit button is set as the dialog's default widget as a
         // fallback for when e.g. a dropdown has focus instead.
         self.set_default_widget(Some(&*imp.submit_button));
-
-        attach_date_picker(&imp.date_row, &imp.date_picker_button);
-        attach_date_picker(&imp.value_date_row, &imp.value_date_picker_button);
 
         let dialog = self.downgrade();
         imp.cancel_button.connect_clicked(move |_| {
@@ -339,29 +354,18 @@ impl KontofuxTransactionDialog {
         let currency = amount_currency((account.id, account.currency), imp.original.get());
         drop(accounts);
 
-        let today = dates::today();
-        let latest = dates::latest_booking_date(today);
-        let too_late = gettext("The date may be at most 10 years ahead.");
-        let booking_date = match dates::parse_entry(&imp.date_row.text(), latest) {
+        let booking_date = match imp.booking_date().read_required() {
             Ok(date) => date,
-            Err(error) => {
-                self.show_error(&dates::entry_error_message(error, &gettext("Booking date"), &too_late, today));
-                imp.date_row.grab_focus();
+            Err(problem) => {
+                self.show_error(&problem);
                 return;
             }
         };
-
-        let value_date_text = imp.value_date_row.text();
-        let value_date = if value_date_text.trim().is_empty() {
-            None
-        } else {
-            match dates::parse_entry(&value_date_text, latest) {
-                Ok(date) => Some(date),
-                Err(error) => {
-                    self.show_error(&dates::entry_error_message(error, &gettext("Value date"), &too_late, today));
-                    imp.value_date_row.grab_focus();
-                    return;
-                }
+        let value_date = match imp.value_date().read() {
+            Ok(date) => date,
+            Err(problem) => {
+                self.show_error(&problem);
+                return;
             }
         };
 
@@ -410,56 +414,6 @@ fn optional_text(row: &adw::EntryRow) -> Option<String> {
     } else {
         Some(text)
     }
-}
-
-/// Wires `button` (a calendar-icon suffix already in the `.ui` file, next
-/// to `entry_row`) to open a popover with a `GtkCalendar`; picking a day
-/// there fills `entry_row`'s text immediately and closes the popover.
-/// `entry_row` itself stays a plain, directly-editable text field either
-/// way — the calendar is a shortcut, not the only way to set a date.
-fn attach_date_picker(entry_row: &adw::EntryRow, button: &gtk::Button) {
-    let calendar = gtk::Calendar::new();
-    let popover = gtk::Popover::builder().child(&calendar).build();
-    popover.set_parent(button);
-
-    // `set_parent` is a manual parent/child link that needs breaking
-    // before the row goes away, or GTK warns about the row failing to
-    // finalize with children still attached.
-    let popover_to_unparent = popover.clone();
-    entry_row.connect_destroy(move |_| popover_to_unparent.unparent());
-
-    // Opening the calendar jumps it to whatever date is already typed in
-    // (if any), so re-opening it doesn't lose track of the current value.
-    // Weak references only: the button is inside the entry row and the
-    // calendar inside the popover, so strong ones would keep them alive
-    // forever (and the popover would never be unparented).
-    let entry_row_for_open = entry_row.downgrade();
-    let calendar_for_open = calendar.downgrade();
-    let popover_for_open = popover.downgrade();
-    button.connect_clicked(move |_| {
-        let (Some(entry_row), Some(calendar), Some(popover)) =
-            (entry_row_for_open.upgrade(), calendar_for_open.upgrade(), popover_for_open.upgrade())
-        else {
-            return;
-        };
-        if let Some(datetime) = Date::parse_input(&entry_row.text()).ok().and_then(crate::dates::to_glib) {
-            calendar.select_day(&datetime);
-        }
-        popover.popup();
-    });
-
-    let entry_row_for_select = entry_row.downgrade();
-    let popover_for_select = popover.downgrade();
-    calendar.connect_day_selected(move |calendar| {
-        if let (Some(entry_row), Some(date)) =
-            (entry_row_for_select.upgrade(), crate::dates::from_glib(&calendar.date()))
-        {
-            entry_row.set_text(&dates::format_date(date));
-        }
-        if let Some(popover) = popover_for_select.upgrade() {
-            popover.popdown();
-        }
-    });
 }
 
 /// The currency of a transaction's amount on `account` (id, currency): the

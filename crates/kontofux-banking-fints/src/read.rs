@@ -23,26 +23,42 @@
 //! protocol's limits over all its accounts: what goes beyond is left out,
 //! counted and marked incomplete.
 //!
+//! Pending transactions a bank names only in a list of its own (`HKVMK`) come
+//! along with the booked ones where the bank gives that list without a TAN.
+//! Whatever becomes of it is said beside them ([`PendingReport`]) and never
+//! fails the account ([`LoginOperation::list_failed`]).
+//!
 //! Electronic statements, if the request wants some, come last, when all of
 //! that is read ([`documents::fetch_with_sync`]). Each account's turn is
 //! reported ([`Progress`]), so the app can name what it is waiting for.
 //!
-//! Only counts are logged, never what a depot holds.
+//! Only counts are logged, never what a depot holds or a transaction says.
+//! One line per account says how many entries the bank sent, whether it sent a
+//! document of pending ones at all, and what became of its own list of them
+//! (`ReadCounts`): the answer to "my bank's app shows pending transactions,
+//! Kontofux doesn't". Another one names some orders the bank offers for the
+//! account ([`services::noted_orders`]; docs/development.md, "Logging").
+
+use std::collections::BTreeSet;
+use std::fmt;
 
 use kontofux_banking::types::{
-    AccountData, AccountFetch, AccountFetchResult, Balance, ConnectionRef, DateRange, FetchRequest, FetchedData,
+    AccountData, AccountFetch, AccountFetchResult, ConnectionRef, DateRange, FetchRequest, FetchedData,
 };
 use kontofux_banking::validate::{MAX_DEPOT_MOVEMENTS, MAX_DEPOT_POSITIONS, MAX_POSITIONS_TOTAL};
 use kontofux_banking::{BankError, Event, Operation, Progress};
 use kontofux_fints_banking::ops::Balances;
-use kontofux_fints_banking::{Account, Error, Period, Transactions};
+use kontofux_fints_banking::{Account, DialogFate, Error, PendingList, Period, Transactions};
+use kontofux_fints_formats::Format;
+use kontofux_model::{BookingStatus, PendingListFailure, PendingReport};
 
 use crate::access::Connector;
 use crate::challenge::Failure;
 use crate::documents;
 use crate::login::LoginOperation;
 use crate::mapping::securities::{self, FaceCurrencies};
-use crate::mapping::{self, bank_date, money, Budget};
+use crate::mapping::transactions::Mapped;
+use crate::mapping::{self, app_balance, bank_date, Budget};
 use crate::services;
 use crate::store::Checkpoints;
 
@@ -77,14 +93,28 @@ fn fetch_data_and_statements<C: Connector>(
         return Ok(FetchedData { accounts: Vec::new(), statements });
     }
     login.op().emit(Event::Progress(Progress::LoggingIn));
-    let accounts = fetch_all(login, fetch)?;
+    let mut accounts = fetch_all(login, fetch)?;
     let mut statements = Vec::new();
     if !fetch.statements.is_empty() {
         // Listed already for the account data.
         let listed = login.accounts()?;
         statements = documents::fetch_with_sync(login, &listed, &fetch.statements);
     }
+    if login.login_refused_after_list() {
+        note_refused_login(&mut accounts);
+    }
     Ok(FetchedData { accounts, statements })
+}
+
+/// Notes at the account whose list of pending transactions cost the dialog that
+/// the bank then refused the login.
+fn note_refused_login(accounts: &mut [AccountFetchResult]) {
+    let failures =
+        accounts.iter_mut().filter_map(|account| account.outcome.as_mut().ok()?.pending_list_failure.as_mut());
+    // Refused for the account alone, the list cost no dialog.
+    for failure in failures.filter(|failure| **failure != PendingListFailure::Refused) {
+        *failure = PendingListFailure::LoginRefused;
+    }
 }
 
 fn fetch_all<C: Connector>(
@@ -98,7 +128,7 @@ fn fetch_all<C: Connector>(
         |wanted| &wanted.account,
         |login, index, wanted, account| {
             login.op().emit(Event::Progress(Progress::AccountData { account: index }));
-            fetch_account(login, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
+            fetch_account(login, index, account, wanted, fetch.movements_without_tan, &mut budget, &mut extras)
         },
     )?;
     extras.log_left_out();
@@ -117,11 +147,12 @@ struct DepotBudget {
     movements: usize,
 }
 
-/// The balances, transactions, holdings and movements of `account` that
-/// `wanted` asks for and the bank offers; movements that need a TAN not if
+/// The balances, transactions, holdings and movements of `account` (the
+/// `index`th of the request) that `wanted` asks for and the bank offers; movements that need a TAN not if
 /// only those `movements_without_tan` are wanted.
 fn fetch_account<C: Connector>(
     login: &mut LoginOperation<'_, C>,
+    index: u32,
     account: &Account,
     wanted: &AccountFetch,
     movements_without_tan: bool,
@@ -129,6 +160,11 @@ fn fetch_account<C: Connector>(
     extras: &mut Budget,
 ) -> Result<AccountData, Failure> {
     let offered = services::of_account(&login.bank.capabilities(), account);
+    log::info!(
+        "account {} of the synchronization: orders of the bank: {}",
+        index.saturating_add(1),
+        services::noted_orders(&login.bank.capabilities(), account)
+    );
     let mut data = AccountData::default();
     if wanted.balances && offered.balance.is_usable() {
         let balances = login.session().run(|bank, credentials| bank.balance(credentials, account));
@@ -139,7 +175,10 @@ fn fetch_account<C: Connector>(
         }
     }
     if let Some(range) = wanted.transactions.filter(|_| offered.transactions.is_usable()) {
-        add_transactions(login, account, range, &mut data, extras)?;
+        add_transactions(login, index, account, (range, wanted.pending_list), &mut data, extras)?;
+        if wanted.holdings || wanted.depot_movements.is_some() {
+            login.resume_dialog()?;
+        }
     }
     if wanted.holdings && offered.holdings.is_usable() {
         add_holdings(login, account, &mut data, budget, extras)?;
@@ -243,52 +282,191 @@ fn add_balances(data: &mut AccountData, balances: &Balances, account: &Account, 
     extras.bound(&mut data.balance_details);
     let booked = balances.booked();
     let date = mapping::date(booked.date());
-    let mut balance = |amount| match money(amount) {
-        Some(amount) => Some(Balance { amount, date }),
-        None => {
-            data.skipped_entries = data.skipped_entries.saturating_add(1);
-            None
-        }
-    };
-    let booked_balance = balance(booked.amount());
-    let available_balance = balances.available().and_then(&mut balance);
-    data.booked_balance = booked_balance;
-    data.available_balance = available_balance;
+    data.booked_balance = app_balance(booked.amount(), date);
+    data.available_balance = balances.available().and_then(|amount| app_balance(amount, date));
 }
 
-/// The transactions of `account` in `range`: as far as the bank keeps
-/// them, and marked incomplete if they aren't all it holds. A bank that
-/// doesn't offer them for the account gives none.
+/// The transactions of `account` (the `index`th of the request) in
+/// `range`: as far as the bank keeps them, and marked incomplete if they
+/// aren't all it holds. A bank that doesn't offer them for the account
+/// gives none. Pending ones come from its own list where the answer names none,
+/// if `wants_list`.
 fn add_transactions<C: Connector>(
     login: &mut LoginOperation<'_, C>,
+    index: u32,
     account: &Account,
-    range: DateRange,
+    (range, wants_list): (DateRange, bool),
     data: &mut AccountData,
     extras: &mut Budget,
 ) -> Result<(), Failure> {
     let Some(period) = period(range) else {
         return Ok(());
     };
-    let (read, incomplete) =
-        match login.session().run(|bank, credentials| bank.transactions(credentials, account, period)) {
-            Ok(reply) => (reply.into_value(), false),
-            Err(Failure::Bank(Error::NotOffered(_))) => return Ok(()),
-            Err(Failure::Bank(Error::Incomplete(incomplete))) => match incomplete.into_partial::<Transactions>() {
-                Ok(partial) => {
-                    log::warn!("the bank's transactions are incomplete; the part read is kept");
-                    (partial.into_value(), true)
-                }
-                Err(incomplete) => return Err(Failure::Bank(Error::Incomplete(incomplete))),
-            },
-            Err(failure) => return Err(failure),
-        };
+    let lists = wants_list && login.asks_for_lists();
+    let (read, incomplete) = match login.session().run(|bank, credentials| match lists {
+        true => bank.transactions_with_pending(credentials, account, period),
+        false => bank.transactions(credentials, account, period),
+    }) {
+        Ok(reply) => (reply.into_value(), false),
+        Err(Failure::Bank(Error::NotOffered(_))) => return Ok(()),
+        Err(Failure::Bank(Error::Incomplete(incomplete))) => match incomplete.into_partial::<Transactions>() {
+            Ok(partial) => {
+                log::warn!("the bank's transactions are incomplete; the part read is kept");
+                (partial.into_value(), true)
+            }
+            Err(incomplete) => return Err(Failure::Bank(Error::Incomplete(incomplete))),
+        },
+        Err(failure) => return Err(failure),
+    };
+    data.pending_list_failure = match read.pending_list() {
+        PendingList::Failed(failure) => login.list_failed(failure, came_as_list(&read)),
+        // Refused, and the empty document beside it counts instead.
+        PendingList::InStatement => read.pending_feedback().errors().next().map(|_| PendingListFailure::Refused),
+        _ => None,
+    };
     let mapped = mapping::transactions::transactions(&read, extras);
+    log::info!(
+        "account {} of the synchronization: {}",
+        index.saturating_add(1),
+        ReadCounts::of(&read, &mapped, wants_list)
+    );
     data.skipped_entries = data.skipped_entries.saturating_add(mapped.skipped);
     data.transactions = Some(mapped.entries);
     data.statements = mapped.statements;
     data.read_range = Some(read_range(&read.period(), range));
     data.incomplete = incomplete;
+    data.pending = pending_report(&read);
     Ok(())
+}
+
+/// What `read` says about the account's pending transactions: that those in it
+/// are all there are only where the library says so
+/// ([`Transactions::pending_is_complete`]), or where the bank has no list of
+/// its own.
+fn pending_report(read: &Transactions) -> PendingReport {
+    match read.pending_list() {
+        PendingList::Listed if read.pending_is_complete() => PendingReport::Listed,
+        // Named by the answer with the booked ones, or nothing else to ask.
+        PendingList::InStatement | PendingList::NotOffered => PendingReport::WithBooked,
+        PendingList::TanRequired => PendingReport::NeedsTan,
+        // Not for this account, failed, with gaps, for a past period, or not
+        // asked for because one failed before; and whatever a later library
+        // version adds.
+        _ => PendingReport::Unknown,
+    }
+}
+
+/// What the bank sent of an account's transactions, in numbers, for the log:
+/// nothing in it says whose account it is or what was paid.
+#[derive(Debug, PartialEq, Eq)]
+struct ReadCounts {
+    booked: usize,
+    /// Announced, not booked: also those dated in the future.
+    pending: usize,
+    /// For information only: no transactions.
+    information: usize,
+    /// Unreadable, or not representable.
+    skipped: u32,
+    /// Of the booked transactions; `None` if the bank sent none.
+    format: Option<Format>,
+    document: PendingDocument,
+    /// What became of the bank's own list of pending transactions.
+    list: String,
+}
+
+/// The document(s) of pending transactions beside the booked ones.
+#[derive(Debug, PartialEq, Eq)]
+enum PendingDocument {
+    NotSent,
+    /// How many entries it held, whatever became of them.
+    Sent(usize),
+    /// The bank's list came, which it is only asked for where there was none or
+    /// it named none.
+    NamedNone,
+}
+
+impl ReadCounts {
+    fn of(read: &Transactions, mapped: &Mapped, wants_list: bool) -> Self {
+        let booked = mapped.entries.iter().filter(|entry| entry.status == BookingStatus::Booked).count();
+        let documents = read.pending_statements();
+        let entries = documents.iter().map(|document| document.entries().len() + document.unreadable().len());
+        let document = match read.pending_list() {
+            PendingList::Listed => PendingDocument::NamedNone,
+            PendingList::Incomplete { .. } if came_as_list(read) => PendingDocument::NamedNone,
+            _ if documents.is_empty() => PendingDocument::NotSent,
+            _ => PendingDocument::Sent(entries.sum()),
+        };
+        Self {
+            booked,
+            pending: mapped.entries.len() - booked,
+            information: read.information().count(),
+            skipped: mapped.skipped,
+            format: read.format(),
+            document,
+            list: list_text(read, wants_list),
+        }
+    }
+}
+
+/// Whether the bank answered the request for its own list: only then are there
+/// return codes on it.
+fn came_as_list(read: &Transactions) -> bool {
+    read.pending_feedback().iter().next().is_some()
+}
+
+/// What became of the bank's own list of pending transactions, with its return
+/// codes: never its words, which can name an account. The app may not have
+/// wanted it (`wants_list`).
+fn list_text(read: &Transactions, wants_list: bool) -> String {
+    let count = read.pending_entries().count();
+    let mut text = match read.pending_list() {
+        PendingList::NotRequested | PendingList::InStatement if count == 0 && !wants_list => {
+            "not asked for, the bank refused it or ended the dialog over it lately".into()
+        }
+        PendingList::Listed => format!("listed {count}"),
+        PendingList::Incomplete { .. } if came_as_list(read) => format!("listed {count}, incomplete"),
+        PendingList::Incomplete { .. } => "not asked for, the document has gaps".into(),
+        PendingList::InStatement if count > 0 => "not asked for, the bank named them with the booked ones".into(),
+        PendingList::InStatement => "not given, the empty document counts".into(),
+        PendingList::NotOffered => "not offered".into(),
+        PendingList::NotPermitted => "not permitted for this account".into(),
+        PendingList::TanRequired => "needs a TAN, left out".into(),
+        PendingList::NotRequested => "not asked for after one that ended the dialog".into(),
+        PendingList::Failed(failure) => match failure.dialog() {
+            DialogFate::Alive => "failed".into(),
+            DialogFate::Closed => "failed, dialog ended".into(),
+            DialogFate::Unknown => "failed, connection lost".into(),
+        },
+        _ => "unknown".to_owned(),
+    };
+    let codes: BTreeSet<String> = read.pending_feedback().iter().map(|item| item.code().to_string()).collect();
+    if !codes.is_empty() {
+        let codes: Vec<String> = codes.into_iter().collect();
+        text.push_str(&format!(" (codes {})", codes.join(" ")));
+    }
+    text
+}
+
+impl fmt::Display for ReadCounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { booked, pending, information, skipped, .. } = self;
+        write!(f, "read {booked} booked and {pending} pending transactions")?;
+        write!(f, " ({information} entries for information only, {skipped} left out), format ")?;
+        match self.format {
+            Some(Format::Mt940) => f.write_str("MT940")?,
+            Some(Format::Iso20022(schema)) => write!(f, "{schema}")?,
+            Some(_) => f.write_str("another")?,
+            None => f.write_str("none")?,
+        }
+        f.write_str("; document of pending transactions: ")?;
+        match self.document {
+            PendingDocument::NotSent => f.write_str("none sent")?,
+            PendingDocument::Sent(0) => f.write_str("sent, but empty")?,
+            PendingDocument::Sent(entries) => write!(f, "sent, {entries} entries")?,
+            PendingDocument::NamedNone => f.write_str("none sent, or empty")?,
+        }
+        write!(f, "; the bank's own list of them (HKVMK): {}", self.list)
+    }
 }
 
 /// The library's period for `range`; `None` for dates FinTS can't name.

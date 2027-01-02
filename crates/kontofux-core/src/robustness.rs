@@ -26,7 +26,7 @@ use crate::test_util::TempDir;
 use crate::BookingStatus;
 use crate::{
     AccountType, BackendId, BankAccount, ConnectionKind, Currency, Database, Date, FinTsPinTan, LinkDecision, Money,
-    SyncBatch, SyncSummary, SyncedTransactions, Timestamp, Transaction, TransactionProvenance,
+    PendingReport, SyncBatch, SyncSummary, SyncedTransactions, Timestamp, Transaction, TransactionProvenance,
 };
 
 /// The day imports in these tests happen.
@@ -70,6 +70,11 @@ fn imported_statements_apply_safely() {
 /// Applies `entries` as a bank sync of May 2026 to `account_id` (linking it
 /// first if needed).
 fn apply_as_sync(db: &mut Database, account_id: u64, entries: Vec<Transaction>) -> SyncSummary {
+    apply_with(db, account_id, entries, PendingReport::WithBooked)
+}
+
+/// [`apply_as_sync`], with what the sync knows of the pending entries.
+fn apply_with(db: &mut Database, account_id: u64, entries: Vec<Transaction>, pending: PendingReport) -> SyncSummary {
     if db.account_link(account_id).is_none() {
         let kind = ConnectionKind::FinTsPinTan(FinTsPinTan {
             bank_code: "12030000".into(),
@@ -95,7 +100,15 @@ fn apply_as_sync(db: &mut Database, account_id: u64, entries: Vec<Transaction>) 
         available_balance: None,
         balance_details: crate::BankExtras::default(),
         statements: Vec::new(),
-        transactions: Some(SyncedTransactions { from, to, entries, complete: true }),
+        transactions: Some(SyncedTransactions {
+            from,
+            to,
+            entries,
+            complete: true,
+            pending,
+            pending_list_failure: None,
+            unreadable: false,
+        }),
         holdings: None,
         security_movements: None,
         movements_need_tan: None,
@@ -134,18 +147,22 @@ fn sync_batches_merge_safely() {
         let (first, second) = data.split_at(data.len() / 2);
         let mut db = Database::default();
         let id = db.add_account("Bank", "Giro".into(), AccountType::Checking, Money::zero(Currency::EUR));
-        apply_as_sync(&mut db, id, sync_entries(first));
+        // Whatever the bank says of its own list of pending entries.
+        let reports =
+            [PendingReport::WithBooked, PendingReport::Listed, PendingReport::Unknown, PendingReport::NeedsTan];
+        let [before, report] = [data.first(), data.last()].map(|byte| reports[usize::from(*byte.unwrap_or(&0) % 4)]);
+        apply_with(&mut db, id, sync_entries(first), before);
         assert_consistent(&db);
-        apply_as_sync(&mut db, id, sync_entries(second));
+        apply_with(&mut db, id, sync_entries(second), report);
         assert_consistent(&db);
 
-        let again = apply_as_sync(&mut db, id, sync_entries(second));
+        let again = apply_with(&mut db, id, sync_entries(second), report);
         assert_eq!(again.new_transactions, 0, "a repeated sync adds nothing");
         assert_consistent(&db);
 
         if let Some(deleted) = db.transactions.first().cloned() {
             db.remove_transaction(deleted.id).unwrap();
-            apply_as_sync(&mut db, id, sync_entries(second));
+            apply_with(&mut db, id, sync_entries(second), report);
             assert!(!came_back(&db, &deleted), "a deleted entry came back");
             assert_consistent(&db);
         }

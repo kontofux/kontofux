@@ -46,6 +46,12 @@ pub(crate) fn add_page(dialog: &KontofuxSettingsDialog, app: &KontofuxApplicatio
     page.add(&list.group);
     page.add(&list.other_password_group);
     list.refresh();
+    let weak = Rc::downgrade(&list);
+    dialog.connect_date_format(move || {
+        if let Some(list) = weak.upgrade() {
+            list.refresh();
+        }
+    });
     dialog.add(&page);
     crate::widgets::keep_until_closed(dialog, list);
 }

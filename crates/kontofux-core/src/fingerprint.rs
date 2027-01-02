@@ -145,6 +145,30 @@ impl fmt::Display for FingerprintKey {
     }
 }
 
+impl FingerprintKey {
+    /// Reads what `Display` writes; `None` for anything else.
+    fn parse(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix("fp1:")?.as_bytes();
+        let mut digest = [0u8; 16];
+        if digits.len() != 2 * digest.len() {
+            return None;
+        }
+        for (byte, pair) in digest.iter_mut().zip(digits.chunks_exact(2)) {
+            let digit = |digit: u8| char::from(digit).to_digit(16).and_then(|value| u8::try_from(value).ok());
+            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+        }
+        Some(FingerprintKey { scheme: FingerprintScheme::V1, digest })
+    }
+}
+
+impl TransactionFingerprint {
+    /// Reads what `Display` writes; `None` for anything else.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (key, occurrence) = text.split_once('#')?;
+        Some(Self { key: FingerprintKey::parse(key)?, occurrence: occurrence.parse().ok()? })
+    }
+}
+
 impl fmt::Display for TransactionFingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.key, self.occurrence)
@@ -194,6 +218,30 @@ mod tests {
         // update this value, add a new scheme instead.
         let key = FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", "Card payment");
         assert_eq!(key.to_string(), "fp1:ae451944d965021c58951cd0af063c74");
+    }
+
+    #[test]
+    fn a_fingerprint_is_read_back_from_its_text() {
+        let key = FingerprintKey::compute(date(3), eur(-420), "Coffee Shop", "Card payment");
+        for occurrence in [0, 7, u32::MAX] {
+            let fingerprint = TransactionFingerprint { key, occurrence };
+            assert_eq!(TransactionFingerprint::parse(&fingerprint.to_string()), Some(fingerprint));
+        }
+        let hex = "ae451944d965021c58951cd0af063c74";
+        let others = [
+            String::new(),
+            format!("fp1:{hex}"),
+            format!("{hex}#0"),
+            format!("fp2:{hex}#0"),
+            format!("fp1:{hex}00#0"),
+            format!("fp1:{}#0", &hex[2..]),
+            format!("fp1:{}\u{e4}#0", &hex[2..]),
+            format!("fp1:{hex}#-1"),
+            format!("fp1:{hex}#4294967296"),
+        ];
+        for text in others {
+            assert_eq!(TransactionFingerprint::parse(&text), None, "{text:?}");
+        }
     }
 
     #[test]

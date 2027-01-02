@@ -35,10 +35,12 @@ use kontofux_core::reports::{Cadence, Direction, RecurringProposal, SeriesKey};
 use kontofux_core::Transaction;
 
 use crate::amount_entry::connect_amount_formatting;
+use crate::date_row::DateRow;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::window::KontofuxWindow;
 use kontofux_app::amount_entry::{amount_error_message, parse_amount_text};
 use kontofux_app::change::Change;
+use kontofux_app::date_row::DateRules;
 use kontofux_app::dates;
 use kontofux_app::recurring_dialog::{cadence_position, next_date_problem, proposal_error_message, MAX_DAYS_AHEAD};
 use kontofux_app::report_text;
@@ -94,8 +96,10 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
     connect_amount_formatting(&amount_row, format, move || Some(currency));
     amount_row.set_text(&format.format_amount(proposal.key.amount));
     amount_row.connect_changed(|row| row.remove_css_class("error"));
-    let next_row = plain_text::entry_row(&gettext("Next Payment"));
-    next_row.set_text(&dates::format_date(proposal.proposed_next(proposal.cadence, today)));
+    let too_late = gettext("The next payment must lie within the next four years.");
+    let rules = DateRules::new(&gettext("Next payment")).until(|today| today.add_days(MAX_DAYS_AHEAD), &too_late);
+    let next = DateRow::new(&gettext("Next Payment"), rules, "");
+    next.set_date(Some(proposal.proposed_next(proposal.cadence, today)));
 
     let description = match proposal.key.direction {
         // Translators: {payee} e.g. "Spotify AB".
@@ -111,34 +115,22 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
     group.set_plain_description(&description);
     group.add(&cadence_row);
     group.add(&amount_row);
-    group.add(&next_row);
+    next.add_to(&group);
     let page = adw::PreferencesPage::new();
     page.add(&group);
 
-    // The next date follows the cadence until the user types one.
-    let typed = Rc::new(Cell::new(false));
-    let filling = Rc::new(Cell::new(false));
+    // The next date follows the cadence until the user enters another one.
     {
-        let (typed, filling) = (Rc::clone(&typed), Rc::clone(&filling));
-        next_row.connect_changed(move |row| {
-            row.remove_css_class("error");
-            if !filling.get() {
-                typed.set(true);
-            }
-        });
-    }
-    {
-        let (proposal, typed, filling) = (Rc::clone(&proposal), Rc::clone(&typed), Rc::clone(&filling));
-        let next_row = next_row.downgrade();
+        let proposal = Rc::clone(&proposal);
+        let next = Rc::downgrade(&next);
+        let proposed = Cell::new(proposal.proposed_next(proposal.cadence, today));
         cadence_row.connect_selected_notify(move |row| {
-            let (Some(next_row), Some(&cadence)) = (next_row.upgrade(), Cadence::ALL.get(row.selected() as usize))
-            else {
+            let (Some(next), Some(&cadence)) = (next.upgrade(), Cadence::ALL.get(row.selected() as usize)) else {
                 return;
             };
-            if !typed.get() {
-                filling.set(true);
-                next_row.set_text(&dates::format_date(proposal.proposed_next(cadence, today)));
-                filling.set(false);
+            if next.date() == Some(proposed.get()) {
+                proposed.set(proposal.proposed_next(cadence, today));
+                next.set_date(Some(proposed.get()));
             }
         });
     }
@@ -184,18 +176,14 @@ fn show(window: &KontofuxWindow, proposal: RecurringProposal) {
                 return fail(&amount_row, &amount_error_message(error, &not_a_number, format, currency));
             }
         };
-        let next = match dates::parse_entry(&next_row.text(), today.add_days(MAX_DAYS_AHEAD)) {
-            Ok(next) => next,
-            Err(error) => {
-                let field = gettext("Next payment");
-                let too_late = gettext("The next payment must lie within the next four years.");
-                return fail(&next_row, &dates::entry_error_message(error, &field, &too_late, today));
-            }
+        let next_date = match next.read_required() {
+            Ok(date) => date,
+            Err(problem) => return toasts.add_toast(plain_text::toast(&problem)),
         };
-        if let Some(problem) = next_date_problem(next, proposal.last_date, today) {
-            return fail(&next_row, &problem);
+        if let Some(problem) = next_date_problem(next_date, proposal.last_date, today) {
+            return fail(&next.row, &problem);
         }
-        let manual = proposal.manual(cadence, amount, next);
+        let manual = proposal.manual(cadence, amount, next_date);
         let previous = proposal.existing.as_ref().map(|existing| existing.key.clone());
         let result = window
             .app()

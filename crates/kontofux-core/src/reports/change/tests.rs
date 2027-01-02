@@ -14,7 +14,10 @@ use crate::depot::change::Unknown;
 use crate::depot::{DepotSnapshot, EntrySource, PaymentLink, SecurityDraft, SnapshotPosition, SnapshotSource, Trade};
 use crate::model::ReferenceChoice;
 use crate::reports::PeriodMode;
-use crate::{AccountType, BookingStatus, Database, Isin, Quantity, QuantityKind, Transaction};
+use crate::{
+    AccountType, BookingStatus, Database, ImportFormat, Isin, Quantity, QuantityKind, Transaction,
+    TransactionProvenance, TransactionSource,
+};
 
 const GIRO_IBAN: &str = "DE89370400440532013000";
 const SAVINGS_IBAN: &str = "DE02120300000000202051";
@@ -590,7 +593,7 @@ fn what_is_still_being_booked_is_named_when_every_part_is_known() {
     let savings = example.savings;
     // Dated after the period by the bank, already in the balance.
     example.push(savings, "Bank", 4_210, day(2027, 1, 4));
-    // Pending, counted like booked ones: nothing left over for it.
+    // Pending: spent in the reports, not taken off the balance yet.
     let pending = Transaction {
         account_id: savings,
         counterparty: "Shop".into(),
@@ -603,9 +606,107 @@ fn what_is_still_being_booked_is_named_when_every_part_is_known() {
 
     let change = example.change(example.group);
 
-    assert_eq!(change.still_booking, Some(eur(4_210)));
+    assert_eq!(change.still_booking, Some(eur(4_210 + 990)));
     assert_eq!(change.spending, eur(990));
     assert_adds_up(&change);
+}
+
+/// The Overview shows the change beside the balance's history: both count
+/// what is booked, whatever the bank announced.
+#[test]
+fn the_change_is_the_booked_balance_s_as_in_its_history() {
+    let mut example = accounts();
+    let giro = example.giro;
+    example.database.account_mut(giro).unwrap().balance = eur(500_000);
+    example.push(giro, "Shop", -4_000, dec(3));
+    for (amount, date, status) in [
+        (300_000, dec(17), BookingStatus::Pending),
+        (-2_500, dec(18), BookingStatus::Pending),
+        (-9_900, dec(21), BookingStatus::Future),
+        // After the period: in neither.
+        (-7_700, day(2027, 1, 2), BookingStatus::Future),
+    ] {
+        example.push_tx(Transaction {
+            account_id: giro,
+            counterparty: "Someone".into(),
+            amount: eur(amount),
+            booking_date: date,
+            status,
+            ..Transaction::default()
+        });
+    }
+
+    let change = example.change(ReportScope::Account(giro));
+
+    let history =
+        example.database.balance_history(Some(&[giro]), crate::BalancePeriod::Day, day(2026, 12, 21)).unwrap();
+    let before = history.points.iter().rfind(|point| point.period_start < change.period.start).unwrap().balance;
+    let now = history.points.last().unwrap().balance;
+    assert_eq!((before, now), (eur(504_000), eur(500_000)));
+    assert_eq!(change.change, Ok(vec![eur(-4_000)]));
+    assert_eq!((change.income, change.spending), (eur(300_000), eur(4_000 + 2_500 + 9_900)));
+    assert_eq!(change.still_booking, Some(eur(-(300_000 - 2_500 - 9_900))));
+    assert_adds_up(&change);
+}
+
+/// Where the balance history shows nothing of an account before the period,
+/// its change isn't known either: never what a doubled booking adds up to.
+#[test]
+fn an_account_unknown_before_the_period_has_no_change_but_one_kept_by_hand() {
+    let mut example = accounts();
+    let giro = example.giro;
+    example.push(giro, "Shop", -4_000, dec(3));
+    let by_hand = example.change(ReportScope::Account(giro));
+    assert_eq!(by_hand.change, Ok(vec![eur(-4_000)]), "every entry is there");
+
+    // The same from a file and from the bank.
+    example.database.account_mut(giro).unwrap().balance_date = Some(dec(18));
+    let sources = [TransactionSource::FileImport(ImportFormat::Csv), TransactionSource::BankSync { connection_id: 1 }];
+    let ids: Vec<u64> =
+        example.database.transactions.iter().filter(|tx| tx.account_id == giro).map(|tx| tx.id).collect();
+    for id in ids {
+        let copy = example.database.transaction(id).unwrap().clone();
+        example.database.transaction_mut(id).unwrap().provenance.source = sources[0];
+        example.push_tx(Transaction {
+            provenance: TransactionProvenance { source: sources[1], ..copy.provenance.clone() },
+            ..copy
+        });
+    }
+    let doubled = example.change(ReportScope::Account(giro));
+    let unknown = gap(giro, GapReason::Balance(UnknownBalance::Duplicates));
+    assert_eq!((doubled.change, doubled.still_booking), (Err(unknown), None));
+    assert_eq!(example.change(ReportScope::All).change, Err(unknown), "no partial sum");
+    let history = example.database.balance_history(Some(&[giro]), crate::BalancePeriod::Day, today()).unwrap();
+    assert_eq!(history.points[0].period_start, dec(3), "nor does the chart show it before");
+}
+
+/// The change of a sum is the difference of its two points in the chart,
+/// also with cash that only has a typed balance and a wallet whose first
+/// entry is in the period.
+#[test]
+fn the_change_of_several_accounts_is_the_charts() {
+    let mut example = accounts();
+    let (giro, savings) = (example.giro, example.savings);
+    example.push(giro, "Shop", -4_000, dec(3));
+    let group = "Cash";
+    example.database.add_account(group, "Cash".into(), AccountType::Cash, eur(50_000));
+    let wallet = example.database.add_account(group, "Wallet".into(), AccountType::Cash, eur(2_000));
+    example.push(wallet, "Kiosk", -300, dec(4));
+    let cash = ReportScope::Group(example.database.group_of(wallet).unwrap().id);
+    let everything: Vec<u64> = example.database.accounts().map(|account| account.id).collect();
+    let ids: Vec<u64> = everything.into_iter().filter(|id| *id != example.depot).collect();
+    let chart = |example: &Example, ids: &[u64]| {
+        let history = example.database.balance_history(Some(ids), crate::BalancePeriod::Day, today()).unwrap();
+        let start = day(2026, 11, 28);
+        let before = history.points.iter().rfind(|point| point.period_start < start).map(|point| point.balance);
+        (before, history.points.last().unwrap().balance)
+    };
+    let of_wallets: Vec<u64> = ids.iter().copied().filter(|id| ![giro, savings].contains(id)).collect();
+    assert_eq!(example.change(cash).change, Ok(vec![eur(-300)]));
+    // Both without any entry before: the line starts with the first one.
+    assert_eq!(chart(&example, &of_wallets), (None, eur(52_000)));
+    let (before, now) = chart(&example, &ids);
+    assert_eq!(now.minor() - before.unwrap().minor(), -4_300);
 }
 
 #[test]
@@ -887,6 +988,23 @@ fn a_booking_after_the_period_is_still_being_booked_also_beside_an_unlinked_trad
     let all = example.change(ReportScope::All);
 
     assert_eq!(all.still_booking, Some(eur(-4_210)), "dated after the period");
+    assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))), "only the trade");
+
+    // A pending payment is no part of the trade either; one after the period
+    // is in neither the change nor the report.
+    for (minor, date) in [(-990, dec(17)), (-5_550, day(2027, 1, 5))] {
+        example.push_tx(Transaction {
+            account_id: savings,
+            counterparty: "Shop".into(),
+            amount: eur(minor),
+            booking_date: date,
+            status: BookingStatus::Pending,
+            ..Transaction::default()
+        });
+    }
+    let all = example.change(ReportScope::All);
+    assert_eq!(all.still_booking, Some(eur(-4_210 + 990)), "and not booked yet");
+    assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))));
     assert_eq!(all.unexplained, Some((eur(50_000), gap(example.depot, GapReason::Unlinked))), "only the trade");
     assert!(all.moved.is_ok());
 }

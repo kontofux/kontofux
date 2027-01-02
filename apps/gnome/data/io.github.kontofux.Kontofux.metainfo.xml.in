@@ -76,6 +76,22 @@
   </branding>
 
   <releases>
+    <release version="0.0.9" date="2027-01-02" type="stable">
+      <description translate="no">
+        <p>Pending transactions of more banks, the balance at the end of each day, and dates you can type everywhere.</p>
+        <ul>
+          <li>Pending transactions of more banks are shown, also where the bank names them only in a list of their own</li>
+          <li>The transactions list shows the balance at the end of each day</li>
+          <li>Financial Development shows your past balances only where they can be known, and no longer counts pending transactions</li>
+          <li>Export statements as PDF files and import them again, for example to keep them when you remove an account and add it again; a single statement can be deleted</li>
+          <li>Dates can be typed everywhere, every date field has a calendar, and dates follow your system’s format or the one you choose</li>
+          <li>The “+” button starts a new transfer for accounts you can send money from; an instant transfer shows whether it arrived, and a transfer that wasn’t sent can be corrected and tried again</li>
+          <li>The result of the payee check is also shown for banks that send it in a separate report, such as Volksbanken, Raiffeisenbanken and Commerzbank</li>
+          <li>Synchronizing an account after importing a file for it no longer adds the same transactions a second time without a word</li>
+          <li>What a sale of securities earned is shown only where Kontofux knows all purchases before it</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.8" date="2026-12-27" type="stable">
       <description translate="no">
         <p>Import the files of many more banks, and optional plugins for accounts Kontofux can’t reach itself.</p>

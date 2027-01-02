@@ -124,7 +124,14 @@ fn connection(by: u8, user: &str) -> ConnectionRef {
 
 fn account_fetch(account: AccountRef) -> AccountFetch {
     let range = DateRange { from: Date::new(2026, 1, 1).unwrap(), to: None };
-    AccountFetch { account, balances: true, transactions: Some(range), holdings: false, depot_movements: None }
+    AccountFetch {
+        account,
+        balances: true,
+        transactions: Some(range),
+        holdings: false,
+        pending_list: true,
+        depot_movements: None,
+    }
 }
 
 fn fetch_of(connection: ConnectionRef, accounts: Vec<AccountRef>) -> Request {

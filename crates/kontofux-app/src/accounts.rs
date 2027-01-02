@@ -260,14 +260,15 @@ mod tests {
     #[test]
     fn a_group_s_total_is_the_overview_s_for_the_same_group() {
         let settings = Settings::default();
-        let mut db = kontofux_core::test_support::demo_database(kontofux_core::Date::new(2026, 12, 17).unwrap());
+        let today = kontofux_core::Date::new(2026, 12, 17).unwrap();
+        let mut db = kontofux_core::test_support::demo_database(today);
         let groups: Vec<u64> = db.account_groups.iter().map(|group| group.id).collect();
         assert!(db.account_groups.iter().flat_map(|g| &g.accounts).any(|a| db.depot_valuation(a.id).is_some()));
         for id in groups {
             db.set_group_show_total(id, true);
             let group = db.group(id).unwrap();
             let ids: Vec<u64> = group.accounts.iter().map(|account| account.id).collect();
-            let overview = db.overview_figures(Some(&ids), kontofux_core::BalancePeriod::Month);
+            let overview = db.overview_figures(Some(&ids), kontofux_core::BalancePeriod::Month, today);
             assert_eq!(group_total_lines(&db, group, settings), Some(total_lines(overview.totals, settings)));
         }
     }

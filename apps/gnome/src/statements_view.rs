@@ -11,7 +11,9 @@
 // statements are over a thousand. A statement opens in the default viewer
 // or is saved as a copy; what the bank has to tell with it has a button of
 // its own. "Fetch New" downloads new ones (see
-// `kontofux_banking_app::statements`). Documents are stored encrypted
+// `kontofux_banking_app::statements`), "Export All…" and "Import…" write and
+// read PDF files (see `crate::statement_export` and
+// `crate::statement_import`). Documents are stored encrypted
 // (`kontofux_core::BlobStore`); encryption, decryption and file I/O run on
 // worker threads. New statements are marked until opened or saved.
 //
@@ -27,7 +29,7 @@ use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gio, glib};
 use kontofux_banking_app::statements::StatementScope;
-use kontofux_core::{Attachment, Database};
+use kontofux_core::{Attachment, Database, DateStyle};
 
 use crate::detail_row::detail_row;
 use crate::item_list::{factory, fill, leave_to_list_item, list_view};
@@ -36,12 +38,14 @@ use crate::row_stack::RowStack;
 use crate::widgets::{self, with_item};
 use crate::KontofuxWindow;
 use kontofux_app::accounts::AccountFilter;
-use kontofux_app::dates::today;
+use kontofux_app::dates::{style, today};
 use kontofux_app::depot_rows::STATEMENTS_PAGE;
 use kontofux_app::detail_row::DetailTexts;
 use kontofux_app::statement_fetch::left_at_bank_text;
 use kontofux_app::statement_schedule;
-use kontofux_app::statements_view::{new_text, statement_items, Scope, StatementItem, StatementTexts};
+use kontofux_app::statements_view::{
+    delete_question, deleted_text, new_text, statement_items, Scope, StatementItem, StatementTexts,
+};
 
 /// What the user asks of a statement or of the tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,10 +54,16 @@ pub(crate) enum StatementsAction {
     Fetch,
     /// Set when statements are fetched automatically.
     Automatic,
+    /// Save copies of all statements shown in a folder.
+    ExportAll,
+    /// Import PDF files into the account selected.
+    Import(u64),
     /// Open the statement with this attachment id in the default viewer.
     Open(u64),
     /// Save a copy of it.
     SaveAs(u64),
+    /// Delete it, with its title, once the user confirms.
+    Delete(u64, String),
     /// Show what the bank has to tell with a statement, and its title.
     ShowNotes(String, Vec<DetailTexts>),
 }
@@ -67,12 +77,16 @@ pub(crate) struct StatementsView {
     empty: adw::StatusPage,
     fetch_button: gtk::Button,
     automatic_button: gtk::Button,
+    export_button: gtk::Button,
+    import_button: gtk::Button,
     /// What is set for automatic fetching.
     automatic: gtk::Label,
     store: gio::ListStore,
     scrolled: gtk::ScrolledWindow,
     /// The selection the list shows: another one is shown from its top.
-    shown: Cell<Option<AccountFilter>>,
+    shown: Rc<Cell<Option<AccountFilter>>>,
+    /// The date format the statements' periods are shown in.
+    date_style: Cell<Option<DateStyle>>,
 }
 
 impl std::fmt::Debug for StatementsView {
@@ -94,8 +108,21 @@ impl StatementsView {
         let automatic_button = gtk::Button::with_mnemonic(&gettext("_Automatic Fetching…"));
         let on_automatic = Rc::clone(&handler);
         automatic_button.connect_clicked(move |_| on_automatic(StatementsAction::Automatic));
+        let export_button = gtk::Button::with_mnemonic(&gettext("_Export All…"));
+        export_button.set_tooltip_text(Some(&gettext("Save the statements shown as PDF files in a folder")));
+        let on_export = Rc::clone(&handler);
+        export_button.connect_clicked(move |_| on_export(StatementsAction::ExportAll));
+        let import_button = gtk::Button::with_mnemonic(&gettext("_Import…"));
+        import_button.set_tooltip_text(Some(&gettext("Add statements from PDF files to this account")));
+        let shown: Rc<Cell<Option<AccountFilter>>> = Rc::default();
+        let (on_import, selected) = (Rc::clone(&handler), Rc::clone(&shown));
+        import_button.connect_clicked(move |_| {
+            if let Some(AccountFilter::Account(id)) = selected.get() {
+                on_import(StatementsAction::Import(id));
+            }
+        });
         // Their words stay whole in the least window, also with large text.
-        for button in [&fetch_button, &automatic_button] {
+        for button in [&fetch_button, &automatic_button, &export_button, &import_button] {
             widgets::set_button_wraps(button, true);
         }
         let automatic = gtk::Label::builder()
@@ -117,6 +144,8 @@ impl StatementsView {
             .build();
         header.append(&fetch_button);
         header.append(&automatic_button);
+        header.append(&export_button);
+        header.append(&import_button);
 
         let empty = adw::StatusPage::builder()
             .icon_name("x-office-document-symbolic")
@@ -146,10 +175,13 @@ impl StatementsView {
             empty,
             fetch_button,
             automatic_button,
+            export_button,
+            import_button,
             automatic,
             store,
             scrolled,
-            shown: Cell::new(None),
+            shown,
+            date_style: Cell::new(None),
         }
     }
 
@@ -166,12 +198,17 @@ impl StatementsView {
         let to_top = self.shown.replace(Some(filter)) != Some(filter);
         let items = statement_items(database, &scope);
         self.fetch_button.set_visible(scope.offers_fetch());
+        self.export_button.set_visible(!items.is_empty());
+        // Files don't tell whose they are.
+        self.import_button.set_visible(matches!(filter, AccountFilter::Account(_)));
         self.show_automatic(statement_schedule::summary(database, &scope, today()));
         self.stack.set_visible_child_name(if items.is_empty() { EMPTY } else { LIST });
         if items.is_empty() {
             self.empty.set_plain_description(&scope.empty_description());
         }
-        fill(&self.store, items, false);
+        let style = Some(style());
+        let other_dates = self.date_style.replace(style) != style;
+        fill(&self.store, items, other_dates);
         if to_top {
             self.scrolled.vadjustment().set_value(0.0);
         }
@@ -190,6 +227,8 @@ impl StatementsView {
         self.store.remove_all();
         self.shown.set(None);
         self.fetch_button.set_visible(false);
+        self.export_button.set_visible(false);
+        self.import_button.set_visible(false);
         self.show_automatic(None);
         self.stack.set_visible_child_name(EMPTY);
     }
@@ -205,6 +244,7 @@ struct StatementWidgets {
     notes: gtk::Button,
     open: gtk::Button,
     save: gtk::Button,
+    delete: gtk::Button,
     /// The item shown, for the buttons.
     bound: Rc<Cell<Option<StatementItem>>>,
 }
@@ -231,9 +271,10 @@ impl StatementWidgets {
         let notes = button("dialog-information-symbolic", &gettext("Information from Your Bank"));
         let open = button("document-open-symbolic", &gettext("Open"));
         let save = button("document-save-as-symbolic", &gettext("Save As…"));
+        let delete = button("user-trash-symbolic", &gettext("Delete…"));
         let statement = gtk::Box::builder().margin_end(8).build();
         statement.append(&texts);
-        for button in [&notes, &open, &save] {
+        for button in [&notes, &open, &save, &delete] {
             statement.append(button);
         }
 
@@ -257,9 +298,10 @@ impl StatementWidgets {
         on_click(&notes, |row| StatementsAction::ShowNotes(row.texts("").title, row.notes()));
         on_click(&open, |row| StatementsAction::Open(row.id));
         on_click(&save, |row| StatementsAction::SaveAs(row.id));
+        on_click(&delete, |row| StatementsAction::Delete(row.id, row.texts("").title));
 
         let stack = RowStack::new(&[year.upcast_ref(), statement.upcast_ref()]);
-        StatementWidgets { stack, year, statement, texts, new, notes, open, save, bound }
+        StatementWidgets { stack, year, statement, texts, new, notes, open, save, delete, bound }
     }
 
     /// Shows `item`; returns what a screen reader says for it.
@@ -279,7 +321,7 @@ impl StatementWidgets {
                 self.new.set_visible(new);
                 self.notes.set_visible(row.has_notes());
                 // "Open" alone doesn't tell which one.
-                for button in [&self.notes, &self.open, &self.save] {
+                for button in [&self.notes, &self.open, &self.save, &self.delete] {
                     button.update_property(&[gtk::accessible::Property::Description(&title)]);
                 }
                 self.stack.show(&self.statement);
@@ -339,6 +381,17 @@ impl KontofuxWindow {
                 StatementsAction::Automatic => {
                     crate::statement_schedule_dialog::present(&win, win.imp().selected_filter.get());
                 }
+                StatementsAction::ExportAll => {
+                    let filter = win.imp().selected_filter.get();
+                    glib::spawn_future_local(async move {
+                        crate::statement_export::export_and_tell(&win, filter).await;
+                    });
+                }
+                StatementsAction::Import(account_id) => {
+                    glib::spawn_future_local(async move {
+                        crate::statement_import::import(&win, account_id).await;
+                    });
+                }
                 StatementsAction::Open(id) => {
                     if let Some(attachment) = win.statement(id) {
                         glib::spawn_future_local(async move { win.open_statement(attachment).await });
@@ -349,6 +402,7 @@ impl KontofuxWindow {
                         glib::spawn_future_local(async move { win.save_statement_as(attachment).await });
                     }
                 }
+                StatementsAction::Delete(id, title) => win.confirm_delete_statement(id, title),
                 StatementsAction::ShowNotes(title, notes) => present_notes(&win, &title, &notes),
             }
         })
@@ -366,6 +420,18 @@ impl KontofuxWindow {
     /// The statement stored as attachment `id`, unless it is gone.
     fn statement(&self, id: u64) -> Option<Attachment> {
         self.app().with_database(|db| db.attachment(id).cloned()).flatten()
+    }
+
+    /// Asks whether to delete the statement `id`, titled `title`, and does.
+    fn confirm_delete_statement(&self, id: u64, title: String) {
+        let weak = self.downgrade();
+        widgets::ask(self, &delete_question(&title), move || {
+            let Some(win) = weak.upgrade() else { return };
+            // `None`: it is gone already, or Kontofux was locked.
+            if let Some(undo) = win.app().core().delete_statement(id) {
+                win.show_undo_toast(&deleted_text(&title), undo);
+            }
+        });
     }
 
     /// Decrypts the statement into a private temporary file and opens it
@@ -416,7 +482,7 @@ impl KontofuxWindow {
         let app = self.app();
         let file_dialog = gtk::FileDialog::builder()
             .title(gettext("Save Statement"))
-            .initial_name(kontofux_platform::documents::safe_file_name(&attachment.file_name))
+            .initial_name(kontofux_app::statement_export::name_of_copy(&attachment))
             .build();
         let Ok(file) = file_dialog.save_future(Some(self)).await else {
             return;
@@ -568,16 +634,48 @@ mod tests {
                 button.emit_clicked();
             }
             let asks = asked.take();
-            let [StatementsAction::ShowNotes(title, notes), open, save] = &asks[..] else { panic!("{asks:?}") };
+            let [StatementsAction::ShowNotes(title, notes), open, save, delete] = &asks[..] else { panic!("{asks:?}") };
             assert_eq!((title.as_str(), notes.len()), ("Statement 2026-11-16 – 2026-12-15", 1));
             assert_eq!([open, save], [&StatementsAction::Open(newest), &StatementsAction::SaveAs(newest)]);
-            assert_eq!(buttons(&items[2]).len(), 2, "the bank has nothing to tell with the other one");
+            assert_eq!(*delete, StatementsAction::Delete(newest, title.clone()));
+            assert_eq!(buttons(&items[2]).len(), 3, "the bank has nothing to tell with the other one");
 
             for position in 0..3u32 {
                 list(&view).emit_by_name::<()>("activate", &[&position]);
             }
             let opened = [newest, database.attachments[0].id].map(StatementsAction::Open);
             assert_eq!(asked.take(), opened, "a year's heading opens nothing");
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn all_are_exported_only_where_there_are_some() {
+        crate::display_test::with_gtk(|| {
+            let (view, asked, window) = shown(&database(2));
+            assert!(view.export_button.get_visible());
+            view.export_button.emit_clicked();
+            assert_eq!(asked.take(), [StatementsAction::ExportAll]);
+            view.update(&database(0), AccountFilter::All);
+            assert!(!view.export_button.get_visible());
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn files_are_imported_into_the_account_selected() {
+        crate::display_test::with_gtk(|| {
+            let database = database(0);
+            let (view, asked, window) = shown(&database);
+            assert!(!view.import_button.get_visible(), "all accounts are shown");
+            let account = database.account_groups[0].accounts[0].id;
+            view.update(&database, AccountFilter::Account(account));
+            assert!(view.import_button.get_visible());
+            view.import_button.emit_clicked();
+            assert_eq!(asked.take(), [StatementsAction::Import(account)]);
+            view.clear();
+            view.import_button.emit_clicked();
+            assert!(!view.import_button.get_visible() && asked.take().is_empty());
             window.destroy();
         });
     }
@@ -634,6 +732,7 @@ mod tests {
             lay_out(&view);
             assert_eq!((view.store.n_items(), items(&view).len()), (0, 0));
             assert!(!view.fetch_button.get_visible() && !view.automatic_button.get_visible());
+            assert!(!view.export_button.get_visible());
             assert!(view.automatic.label().is_empty());
             window.destroy();
         });
@@ -646,6 +745,7 @@ mod tests {
                 let _scaled = crate::display_test::text_scale(scale);
                 let (view, _, window) = shown(&database(2));
                 view.fetch_button.set_visible(true);
+                view.import_button.set_visible(true);
                 let paused = "{schedule}, paused: fetching failed on several days. Use “Fetch New” once to go on.";
                 view.show_automatic(Some(paused.replace("{schedule}", "Monthly on day 31 or the last one")));
                 for german in [false, true] {

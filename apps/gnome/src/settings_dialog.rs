@@ -27,6 +27,8 @@
 // away and is saved in the background (`App::update_settings`).
 // The choices and their labels are `kontofux_app::settings_dialog`.
 
+use std::cell::RefCell;
+
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
@@ -37,8 +39,9 @@ use crate::application::KontofuxApplication;
 use crate::plain_text;
 use kontofux_app::i18n::AVAILABLE_LANGUAGES;
 use kontofux_app::settings_dialog::{
-    auto_lock_at_index, auto_lock_label, index_of_auto_lock, index_of_language, index_of_number_format,
-    language_at_index, number_format_at_index, number_format_label, palette_for, NUMBER_FORMATS,
+    auto_lock_at_index, auto_lock_label, date_style_at_index, date_style_labels, index_of_auto_lock,
+    index_of_date_style, index_of_language, index_of_number_format, language_at_index, number_format_at_index,
+    number_format_label, palette_for, NUMBER_FORMATS,
 };
 
 mod imp {
@@ -55,6 +58,11 @@ mod imp {
         pub language_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub number_format_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub date_format_row: TemplateChild<adw::ComboRow>,
+
+        /// Show the dates in the dialog's own lists anew.
+        pub(crate) date_lists: RefCell<Vec<Box<dyn Fn()>>>,
 
         /// The application whose settings every change updates. A weak
         /// ref, matching the rest of the codebase's pattern for
@@ -116,6 +124,11 @@ impl KontofuxSettingsDialog {
         imp.number_format_row.set_model(Some(&gtk::StringList::new(&format_label_refs)));
         imp.number_format_row.set_selected(index_of_number_format(settings.number_format()));
 
+        let date_labels = date_style_labels(kontofux_app::dates::today());
+        let date_label_refs: Vec<&str> = date_labels.iter().map(String::as_str).collect();
+        imp.date_format_row.set_model(Some(&gtk::StringList::new(&date_label_refs)));
+        imp.date_format_row.set_selected(index_of_date_style(settings.date_style));
+
         let auto_lock_labels: Vec<String> = AutoLock::ALL.into_iter().map(auto_lock_label).collect();
         let auto_lock_label_refs: Vec<&str> = auto_lock_labels.iter().map(String::as_str).collect();
         imp.auto_lock_row.set_model(Some(&gtk::StringList::new(&auto_lock_label_refs)));
@@ -139,6 +152,13 @@ impl KontofuxSettingsDialog {
         });
 
         let dialog = self.downgrade();
+        imp.date_format_row.connect_selected_notify(move |_| {
+            if let Some(d) = dialog.upgrade() {
+                d.save_current_settings();
+            }
+        });
+
+        let dialog = self.downgrade();
         imp.auto_lock_row.connect_selected_notify(move |_| {
             if let Some(d) = dialog.upgrade() {
                 d.save_current_settings();
@@ -151,6 +171,12 @@ impl KontofuxSettingsDialog {
                 d.save_current_settings();
             }
         });
+    }
+
+    /// Calls `refresh`, which shows dates in the dialog anew, whenever the
+    /// date format changes. It must hold the dialog's parts weakly.
+    pub(crate) fn connect_date_format(&self, refresh: impl Fn() + 'static) {
+        self.imp().date_lists.borrow_mut().push(Box::new(refresh));
     }
 
     /// Shows `message` over the dialog (e.g. the settings could not be
@@ -174,10 +200,15 @@ impl KontofuxSettingsDialog {
             language: language_at_index(imp.language_row.selected()),
             thousands_separator_enabled: number_format.is_grouped(),
             decimal_separator: number_format.decimal_separator(),
+            date_style: date_style_at_index(imp.date_format_row.selected()),
             auto_lock: auto_lock_at_index(imp.auto_lock_row.selected()),
             color_palette: palette_for(imp.color_palette_row.is_active()),
             ..app.settings()
         };
+        let new_dates = settings.date_style != app.settings().date_style;
         app.core().update_settings(settings);
+        if new_dates {
+            imp.date_lists.borrow().iter().for_each(|refresh| refresh());
+        }
     }
 }

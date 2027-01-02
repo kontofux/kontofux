@@ -38,6 +38,7 @@ use kontofux_core::depot::{DepotPaymentSuggestion, EntryKind, PaymentDirection, 
 use kontofux_core::reports::{TransferFound, TransferSuggestion};
 use kontofux_core::{Currency, Database, Date, Money, Settings, Transaction};
 
+use crate::date_row::Entered;
 use crate::dates;
 use crate::depot_edit::{EntryChoice, EntryForm, EntryPrefill};
 use crate::depot_rows::money_text;
@@ -116,10 +117,7 @@ pub fn payment_direction(choice: EntryChoice) -> Option<PaymentDirection> {
 /// date, else its trade date, else today.
 pub fn payment_day(form: &EntryForm, today: Date) -> Date {
     let latest = dates::latest_booking_date(today);
-    [&form.settlement_date, &form.date]
-        .into_iter()
-        .find_map(|text| dates::parse_entry(text, latest).ok())
-        .unwrap_or(today)
+    [form.settlement_date, form.date].into_iter().filter_map(Entered::day).find(|day| *day <= latest).unwrap_or(today)
 }
 
 /// A transaction as the picker and the suggestions name it: its

@@ -373,9 +373,8 @@ So from Kontofux 0.0.8 on, the plugin interface changes only by additions:
   major version of Kontofux brings, announced with it; that Kontofux keeps
   running 1.x plugins through adapters where it can.
 
-Until Kontofux 0.0.8 is released, `1.0` may still change: then update its
-pins in `tests/worlds.rs` and build its compatibility plugin again (move
-the old `plugin.wasm` away first).
+`1.0` was released with Kontofux 0.0.8: its files, its pins in
+`tests/worlds.rs` and its compatibility plugin never change.
 
 ## Disk space
 
@@ -480,7 +479,11 @@ msgfmt -c --statistics -o /dev/null po/de.po
 ```
 
 Write whole sentences rather than composing them from pieces (word order and
-case differ between languages), and use `ngettext` for counts. To add a
+case differ between languages), and use `ngettext` for counts. Dates in texts
+come from `kontofux_app::dates` (`format_date` in numbers, in the user's date
+format; `format_long_date` with the month's name, also for everything a screen
+reader gets), and a field for a date is the GNOME app's `date_row::DateRow`;
+a test finds dates made by hand. To add a
 language, add its code to `po/LINGUAS` and create `po/<code>.po` from the
 template (e.g. with `msginit`).
 
@@ -518,3 +521,51 @@ KONTOFUX_LOG=bank_trace=debug ./_install/bin/kontofux --dev
 The bank helper inherits `KONTOFUX_LOG`, filters its messages the same way
 and hands them to the app, which logs them under their original targets
 (e.g. `kontofux_banking::service`, `bank_trace`).
+
+When a bank's own app shows pending transactions that Kontofux doesn't,
+two lines per account and synchronization say what the bank sent (`info`,
+`kontofux_banking_fints::read`; how a user switches it on is in the
+[user guide](user-guide.md#pending-transactions-are-missing)):
+
+```text
+account 1 of the synchronization: orders of the bank: HKVMK without a TAN;
+HKCUB not offered; HKCUM with a TAN, but not for this account; HKPOF not offered
+account 1 of the synchronization: read 41 booked and 3 pending transactions
+(0 entries for information only, 0 left out), format camt.052.001.08;
+document of pending transactions: none sent, or empty; the bank's own list of
+them (HKVMK): listed 3 (codes 0010 0020)
+```
+
+They hold numbers, format names, segment names and the bank's return codes, no
+names, amounts, account numbers or words of the bank, so they can be posted in
+an issue; keep it that way. "None sent" means the bank left the
+document out of its answer (it may, FinTS makes it optional), "sent, but
+empty" that it has none to announce; where the bank's own list came, the line
+doesn't tell the two apart. Entries "for information only" are ones the bank
+marked as that. The bank trace can't tell these cases apart: it hides the
+document whether there is one or not.
+
+What the line says of the bank's own list, which is asked for where the
+document names none:
+
+| Text | Meaning |
+|---|---|
+| `listed 3` | the bank gave it; `, incomplete`: some items couldn't be read or are missing, and Kontofux stores none of them |
+| `not asked for, the bank named them with the booked ones` | nothing else to ask |
+| `not given, the empty document counts` | the bank says "none" and keeps the list back (a TAN, no permission, or a refusal, then with its codes) |
+| `not offered`, `not permitted for this account` | by the bank's or the user's parameters |
+| `needs a TAN, left out` | by the bank's parameters, or because it said so before |
+| `failed`, `failed, dialog ended`, `failed, connection lost` | refused, unreadable or lost; the codes are the bank's |
+| `not asked for after one that ended the dialog` | an earlier account's list failed that way in this synchronization |
+| `not asked for, the bank refused it or ended the dialog over it lately` | an earlier synchronization's: it is asked for again a day after a refusal, a lost connection or a dialog the bank ended for the first time, 7 days after it ended one again or refused the login |
+
+The orders are HKVMK (this list), HKCUB and HKCUM (internal transfers: the
+accounts they may go to, and the transfer) and HKPOF (the bank's mailbox);
+Kontofux uses the first one only. "With a TAN" is what the bank's parameters
+say; the bank may waive it.
+
+The line counts what the bank sent, not what Kontofux stored: if the
+statement itself has gaps (the synchronization then says "The bank did not send
+all transactions"), it can say `listed 4` while no pending transaction is
+added or removed. Only booked ones are taken from such an answer, as the
+booking of a listed item may be what is missing.

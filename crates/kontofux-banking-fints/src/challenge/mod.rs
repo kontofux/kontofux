@@ -20,7 +20,9 @@
 //!   the adapter asks the bank on its schedule, with "Check Now" and
 //!   "Cancel";
 //! - a Verification of Payee (`payee`): a result still being computed is
-//!   asked for again by itself, any other is the user's to confirm.
+//!   asked for again by itself, any other is the user's to confirm; a
+//!   result the bank gives only in a status report is read in
+//!   `payee_report`.
 //!
 //! A prompt the user declines cancels the challenge, which tells the
 //! library: nothing is sent for a TAN or a payee check, and a decoupled
@@ -35,17 +37,20 @@
 //! library keeps the dialog open for the next call.
 
 mod decoupled;
-pub(crate) mod payee;
+mod payee;
+mod payee_report;
 mod tan;
 
 use std::time::Duration;
 
-use kontofux_banking::{BankError, Event, Operation};
+use kontofux_banking::display::{self, MAX_LINE};
+use kontofux_banking::{BankError, Event, Operation, PayeeCheck};
 use kontofux_fints_banking::blocking::{Bank, Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{Challenge, Credentials, Error, Reply, Request, Resume, Step};
 use kontofux_model::PayeeVerification;
 
+pub use self::payee_report::CheckedPayment;
 use crate::credentials::Pins;
 use crate::registration;
 
@@ -104,8 +109,21 @@ pub struct PayeeNote {
     pub result: Option<PayeeVerification>,
     /// What the bank says about that result.
     pub text: String,
-    /// The user confirmed the bank's payee warning.
+    /// The bank answered the check, but no result could be read.
+    pub unreadable: bool,
+    /// The user confirmed a payee warning (not a match the bank wants
+    /// confirmed).
     pub confirmed: bool,
+    /// What the check is about, for an order: a status report counts only
+    /// for this payment.
+    pub payment: Option<CheckedPayment>,
+}
+
+impl PayeeNote {
+    /// Whether the bank answered a check.
+    pub fn is_noted(&self) -> bool {
+        self.result.is_some() || self.unreadable
+    }
 }
 
 /// The bank access of one operation, with what answering challenges needs.
@@ -198,12 +216,24 @@ impl<'a, 'p, T: Transport, S: Store> Session<'a, 'p, T, S> {
         Ok(step)
     }
 
-    /// Takes note of the bank's result of a payee check.
-    fn note_payee(&mut self, check: &kontofux_fints_banking::PayeeCheck) {
-        if let Some((result, text)) = payee::result_of(check) {
-            self.payee.result = Some(result);
-            self.payee.text = text;
-        }
+    /// Takes note of the bank's result of a payee check, or that it can't be
+    /// read; returns it as the app shows it.
+    pub(crate) fn note_payee(&mut self, check: &kontofux_fints_banking::PayeeCheck) -> PayeeCheck {
+        let (result, text) = match payee::result_of(check, self.payee.payment.as_ref()) {
+            Ok((result, text)) => (Some(result), text),
+            Err(unclear) => {
+                let why = unclear.to_string();
+                log::warn!(
+                    "the bank's payee check gives no result: {}",
+                    display::line(&registration::scrub(&why), MAX_LINE)
+                );
+                (None, String::new())
+            }
+        };
+        self.payee.result = result.clone();
+        self.payee.text = text.clone();
+        self.payee.unreadable = result.is_none();
+        PayeeCheck { result, detail: text }
     }
 
     /// Passes the bank's messages to the user on.

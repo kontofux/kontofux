@@ -34,6 +34,7 @@ use crate::depot::{EntryDraft, EntryKind, PaymentLink, SecurityDraft, SecurityKi
 use crate::extras::keys;
 use crate::model::ReferenceChoice;
 use crate::reports::BuiltinCategory;
+use crate::sync::ReadFrom;
 use crate::BookingStatus;
 use crate::{
     Account, AccountGroup, AccountType, BackendId, BankAccount, BankExtras, Category, Currency, Database, Date,
@@ -787,7 +788,7 @@ pub(crate) fn seed_account_data(database: &mut Database, today: Date) {
             account.extras = extras;
         }
     }
-    database.record_statements(MAIN_ACCOUNT, vec![bank_details::statement(today.add_days(-1))], today);
+    database.record_statements(MAIN_ACCOUNT, vec![bank_details::statement(today.add_days(-1))], ReadFrom::Bank, today);
 }
 
 /// The day of the month the card account is settled.
@@ -1142,6 +1143,7 @@ mod tests {
 
         let stock = figures(STOCK_ISIN);
         assert_eq!(stock.ledger.realised_gain().unwrap(), Some(eur(10_034)));
+        assert_eq!(database.position_realised(DEPOT, &stock, 0).0, crate::depot::Realised::Known(eur(10_034)));
         assert_eq!(stock.ledger.taxes_withheld().unwrap(), eur(STOCK_SALE_TAXES));
         assert_eq!(stock.ledger.quantity().unwrap(), Decimal::from_integer(12).unwrap());
         assert_eq!(stock.cost_basis.cost, Some(eur(54_294)), "12/20 of 904,90");

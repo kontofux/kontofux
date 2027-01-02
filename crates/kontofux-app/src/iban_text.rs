@@ -13,6 +13,8 @@ use std::ops::Range;
 
 use kontofux_core::sepa;
 
+use crate::dates::in_words;
+
 /// The shortest IBAN there is (Norway's), so that a short code that
 /// happens to have matching check digits isn't taken for one.
 const SHORTEST_IBAN: usize = 15;
@@ -75,14 +77,15 @@ impl IbanText {
         joined
     }
 
-    /// The text for screen readers: the IBAN in blocks separated by
-    /// spaces.
+    /// The text for screen readers: the IBAN in blocks separated by spaces,
+    /// dates with the names of their months.
     pub fn spoken(&self) -> String {
         match self.iban.clone().and_then(|range| Some((self.text.get(range.clone())?, range))) {
             Some((iban, range)) => {
-                format!("{}{}{}", &self.text[..range.start], sepa::format_iban(iban), &self.text[range.end..])
+                let (before, after) = (in_words(&self.text[..range.start]), in_words(&self.text[range.end..]));
+                format!("{before}{}{after}", sepa::format_iban(iban))
             }
-            None => self.text.clone(),
+            None => in_words(&self.text).into_owned(),
         }
     }
 }
@@ -170,6 +173,9 @@ mod tests {
         let joined = IbanText::join([Piece::Text("Grüße".into()), Piece::Iban(IBAN.into())], " · ");
         assert_eq!(joined.spoken(), "Grüße · DE02 1203 0000 0000 2020 51");
         assert_eq!(IbanText::plain("Rent").spoken(), "Rent");
+        let dated =
+            IbanText::join([Piece::Iban("DE02120300000000202051".into()), Piece::Text("2026-05-01".into())], " · ");
+        assert_eq!(dated.spoken(), "DE02 1203 0000 0000 2020 51 · 1 May 2026");
     }
 
     #[test]

@@ -22,8 +22,9 @@ use std::time::Duration;
 use kontofux_banking::testing::ScriptedInteraction;
 use kontofux_banking::types::AccountRef;
 use kontofux_banking::{
-    Answer, BankErrorKind, Event, InstantStatus, OrderField, OrderRequest, PaymentKind, PaymentOutcome, PaymentRequest,
-    PreparedOrder, Prompt, RequestProblem, Validate,
+    Answer, BankErrorKind, Event, InstantStatus, OrderField, OrderRequest, OrderResult, PayeeCheck,
+    PayeeVerificationPrompt, PaymentKind, PaymentOutcome, PaymentRequest, PreparedOrder, Prompt, RequestProblem,
+    Validate,
 };
 use kontofux_banking_fints::store::Checkpoints;
 use kontofux_fints_banking::transport::Delivery;
@@ -475,6 +476,290 @@ fn a_matching_payee_is_recorded_with_the_order() {
     assert_eq!(result.outcome, PaymentOutcome::Accepted);
     assert_eq!(result.payee_verification, Some(PayeeVerification::Match));
     assert!(!result.payee_warning_accepted);
+}
+
+// -- The payee check's result, only in the bank's status report ----------------
+
+/// The payment status report the mock bank writes for a match.
+const MOCK_REPORT: &str = "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.002.001.10\"><CstmrPmtStsRpt>\
+    <OrgnlPmtInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>";
+
+/// `scenario` with `body` in the bank's report of a match in place of its
+/// own.
+fn reporting(scenario: Scenario, body: &str) -> Scenario {
+    let start = MOCK_REPORT.find("<OrgnlPmtInfAndSts>").unwrap();
+    let end = MOCK_REPORT.find("</CstmrPmtStsRpt>").unwrap();
+    let report = format!("{}{body}{}", &MOCK_REPORT[..start], &MOCK_REPORT[end..]);
+    let binary = |document: &str| format!("@{}@{document}", document.len()).into_bytes();
+    let edit = Reshape::Bytes {
+        segment: SegmentId::from_static("HIVPP"),
+        find: binary(MOCK_REPORT),
+        replace: binary(&report),
+    };
+    scenario.payee_report_only(true).reshape(At::Transaction(Transaction::CreditTransfer), [edit])
+}
+
+/// A report about order `order_ref` of these tests, with `status`.
+fn listing(order_ref: u64, status: &str) -> String {
+    format!(
+        "<OrgnlGrpInfAndSts><OrgnlMsgId>M-1</OrgnlMsgId><GrpSts>RCVC</GrpSts></OrgnlGrpInfAndSts><OrgnlPmtInfAndSts>\
+         <TxInfAndSts><OrgnlEndToEndId>KFX-TEST-{order_ref}</OrgnlEndToEndId><TxSts>{status}</TxSts><OrgnlTxRef>\
+         <CdtrAcct><Id><IBAN>{}</IBAN></Id></CdtrAcct></OrgnlTxRef></TxInfAndSts></OrgnlPmtInfAndSts>",
+        fixtures::PAYEE_IBAN
+    )
+}
+
+/// Submits `order`: the PIN, "go on" where the bank wants the payee check
+/// confirmed, the TAN.
+fn submit_confirming(app: &mut App, order: &OrderRequest) -> OrderResult {
+    let prepared = app.prepare(order).unwrap();
+    app.submit(order, &prepared, |script| {
+        answers(script, &[fixtures::PIN]);
+        script.answer(Answer::Approved);
+        answers(script, &[fixtures::TAN]);
+    })
+}
+
+fn payee_prompt(app: &App) -> PayeeVerificationPrompt {
+    let prompts = app.script.prompts();
+    let found = prompts.iter().find_map(|prompt| match prompt {
+        Prompt::PayeeVerification(prompt) => Some(prompt.clone()),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no payee prompt: {prompts:?}"))
+}
+
+/// The payee check shown beside the TAN.
+fn check_beside_tan(app: &App) -> Option<PayeeCheck> {
+    let prompts = app.script.prompts();
+    let tan = prompts.iter().find_map(|prompt| if let Prompt::Tan(tan) = prompt { Some(tan) } else { None });
+    tan.unwrap_or_else(|| panic!("no TAN prompt: {prompts:?}")).payee_check.clone()
+}
+
+/// Regression: a bank that gives the result only in its report (Atruvia,
+/// Commerzbank) and wants even a match confirmed. Kontofux said that the
+/// check "found a problem", and all that was left of it was "You chose to
+/// send it anyway".
+#[test]
+fn a_match_only_in_the_report_that_the_bank_wants_confirmed_is_a_match() {
+    let scenario = Scenario::new().payee_check(PayeeOutcome::MatchConfirmationRequired);
+    let own = scenario.clone().payee_report_only(true).payee_notice("Bitte bestätigen Sie den Empfänger.");
+    for scenario in [own, reporting(scenario, &listing(1, "RCVC"))] {
+        let mut app = App::new(scenario);
+
+        let result = submit_confirming(&mut app, &standard(1));
+
+        let prompt = payee_prompt(&app);
+        assert_eq!(prompt.check, PayeeCheck { result: Some(PayeeVerification::Match), detail: String::new() });
+        assert!(!prompt.is_warning());
+        assert_eq!(result.outcome, PaymentOutcome::Accepted);
+        assert_eq!(result.payee_verification, Some(PayeeVerification::Match));
+        assert!(!result.payee_warning_accepted, "there was no warning");
+        assert!(!result.extras.has(keys::PAYEE_CHECK_UNREADABLE));
+        let executed = app.mock.ledger().executed().to_vec();
+        assert!(matches!(executed.as_slice(), [order] if order.payee_confirmed()), "{executed:?}");
+    }
+}
+
+#[test]
+fn a_match_that_came_by_asking_again_is_no_warning_either() {
+    for report_only in [false, true] {
+        let outcome = PayeeOutcome::pending(1, PayeeOutcome::Match);
+        let mut app = App::new(Scenario::new().payee_check(outcome).payee_report_only(report_only));
+
+        let result = submit_confirming(&mut app, &standard(1));
+
+        assert!(!payee_prompt(&app).is_warning(), "only in the report: {report_only}");
+        assert_eq!(result.payee_verification, Some(PayeeVerification::Match));
+        assert!(!result.payee_warning_accepted);
+    }
+}
+
+#[test]
+fn every_other_result_in_the_report_stays_a_warning() {
+    let name = "Max Mustermann-Weber";
+    for (outcome, expected) in [
+        (PayeeOutcome::NoMatch, PayeeVerification::NoMatch),
+        (
+            PayeeOutcome::CloseMatch { actual_name: name.into() },
+            PayeeVerification::CloseMatch { suggested_name: Some(name.into()) },
+        ),
+        (PayeeOutcome::NotApplicable { reason: None }, PayeeVerification::NotPossible),
+    ] {
+        let mut app = App::new(Scenario::new().payee_check(outcome).payee_report_only(true));
+
+        let result = submit_confirming(&mut app, &standard(1));
+
+        let prompt = payee_prompt(&app);
+        assert_eq!(prompt.check.result, Some(expected.clone()));
+        assert!(prompt.is_warning());
+        assert_eq!(result.payee_verification, Some(expected));
+        assert!(result.payee_warning_accepted);
+    }
+}
+
+#[test]
+fn a_match_only_in_the_report_is_shown_with_the_tan() {
+    let mut app = App::new(Scenario::new().payee_check(PayeeOutcome::Match).payee_report_only(true));
+
+    let result = app.send(&standard(1));
+
+    assert_eq!(check_beside_tan(&app).and_then(|check| check.result), Some(PayeeVerification::Match));
+    assert_eq!(result.payee_verification, Some(PayeeVerification::Match));
+}
+
+/// A mismatch the bank doesn't ask about was left out when only its report
+/// said so.
+#[test]
+fn a_mismatch_in_the_report_beside_a_tan_is_not_hidden() {
+    let mut app = App::new(reporting(Scenario::new().payee_check(PayeeOutcome::Match), &listing(1, "RVNM")));
+
+    let result = app.send(&standard(1));
+
+    assert_eq!(check_beside_tan(&app).and_then(|check| check.result), Some(PayeeVerification::NoMatch));
+    assert_eq!(result.payee_verification, Some(PayeeVerification::NoMatch));
+}
+
+/// Reports that must not become a match, whatever else they say.
+fn unclear_reports() -> [String; 4] {
+    [
+        listing(1, "PDNG"),
+        listing(2, "RCVC"),
+        listing(1, "RCVC") + "<OrgnlPmtInfAndSts><PmtInfSts>RCVC</PmtInfSts></OrgnlPmtInfAndSts>",
+        "<OrgnlGrpInfAndSts><GrpSts>RCVC</OrgnlGrpInfAndSts>".to_owned(),
+    ]
+}
+
+#[test]
+fn an_unclear_report_the_bank_wants_confirmed_is_a_warning_without_a_result() {
+    for report in unclear_reports() {
+        let scenario = Scenario::new().payee_check(PayeeOutcome::MatchConfirmationRequired);
+        let mut app = App::new(reporting(scenario, &report));
+
+        let result = submit_confirming(&mut app, &standard(1));
+
+        let prompt = payee_prompt(&app);
+        assert_eq!(prompt.check, PayeeCheck { result: None, detail: String::new() }, "{report}");
+        assert!(prompt.is_warning());
+        assert_eq!(result.payee_verification, None);
+        assert!(result.payee_warning_accepted && result.extras.has(keys::PAYEE_CHECK_UNREADABLE));
+    }
+}
+
+/// "No deviation" (0025) can also mean that the bank doesn't compare names yet:
+/// never a match, whether the bank asks or not. Without even that, the bank
+/// answered the check without saying what it found.
+#[test]
+fn an_answer_without_result_and_report_is_never_a_match() {
+    let omitted = |outcome| Scenario::new().payee_check(outcome).payee_result_omitted(true);
+    let mut app = App::new(omitted(PayeeOutcome::Match));
+    let result = app.send(&standard(1));
+    let beside = check_beside_tan(&app).and_then(|check| check.result);
+    assert_eq!(beside, Some(PayeeVerification::NoDeviationReported));
+    assert_eq!(result.payee_verification, Some(PayeeVerification::NoDeviationReported));
+
+    let no_deviation = Reshape::add(Target::Segment(SegmentId::from_static("HKVPP")), ReturnCode::PAYEE_MATCH);
+    let asks = omitted(PayeeOutcome::MatchConfirmationRequired);
+    let says_so = asks.clone().reshape(At::Transaction(Transaction::CreditTransfer), [no_deviation]);
+    for (scenario, found) in [(says_so, Some(PayeeVerification::NoDeviationReported)), (asks, None)] {
+        let mut app = App::new(scenario);
+        let result = submit_confirming(&mut app, &standard(1));
+        assert!(payee_prompt(&app).is_warning());
+        assert_eq!(payee_prompt(&app).check.result, found);
+        assert!(result.payee_warning_accepted);
+        assert_eq!(result.extras.has(keys::PAYEE_CHECK_UNREADABLE), found.is_none());
+    }
+}
+
+/// Regression: without a question of the bank, a check whose result couldn't
+/// be read was silently left out, before sending and afterwards.
+#[test]
+fn an_unclear_report_beside_a_tan_or_an_approval_is_told() {
+    let unread = Some(PayeeCheck { result: None, detail: String::new() });
+    for report in unclear_reports() {
+        let mut app = App::new(reporting(Scenario::new().payee_check(PayeeOutcome::Match), &report));
+        let result = app.send(&standard(1));
+        assert_eq!(check_beside_tan(&app), unread, "{report}");
+        assert_eq!((result.outcome, result.payee_verification), (PaymentOutcome::Accepted, None));
+        assert!(result.extras.has(keys::PAYEE_CHECK_UNREADABLE) && !result.payee_warning_accepted);
+    }
+
+    let method = decoupled().approve_after_polls(1);
+    let scenario = Scenario::new().tan_method(method).payee_check(PayeeOutcome::Match);
+    let mut app = App::with_method(reporting(scenario, &listing(1, "PDNG")), fixtures::decoupled_method());
+    let order = standard(1);
+    let prepared = app.prepare(&order).unwrap();
+    let result = app.submit(&order, &prepared, |script| {
+        answers(script, &[fixtures::PIN]);
+        script.elapse();
+        script.elapse();
+    });
+    let prompts = app.script.prompts();
+    let shown = prompts.iter().find_map(|prompt| match prompt {
+        Prompt::Decoupled(approval) => Some(approval.payee_check.clone()),
+        _ => None,
+    });
+    assert_eq!(shown, Some(unread), "{prompts:?}");
+    assert!(result.extras.has(keys::PAYEE_CHECK_UNREADABLE));
+}
+
+/// Without a TAN there is no dialog to show the check in: the result has it.
+#[test]
+fn a_check_of_an_order_without_a_tan_comes_with_its_result() {
+    for (report, verification) in [("RCVC", Some(PayeeVerification::Match)), ("PDNG", None)] {
+        let mut app = App::new(reporting(exempt().payee_check(PayeeOutcome::Match), &listing(1, report)));
+        let order = standard(1);
+        let prepared = app.prepare(&order).unwrap();
+
+        let result = app.submit(&order, &prepared, |script| answers(script, &[fixtures::PIN]));
+
+        assert_eq!(result.outcome, PaymentOutcome::Accepted);
+        assert_eq!(result.payee_verification, verification);
+        assert_eq!(result.extras.has(keys::PAYEE_CHECK_UNREADABLE), verification.is_none());
+    }
+}
+
+/// An answer the app refuses would leave the order's outcome unknown.
+#[test]
+fn an_endless_name_in_the_report_does_not_spoil_the_result() {
+    let info = format!("<TxSts>RVMC</TxSts><StsRsnInf><AddtlInf>{}</AddtlInf></StsRsnInf>", "Erika ".repeat(2_000));
+    let report = listing(1, "RCVC").replace("<TxSts>RCVC</TxSts>", &info);
+    let mut app = App::new(reporting(Scenario::new().payee_check(PayeeOutcome::Match), &report));
+
+    let result = app.send(&standard(1));
+
+    assert_eq!(result.outcome, PaymentOutcome::Accepted);
+    assert_eq!(result.validate(), Ok(()));
+    let Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) = result.payee_verification else {
+        panic!("{:?}", result.payee_verification)
+    };
+    assert!(name.starts_with("Erika Erika") && name.len() <= 256, "{name}");
+}
+
+/// The corrected transfer is an order of its own: nothing of the first check
+/// is left in it.
+#[test]
+fn a_corrected_transfer_has_only_its_own_result() {
+    let mut app = App::new(Scenario::new().payee_check(PayeeOutcome::NoMatch).payee_report_only(true));
+    let first = standard(1);
+    let prepared = app.prepare(&first).unwrap();
+    let result = app.submit(&first, &prepared, |script| {
+        answers(script, &[fixtures::PIN]);
+        script.answer(Answer::Cancel);
+    });
+    assert_eq!(
+        (result.outcome, result.payee_verification),
+        (PaymentOutcome::Cancelled, Some(PayeeVerification::NoMatch))
+    );
+
+    let matching = Scenario::new().payee_check(PayeeOutcome::MatchConfirmationRequired).payee_report_only(true);
+    let mut app = App { mock: MockBank::new(matching), ..app };
+    let result = submit_confirming(&mut app, &standard(2));
+
+    assert_eq!((result.order_ref, result.outcome), (2, PaymentOutcome::Accepted));
+    assert_eq!(result.payee_verification, Some(PayeeVerification::Match));
+    assert!(!result.payee_warning_accepted);
+    assert_eq!(app.executed(), 1);
 }
 
 /// What the bank needs to find the order when asked about it, and why it

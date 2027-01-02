@@ -22,8 +22,8 @@
 
 use super::*;
 use crate::reports::salary::add_months;
-use crate::reports::{PayDay, Shift};
-use crate::BookingStatus;
+use crate::reports::{ManualRecurring, PayDay, PayeeKey, SeriesStatus, Shift};
+use crate::{BookingStatus, TransactionProvenance, TransactionSource};
 use crate::{Database, Transaction};
 
 const GIRO: u64 = 1;
@@ -178,6 +178,52 @@ fn the_balance_so_far_is_traced_back_from_now() {
     assert_eq!(actual[8].balance, eur(202_500), "9 November");
     assert_eq!(actual[9].balance, eur(200_000), "10 November");
     assert_eq!(actual[16].balance, eur(200_000));
+}
+
+/// The line so far starts where the balance history's does.
+#[test]
+fn the_balance_so_far_starts_where_it_is_known() {
+    let mut database = history();
+    let card = database.add_account("Bank", "Card".to_string(), AccountType::CreditCard, eur(-3_000));
+    database.account_mut(card).unwrap().balance_date = Some(date(2026, 11, 17));
+    let source = TransactionSource::BankSync { connection_id: 1 };
+    let provenance = TransactionProvenance { source, origin_account_id: Some(card), ..Default::default() };
+    push(&mut database, Transaction { account_id: card, provenance, ..tx("Laden", -3_000, date(2026, 11, 10)) });
+    push(&mut database, Transaction { status: BookingStatus::Pending, ..tx("Laden", -700, date(2026, 11, 12)) });
+
+    let forecast = forecast(&database, date(2026, 11, 17), ReportScope::All);
+
+    let actual: Vec<(u32, i64)> = forecast.actual.iter().map(|day| (day.date.day(), day.balance.minor())).collect();
+    assert_eq!(actual[..3], [(10, 197_000), (11, 197_000), (12, 196_300)]);
+    assert_eq!((actual.len(), actual.last()), (8, Some(&(17, 196_300))));
+}
+
+/// Some cash with a typed balance counts in it from the period's start, as
+/// in the balance history.
+#[test]
+fn the_balance_so_far_counts_cash_with_only_a_balance() {
+    let mut database = history();
+    let cash = database.add_account("Home", "Cash".to_string(), AccountType::Cash, eur(5_000));
+    let today = date(2026, 11, 17);
+    let all = forecast(&database, today, ReportScope::All);
+    assert_eq!((all.actual.len(), all.actual[0].balance), (17, eur(205_000)));
+    // In a group with nothing but accounts kept by hand, the line starts with
+    // the first entry of any, whatever else is in it: as in the chart.
+    let wallet = database.add_account("Home", "Wallet".to_string(), AccountType::Cash, eur(1_000));
+    push(&mut database, Transaction { account_id: wallet, ..tx("Kiosk", -300, date(2026, 11, 9)) });
+    let usd = Money::from_minor(100, Currency::new("USD").unwrap());
+    database.add_account("Home", "Dollars".to_string(), AccountType::Cash, usd);
+    database.add_account("Home", "Depot".to_string(), AccountType::Depot, eur(0));
+    let home = database.group_of(cash).unwrap().id;
+    let group = forecast(&database, today, ReportScope::Group(home));
+    assert_eq!(group.actual[0], ForecastDay { date: date(2026, 11, 9), balance: eur(6_000) });
+    let ids: Vec<u64> = database.group(home).unwrap().accounts.iter().map(|account| account.id).collect();
+    let chart = database.balance_history(Some(&ids), crate::BalancePeriod::Day, today).unwrap();
+    let chart: Vec<(Date, Money)> = chart.points.iter().map(|point| (point.period_start, point.balance)).collect();
+    let chart: Vec<_> = chart.into_iter().filter(|(_, balance)| balance.currency() == Currency::EUR).collect();
+    assert_eq!(group.actual.iter().map(|day| (day.date, day.balance)).collect::<Vec<_>>(), chart);
+    let alone = forecast(&database, today, ReportScope::Account(cash));
+    assert_eq!(alone.actual, [ForecastDay { date: today, balance: eur(5_000) }]);
 }
 
 #[test]
@@ -438,6 +484,60 @@ fn a_subscription_past_its_grace_window_is_not_due_and_one_within_it_is() {
     assert!(late.due.iter().any(|p| p.name == "Fitness Club" && p.date == date(2026, 10, 5)), "{:#?}", late.due);
     let gone = forecast(&database, date(2026, 10, 21), ReportScope::All);
     assert!(gone.due.iter().all(|p| p.name != "Fitness Club"), "{:#?}", gone.due);
+}
+
+#[test]
+fn a_late_yearly_payment_is_waited_for_fifteen_days_not_half_a_year() {
+    // 100 € on the account; an insurance of 480 € by the same mandate each
+    // 25 November, not paid this year.
+    let mut database = database(10_000);
+    for year in [2024, 2025] {
+        push(
+            &mut database,
+            Transaction {
+                creditor_id: Some("DE98ZZZ09999999999".to_string()),
+                mandate_reference: Some("KFZ-4711".to_string()),
+                ..tx("HUK-COBURG", -48_000, date(year, 11, 25))
+            },
+        );
+    }
+    let on = |today: Date| {
+        let analysis = Analysis::build(&database, today);
+        let series = analysis.recurring(ReportScope::All).unwrap().series;
+        assert_eq!((series.len(), series[0].status), (1, SeriesStatus::Active), "{today:?}");
+        (analysis.forecast(ReportScope::All).unwrap().unwrap(), series[0].is_missed(today))
+    };
+
+    let (late, missed) = on(date(2026, 12, 10));
+    assert!(!missed, "the 15th day");
+    assert_eq!((late.due.len(), late.due_out), (1, eur(48_000)));
+    let shortfall = late.shortfall().unwrap();
+    // Late payments show from tomorrow.
+    assert_eq!((shortfall.amount, shortfall.date), (eur(38_000), date(2026, 12, 11)));
+
+    // On the 16th day, on the 20th and until the series may have ended: in
+    // no figure and no warning, but still a yearly payment.
+    for today in [date(2026, 12, 11), date(2026, 12, 15), date(2027, 5, 26)] {
+        let (forecast, missed) = on(today);
+        assert!(missed, "{today:?}");
+        assert_eq!((forecast.due.len(), forecast.due_out), (0, eur(0)), "{today:?}");
+        assert_eq!(forecast.shortfall(), None, "{today:?}");
+    }
+}
+
+#[test]
+fn a_quarterly_payment_marked_by_hand_is_waited_for_as_long() {
+    let mut database = database(100_000);
+    push(&mut database, tx("Rundfunkbeitrag", -5_508, date(2026, 6, 1)));
+    let key =
+        SeriesKey { payee: PayeeKey::Name("rundfunkbeitrag".into()), direction: Direction::Out, amount: eur(5_508) };
+    let marked = ManualRecurring { key, cadence: Cadence::Quarterly, next: Some(date(2026, 9, 1)), transaction: 1 };
+    database.set_manual_recurring(None, marked).unwrap();
+    let due = |today: Date| -> Vec<Date> {
+        forecast(&database, today, ReportScope::All).due.iter().map(|payment| payment.date).collect()
+    };
+    assert_eq!(due(date(2026, 9, 16)), [date(2026, 9, 1)], "15 days late");
+    assert_eq!(due(date(2026, 9, 17)), []);
 }
 
 #[test]

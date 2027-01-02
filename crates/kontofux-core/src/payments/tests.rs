@@ -328,11 +328,14 @@ fn only_validated_orders_are_stored_and_become_sending() {
 fn a_generated_reference_is_never_stored_twice() {
     let mut db = database();
     let order = checked(&draft());
+    assert!(!db.is_reference_taken(&order));
     db.add_payment_order(order.clone(), NOW).unwrap();
+    assert!(db.is_reference_taken(&order));
     assert_eq!(db.add_payment_order(order, NOW), Err(PaymentOrderError::DuplicateReference));
     // A reference the user chose (an invoice number) may repeat.
     let chosen = PaymentDraft { end_to_end_reference: Some("INV-1".into()), ..draft() };
     db.add_payment_order(checked(&chosen), NOW).unwrap();
+    assert!(!db.is_reference_taken(&checked(&chosen)));
     db.add_payment_order(checked(&chosen), NOW).unwrap();
 }
 
@@ -416,6 +419,23 @@ fn suspensions_and_deletions_show_the_held_order_and_arent_entered() {
     );
     let entered = PaymentDraft { kind: PaymentOrderKind::StandingOrderDeletion { held, effective: None }, ..draft() };
     assert_eq!(validate(&entered, rules()).unwrap_err(), [PaymentProblem::NotEntered]);
+}
+
+/// The bank would refuse it, or take it for one of an earlier execution.
+#[test]
+fn a_suspension_until_a_date_needs_a_later_day() {
+    let until = |date| {
+        let suspension = StandingOrderSuspension::Until(date);
+        let kind = PaymentOrderKind::StandingOrderSuspension { held: held_standing_order("STO-1"), suspension };
+        PaymentOrder::for_held_order(1, kind, TODAY, NOW)
+    };
+    for date in [TODAY.add_days(-30), TODAY] {
+        assert_eq!(until(date).unwrap_err(), PaymentProblem::ExecutionDate(DateError::NotInFuture), "{date}");
+    }
+    assert!(until(TODAY.add_days(1)).is_ok());
+    assert!(until(TODAY.add_days(sepa::MAX_SCHEDULE_DAYS)).is_ok());
+    let error = until(TODAY.add_days(sepa::MAX_SCHEDULE_DAYS + 1)).unwrap_err();
+    assert_eq!(error, PaymentProblem::ExecutionDate(DateError::TooFarAhead));
 }
 
 #[test]

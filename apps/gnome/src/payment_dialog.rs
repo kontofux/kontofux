@@ -14,7 +14,7 @@
 //
 //   - Only offered when the banking backend can verify payees (otherwise
 //     `open_payment_dialog` explains why not) — and only for accounts
-//     linked to a bank connection; instant and dated transfers only where
+//     that send transfers (`sender_accounts`); instant and dated transfers only where
 //     the bank offers them for the account.
 //   - Before the review page, the user is reminded of any similar order
 //     (same account, IBAN and amount) whose outcome is open or that was
@@ -25,6 +25,10 @@
 //     included ("ü" as "ue"), and has an explicit "Send Transfer" button;
 //     nothing is a default widget there, so Enter never sends. What is
 //     sent is the prepared order the user reviewed.
+//   - The way back from the result is "Correct and Try Again", only where
+//     nothing was sent for certain (`offers_correction`): to the form, never
+//     to the review, so every attempt is a new order with a review, payee
+//     check and TAN of its own; the earlier one stays in Payment Orders.
 //   - Before sending, the order is stored as `Sending` and the database is
 //     saved — and the transfer is only sent once that save succeeded.
 //   - An outcome that isn't certain is shown as "unknown" — never as
@@ -49,9 +53,14 @@ use kontofux_core::{Availability, PaymentOrder, PaymentOrderKind, PaymentOrderSt
 use crate::address_book;
 use crate::application::KontofuxApplication;
 use crate::bank_setup::{action_button, page};
+use crate::date_row::DateRow;
+use crate::detail_row::detail_row;
 use crate::iban_text;
 use crate::order_review::{self, review_page};
-use crate::payment_form::{problems_label, show_form_problems, show_problems, DateRow, PayeeFields, PayeeValues};
+use crate::payment_form::{
+    execution_date_row, problems_label, read_dates, show_form_problems, show_problems, with_free_reference,
+    PayeeFields, PayeeValues,
+};
 use crate::plain_text;
 use crate::widgets::alert;
 use crate::KontofuxWindow;
@@ -59,11 +68,13 @@ use kontofux_app::address_book::ContactDraft;
 use kontofux_app::bank_service::OutcomeRecorder;
 use kontofux_app::change::Change;
 use kontofux_app::iban_text::{IbanText, Piece};
+use kontofux_app::instant_status::InstantTransferStatus;
 use kontofux_app::payment_dialog::{
-    blocked_by_unsettled_orders, delivery_of, offers_save, payee_result_text, result_texts, similar_order_line,
-    unavailable_reason, OrderSummary, PaymentFeature, SendResult,
+    blocked_by_unsettled_orders, cannot_send_text, delivery_of, no_sender_text, offers_correction, offers_save,
+    result_status, result_texts, sender_accounts, similar_order_line, unavailable_reason, OrderSummary, PayeeResult,
+    PaymentFeature, SendResult,
 };
-use kontofux_app::payment_form::{business_day_hint, format_amount, validate_input};
+use kontofux_app::payment_form::{format_amount, validate_input};
 
 // ---------------------------------------------------------------------------
 // Availability
@@ -161,29 +172,15 @@ pub(crate) async fn open_payment_dialog(
     None
 }
 
-/// The accounts payments can leave from: linked to a bank connection, in
-/// euro. (id, name, IBAN)
-pub(crate) fn payment_accounts(app: &KontofuxApplication) -> Vec<(u64, String, Option<String>)> {
-    app.with_database(|db| {
-        db.account_groups
-            .iter()
-            .flat_map(|group| &group.accounts)
-            .filter(|account| account.currency() == kontofux_core::Currency::EUR)
-            .filter_map(|account| {
-                db.account_link(account.id).map(|link| (account.id, account.name.clone(), link.iban.clone()))
-            })
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 // ---------------------------------------------------------------------------
 // New Transfer
 // ---------------------------------------------------------------------------
 
-/// Opens "New Transfer", from `account_id` if given, to `recipient` (one
-/// the form offers, filled in as if chosen with "Choose…") if given and
-/// still offered.
+/// Opens "New Transfer", from `account_id` if payments can leave from it;
+/// else the form says so and the user chooses the account, none is taken in
+/// its place. To
+/// `recipient` (one the form offers, filled in as if chosen with "Choose…")
+/// if given and still offered.
 pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>, recipient: Option<RecipientSource>) {
     let Some(app) = window.application().and_downcast::<KontofuxApplication>() else {
         return;
@@ -192,12 +189,12 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
         return;
     }
     // Told without asking the backend (no helper started for it).
-    let accounts = payment_accounts(&app);
+    let accounts = app.with_database(sender_accounts).unwrap_or_default();
     if accounts.is_empty() {
         let dialog = adw::AlertDialog::new(
             Some(&gettext("No Account for Transfers")),
             Some(&gettext(
-                "Transfers are sent from accounts linked to a bank connection. Add a bank connection and link your account first.",
+                "Transfers are sent from accounts in euro that are linked to a bank connection, if the bank offers transfers for them. You have no such account yet.",
             )),
         );
         dialog.add_response("close", &gettext("_Close"));
@@ -216,6 +213,43 @@ pub(crate) fn present_transfer(window: &KontofuxWindow, account_id: Option<u64>,
     });
 }
 
+/// "From Account", offering `accounts` with the one `requested` selected, and
+/// the account behind each of its items. If that one isn't offered, or none
+/// was requested, a first item without an account asks to choose one: a combo
+/// row always has an item selected. `cannot_send`, why the one requested isn't
+/// offered, stands below it until an account is chosen.
+fn sender_row(
+    accounts: &[(u64, String, Option<String>)],
+    requested: Option<u64>,
+    cannot_send: Option<&str>,
+) -> (adw::ComboRow, Vec<Option<u64>>) {
+    let mut senders: Vec<Option<u64>> = accounts.iter().map(|(id, _, _)| Some(*id)).collect();
+    let mut labels: Vec<IbanText> = accounts
+        .iter()
+        .map(|(_, name, iban)| {
+            let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
+            IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
+        })
+        .collect();
+    let requested = requested.and_then(|id| senders.iter().position(|sender| *sender == Some(id)));
+    if requested.is_none() {
+        senders.insert(0, None);
+        // Translators: in place of the account a transfer is sent from.
+        labels.insert(0, IbanText::plain(gettext("Choose an Account")));
+    }
+    let row = plain_text::combo_row(&gettext("From Account"));
+    iban_text::fill_combo(&row, labels);
+    row.set_selected(requested.unwrap_or(0) as u32);
+    if let Some(reason) = cannot_send.filter(|_| requested.is_none()) {
+        row.set_subtitle(reason);
+        row.connect_selected_notify(|row| row.set_subtitle(""));
+    }
+    (row, senders)
+}
+
+/// The page of New Transfer's form, to go back to.
+const FORM_TAG: &str = "transfer-form";
+
 struct TransferDialog {
     app: glib::WeakRef<KontofuxApplication>,
     window: glib::WeakRef<KontofuxWindow>,
@@ -224,6 +258,8 @@ struct TransferDialog {
     capabilities: Capabilities,
     accounts: Vec<(u64, String, Option<String>)>,
     account: adw::ComboRow,
+    /// The account of each item of `account` (see [`sender_row`]).
+    senders: Vec<Option<u64>>,
     instant: adw::SwitchRow,
     /// A later execution date, where the bank offers one.
     execute_on: Rc<DateRow>,
@@ -253,27 +289,16 @@ impl TransferDialog {
         account_id: Option<u64>,
         recipient: Option<RecipientSource>,
     ) {
-        let account = plain_text::combo_row(&gettext("From Account"));
-        let labels: Vec<IbanText> = accounts
-            .iter()
-            .map(|(_, name, iban)| {
-                let iban = iban.iter().map(|iban| Piece::Iban(iban.clone()));
-                IbanText::join(std::iter::once(Piece::Text(name.clone())).chain(iban), " · ")
-            })
-            .collect();
-        iban_text::fill_combo(&account, labels);
-        let index = account_id.and_then(|id| accounts.iter().position(|(a, _, _)| *a == id)).unwrap_or(0);
-        account.set_selected(index as u32);
-
+        let cannot_send = app.with_database(|database| cannot_send_text(database, account_id)).flatten();
+        let (account, senders) = sender_row(&accounts, account_id, cannot_send.as_deref());
+        let sender = senders.get(account.selected() as usize).copied().flatten();
         let instant = plain_text::switch_row(&gettext("Instant Transfer"));
         instant.set_subtitle(&gettext("Arrives within seconds; your bank may charge a fee"));
-        let execute_on = DateRow::new(&gettext("Execute On (Optional)"), None, &gettext("As Soon as Possible"), true);
-        let execute_row = execute_on.row.downgrade();
-        execute_on.connect_changed(move |date| {
-            if let Some(row) = execute_row.upgrade() {
-                row.set_subtitle(&business_day_hint(date).unwrap_or_default());
-            }
-        });
+        let execute_on = execution_date_row(
+            &gettext("Execute On (Optional)"),
+            &gettext("Execution date"),
+            &gettext("As Soon as Possible"),
+        );
 
         let this = Rc::new(Self {
             app: app.downgrade(),
@@ -282,9 +307,10 @@ impl TransferDialog {
             navigation: frame.navigation.clone(),
             capabilities,
             account,
+            senders,
             instant,
             execute_on,
-            fields: PayeeFields::new(app, PayeeValues::default(), accounts.get(index).map(|(id, _, _)| *id)),
+            fields: PayeeFields::new(app, PayeeValues::default(), sender),
             problems: problems_label(),
             continue_button: action_button(&gettext("_Continue")),
             busy: Cell::new(false),
@@ -345,7 +371,7 @@ impl TransferDialog {
         let from = adw::PreferencesGroup::new();
         from.add(&self.account);
         from.add(&self.instant);
-        from.add(&self.execute_on.row);
+        self.execute_on.add_to(&from);
         content.append(&from);
         for group in self.fields.groups() {
             content.append(&group);
@@ -356,11 +382,13 @@ impl TransferDialog {
                 glib::spawn_future_local(async move { this.prepare().await });
             }
         });
-        page(&gettext("New Transfer"), &scrolled(&content), Some(&self.continue_button))
+        let form = page(&gettext("New Transfer"), &scrolled(&content), Some(&self.continue_button));
+        form.set_tag(Some(FORM_TAG));
+        form
     }
 
     fn selected_account(&self) -> Option<u64> {
-        self.accounts.get(self.account.selected() as usize).map(|(id, _, _)| *id)
+        self.senders.get(self.account.selected() as usize).copied().flatten()
     }
 
     /// Checks the form, then lets the backend prepare the transfer as it
@@ -369,9 +397,13 @@ impl TransferDialog {
         if self.busy.get() {
             return;
         }
-        let (Some(app), Some(account_id)) = (self.app.upgrade(), self.selected_account()) else {
+        let Some(app) = self.app.upgrade() else { return };
+        let Some(account_id) = self.selected_account() else {
+            show_problems(&self.problems, &[no_sender_text()]);
+            self.account.grab_focus();
             return;
         };
+        let Some([execute_on]) = read_dates([&self.execute_on], &self.problems) else { return };
         let kind =
             if self.instant.is_active() { PaymentOrderKind::InstantTransfer } else { PaymentOrderKind::Transfer };
         let rules = PaymentRules {
@@ -383,12 +415,12 @@ impl TransferDialog {
             self.fields.input(),
             kind,
             account_id,
-            self.execute_on.date(),
+            execute_on,
             rules,
             self.fields.number_format(),
             Timestamp::now(),
         );
-        let mut order = match validated {
+        let mut order = match with_free_reference(&app, validated) {
             Ok(order) => order,
             Err(found) => {
                 show_form_problems(&self.problems, &self.fields, None, &found);
@@ -431,6 +463,7 @@ impl TransferDialog {
     async fn send(self: Rc<Self>, order: PaymentOrder, prepared: PreparedOrder) {
         let Some(app) = self.app.upgrade() else { return };
         let summary = OrderSummary::of(app.settings(), &order);
+        let kind = order.kind().clone();
         let payee = ContactDraft::payee(order.payee_name(), order.payee_iban(), order.payee_bic());
         // No way back to the form while (and after) the order is sent.
         if let Some(review) = self.navigation.visible_page() {
@@ -438,7 +471,8 @@ impl TransferDialog {
         }
         let outcome = send_order(&app, &self.dialog, order, prepared).await;
         let save = offers_save(&outcome, is_new_payee(&app, &payee.iban)).then_some(payee);
-        let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save);
+        let correct = offers_correction(&kind, &outcome).then(|| correct_button(&self.navigation));
+        let result = result_page(&summary, &outcome, &self.dialog, self.window.clone(), save, correct);
         self.navigation.push(&result);
     }
 }
@@ -507,6 +541,7 @@ pub(crate) async fn send_order(
     prepared: PreparedOrder,
 ) -> SendResult {
     let now = Timestamp::now();
+    let kind = order.kind().clone();
     // Its outcome is recorded before the database may lock.
     let _unlocked = app.core().hold_unlocked();
     // From the moment it is stored as being sent, the end of the session
@@ -554,11 +589,10 @@ pub(crate) async fn send_order(
     dialog.set_can_close(true);
     match recorded {
         Some(Ok(outcome)) => SendResult::Recorded {
-            instant_status: outcome.instant_status.filter(|_| outcome.state == PaymentOrderState::Accepted),
+            instant_status: InstantTransferStatus::of(&kind, &outcome.state, outcome.instant_status),
+            payee: PayeeResult::of_outcome(&outcome),
             state: outcome.state,
             outcome: reported,
-            payee_verification: outcome.payee_verification,
-            payee_warning_accepted: outcome.payee_warning_accepted,
         },
         other => {
             if let Some(Err(e)) = other {
@@ -567,8 +601,7 @@ pub(crate) async fn send_order(
             SendResult::Recorded {
                 state: PaymentOrderState::Unknown,
                 outcome: None,
-                payee_verification: None,
-                payee_warning_accepted: false,
+                payee: PayeeResult::default(),
                 instant_status: None,
             }
         }
@@ -599,30 +632,39 @@ impl OutcomeRecorder for OrderRecorder {
 // ---------------------------------------------------------------------------
 
 /// The page shown after sending. With `save`, it offers to save the payee
-/// to the address book (see [`offers_save`]).
+/// to the address book (see [`offers_save`]); `correct` is the button back to
+/// the form, where that is offered (see [`offers_correction`]).
 pub(crate) fn result_page(
     summary: &OrderSummary,
     result: &SendResult,
     dialog: &adw::Dialog,
     window: glib::WeakRef<KontofuxWindow>,
     save: Option<ContactDraft>,
+    correct: Option<gtk::Button>,
 ) -> adw::NavigationPage {
     let (icon, title, text) = result_texts(summary, result);
     let status = adw::StatusPage::builder().icon_name(icon).title(&title).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    if let Some(texts) = result_status(result) {
+        let list = crate::widgets::boxed_list();
+        let row = detail_row(&texts, &[]);
+        row.add_css_class("property");
+        list.append(&row);
+        body.append(&list);
+    }
     let description = gtk::Label::new(Some(&text));
     description.set_use_markup(false);
     description.set_wrap(true);
     description.set_selectable(true);
     description.set_justify(gtk::Justification::Center);
     body.append(&description);
-    if let SendResult::Recorded { payee_verification, payee_warning_accepted, state, .. } = result {
-        if let Some(text) = payee_result_text(payee_verification.as_ref(), *payee_warning_accepted) {
+    if let SendResult::Recorded { payee, state, .. } = result {
+        if let Some(text) = payee.text() {
             let label = gtk::Label::new(Some(&text));
             label.set_use_markup(false);
             label.set_wrap(true);
             label.set_justify(gtk::Justification::Center);
-            label.add_css_class(if *payee_warning_accepted { "warning" } else { "dim-label" });
+            label.add_css_class(if payee.stands_out() { "warning" } else { "dim-label" });
             body.append(&label);
         }
         if *state == PaymentOrderState::Unknown || blocked_by_unsettled_orders(result) {
@@ -647,6 +689,9 @@ pub(crate) fn result_page(
     if let Some(draft) = save {
         body.append(&save_payee_button(draft, window, &toasts));
     }
+    if let Some(correct) = correct {
+        body.append(&correct);
+    }
     let done = gtk::Button::with_mnemonic(&gettext("_Done"));
     done.add_css_class("pill");
     done.add_css_class("suggested-action");
@@ -667,6 +712,24 @@ pub(crate) fn result_page(
     // Going back would offer sending again.
     page.set_can_pop(false);
     page
+}
+
+/// "Correct and Try Again": back to the form as the user left it. The pages
+/// after it go with their prepared order: going on from the form checks and
+/// prepares a new one, which is reviewed, checked by the bank and authorised
+/// like any other.
+fn correct_button(navigation: &adw::NavigationView) -> gtk::Button {
+    let button = gtk::Button::with_mnemonic(&gettext("Correct and _Try Again"));
+    button.add_css_class("pill");
+    button.set_halign(gtk::Align::Center);
+    // Weak: the navigation contains the button.
+    let navigation = navigation.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(navigation) = navigation.upgrade() {
+            navigation.pop_to_tag(FORM_TAG);
+        }
+    });
+    button
 }
 
 /// "Save to Address Book…": opens the contact editor filled in with the
@@ -715,4 +778,128 @@ fn save_payee_button(
 fn is_new_payee(app: &KontofuxApplication, iban: &str) -> bool {
     let session = app.session();
     session.as_ref().is_some_and(|session| recipients::is_new_payee(&session.database, iban))
+}
+
+#[cfg(test)]
+mod tests {
+    use kontofux_app::payment_dialog::PaymentSubject;
+    use kontofux_core::PayeeVerification;
+
+    use super::*;
+
+    /// Regression: an account the form doesn't offer was silently replaced by
+    /// the first one, and the transfer would have left from that.
+    #[test]
+    fn a_transfer_never_starts_from_another_account_than_requested() {
+        crate::display_test::with_gtk(|| {
+            let accounts = [(3, "Giro".to_owned(), None), (5, "Savings".to_owned(), None)];
+            for (requested, selected) in [(Some(3), Some(3)), (Some(5), Some(5)), (Some(9), None), (None, None)] {
+                let (row, senders) = sender_row(&accounts, requested, None);
+                assert_eq!(senders[row.selected() as usize], selected, "{requested:?}");
+                assert_eq!(row.model().map(|items| items.n_items() as usize), Some(senders.len()));
+                // The user can choose every account, in the same order.
+                let offered: Vec<u64> = senders.into_iter().flatten().collect();
+                assert_eq!(offered, [3, 5], "{requested:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_form_says_why_the_requested_account_is_not_selected() {
+        crate::display_test::with_gtk(|| {
+            let accounts = [(3, "Giro".to_owned(), None)];
+            let reason = "Transfers can't be sent from “Cash & Coins”.";
+            let (row, _) = sender_row(&accounts, Some(9), Some(reason));
+            assert_eq!(row.subtitle().as_deref(), Some(reason));
+            assert!(!row.uses_markup(), "a name is no markup");
+            row.set_selected(1);
+            assert_eq!(row.subtitle().as_deref(), Some(""), "answered");
+            let (row, _) = sender_row(&accounts, Some(3), None);
+            assert!(row.subtitle().is_none_or(|subtitle| subtitle.is_empty()));
+        });
+    }
+
+    /// The status of an instant transfer is the first thing below the title,
+    /// where it can't be missed.
+    #[test]
+    fn the_result_page_starts_with_an_instant_transfers_status() {
+        crate::display_test::with_gtk(|| {
+            for (status, title, value) in [
+                (Some(InstantTransferStatus::Received), "Transfer Sent", Some("Received by Payee")),
+                (Some(InstantTransferStatus::Failed), "Instant Transfer Failed", Some("Failed")),
+                (None, "Transfer Sent", None),
+            ] {
+                let summary =
+                    OrderSummary {
+                        amount: "12,34 €".into(), payee: "Erika".into(), subject: PaymentSubject::Transfer
+                    };
+                let result = SendResult::Recorded {
+                    state: PaymentOrderState::Accepted,
+                    outcome: None,
+                    payee: PayeeResult::default(),
+                    instant_status: status,
+                };
+                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None, None);
+                let texts: Vec<String> =
+                    crate::display_test::labels(page.upcast_ref()).iter().map(|label| label.text().into()).collect();
+                let below = texts.iter().rposition(|text| text == title).expect("the title is shown") + 1;
+                match value {
+                    Some(value) => assert_eq!(texts[below..][..2], ["Instant Transfer Status", value], "{texts:?}"),
+                    None => assert!(texts[below].starts_with("Your bank accepted"), "{texts:?}"),
+                }
+            }
+        });
+    }
+
+    /// The form comes back with what was typed; the review with the order
+    /// that was sent is gone.
+    #[test]
+    fn correcting_goes_back_to_the_form_as_it_was_left() {
+        crate::display_test::with_gtk(|| {
+            let navigation = adw::NavigationView::new();
+            let entry = gtk::Entry::new();
+            let form = page("New Transfer", &entry, None);
+            form.set_tag(Some(FORM_TAG));
+            navigation.add(&form);
+            entry.set_text("Erika Musterman");
+            for title in ["Review", "Cancelled"] {
+                let page = page(title, &gtk::Box::new(gtk::Orientation::Vertical, 0), None);
+                page.set_can_pop(false);
+                navigation.push(&page);
+            }
+
+            correct_button(&navigation).emit_clicked();
+
+            assert_eq!(navigation.visible_page(), Some(form));
+            assert_eq!(navigation.navigation_stack().n_items(), 1, "nothing else is left to go back to");
+            assert_eq!(entry.text(), "Erika Musterman");
+        });
+    }
+
+    /// What the bank's payee check found, or that it couldn't be read, is on
+    /// the result page.
+    #[test]
+    fn the_result_page_says_what_came_of_the_payee_check() {
+        crate::display_test::with_gtk(|| {
+            for (verification, unreadable, expected, class) in [
+                (Some(PayeeVerification::Match), false, "The payee name matched the account.", "dim-label"),
+                (None, true, "Your bank checked the payee name, but Kontofux couldn't read the result.", "warning"),
+            ] {
+                let summary =
+                    OrderSummary {
+                        amount: "12,34 €".into(), payee: "Erika".into(), subject: PaymentSubject::Transfer
+                    };
+                let result = SendResult::Recorded {
+                    state: PaymentOrderState::Accepted,
+                    outcome: None,
+                    payee: PayeeResult { verification, confirmed: false, unreadable },
+                    instant_status: None,
+                };
+                let page = result_page(&summary, &result, &adw::Dialog::new(), glib::WeakRef::new(), None, None);
+                let labels = crate::display_test::labels(page.upcast_ref());
+                let label = labels.iter().find(|label| label.text() == expected).expect("the check is shown");
+                assert!(label.has_css_class(class), "{expected}");
+            }
+        });
+    }
 }

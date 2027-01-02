@@ -7,6 +7,190 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
+## [0.0.9] - 2027-01-02
+
+### Added
+
+- **Pending transactions of more banks.** Some banks name pending
+  transactions only in a list of their own, which Kontofux didn't ask for.
+  It is fetched with every synchronization now, if your bank offers it for
+  the account without a TAN; if it wants one, the summary says so once. If
+  the list can't be fetched, the pending transactions you have from it stay
+  as they are, for 30 days at most. If your bank refuses the list or the
+  connection breaks over it, Kontofux asks again the next day; if your bank
+  breaks it again, a week later.
+- Where your bank names the sum of an account's pending transactions but
+  Kontofux got none of them, **Edit Account** says so. If pending
+  transactions your bank's app shows are missing in Kontofux, two lines in
+  the log tell what the bank sent and offers, without personal data (see
+  "Pending transactions are missing" in the user guide).
+- The transactions list shows the **balance at the end of each day** at the
+  right of the day's date, as discreet as the date: of the selected account,
+  or of all accounts of a group or of All Accounts together. A search or a
+  filter doesn't change it. Days whose balance can't be known have none; the
+  note below **Financial Development** on the Overview usually says why.
+  Accounts in several currencies have none together.
+- **Export All…** on the Statements tab saves the statements shown as PDF
+  files in a folder, and **Import…** adds PDF files to an account, several
+  at once: with number, period and date again if Kontofux exported them,
+  otherwise with a date you can enter. So you can remove an account, add it
+  again and keep its statements, which your bank may not send a second time.
+  **Delete Account?** says how many statements the account has and offers to
+  export them first. The user guide has the steps.
+- A single statement can be deleted, with **Undo** and a backup before it
+  (one for all you delete within an hour).
+- **Dates can be typed everywhere**, also in transfers and standing orders,
+  and every date field has a calendar. Other ways to write a date are
+  understood too, 2026-12-31 always; one that could mean two days, such as
+  03/04/2026, is read only in the order of your date format, never guessed.
+  If you type a first or last execution on which a standing order doesn't
+  run, the form tells you the day it was changed to before it goes on.
+- **Date Format** in Preferences → Localization: dates like 31.12.2026 are
+  shown and typed as your system writes them, or in the format you choose
+  (31.12.2026, 31/12/2026, 31-12-2026, 12/31/2026 or 2026-12-31). A change
+  applies at once. Imported files, file names and what is sent to your bank
+  don't depend on it.
+- **Instant Transfer Status** says at a glance whether an instant transfer
+  arrived ("Received by Payee"): right below "Transfer Sent" after sending
+  it, and in the details of its transaction in the transactions list, below
+  the recipient. Payment Orders shows the same few words instead of a
+  sentence. While Kontofux waits for your bank to confirm the arrival, it
+  says so.
+- **Correct and Try Again** after a new transfer that was cancelled, refused
+  or not sent brings back the form with what you typed, for example to
+  correct the payee's name. The corrected transfer is reviewed, checked by
+  your bank and authorized like any other.
+
+### Changed
+
+- The **+** button above the transactions starts a new transfer for accounts
+  you can send money from; **Add Transaction…** moved to its menu. For
+  accounts kept by hand (and groups with one) it still adds a transaction.
+- Synchronizing an account with your bank after importing a file for it no
+  longer adds what the file brought already a second time without a word,
+  also with **Fetch Older Transactions…**: a transaction is left out if day,
+  amount and name fit exactly one from the file, and marked as a possible
+  duplicate if it only may be the same. The summary says how many and which,
+  and the details of a transaction show what was left out for it (**Also
+  Reported by Your Bank**). The user guide says how to get one back.
+  Accounts without imported files are synchronized as before.
+- After switching an account to another connection, the same rule decides
+  which of its transactions are left out. Before, the amount and a day
+  within three days were enough.
+- Dates in numbers follow your system's date format instead of the language
+  of the texts: with English texts and German formats, for example, you see
+  31.12.2026 instead of 2026-12-31. Dates with the month's name stay in the
+  language of the texts, and screen readers read every date that way.
+- **Transfer To** is no longer offered for accounts whose bank offers no
+  transfers, and for accounts of plugins, which only read.
+- **Save As…** for a statement proposes a longer file name with its period,
+  so that the file can be imported again. Statements without a number or a
+  full period are listed by the end of their period, if your bank names it,
+  instead of the day they arrived.
+- A click on an empty area of a page or dialog ends typing: the text field
+  loses its frame and blinking cursor. What you typed stays.
+
+### Fixed
+
+- **Financial Development** no longer shows past balances that can't be
+  known, for example far below zero because transactions from your bank and
+  from a file are there twice. Kontofux compares the transactions with the
+  balances your bank names in its statements and shows each account from the
+  day on its balance is known. Before that, the line is dashed and shows the
+  other accounts, and a note below the chart names the account and the
+  reason. An account whose history starts later (a loan, a credit card, a
+  securities account) no longer looks like a gain or a loss: the line is
+  interrupted there. Accounts you keep by hand count among others with the
+  balance you typed in, also before their first entry, and the note names
+  them. The change below the balance is "—" with the reason if the balance
+  before the period isn't known, and the forecast's line starts where the
+  balance is known. The line and the change no longer count pending
+  transactions: they aren't in the balance yet, so every earlier day was off
+  by their sum. In the Overview's list, they are part of **Still Being
+  Booked**. See "Past balances" in the user guide.
+- The payee check of banks that send its result only in a separate report
+  (e.g. Volksbanken, Raiffeisenbanken and Commerzbank) is now read. Kontofux
+  said "found a problem" even when the name matched, and didn't show the
+  account holder's name when it almost matched.
+- A payee name that matches but that your bank wants confirmed is no longer
+  shown as a warning with "Send Anyway", nor as "You chose to send it
+  anyway" afterwards. Payment Orders also shows it right for earlier
+  transfers if your bank sent the result directly. For banks that send only
+  the report, Kontofux didn't keep the result of earlier transfers: Payment
+  Orders now says that it couldn't read it.
+- If Kontofux can't read the result of the payee check, it says so when you
+  confirm the transfer and on the last page, instead of leaving it out. A
+  payee name that doesn't match stands out in the TAN and approval dialogs.
+- Pending transactions that a bank sends in the list of pending ones but
+  doesn't mark as pending are shown. Kontofux left them out without a word.
+- West of Germany, an evening's synchronization no longer misses what the
+  bank has already dated on its next day, nor drops pending transactions
+  because of that.
+- The backup made before an import or a deletion always holds the version
+  from before it. If Kontofux was locked or closed right after the change,
+  it could already hold the version after it.
+- **Remove Import** could delete the only copy of a transaction your bank
+  had reported too, which no synchronization brings back: one Kontofux had
+  left out because of the imported one after switching the account to
+  another connection, or one whose copy from the bank you had deleted. Both
+  stay now, and the question says how many. (What version 0.0.8 left out
+  isn't known any more once an account was synchronized for ten days after
+  the switch: look at what goes before you remove an older import of such an
+  account.)
+- After switching an account to another connection, transactions Kontofux
+  had left out because the account has them from the earlier connection came
+  in again with later synchronizations, marked as possible duplicates or,
+  for the day of the switch, unmarked. They stay away now, also when you
+  delete the transaction they were recognised as, or remove the connection
+  and set it up again. Copies that are there already stay: delete the one
+  you don't want.
+- After **Allow Deleted Transactions Again…**, the next synchronization
+  reads the last 90 days again. Before, it read only the last days, and
+  older deleted transactions stayed away without a word.
+- **New Transfer** (Ctrl+T) starts from the selected account instead of
+  always the first one. If you can't send money from it, the form says so
+  and you choose one. Accounts whose bank offers no transfers are no longer
+  listed.
+- What a sale of securities earned is shown as "—" where Kontofux doesn't
+  know all purchases before it. Banks send the purchases of the last months
+  only, so the gain of a sale from an older savings plan was computed from
+  the wrong ones (for example +50 € instead of +710 €). Positions whose
+  purchases are all known keep their figure. The same goes for sales after a
+  split that the bank sent as a delivery of securities, and for older
+  purchases entered with a later day than they were made.
+- **Realised** in this year no longer says 0,00 € where your bank didn't
+  send whether there were sales, but "—". A line below says how many
+  positions the sum leaves out, and in the year you set the account up, that
+  sales from before may be missing.
+- **Use Bank's Average Price** and **Add Purchase** in a position's detail
+  propose a day before the purchases already known if older ones are
+  missing, also where the bank reports a later purchase day. An estimate you
+  added with a later day gives no realised gain any more until you correct
+  its day.
+- A position of a securities account that only your bank keeps up to date
+  has no warning sign any more just because the bank didn't send its older
+  purchases. Real differences keep it.
+- Where a position's entries sell more than they hold, its detail says so,
+  instead of "Your entries explain -330 of the 0 your bank reports".
+- **Add Purchase…** in a securities account's menu and **Record as
+  Securities Purchase…** or **Sale…** ask for the security instead of
+  selecting the first one of the list.
+- The forecast, **Coming Up** and the warning about a low balance wait for a
+  late regular payment for at most 15 days. A yearly one was counted as
+  still due for half a year, also when it had long been paid in another way.
+  In **Fixed Costs and Subscriptions** it is then listed as "expected …, not
+  booked".
+- Suspending a standing order until a date that isn't after today or is more
+  than a year ahead is refused in the form, which says why.
+- An end-to-end reference that Kontofux made for another order is reported
+  in the form, by its name, instead of only after the review.
+- When Kontofux opens, the cursor is in the password field: you can type
+  your password without clicking into it first. The first start and the page
+  that offers a backup also begin at their first field.
+- **Category Trend** in the reports names no category while it shows none.
+- Importing a table could close Kontofux if a date with a time was followed
+  by a damaged time zone.
+
 ## [0.0.8] - 2026-12-27
 
 This version converts your database to a new format (version 5) the first
@@ -665,7 +849,8 @@ The first release.
   files.
 - English and German user interface.
 
-[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/kontofux/kontofux/compare/v0.0.9...HEAD
+[0.0.9]: https://github.com/kontofux/kontofux/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/kontofux/kontofux/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/kontofux/kontofux/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/kontofux/kontofux/compare/v0.0.5...v0.0.6

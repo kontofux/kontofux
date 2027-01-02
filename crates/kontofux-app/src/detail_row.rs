@@ -23,6 +23,30 @@ pub struct DetailTexts {
     pub note: Option<String>,
     /// The value is a negative amount.
     pub negative: bool,
+    /// The value is a status that should be noticed.
+    pub mark: Option<StatusMark>,
+}
+
+/// How a status is told apart besides its words: each by an icon, a failure
+/// also by the error colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusMark {
+    Done,
+    Waiting,
+    Failed,
+    Unknown,
+}
+
+impl StatusMark {
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            StatusMark::Done => "object-select-symbolic",
+            // A clock.
+            StatusMark::Waiting => "document-open-recent-symbolic",
+            StatusMark::Failed => "dialog-error-symbolic",
+            StatusMark::Unknown => "dialog-question-symbolic",
+        }
+    }
 }
 
 /// An amount as a row shows it, and whether it is negative (then red).
@@ -40,7 +64,7 @@ impl DetailTexts {
 
     /// `value` by the name `title`.
     pub fn of(title: impl Into<String>, value: IbanText) -> Self {
-        DetailTexts { title: title.into(), amount: None, value, note: None, negative: false }
+        DetailTexts { title: title.into(), amount: None, value, note: None, negative: false, mark: None }
     }
 
     pub fn with_note(self, note: Option<String>) -> Self {
@@ -49,5 +73,9 @@ impl DetailTexts {
 
     pub fn marked_negative(self, negative: bool) -> Self {
         DetailTexts { negative, ..self }
+    }
+
+    pub fn marked(self, mark: StatusMark) -> Self {
+        DetailTexts { mark: Some(mark), ..self }
     }
 }

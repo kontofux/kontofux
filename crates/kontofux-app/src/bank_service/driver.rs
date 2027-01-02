@@ -115,7 +115,7 @@ use super::{
 };
 use crate::application::{App, OrderHold, UnlockHold};
 use crate::asked_once::AskedOnce;
-use crate::bank_progress::{step_subtitle, CancelWarning, StepNames, UserTurn};
+use crate::bank_progress::{instant_transfer_status, step_subtitle, CancelWarning, StepNames, UserTurn};
 use crate::bank_prompts::{OrderContext, PinContext, RememberOffer};
 use crate::change::Change;
 use crate::host::{Host, KeepAlive};
@@ -1065,6 +1065,10 @@ impl Active {
                 Some(ProgressDisplay::new(&*service.shell, warning, cancel))
             }
         };
+        if let (Some(display), Some((status, reason))) = (&display, instant_transfer_status(request)) {
+            display.set_status(Some(status));
+            display.set_subtitle(Some(reason));
+        }
         let active = Rc::new(Self {
             process: started.process,
             mode,

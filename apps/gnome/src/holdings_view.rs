@@ -1454,6 +1454,8 @@ struct Detail {
     plot: gtk::DrawingArea,
     pan: ChartPan,
     mismatch: gtk::Box,
+    /// The mismatch banner's warning sign.
+    mismatch_warning: gtk::Image,
     mismatch_label: gtk::Label,
     /// The mismatch banner's buttons, one per action.
     mismatch_buttons: adw::WrapBox,
@@ -1465,7 +1467,7 @@ struct Detail {
     duplicate_entry: Cell<Option<u64>>,
     bank_unused: gtk::Label,
     realised: gtk::Label,
-    after_taxes: gtk::Label,
+    realised_note: gtk::Label,
     dividends: gtk::Label,
     /// What else the bank says, with its heading.
     bank: gtk::Box,
@@ -1548,10 +1550,10 @@ impl Detail {
 
         let mismatch_label = wrapping_label(&[]);
         mismatch_label.set_hexpand(true);
-        let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
-        warning.add_css_class("warning");
-        warning.set_valign(gtk::Align::Start);
-        warning.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let mismatch_warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        mismatch_warning.add_css_class("warning");
+        mismatch_warning.set_valign(gtk::Align::Start);
+        mismatch_warning.set_accessible_role(gtk::AccessibleRole::Presentation);
         let mismatch = gtk::Box::builder().spacing(12).build();
         mismatch.add_css_class("card");
         let inner =
@@ -1562,7 +1564,7 @@ impl Detail {
             gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).hexpand(true).build();
         mismatch_text.append(&mismatch_label);
         mismatch_text.append(&mismatch_buttons);
-        inner.append(&warning);
+        inner.append(&mismatch_warning);
         inner.append(&mismatch_text);
         mismatch.append(&inner);
 
@@ -1589,7 +1591,7 @@ impl Detail {
 
         let bank_unused = wrapping_label(&["dim-label"]);
         let realised = wrapping_label(&["numeric"]);
-        let after_taxes = wrapping_label(&["caption", "dim-label"]);
+        let realised_note = wrapping_label(&["caption", "dim-label"]);
         let dividends = wrapping_label(&["numeric"]);
         let tax_note = wrapping_label(&["caption", "dim-label"]);
         tax_note.set_label(&depot_rows::tax_note());
@@ -1647,7 +1649,7 @@ impl Detail {
             duplicate.upcast_ref(),
             bank_unused.upcast_ref(),
             realised.upcast_ref(),
-            after_taxes.upcast_ref(),
+            realised_note.upcast_ref(),
             dividends.upcast_ref(),
             tax_note.upcast_ref(),
             bank.upcast_ref(),
@@ -1685,6 +1687,7 @@ impl Detail {
             plot,
             pan,
             mismatch,
+            mismatch_warning,
             mismatch_label,
             mismatch_buttons,
             on_mismatch: Rc::default(),
@@ -1694,7 +1697,7 @@ impl Detail {
             duplicate_entry: Cell::new(None),
             bank_unused,
             realised,
-            after_taxes,
+            realised_note,
             dividends,
             bank,
             bank_rows,
@@ -1758,6 +1761,7 @@ impl Detail {
         self.cost.set_label(&detail.cost);
         self.cost_source.set_label(&detail.cost_source);
         self.mismatch.set_visible(detail.mismatch.is_some());
+        self.mismatch_warning.set_visible(detail.mismatch_warning);
         self.mismatch_label.set_label(detail.mismatch.as_deref().unwrap_or_default());
         self.show_mismatch_actions(if detail.mismatch.is_some() { &data.actions } else { &[] });
         self.duplicate.set_visible(data.duplicate.is_some());
@@ -1766,7 +1770,7 @@ impl Detail {
         set_optional(&self.bank_unused, detail.bank_unused.clone());
         set_optional(&self.realised, detail.realised.clone());
         style::mark_development(&self.realised, detail.realised_development);
-        set_optional(&self.after_taxes, detail.after_taxes.clone());
+        set_optional(&self.realised_note, detail.realised_note.clone());
         set_optional(&self.dividends, detail.dividends.clone());
         self.show_bank_rows(&detail.bank);
         self.show_chart(data.history.clone(), settings);
@@ -2479,6 +2483,7 @@ mod tests {
                 ),
                 figure("A {old}:{new} split would explain the difference.", &[("{old}", "1"), ("{new}", "100")]),
             )),
+            mismatch_warning: true,
             bank_unused: Some(figure(
                 "Your bank’s average purchase price: {price} (not used: your entries explain the whole position)",
                 &[("{price}", "1.234.567,89 €")],
@@ -2492,7 +2497,7 @@ mod tests {
                 figure("Taxes withheld {amount}", &[("{amount}", "123.456,78 €")]),
             )),
             realised_development: kontofux_app::development::Development::Worse,
-            after_taxes: Some(t("Sales without known taxes count with what was paid out after taxes.")),
+            realised_note: Some(t("Sales without known taxes count with what was paid out after taxes.")),
             dividends: Some(figure("Dividends received {amount}", &[("{amount}", "123.456,78 €")])),
             bank: kontofux_app::depot_bank_details::samples::everything(t),
         };
@@ -2501,6 +2506,7 @@ mod tests {
         let point = |day| BalancePoint {
             period_start: Date::new(2026, 6, day).unwrap(),
             balance: Money::from_minor(123_456_789, Currency::EUR),
+            missing: 0,
         };
         DetailData {
             name: LONG_NAME.repeat(3),
@@ -2559,7 +2565,7 @@ mod tests {
                     mismatch: None,
                     bank_unused: None,
                     realised: None,
-                    after_taxes: None,
+                    realised_note: None,
                     dividends: None,
                     bank: Vec::new(),
                     ..data.detail
@@ -2568,6 +2574,20 @@ mod tests {
                 detail.fill(&data, None, Settings::default());
                 assert_detail_fits(&detail, t, &format!("{case}, without figures"));
             });
+        });
+    }
+
+    #[test]
+    fn only_a_real_difference_has_a_warning_sign_in_the_detail() {
+        crate::display_test::with_gtk(|| {
+            let detail = Detail::new();
+            for warning in [true, false] {
+                let mut data = full_detail(&|text| text.to_string());
+                data.detail.mismatch_warning = warning;
+                detail.fill(&data, None, Settings::default());
+                assert!(detail.mismatch.get_visible(), "what is missing can be added either way");
+                assert_eq!(detail.mismatch_warning.get_visible(), warning);
+            }
         });
     }
 

@@ -48,12 +48,14 @@ use kontofux_banking_app::sync::SyncScope;
 use kontofux_core::depot::{PaymentLink, SecurityEntry};
 use kontofux_core::{Currency, Date, PriceUnit, QuantityKind, Settings, Transaction};
 
+use crate::date_row::DateRow;
 use crate::detail_row::detail_row;
 use crate::holdings_view::HoldingsAction;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::widgets::{self, mark_invalid};
 use crate::KontofuxWindow;
 use kontofux_app::change::Change;
+use kontofux_app::date_row::{first_day_label, first_day_rules, DateRules};
 use kontofux_app::depot_bank_details;
 use kontofux_app::depot_edit::{
     self, EntryChoice, EntryContext, EntryExtra, EntryField, EntryForm, EntryPrefill, SecurityField, SecurityForm,
@@ -200,12 +202,13 @@ struct EntryDialog {
     settings: Settings,
     today: Date,
     original: Option<SecurityEntry>,
-    securities: RefCell<Vec<SecurityChoice>>,
+    /// The security of each item of `security` (see [`offered_securities`]).
+    securities: RefCell<Vec<Option<SecurityChoice>>>,
     security: adw::ComboRow,
     edit_security: gtk::Button,
     kind: adw::ComboRow,
-    date: adw::EntryRow,
-    settlement_date: adw::EntryRow,
+    date: Rc<DateRow>,
+    settlement_date: Rc<DateRow>,
     quantity: adw::EntryRow,
     quantity_unit: gtk::Label,
     price: adw::EntryRow,
@@ -286,9 +289,11 @@ impl EntryDialog {
         };
 
         let security = plain_text::combo_row(&gettext("Security"));
+        let (securities, chosen) = offered_securities(securities, form.security_id);
         security.set_model(Some(&security_labels(&securities)));
         security.set_enable_search(true);
         security.set_expression(Some(widgets::string_expression()));
+        security.set_selected(chosen);
         let edit_security = gtk::Button::from_icon_name("document-edit-symbolic");
         edit_security.add_css_class("flat");
         edit_security.set_valign(gtk::Align::Center);
@@ -301,8 +306,9 @@ impl EntryDialog {
         kind.set_model(Some(&gtk::StringList::new(&kind_labels)));
         kind.set_selected(choice.index());
 
-        let date = plain_text::entry_row(&gettext("Trade Date"));
-        let settlement_date = plain_text::entry_row(&gettext("Settlement Date (Optional)"));
+        let (trade_rules, settlement_rules) = depot_edit::date_rules();
+        let date = DateRow::new(&gettext("Trade Date"), trade_rules, "");
+        let settlement_date = DateRow::new(&gettext("Settlement Date (Optional)"), settlement_rules, "");
         let quantity = plain_text::entry_row(&gettext("Quantity"));
         let quantity_unit = suffix_label();
         quantity.add_suffix(&quantity_unit);
@@ -326,7 +332,7 @@ impl EntryDialog {
         security.set_sensitive(!locks.security);
         kind.set_sensitive(!locks.kind);
         for row in [&date, &settlement_date] {
-            row.set_sensitive(!locks.dates);
+            row.row.set_sensitive(!locks.dates);
         }
         for row in [&quantity, &split_old, &split_new] {
             row.set_sensitive(!locks.quantity);
@@ -336,8 +342,8 @@ impl EntryDialog {
         let what = adw::PreferencesGroup::new();
         what.add(&security);
         what.add(&kind);
-        what.add(&date);
-        what.add(&settlement_date);
+        date.add_to(&what);
+        settlement_date.add_to(&what);
         if let Some(note) = depot_edit::lock_note(locks) {
             what.set_plain_description(&note);
         }
@@ -468,14 +474,14 @@ impl EntryDialog {
         if locks.dates {
             view.price.grab_focus();
         } else {
-            view.date.grab_focus();
+            view.date.row.grab_focus();
         }
     }
 
     fn entry_rows(&self) -> [&adw::EntryRow; 11] {
         [
-            &self.date,
-            &self.settlement_date,
+            &self.date.row,
+            &self.settlement_date.row,
             &self.quantity,
             &self.price,
             &self.fees,
@@ -489,9 +495,8 @@ impl EntryDialog {
     }
 
     fn fill(&self, form: &EntryForm) {
-        self.select_security(form.security_id);
-        self.date.set_text(&form.date);
-        self.settlement_date.set_text(&form.settlement_date);
+        self.date.set_date(form.date.day());
+        self.settlement_date.set_date(form.settlement_date.day());
         self.quantity.set_text(&form.quantity);
         self.price.set_text(&form.price);
         self.fees.set_text(&form.fees);
@@ -506,8 +511,8 @@ impl EntryDialog {
     fn form(&self) -> EntryForm {
         EntryForm {
             security_id: self.selected_security().map(|security| security.id),
-            date: self.date.text().to_string(),
-            settlement_date: self.settlement_date.text().to_string(),
+            date: self.date.entered(),
+            settlement_date: self.settlement_date.entered(),
             quantity: self.quantity.text().to_string(),
             price: self.price.text().to_string(),
             fees: self.fees.text().to_string(),
@@ -521,12 +526,16 @@ impl EntryDialog {
     }
 
     fn selected_security(&self) -> Option<SecurityChoice> {
-        self.securities.borrow().get(self.security.selected() as usize).cloned()
+        self.securities.borrow().get(self.security.selected() as usize).cloned().flatten()
     }
 
-    fn select_security(&self, id: Option<u64>) {
-        let index = id.and_then(|id| self.securities.borrow().iter().position(|security| security.id == id));
-        self.security.set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
+    /// Offers `securities`, with the one with the id `chosen` selected.
+    fn offer_securities(&self, securities: Vec<SecurityChoice>, chosen: Option<u64>) {
+        let (offered, selected) = offered_securities(securities, chosen);
+        let labels = security_labels(&offered);
+        self.securities.replace(offered);
+        self.security.set_model(Some(&labels));
+        self.security.set_selected(selected);
     }
 
     /// Offers the securities as they are now (Edit Security changed or
@@ -538,10 +547,7 @@ impl EntryDialog {
             return;
         };
         let chosen = self.selected_security().map(|security| security.id);
-        let labels = security_labels(&securities);
-        self.securities.replace(securities);
-        self.security.set_model(Some(&labels));
-        self.select_security(chosen);
+        self.offer_securities(securities, chosen);
         self.refresh();
     }
 
@@ -789,8 +795,8 @@ impl EntryDialog {
     fn row_of(&self, field: EntryField) -> &gtk::Widget {
         match field {
             EntryField::Security => self.security.upcast_ref(),
-            EntryField::Date => self.date.upcast_ref(),
-            EntryField::SettlementDate => self.settlement_date.upcast_ref(),
+            EntryField::Date => self.date.row.upcast_ref(),
+            EntryField::SettlementDate => self.settlement_date.row.upcast_ref(),
             EntryField::Quantity => self.quantity.upcast_ref(),
             EntryField::Price => self.price.upcast_ref(),
             EntryField::Fees => self.fees.upcast_ref(),
@@ -911,8 +917,23 @@ fn security_choices(database: &kontofux_core::Database) -> Vec<SecurityChoice> {
     securities
 }
 
-fn security_labels(securities: &[SecurityChoice]) -> gtk::StringList {
-    let labels: Vec<&str> = securities.iter().map(|security| security.label.as_str()).collect();
+/// The items the entry dialog offers for `securities`, and the position of the
+/// one with the id `chosen`. If that isn't among them, or none is chosen, a
+/// first item without a security asks to choose one: a combo row always has an
+/// item selected, and an entry must not go to whichever security is first.
+fn offered_securities(securities: Vec<SecurityChoice>, chosen: Option<u64>) -> (Vec<Option<SecurityChoice>>, u32) {
+    let position = chosen.and_then(|id| securities.iter().position(|security| security.id == id));
+    let choose = position.is_none().then_some(None);
+    let offered = choose.into_iter().chain(securities.into_iter().map(Some)).collect();
+    (offered, position.unwrap_or(0) as u32)
+}
+
+fn security_labels(securities: &[Option<SecurityChoice>]) -> gtk::StringList {
+    // Translators: in place of the security an entry of a securities account
+    // is for.
+    let choose = gettext("Choose a Security");
+    let labels: Vec<&str> =
+        securities.iter().map(|security| security.as_ref().map_or(&*choose, |security| &security.label)).collect();
     gtk::StringList::new(&labels)
 }
 
@@ -1287,10 +1308,11 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
         return;
     }
     let today = kontofux_app::dates::today();
-    let date = plain_text::entry_row(&gettext("Date"));
-    date.set_text(&kontofux_app::dates::format_date(today));
+    let too_late = gettext("Prices can’t be entered for a day still to come.");
+    let date = DateRow::new(&gettext("Date"), DateRules::new(&gettext("Date")).until(|today| today, &too_late), "");
+    date.set_date(Some(today));
     let date_group = adw::PreferencesGroup::new();
-    date_group.add(&date);
+    date.add_to(&date_group);
     let prices_group = plain_text::preferences_group(
         &gettext("Prices"),
         &gettext(
@@ -1320,32 +1342,22 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
     content.append(&page);
     content.append(&error);
     let (dialog, save) = form_dialog(&gettext("Update Prices"), &gettext("_Save"), &content);
-    submit_on_enter(&date, &save);
+    submit_on_enter(&date.row, &save);
     for row in &price_rows {
         submit_on_enter(row, &save);
     }
 
     let weak_dialog = dialog.downgrade();
     let weak_window = window.downgrade();
-    let date_row = date.clone();
     save.connect_clicked(move |_| {
         let (Some(dialog), Some(window)) = (weak_dialog.upgrade(), weak_window.upgrade()) else { return };
         error.set_visible(false);
-        mark_invalid(&date_row, false);
         for row in &price_rows {
             mark_invalid(row, false);
         }
-        let as_of = match kontofux_app::dates::parse_entry(&date_row.text(), today) {
+        let as_of = match date.read_required() {
             Ok(day) => day,
-            Err(problem) => {
-                let too_late = gettext("Prices can’t be entered for a day still to come.");
-                show_error(
-                    &error,
-                    &kontofux_app::dates::entry_error_message(problem, &gettext("Date"), &too_late, today),
-                );
-                mark_invalid(&date_row, true);
-                return;
-            }
+            Err(problem) => return show_error(&error, &problem),
         };
         let texts: Vec<String> = price_rows.iter().map(|row| row.text().to_string()).collect();
         let prices = match depot_edit::read_prices(&rows, &texts, settings.number_format()) {
@@ -1378,26 +1390,24 @@ fn present_prices_dialog(window: &KontofuxWindow, account_id: u64) {
 /// synchronizes it from then on.
 async fn fetch_older_movements(window: &KontofuxWindow, account_id: u64) {
     let today = kontofux_app::dates::today();
-    let calendar = gtk::Calendar::new();
-    if let Some(date) = crate::dates::to_glib(today.add_days(-HISTORY_PRESELECTION_DAYS)) {
-        calendar.select_day(&date);
-    }
+    let first_day = DateRow::new(&first_day_label(), first_day_rules(), "");
+    first_day.set_date(Some(today.add_days(-HISTORY_PRESELECTION_DAYS)));
     let dialog = adw::AlertDialog::new(
         Some(&gettext("Get Older Movements From Bank")),
         Some(&gettext(
             "Choose the first day to get purchases, sales and transfers for. Banks usually ask for a TAN to send movements older than 90 days, and many keep them for a limited time only.",
         )),
     );
-    dialog.set_extra_child(Some(&calendar));
     dialog.add_response("cancel", &gettext("_Cancel"));
     dialog.add_response("fetch", &gettext("_Get Movements"));
     dialog.set_response_appearance("fetch", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("fetch"));
     dialog.set_close_response("cancel");
+    first_day.ask_in(&dialog, "fetch");
     if dialog.choose_future(window).await != "fetch" {
         return;
     }
-    let from = crate::dates::from_glib(&calendar.date()).unwrap_or(today);
+    let Some(from) = first_day.date() else { return };
     crate::bank_sync::synchronize(window, SyncScope::Account(account_id), Some(from.min(today))).await;
 }
 
@@ -1415,6 +1425,25 @@ fn depot_response_label(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An entry without a security asks for one instead of taking the first.
+    #[test]
+    fn no_security_is_chosen_for_the_user() {
+        let securities = || -> Vec<SecurityChoice> {
+            let choice = |id| SecurityChoice { id, label: format!("{id}"), quantity_kind: QuantityKind::Units };
+            [7, 3, 9].map(choice).into()
+        };
+        let offered = |chosen| {
+            let (offered, selected) = offered_securities(securities(), chosen);
+            let ids: Vec<_> = offered.iter().map(|security| security.as_ref().map(|security| security.id)).collect();
+            (ids, selected)
+        };
+        assert_eq!(offered(Some(3)), (vec![Some(7), Some(3), Some(9)], 1));
+        // None was asked for, or it was removed meanwhile.
+        for chosen in [None, Some(4)] {
+            assert_eq!(offered(chosen), (vec![None, Some(7), Some(3), Some(9)], 0), "{chosen:?}");
+        }
+    }
 
     #[test]
     fn a_securities_account_s_name_answers_as_it_is_written() {

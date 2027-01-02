@@ -12,13 +12,20 @@
 // open, and an outcome that isn't certain is shown as "unknown" — never
 // as failed or done — with the advice to check with the bank.
 
-use kontofux_banking::{BankErrorKind, Capabilities, InstantStatus, PaymentOutcome, Response};
+use kontofux_banking::{BankErrorKind, Capabilities, PaymentOutcome, Response};
 use kontofux_banking_app::payments::Delivery;
-use kontofux_core::{PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings};
+use kontofux_core::extras::keys;
+use kontofux_core::recipients::sends_transfers;
+use kontofux_core::{
+    Database, NotSentReason, PayeeVerification, PaymentOrder, PaymentOrderKind, PaymentOrderState, Settings,
+};
 
+use crate::bank_prompts::payee_finding_stands_out;
 use crate::bank_service::BankFailure;
 use crate::dates::format_timestamp;
+use crate::detail_row::DetailTexts;
 use crate::i18n::gettext;
+use crate::instant_status::InstantTransferStatus;
 use crate::payment_form::format_amount;
 use crate::payment_orders_view::{not_sent_text, state_label};
 
@@ -52,6 +59,35 @@ pub fn unavailable_reason(capabilities: &Capabilities, feature: PaymentFeature) 
     })
 }
 
+/// The accounts a new transfer can be sent from (id, name, IBAN), in the
+/// sidebar's order: those that send transfers ([`sends_transfers`]), as for
+/// the "+" button.
+pub fn sender_accounts(database: &Database) -> Vec<(u64, String, Option<String>)> {
+    let accounts = database.account_groups.iter().flat_map(|group| &group.accounts);
+    accounts
+        .filter(|account| sends_transfers(database, account.id))
+        .map(|account| {
+            let iban = database.account_link(account.id).and_then(|link| link.iban.clone());
+            (account.id, account.name.clone(), iban)
+        })
+        .collect()
+}
+
+/// Why no sender is selected in a new transfer opened from the account
+/// `requested`: it sends no transfers. `None` if it does, or none was
+/// requested.
+pub fn cannot_send_text(database: &Database, requested: Option<u64>) -> Option<String> {
+    let account = database.account(requested?)?;
+    // Translators: {account} is the name of an account.
+    (!sends_transfers(database, account.id))
+        .then(|| gettext("Transfers can't be sent from “{account}”.").replace("{account}", &account.name))
+}
+
+/// What is missing in a new transfer whose sender the user hasn't chosen.
+pub fn no_sender_text() -> String {
+    gettext("Choose the account to send the money from.")
+}
+
 /// One similar order, for the reminder, e.g. "12,34 € to Erika on
 /// 16.11.2026, 14:05: Outcome unknown".
 pub fn similar_order_line(amount: &str, order: &PaymentOrder) -> String {
@@ -71,10 +107,9 @@ pub enum SendResult {
     Recorded {
         state: PaymentOrderState,
         outcome: Option<PaymentOutcome>,
-        payee_verification: Option<PayeeVerification>,
-        payee_warning_accepted: bool,
-        /// Where an accepted instant transfer stood.
-        instant_status: Option<InstantStatus>,
+        payee: PayeeResult,
+        /// Where an accepted instant transfer stands.
+        instant_status: Option<InstantTransferStatus>,
     },
     /// Not sent: the order couldn't be stored or saved first.
     NotStored(String),
@@ -234,6 +269,15 @@ pub fn blocked_by_unsettled_orders(result: &SendResult) -> bool {
     )
 }
 
+/// The row right below the result page's title: whether an instant transfer
+/// arrived. `None` for any other order. What a failure means says the text.
+pub fn result_status(result: &SendResult) -> Option<DetailTexts> {
+    match result {
+        SendResult::Recorded { instant_status, .. } => instant_status.map(InstantTransferStatus::result_row),
+        SendResult::NotStored(_) => None,
+    }
+}
+
 /// The result page's icon, title and text.
 pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static str, String, String) {
     let texts = subject_texts(summary.subject);
@@ -241,7 +285,7 @@ pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static st
     match result {
         SendResult::NotStored(reason) => ("dialog-error-symbolic", texts.not_sent_title, format!("{reason} {nothing}")),
         SendResult::Recorded { state, outcome, instant_status, .. } => match state {
-            PaymentOrderState::Accepted if *instant_status == Some(InstantStatus::Failed) => (
+            PaymentOrderState::Accepted if *instant_status == Some(InstantTransferStatus::Failed) => (
                 "dialog-warning-symbolic",
                 gettext("Instant Transfer Failed"),
                 // Translators: {amount} e.g. "12,50 €", {payee} a name.
@@ -251,25 +295,11 @@ pub fn result_texts(summary: &OrderSummary, result: &SendResult) -> (&'static st
                 .replace("{amount}", &summary.amount)
                 .replace("{payee}", &summary.payee),
             ),
-            PaymentOrderState::Accepted => {
-                let accepted =
-                    texts.accepted.replace("{amount}", &summary.amount).replace("{payee}", &summary.payee);
-                let arrived = match instant_status {
-                    Some(InstantStatus::Executed) => Some(gettext("The money is on the payee's account.")),
-                    Some(InstantStatus::InProcess) => {
-                        Some(gettext("Your bank was still processing the instant transfer when Kontofux last asked."))
-                    }
-                    Some(InstantStatus::Failed) | None => None,
-                };
-                (
-                    "object-select-symbolic",
-                    texts.accepted_title,
-                    match arrived {
-                        Some(arrived) => format!("{accepted} {arrived}"),
-                        None => accepted,
-                    },
-                )
-            }
+            PaymentOrderState::Accepted => (
+                "object-select-symbolic",
+                texts.accepted_title,
+                texts.accepted.replace("{amount}", &summary.amount).replace("{payee}", &summary.payee),
+            ),
             PaymentOrderState::Cancelled => (
                 "process-stop-symbolic",
                 gettext("Cancelled"),
@@ -308,24 +338,93 @@ pub(crate) fn with_bank_message(text: String, bank_message: Option<&str>) -> Str
     }
 }
 
-/// What the payee check found, for the result page.
-pub fn payee_result_text(verification: Option<&PayeeVerification>, warning_accepted: bool) -> Option<String> {
-    let text = match verification {
-        Some(PayeeVerification::Match) => gettext("The payee name matched the account."),
-        Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) => {
-            gettext("The payee name almost matched; the account holder is “{name}”.").replace("{name}", name)
+/// What came of the bank's payee check of an order, for the result page and
+/// Payment Orders.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PayeeResult {
+    pub verification: Option<PayeeVerification>,
+    /// The user confirmed what the bank wanted confirmed.
+    pub confirmed: bool,
+    /// The bank answered the check, but its result couldn't be read.
+    pub unreadable: bool,
+}
+
+impl PayeeResult {
+    /// Right after sending.
+    pub fn of_outcome(outcome: &kontofux_core::PaymentOutcome) -> Self {
+        Self {
+            verification: outcome.payee_verification.clone(),
+            confirmed: outcome.payee_warning_accepted,
+            unreadable: outcome.extras.has(keys::PAYEE_CHECK_UNREADABLE),
         }
-        Some(PayeeVerification::CloseMatch { suggested_name: None }) => gettext("The payee name almost matched."),
-        Some(PayeeVerification::NoMatch) => gettext("The payee name did not match the account."),
-        Some(PayeeVerification::NotPossible) => gettext("The payee name could not be checked."),
-        Some(PayeeVerification::NoDeviationReported) => {
-            gettext("Your bank reported no deviation of the payee name, but did not confirm it.")
+    }
+
+    /// Of a stored order.
+    pub fn of_order(order: &PaymentOrder) -> Self {
+        Self {
+            verification: order.payee_verification().cloned(),
+            confirmed: order.payee_warning_accepted(),
+            unreadable: order.extras().has(keys::PAYEE_CHECK_UNREADABLE),
         }
-        None if warning_accepted => String::new(),
-        None => return None,
+    }
+
+    /// Whether the user sent the order against a warning. Up to 0.0.8, a
+    /// match the bank wanted confirmed was recorded as one, too.
+    fn sent_anyway(&self) -> bool {
+        self.confirmed && self.verification != Some(PayeeVerification::Match)
+    }
+
+    /// Whether the bank answered a check at all. An order confirmed without
+    /// any result is one whose result couldn't be read: up to 0.0.8 nothing
+    /// else recorded that.
+    fn was_checked(&self) -> bool {
+        self.verification.is_some() || self.unreadable || self.confirmed
+    }
+
+    /// Whether the text has to stand out.
+    pub fn stands_out(&self) -> bool {
+        self.was_checked() && (self.sent_anyway() || payee_finding_stands_out(self.verification.as_ref()))
+    }
+
+    /// What the check found and whether the user sent the order anyway;
+    /// `None` if the bank checked nothing.
+    pub fn text(&self) -> Option<String> {
+        let found = match &self.verification {
+            Some(PayeeVerification::Match) => gettext("The payee name matched the account."),
+            Some(PayeeVerification::CloseMatch { suggested_name: Some(name) }) => {
+                gettext("The payee name almost matched; the account holder is “{name}”.").replace("{name}", name)
+            }
+            Some(PayeeVerification::CloseMatch { suggested_name: None }) => gettext("The payee name almost matched."),
+            Some(PayeeVerification::NoMatch) => gettext("The payee name did not match the account."),
+            Some(PayeeVerification::NotPossible) => gettext("The payee name could not be checked."),
+            Some(PayeeVerification::NoDeviationReported) => {
+                gettext("Your bank reported no deviation of the payee name, but did not confirm it.")
+            }
+            None if self.was_checked() => {
+                gettext("Your bank checked the payee name, but Kontofux couldn't read the result.")
+            }
+            None => return None,
+        };
+        Some(if self.sent_anyway() { format!("{found} {}", gettext("You chose to send it anyway.")) } else { found })
+    }
+}
+
+/// Whether the result page of an order of `kind` offers "Correct and Try
+/// Again", back to the form: for a new transfer that is recorded as
+/// cancelled, rejected or not sent. Never where the bank may have executed it
+/// (unknown, accepted, an instant transfer that failed afterwards), and not
+/// while orders nobody checked block every new one.
+pub fn offers_correction(kind: &PaymentOrderKind, result: &SendResult) -> bool {
+    let new_transfer = matches!(kind, PaymentOrderKind::Transfer | PaymentOrderKind::InstantTransfer);
+    let nothing_sent = match result {
+        SendResult::Recorded { state, .. } => match state {
+            PaymentOrderState::Cancelled | PaymentOrderState::Rejected { .. } => true,
+            PaymentOrderState::NotSent { reason, .. } => *reason != NotSentReason::OrdersUnsettled,
+            _ => false,
+        },
+        SendResult::NotStored(_) => false,
     };
-    let sent_anyway = warning_accepted.then(|| gettext("You chose to send it anyway."));
-    Some([Some(text), sent_anyway].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "))
+    new_transfer && nothing_sent && !blocked_by_unsettled_orders(result)
 }
 
 /// Whether the result page offers to save the payee to the address book:
@@ -342,6 +441,7 @@ mod tests {
     use kontofux_core::{BackendId, NotSentReason, PaymentRules, Timestamp};
 
     use super::*;
+    use crate::detail_row::StatusMark;
 
     fn capabilities(vop: bool, operations: SupportedOperations) -> Capabilities {
         Capabilities {
@@ -404,21 +504,14 @@ mod tests {
     }
 
     fn recorded(state: PaymentOrderState, outcome: Option<PaymentOutcome>) -> SendResult {
-        SendResult::Recorded {
-            state,
-            outcome,
-            payee_verification: None,
-            payee_warning_accepted: false,
-            instant_status: None,
-        }
+        SendResult::Recorded { state, outcome, payee: PayeeResult::default(), instant_status: None }
     }
 
-    fn instant(status: InstantStatus) -> SendResult {
+    fn instant(status: InstantTransferStatus) -> SendResult {
         SendResult::Recorded {
             state: PaymentOrderState::Accepted,
             outcome: Some(PaymentOutcome::Accepted),
-            payee_verification: None,
-            payee_warning_accepted: false,
+            payee: PayeeResult::default(),
             instant_status: Some(status),
         }
     }
@@ -431,7 +524,7 @@ mod tests {
         let not_sent = recorded(not_sent(NotSentReason::Network, None), None);
         for (result, is_new_payee, expected) in [
             (&accepted, true, true),
-            (&instant(InstantStatus::Executed), true, true),
+            (&instant(InstantTransferStatus::Received), true, true),
             (&accepted, false, false),
             (&unknown, true, false),
             (&rejected, true, false),
@@ -455,14 +548,36 @@ mod tests {
 
     #[test]
     fn an_instant_transfer_says_where_it_stands() {
-        let (_, title, text) = result_texts(&summary(), &instant(InstantStatus::Executed));
-        assert_eq!(title, "Transfer Sent");
-        assert!(text.contains("on the payee's account"), "{text}");
-        let (_, _, text) = result_texts(&summary(), &instant(InstantStatus::InProcess));
-        assert!(text.contains("still processing"), "{text}");
-        let (icon, title, text) = result_texts(&summary(), &instant(InstantStatus::Failed));
+        for (status, value) in [
+            (InstantTransferStatus::Received, "Received by Payee"),
+            (InstantTransferStatus::NotConfirmed, "Not Confirmed Yet"),
+            (InstantTransferStatus::NotReported, "Not Reported by Bank"),
+        ] {
+            let result = instant(status);
+            let row = result_status(&result).unwrap();
+            assert_eq!((row.title.as_str(), row.value.text.as_str()), ("Instant Transfer Status", value));
+            // The row says it, not one more sentence.
+            let (_, title, text) = result_texts(&summary(), &result);
+            assert_eq!(title, "Transfer Sent");
+            assert!(text.ends_with("It can't be undone."), "{text}");
+        }
+        let failed = instant(InstantTransferStatus::Failed);
+        let row = result_status(&failed).unwrap();
+        assert_eq!((row.value.text.as_str(), row.mark), ("Failed", Some(StatusMark::Failed)));
+        let (icon, title, text) = result_texts(&summary(), &failed);
         assert_eq!((icon, title.as_str()), ("dialog-warning-symbolic", "Instant Transfer Failed"));
         assert!(text.contains("come back"), "{text}");
+    }
+
+    #[test]
+    fn only_an_instant_transfer_has_a_status_row() {
+        for result in [
+            recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted)),
+            recorded(PaymentOrderState::Unknown, None),
+            SendResult::NotStored("disk full".into()),
+        ] {
+            assert_eq!(result_status(&result), None, "{result:?}");
+        }
     }
 
     #[test]
@@ -577,12 +692,138 @@ mod tests {
         assert!(line.starts_with("12,34 € to Erika Mustermann on ") && line.ends_with(": Checked"), "{line}");
     }
 
+    fn payee(verification: Option<PayeeVerification>, confirmed: bool, unreadable: bool) -> PayeeResult {
+        PayeeResult { verification, confirmed, unreadable }
+    }
+
     #[test]
     fn the_payee_check_is_reported_and_sending_anyway_stands_out() {
-        assert_eq!(payee_result_text(None, false), None);
+        let unchecked = payee(None, false, false);
+        assert_eq!((unchecked.text(), unchecked.stands_out()), (None, false));
         let close = PayeeVerification::CloseMatch { suggested_name: Some("Erika Musterfrau".into()) };
-        let text = payee_result_text(Some(&close), true).unwrap();
-        assert!(text.contains("Erika Musterfrau") && text.contains("anyway"), "{text}");
-        assert_eq!(payee_result_text(None, true).unwrap(), "You chose to send it anyway.");
+        for verification in [
+            close,
+            PayeeVerification::CloseMatch { suggested_name: None },
+            PayeeVerification::NoMatch,
+            PayeeVerification::NotPossible,
+            PayeeVerification::NoDeviationReported,
+        ] {
+            let sent = payee(Some(verification.clone()), true, false);
+            assert!(sent.text().unwrap().ends_with("You chose to send it anyway."), "{sent:?}");
+            assert!(sent.stands_out(), "{sent:?}");
+            let found = payee(Some(verification.clone()), false, false);
+            assert!(!found.text().unwrap().contains("anyway"), "{found:?}");
+            assert_eq!(found.stands_out(), verification != PayeeVerification::NoDeviationReported, "{found:?}");
+        }
+        let close = PayeeVerification::CloseMatch { suggested_name: Some("Erika Musterfrau".into()) };
+        assert!(payee(Some(close), true, false).text().unwrap().contains("“Erika Musterfrau”"));
+    }
+
+    /// Regression: "You chose to send it anyway" after a match, which 0.0.8
+    /// also recorded for orders that are in the database.
+    #[test]
+    fn a_confirmed_match_was_not_sent_anyway() {
+        for confirmed in [false, true] {
+            let result = payee(Some(PayeeVerification::Match), confirmed, false);
+            assert_eq!(result.text().unwrap(), "The payee name matched the account.");
+            assert!(!result.stands_out());
+        }
+    }
+
+    /// Regression: the check was left out, or only "You chose to send it
+    /// anyway" remained of it, also in orders 0.0.8 recorded.
+    #[test]
+    fn a_result_that_could_not_be_read_is_never_left_out() {
+        let unread = "Your bank checked the payee name, but Kontofux couldn't read the result.";
+        let anyway = format!("{unread} You chose to send it anyway.");
+        for (result, text) in [
+            (payee(None, false, true), unread),
+            (payee(None, true, true), anyway.as_str()),
+            (payee(None, true, false), anyway.as_str()),
+        ] {
+            assert_eq!(result.text().as_deref(), Some(text));
+            assert!(result.stands_out(), "{result:?}");
+        }
+    }
+
+    /// The result page and Payment Orders later say the same about it.
+    #[test]
+    fn an_unreadable_payee_check_is_kept_with_the_order() {
+        let mut database = kontofux_core::Database::empty();
+        let eur = kontofux_core::Currency::EUR;
+        let zero = kontofux_core::Money::zero(eur);
+        let account_id =
+            database.add_account("Bank", "Main Account".into(), kontofux_core::AccountType::Checking, zero);
+        let draft = kontofux_core::PaymentDraft {
+            account_id,
+            kind: PaymentOrderKind::Transfer,
+            payee_name: "Erika Mustermann".into(),
+            payee_iban: "DE02120300000000202051".into(),
+            payee_bic: None,
+            amount: kontofux_core::Money::from_minor(1_234, eur),
+            purpose: "Rent".into(),
+            end_to_end_reference: None,
+            requested_execution_date: None,
+        };
+        let rules = PaymentRules {
+            today: kontofux_core::Date::new(2026, 12, 16).unwrap(),
+            instant_transfers: false,
+            dated_transfers: false,
+        };
+        let now = Timestamp(1_797_400_000);
+        for unreadable in [true, false] {
+            let reference = || format!("KFX{unreadable}");
+            let order = PaymentOrder::validate_draft(&draft, rules, reference, now).unwrap();
+            let id = database.add_payment_order(order, now).unwrap();
+            let mut extras = kontofux_core::BankExtras::builder();
+            extras.mark(keys::PAYEE_CHECK_UNREADABLE, unreadable);
+            let outcome = kontofux_core::PaymentOutcome {
+                state: PaymentOrderState::Accepted,
+                payee_verification: None,
+                payee_warning_accepted: false,
+                instant_status: None,
+                extras: extras.build(),
+            };
+            let shown = PayeeResult::of_outcome(&outcome);
+            database.record_payment_outcome(id, outcome, now).unwrap();
+            assert_eq!(shown, payee(None, false, unreadable));
+            assert_eq!(PayeeResult::of_order(database.payment_order(id).unwrap()), shown);
+        }
+    }
+
+    #[test]
+    fn correcting_is_offered_only_where_a_new_transfer_was_not_sent() {
+        let cancelled = recorded(PaymentOrderState::Cancelled, Some(PaymentOutcome::Cancelled));
+        let rejected = recorded(PaymentOrderState::Rejected { reason: None }, None);
+        let not_sent_network = recorded(not_sent(NotSentReason::Network, None), None);
+        for kind in [PaymentOrderKind::Transfer, PaymentOrderKind::InstantTransfer] {
+            for result in [&cancelled, &rejected, &not_sent_network] {
+                assert!(offers_correction(&kind, result), "{kind:?} {result:?}");
+            }
+            let unsettled = BankError::new(BankErrorKind::OrdersUnsettled, "record full");
+            for result in [
+                recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Unknown)),
+                // The outcome is the recorded one, whatever the helper said.
+                recorded(PaymentOrderState::Unknown, Some(PaymentOutcome::Cancelled)),
+                recorded(PaymentOrderState::Sending, None),
+                recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Accepted)),
+                recorded(PaymentOrderState::Accepted, Some(PaymentOutcome::Cancelled)),
+                instant(InstantTransferStatus::Failed),
+                instant(InstantTransferStatus::Received),
+                recorded(not_sent(NotSentReason::OrdersUnsettled, None), None),
+                recorded(not_sent(NotSentReason::Other, None), Some(PaymentOutcome::NotSent(unsettled))),
+                SendResult::NotStored("disk full".into()),
+            ] {
+                assert!(!offers_correction(&kind, &result), "{kind:?} {result:?}");
+            }
+        }
+        let schedule = kontofux_core::StandingOrderSchedule {
+            period: kontofux_core::StandingOrderPeriod::Monthly,
+            cycle: 1,
+            execution_day: 1,
+            first_execution: None,
+            last_execution: None,
+        };
+        assert!(!offers_correction(&PaymentOrderKind::StandingOrder(schedule), &cancelled), "only New Transfer has it");
     }
 }

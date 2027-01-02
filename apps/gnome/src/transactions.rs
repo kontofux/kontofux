@@ -84,9 +84,11 @@ use crate::first_screen;
 use crate::plain_text::{self, PlainDescriptionExt};
 use crate::row_model::RowModel;
 use crate::row_stack::RowStack;
+use crate::side_by_side::side_by_side;
 use crate::style;
 use crate::transfer_shortcut::{AddButton, TargetsSource};
 use crate::widgets::set_tooltip_of_new;
+use kontofux_app::add_button::AddOptions;
 use kontofux_app::bank_details::Section;
 use kontofux_app::dates;
 use kontofux_app::depot_payments::{record_kind, record_label, RecordKind};
@@ -97,8 +99,8 @@ use kontofux_app::search_text::SharedName;
 use kontofux_app::search_warmup::{self, Job, RowsState, SearchWarmup, Steps};
 use kontofux_app::transaction_details::TransactionDetails;
 use kontofux_app::transaction_rows::{
-    neighbour, row_subtitle, row_title, source_text, CategoryLabel, CategorySource, CategoryText, MonthKey, Row,
-    RowFilter, RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
+    neighbour, row_subtitle, row_title, source_text, CategoryLabel, CategorySource, CategoryText, DayHeading, MonthKey,
+    Row, RowFilter, RowNames, RowSelection, SortOrder, TransactionRow, TransferLabel,
 };
 
 /// A batch edit of the selected transactions.
@@ -312,6 +314,9 @@ impl Headings {
 struct State {
     /// The headings' texts.
     headings: Headings,
+    /// The balance at the end of each day it is known for, shown in the
+    /// days' headings (see [`TransactionsView::set_balances`]).
+    balances: RefCell<HashMap<kontofux_core::Date, kontofux_core::Money>>,
     /// The rows; changed only through `model`.
     list: Rc<RefCell<RowList>>,
     /// The list view's model of the rows `list` shows.
@@ -587,6 +592,7 @@ impl State {
             }
             self.waiting.borrow_mut().remove(&item);
             if let Some(row) = item.item().as_ref().and_then(RowModel::row_of) {
+                self.describe(&item, &row);
                 self.widgets_of(&item).bind(row, self);
             }
         }
@@ -594,17 +600,40 @@ impl State {
 
     /// Shows every row on screen anew (in another number format).
     fn bind_again(&self) {
-        let items: Vec<Rc<ItemWidgets>> = self.items.borrow().values().cloned().collect();
-        for widgets in items {
+        self.bind_again_if(|_| true);
+    }
+
+    /// Shows the rows on screen that are `chosen` anew.
+    fn bind_again_if(&self, chosen: impl Fn(&Row) -> bool) {
+        let items: Vec<(gtk::ListItem, Rc<ItemWidgets>)> =
+            self.items.borrow().iter().map(|(item, widgets)| (item.clone(), Rc::clone(widgets))).collect();
+        for (item, widgets) in items {
             let row = widgets.bound.borrow().clone();
-            if let Some(row) = row {
+            if let Some(row) = row.filter(&chosen) {
+                self.describe(&item, &row);
                 widgets.bind(row, self);
             }
         }
     }
 
+    /// The heading of the day `date`.
+    fn day_heading(&self, date: kontofux_core::Date) -> DayHeading {
+        let balance = self.balances.borrow().get(&date).copied();
+        DayHeading::of(&self.headings.day(date), balance, self.settings.get())
+    }
+
+    /// Makes `item` with `row` take the keyboard focus or not, and say what
+    /// it is. The focus is for the row's own controls. A day's heading has
+    /// none, but the arrow keys, Tab and the Page keys go from item to item
+    /// and stop before one that can't take the focus.
+    fn describe(&self, item: &gtk::ListItem, row: &Row) {
+        let day = if let Row::Day(date) = row { Some(self.day_heading(*date).spoken) } else { None };
+        item.set_focusable(day.is_some());
+        item.set_accessible_label(day.as_deref().unwrap_or_default());
+    }
+
     /// Ends catching up with a change: sizes the columns, shows every row
-    /// anew in another number format (`reformat`), lets go of what is gone and
+    /// anew in other formats (`reformat`), lets go of what is gone and
     /// lets the search warm-up look at the new rows.
     fn caught_up(self: &Rc<Self>, reformat: bool) {
         let amount_chars = self.list.borrow().amounts().chars(self.settings.get());
@@ -803,6 +832,7 @@ impl TransactionsView {
         let list = Rc::new(RefCell::new(RowList::default()));
         let state = Rc::new(State {
             headings: Headings::default(),
+            balances: RefCell::default(),
             model: RowModel::new(Rc::clone(&list)),
             list,
             expanded: RefCell::default(),
@@ -908,10 +938,9 @@ impl TransactionsView {
         view
     }
 
-    /// Offers transfers from `sender` on the "+" button (see
-    /// `crate::transfer_shortcut::sender_of`), or only "Add Transaction".
-    pub(crate) fn set_transfer_sender(&self, sender: Option<u64>) {
-        self.add.set_sender(sender);
+    /// What the "+" button offers for the accounts shown.
+    pub(crate) fn set_add_options(&self, options: AddOptions) {
+        self.add.set_options(options);
     }
 
     /// The widget to put on the Transactions tab.
@@ -926,11 +955,12 @@ impl TransactionsView {
     /// otherwise.
     pub(crate) fn catch_up(&self, catch_up: CatchUp, source: &Source<'_>, to_top: bool) {
         let names = RowNames::of(source.database);
-        // Rows show amounts in the number format; colours follow the CSS.
-        // Their menus offer recording as purchases once there is a
-        // securities account.
-        let mut reformat = self.state.settings.replace(source.settings).number_format()
-            != source.settings.number_format()
+        // Rows show amounts in the number format and their details dates in
+        // the date format; colours follow the CSS. Their menus offer
+        // recording as purchases once there is a securities account.
+        let shown = self.state.settings.replace(source.settings);
+        let mut reformat = shown.number_format() != source.settings.number_format()
+            || shown.date_style != source.settings.date_style
             || self.state.has_depots.replace(names.has_depots) != names.has_depots;
         let mut to_top = to_top;
         // Other accounts' rows replace all.
@@ -995,6 +1025,17 @@ impl TransactionsView {
         }
     }
 
+    /// Shows `balances`, the balance of the accounts shown at the end of each
+    /// day it is known for (`Database::balances_per_day`), in the days'
+    /// headings. Kept beside the rows: one new transaction changes the
+    /// balance of many days, but only the headings on screen are filled in
+    /// again. Call it when a balance or the accounts change, before
+    /// [`Self::catch_up`]; a search or filter changes none.
+    pub(crate) fn set_balances(&self, balances: Vec<(kontofux_core::Date, kontofux_core::Money)>) {
+        self.state.balances.replace(balances.into_iter().collect());
+        self.state.bind_again_if(|row| matches!(row, Row::Day(_)));
+    }
+
     /// Shows transaction `id` in the list (once it is loaded, if it isn't
     /// yet): its month opened, the row expanded, scrolled to and focused. A
     /// search that hides it is cleared.
@@ -1052,6 +1093,7 @@ impl TransactionsView {
         let steps = self.state.warmup.borrow_mut().reset();
         self.state.take_steps(steps);
         self.state.headings.clear();
+        self.state.balances.take();
         for widgets in self.state.items.borrow().values() {
             widgets.blank();
         }
@@ -1413,12 +1455,7 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
         let Some(row) = item.item().as_ref().and_then(RowModel::row_of) else {
             return;
         };
-        // The keyboard focus is for the row's own controls. A day's heading
-        // has none, but the arrow keys, Tab and the Page keys go from item
-        // to item and stop before one that can't take the focus.
-        let day = if let Row::Day(date) = row { Some(state.headings.day(date)) } else { None };
-        item.set_focusable(day.is_some());
-        item.set_accessible_label(day.as_deref().unwrap_or_default());
+        state.describe(item, &row);
         if state.may_wait(item) {
             state.wait(item, &row);
         } else {
@@ -1432,6 +1469,8 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             return;
         };
         state.waiting.borrow_mut().remove(item);
+        // It may name a balance.
+        item.set_accessible_label("");
         let widgets = state.items.borrow().get(item).cloned();
         if let Some(widgets) = widgets {
             widgets.unbind();
@@ -1450,6 +1489,11 @@ fn row_factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
 /// Where the payees start in a row: after its margin, the dot's slot and
 /// the spacings around it.
 const PAYEE_START: i32 = 34;
+/// Where the amounts end in a row with a menu button's column: before it, the
+/// row's arrow and the spacings around them. A day's balance ends there.
+const AMOUNT_END: i32 = 79;
+/// The same without that column.
+const AMOUNT_END_TIGHT: i32 = 39;
 
 /// The widgets of one list item: one of each row kind, the bound one shown.
 struct ItemWidgets {
@@ -1457,7 +1501,10 @@ struct ItemWidgets {
     month: gtk::Button,
     month_label: gtk::Label,
     chevron: gtk::Image,
+    /// A day's heading: the date, and the balance at its end.
+    day_heading: gtk::Box,
     day: gtk::Label,
+    day_balance: gtk::Label,
     transaction: adw::ExpanderRow,
     /// Shown in the selection mode.
     select: gtk::CheckButton,
@@ -1526,16 +1573,26 @@ impl ItemWidgets {
         month.add_css_class("flat");
         month.add_css_class("kontofux-month-header");
 
-        let day = gtk::Label::builder()
-            .halign(gtk::Align::Start)
-            .wrap(true)
-            .xalign(0.0)
-            .margin_start(PAYEE_START)
-            .margin_top(12)
-            .margin_bottom(2)
-            .build();
-        day.add_css_class("caption-heading");
-        day.add_css_class("dim-label");
+        let day = gtk::Label::builder().halign(gtk::Align::Start).wrap(true).xalign(0.0).build();
+        // As discreet as the date, also below zero: no figure to mistake for
+        // a transaction's.
+        let day_balance = gtk::Label::builder().wrap(true).xalign(1.0).visible(false).build();
+        for label in [&day, &day_balance] {
+            label.add_css_class("caption-heading");
+            label.add_css_class("dim-label");
+        }
+        day_balance.add_css_class("numeric");
+        set_tooltip_of_new(&day_balance, &gettext("Balance at the end of this day"));
+        // The list item says both (`State::describe`).
+        for label in [&day, &day_balance] {
+            label.set_accessible_role(gtk::AccessibleRole::Presentation);
+        }
+        // Where both don't fit in a line, the balance is below the date.
+        let day_heading = side_by_side(&[day.upcast_ref(), day_balance.upcast_ref()]);
+        day_heading.set_margin_start(PAYEE_START);
+        day_heading.set_margin_end(AMOUNT_END);
+        day_heading.set_margin_top(12);
+        day_heading.set_margin_bottom(2);
 
         let transaction = plain_text::expander_row("", "");
         // The purpose in a paragraph; the expanded row has all of it.
@@ -1608,14 +1665,16 @@ impl ItemWidgets {
         // second one before the first.
         transaction.add_suffix(&trailing);
 
-        let stack = RowStack::new(&[month.upcast_ref(), day.upcast_ref(), transaction.upcast_ref()]);
+        let stack = RowStack::new(&[month.upcast_ref(), day_heading.upcast_ref(), transaction.upcast_ref()]);
 
         let widgets = Rc::new(ItemWidgets {
             stack,
             month,
             month_label,
             chevron,
+            day_heading,
             day,
+            day_balance,
             transaction,
             select,
             unreviewed,
@@ -1645,6 +1704,7 @@ impl ItemWidgets {
 
     /// Sizes and places the row's columns, the same in every row.
     fn set_columns(&self, columns: Columns) {
+        self.day_heading.set_margin_end(if columns.menu_column() { AMOUNT_END } else { AMOUNT_END_TIGHT });
         self.amount.set_width_chars(columns.amount_chars);
         let place: &gtk::Box = match columns.category_chars() {
             Some(chars) => {
@@ -1966,7 +2026,10 @@ impl ItemWidgets {
             }
             Row::Day(date) => {
                 self.day.set_label(&state.headings.day(date));
-                self.stack.show(&self.day);
+                let balance = state.day_heading(date).balance;
+                self.day_balance.set_visible(balance.is_some());
+                self.day_balance.set_label(balance.as_deref().unwrap_or_default());
+                self.stack.show(&self.day_heading);
             }
             Row::Transaction(row) => {
                 self.clear_details();
@@ -2071,6 +2134,7 @@ impl ItemWidgets {
         self.transfer_icon.set_visible(false);
         self.month_label.set_label("");
         self.day.set_label("");
+        self.day_balance.set_label("");
         // The check box's name holds the counterparty.
         self.select.reset_property(gtk::AccessibleProperty::Label);
     }
@@ -2760,12 +2824,16 @@ mod tests {
                 let _scaled = crate::display_test::text_scale(scale);
                 let widgets = ItemWidgets::new(&view.state);
                 // As long as in other languages.
-                for (heading, text) in
-                    [(&widgets.month_label, "Septiembre de 2026"), (&widgets.day, "Donnerstag, 24. September 2026")]
-                {
+                let texts = [
+                    (&widgets.month_label, "Septiembre de 2026"),
+                    (&widgets.day, "Donnerstag, 24. September 2026"),
+                    (&widgets.day_balance, "-1.234.567,89 €"),
+                ];
+                for (heading, text) in texts {
                     heading.set_label(text);
                 }
-                for heading in [widgets.month.upcast_ref::<gtk::Widget>(), widgets.day.upcast_ref()] {
+                widgets.day_balance.set_visible(true);
+                for heading in [widgets.month.upcast_ref::<gtk::Widget>(), widgets.day_heading.upcast_ref()] {
                     let least = heading.measure(gtk::Orientation::Horizontal, -1).0;
                     assert!(least <= 360 - 2 * 16, "{scale}: {least}");
                     for room in [360 - 2 * 16, 600, 900] {
@@ -2774,6 +2842,73 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    /// The balances of the days are beside the rows: other ones reach the
+    /// headings on screen, their list items' names and nothing else.
+    #[test]
+    fn the_days_show_their_balances_discreetly() {
+        crate::display_test::with_gtk(|| {
+            let database = big_database(BigDatabase { accounts: 1, years: 1, per_month: 2 });
+            let (view, _, window) = unopened_view();
+            let today = kontofux_core::Date::new(2026, 12, 31).unwrap();
+            let source =
+                Source { database: &database, account_ids: None, analysis: None, settings: Settings::default() };
+            let days = || {
+                let items = view.state.items.borrow();
+                let days = items.iter().filter(|(_, widgets)| matches!(*widgets.bound.borrow(), Some(Row::Day(_))));
+                let mut days: Vec<(u32, String, bool, String, String)> = days
+                    .map(|(item, widgets)| {
+                        let balance = &widgets.day_balance;
+                        let shown = (balance.get_visible(), balance.label().into());
+                        (item.position(), widgets.day.label().into(), shown.0, shown.1, item.accessible_label().into())
+                    })
+                    .collect();
+                days.sort_unstable();
+                days
+            };
+            view.catch_up(CatchUp::Reload, &source, false);
+            assert!(!days().is_empty());
+            for (_, date, shown, balance, name) in days() {
+                assert_eq!((shown, balance.as_str(), &name), (false, "", &date), "not known");
+            }
+
+            let balances = database.balances_per_day(None, today);
+            view.set_balances(balances.clone());
+
+            let headings: HashSet<(String, DayHeading)> = balances
+                .iter()
+                .map(|&(day, balance)| {
+                    let date = dates::format_long_date(day);
+                    (date.clone(), DayHeading::of(&date, Some(balance), Settings::default()))
+                })
+                .collect();
+            let all_right = || {
+                days().into_iter().all(|(_, date, shown, balance, spoken)| {
+                    headings.contains(&(date, DayHeading { balance: shown.then_some(balance), spoken }))
+                })
+            };
+            assert!(all_right(), "{:?}", days());
+            // A filter hides days, but changes no balance.
+            let before = view.state.model.n_items();
+            view.state.change_filter(|filter| filter.unreviewed_only = true);
+            assert!(view.state.model.n_items() < before && !days().is_empty() && all_right(), "{:?}", days());
+            // Never the red of a negative amount: not to be mistaken for one.
+            let negative = balances.iter().map(|(day, _)| (*day, Money::from_minor(-1, Currency::EUR))).collect();
+            view.set_balances(negative);
+            let items = view.state.items.borrow();
+            for widgets in items.values().filter(|widgets| widgets.day_balance.get_visible()) {
+                assert_eq!(widgets.day_balance.css_classes(), {
+                    let mut classes = widgets.day.css_classes();
+                    classes.push("numeric".into());
+                    classes
+                });
+            }
+            drop(items);
+            view.clear();
+            assert!(view.state.balances.borrow().is_empty());
+            window.destroy();
         });
     }
 
@@ -2923,9 +3058,21 @@ mod tests {
             bound(mixed_rows().swap_remove(0));
             let payee = span(&widgets, &find(widgets.transaction.upcast_ref(), "title").unwrap()).0;
             let arrow = span(&widgets, &find(widgets.transaction.upcast_ref(), "expander-row-arrow").unwrap());
+            let amount = span(&widgets, &widgets.amount).1;
 
-            bound(Row::Day(kontofux_core::Date::new(2026, 5, 1).unwrap()));
+            let day = kontofux_core::Date::new(2026, 5, 1).unwrap();
+            view.set_balances(vec![(day, Money::from_minor(-123_456, Currency::EUR))]);
+            bound(Row::Day(day));
             assert_eq!(span(&widgets, &widgets.day).0, payee);
+            assert_eq!(span(&widgets, &widgets.day_balance).1, amount, "a day's balance ends where the amounts do");
+            for width in [WidthClass::Tight, WidthClass::Narrow, WidthClass::Medium] {
+                state.set_columns(Columns { width, ..state.columns.get() });
+                widgets.set_columns(state.columns.get());
+                bound(mixed_rows().swap_remove(0));
+                let amount = span(&widgets, &widgets.amount).1;
+                bound(Row::Day(day));
+                assert_eq!(span(&widgets, &widgets.day_balance).1, amount, "{width:?}");
+            }
             bound(Row::Month((2026, 5)));
             assert_eq!(span(&widgets, &widgets.month_label).0, payee);
             assert_eq!(span(&widgets, &widgets.chevron), arrow);

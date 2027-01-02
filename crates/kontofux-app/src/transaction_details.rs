@@ -24,6 +24,7 @@
 // IBAN, and the row says so.
 
 use crate::i18n::gettext;
+use crate::instant_status::InstantTransferStatus;
 use kontofux_core::extras::keys;
 use kontofux_core::reports::{Transfer, TransferCounterpart, TransferFound};
 use kontofux_core::sepa::{normalize_iban, validate_any_iban};
@@ -65,8 +66,10 @@ pub fn transaction_details(database: &Database, tx: &Transaction, context: Detai
     TransactionDetails {
         payment: [
             possible_duplicate_row(tx).into_iter().collect(),
+            also_reported_row(tx).into_iter().collect(),
             other_side_rows(database, tx, context.transfer),
             bank_details::amount_rows(tx, settings),
+            instant_status_row(database, tx).into_iter().collect(),
             bank_details::return_rows(tx),
             payment_rows(tx),
             bank_details::purpose_rows(&tx.extras, settings),
@@ -100,10 +103,36 @@ fn possible_duplicate_row(tx: &Transaction) -> Option<DetailTexts> {
         DetailTexts::new(
             crate::transaction_rows::possible_duplicate_label(),
             &gettext(
-                "When this entry was imported, the account had a booking from another source that looks the same. If it is the same booking, delete one of them; if not, mark this one reviewed.",
+                "When this transaction was added, the account had a booking from another source that looks the same. If it is the same booking, delete one of them; if not, mark this one reviewed.",
             ),
         )
     })
+}
+
+/// How the bank reports a booking the account has from a file or an earlier
+/// connection, where its own was left out as the same one: a wrong match shows
+/// here, and nowhere else. `None` for any other.
+fn also_reported_row(tx: &Transaction) -> Option<DetailTexts> {
+    let reported = kontofux_core::also_reported(tx)?;
+    let day = format_date(reported.day);
+    let text = match &reported.counterparty {
+        // Translators: how the bank reports a booking: its day and who the
+        // money went to or came from.
+        Some(name) => gettext("On {date}: {name}").replace("{date}", &day).replace("{name}", name),
+        None => gettext("On {date}").replace("{date}", &day),
+    };
+    // Translators: heads the bank's version of a booking that the account
+    // has from a statement file or an earlier connection already, and that
+    // was therefore left out.
+    Some(DetailTexts::new(gettext("Also Reported by Your Bank"), &text))
+}
+
+/// Whether the instant transfer sent with Kontofux that `tx` booked arrived;
+/// `None` for any other transaction (of a transfer sent elsewhere Kontofux
+/// knows no status).
+fn instant_status_row(database: &Database, tx: &Transaction) -> Option<DetailTexts> {
+    let order = database.payment_order_booked_by(tx.id)?;
+    InstantTransferStatus::of_order(order).map(InstantTransferStatus::recorded_row)
 }
 
 // ---------------------------------------------------------------------------
@@ -410,8 +439,8 @@ fn code_rows(tx: &Transaction) -> Vec<DetailTexts> {
 #[cfg(test)]
 mod tests {
     use kontofux_core::{
-        AccountType, BookingStatus, Currency, Date, ImportFormat, Money, PaymentDraft, PaymentOrder, PaymentOrderKind,
-        PaymentRules, Timestamp, TransactionProvenance,
+        AccountType, BookingStatus, Currency, Date, ImportFormat, InstantStatus, Money, PaymentDraft, PaymentOrder,
+        PaymentOrderKind, PaymentOrderState, PaymentOutcome, PaymentRules, Timestamp, TransactionProvenance,
     };
 
     use super::*;
@@ -454,9 +483,15 @@ mod tests {
     /// Sends 123,45 € from the main account to Erika and returns the order's
     /// reference.
     fn send(database: &mut Database) -> String {
+        send_as(database, PaymentOrderKind::Transfer, None)
+    }
+
+    /// As [`send`], as an order of `kind` for which the bank reported the
+    /// `instant_status`.
+    fn send_as(database: &mut Database, kind: PaymentOrderKind, instant_status: Option<InstantStatus>) -> String {
         let draft = PaymentDraft {
             account_id: 1,
-            kind: PaymentOrderKind::Transfer,
+            kind,
             payee_name: "Erika Mustermann".into(),
             payee_iban: PAYEE_IBAN.into(),
             payee_bic: text("BYLADEM1001"),
@@ -465,18 +500,34 @@ mod tests {
             end_to_end_reference: None,
             requested_execution_date: None,
         };
-        let rules = PaymentRules { today: day(16), instant_transfers: false, dated_transfers: false };
+        let rules = PaymentRules { today: day(16), instant_transfers: true, dated_transfers: false };
         let order = PaymentOrder::validate_draft(&draft, rules, || "KFXREFERENCE".into(), NOW).unwrap();
         let id = database.add_payment_order(order, NOW).unwrap();
-        database.confirm_payment_accepted(id, NOW).unwrap();
+        let outcome = PaymentOutcome {
+            state: PaymentOrderState::Accepted,
+            payee_verification: None,
+            payee_warning_accepted: false,
+            instant_status,
+            extras: kontofux_core::BankExtras::default(),
+        };
+        database.record_payment_outcome(id, outcome, NOW).unwrap();
         database.payment_order(id).unwrap().end_to_end_reference().to_owned()
     }
 
     /// The booking of the transfer [`send`] sent, as `tx` has it otherwise,
     /// in a database that has recognised it.
     fn booked(tx: Transaction) -> (Database, Transaction) {
+        booked_as(tx, PaymentOrderKind::Transfer, None)
+    }
+
+    /// As [`booked`], of a transfer sent with [`send_as`].
+    fn booked_as(
+        tx: Transaction,
+        kind: PaymentOrderKind,
+        instant_status: Option<InstantStatus>,
+    ) -> (Database, Transaction) {
         let mut database = database();
-        let reference = send(&mut database);
+        let reference = send_as(&mut database, kind, instant_status);
         let tx =
             Transaction { amount: eur(-12_345), booking_date: day(17), end_to_end_reference: Some(reference), ..tx };
         let id = database.add_transaction(1, tx).unwrap();
@@ -515,8 +566,13 @@ mod tests {
             ..Transaction::default()
         };
         let rows = shown(&transaction_details(&Database::default(), &tx, DetailsContext::default()).payment);
-        assert!(rows[0].starts_with("Possible duplicate: When this entry was imported"), "{rows:#?}");
+        assert!(rows[0].starts_with("Possible duplicate: When this transaction was added"), "{rows:#?}");
         assert!(rows.contains(&"Card Holder: Erika Mustermann".to_owned()), "{rows:#?}");
+        let mut extras = kontofux_core::BankExtras::builder();
+        extras.text(keys::ALSO_REPORTED_AS, "2 2026-05-17 fp1:00112233445566778899aabbccddeeff#0 B1\nCAFE 12");
+        let noted = Transaction { extras: extras.build(), ..tx.clone() };
+        let rows = shown(&transaction_details(&Database::default(), &noted, DetailsContext::default()).payment);
+        assert_eq!(rows[0], "Also Reported by Your Bank: On 2026-05-17: CAFE 12");
         let plain = Transaction { extras: kontofux_core::BankExtras::default(), ..tx };
         let rows = shown(&transaction_details(&Database::default(), &plain, DetailsContext::default()).payment);
         assert!(rows.iter().all(|row| !row.starts_with("Possible") && !row.starts_with("Card Holder")), "{rows:#?}");
@@ -911,6 +967,36 @@ mod tests {
         };
         let expected = ["Counterparty: PayPal Europe", "Ultimate Counterparty: Bookshop Example"];
         assert_eq!(other_side(&database(), &tx, None), expected);
+    }
+
+    #[test]
+    fn a_booked_instant_transfer_says_whether_it_arrived_below_the_recipient() {
+        let statuses = [
+            (Some(InstantStatus::Executed), "Received by Payee"),
+            (Some(InstantStatus::InProcess), "Not Confirmed When Last Asked"),
+            (Some(InstantStatus::Failed), "Failed"),
+            // The booking alone doesn't make it received.
+            (None, "Not Reported by Bank"),
+        ];
+        for (reported, expected) in statuses {
+            let tx = Transaction { purpose: "Rechnung 4711".into(), ..Transaction::default() };
+            let (database, tx) = booked_as(tx, PaymentOrderKind::InstantTransfer, reported);
+            let rows = transaction_details(&database, &tx, DetailsContext::default()).payment;
+            let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+            let at = titles.iter().position(|title| *title == "Instant Transfer Status").expect("shown");
+            assert_eq!(rows[at].value.text, expected);
+            assert_eq!(titles[at - 1], "Recipient BIC", "{titles:?}");
+            assert_eq!(titles[at + 1], "Purpose", "{titles:?}");
+        }
+    }
+
+    #[test]
+    fn a_transaction_without_an_instant_transfer_has_no_instant_status() {
+        let elsewhere = Transaction { account_id: 1, amount: eur(-12_345), ..Transaction::default() };
+        for (database, tx) in [booked(Transaction::default()), (database(), elsewhere)] {
+            let rows = shown(&transaction_details(&database, &tx, DetailsContext::default()).payment);
+            assert!(rows.iter().all(|row| !row.starts_with("Instant Transfer Status")), "{rows:#?}");
+        }
     }
 
     /// The payee of a sent transfer doesn't go with the order's record.

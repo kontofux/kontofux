@@ -122,7 +122,11 @@ pub fn runner(scratch: &Scratch, args: &[&std::ffi::OsStr], input: &str) -> Outp
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    // A runner that ends without reading its input (refused arguments, no
+    // terminal to ask on) closes the pipe: what it printed is the result.
+    if let Err(e) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().unwrap()
 }
 

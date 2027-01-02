@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::calc::{self, QuantityMatch};
+use super::confirmed::Record;
 use super::{ledger, EntryDraft, EntryKind, PaymentLink, SnapshotSource};
 use crate::database::{period_key, period_start};
 use crate::{BalancePeriod, BalancePoint, Database, Date, Money, MoneyError, Quantity, MAX_BALANCE_POINTS};
@@ -76,6 +77,7 @@ impl Database {
                 Some(BalancePoint {
                     period_start: period_start(key, period),
                     balance: Money::from_minor(known?, currency),
+                    missing: 0,
                 })
             })
             .collect()
@@ -109,11 +111,16 @@ impl Database {
 
     /// The day a purchase the entries of the security `security_id` lack
     /// (compared with the bank statement that tells about it, see
-    /// [`Self::position_statement`]) most likely took
-    /// place: the purchase day the bank reports for the position, else the
-    /// day before the oldest entry of the security, else the day before
-    /// the statement; never after the statement. `None` without a bank
-    /// statement.
+    /// [`Self::position_statement`]) most likely took place; never after the
+    /// statement, `None` without a bank statement.
+    ///
+    /// Sales use the oldest purchases first, so it matters on which side of
+    /// the known ones it is. If the entries never added up to what the bank
+    /// held, it is from before them: the day before the oldest entry, or the
+    /// purchase day the bank reports if that is earlier (some report the
+    /// latest one). If they once did, it is newer than that statement: the
+    /// day reported if it is after it and not after the next statement, else
+    /// the day before that one.
     pub fn missing_entry_date(&self, account_id: u64, security_id: u64) -> Option<Date> {
         let statement = self.bank_statement(account_id, security_id)?;
         let reported = statement
@@ -121,13 +128,17 @@ impl Database {
             .iter()
             .find(|position| position.security_id == security_id)
             .and_then(|position| position.bank_purchase_date);
+        if let Some((agreed, lacking)) = Record::of(self, account_id, security_id).lacking_since() {
+            let reported = reported.filter(|day| agreed < *day && *day <= lacking);
+            return Some(reported.unwrap_or(lacking.add_days(-1).max(agreed.add_days(1))));
+        }
         let oldest = self
             .security_entries(account_id)
             .filter(|entry| entry.security_id == security_id)
-            .map(|entry| entry.date)
-            .min()
-            .map(|date| date.add_days(-1));
-        Some(reported.or(oldest).unwrap_or(statement.as_of.add_days(-1)).min(statement.as_of))
+            .map(|entry| entry.date.add_days(-1))
+            .min();
+        let day = oldest.into_iter().chain(reported).min().unwrap_or(statement.as_of.add_days(-1));
+        Some(day.min(statement.as_of))
     }
 
     /// The split (new, old) that would make the entries of the security

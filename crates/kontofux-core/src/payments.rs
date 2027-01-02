@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::database::Database;
 use crate::model::{
     Date, HeldPayment, InstantStatus, PayeeVerification, PaymentOrderEvent, PaymentOrderKind, PaymentOrderState,
-    StandingOrderSchedule, Timestamp,
+    StandingOrderSchedule, StandingOrderSuspension, Timestamp,
 };
 use crate::sepa::{self, AmountError, BicError, DateError, IbanError, ScheduleError, TextError};
 use crate::Transaction;
@@ -367,7 +367,8 @@ impl PaymentOrder {
     ///
     /// [`PaymentProblem::NotEntered`] for any other kind, or a suspension
     /// no bank can be asked for; [`PaymentProblem::ExecutionDate`] for a
-    /// dated deletion not after `today`.
+    /// dated deletion or a suspension until a date, if the date isn't after
+    /// `today` or is too far ahead.
     pub fn for_held_order(
         account_id: u64,
         kind: PaymentOrderKind,
@@ -376,6 +377,9 @@ impl PaymentOrder {
     ) -> Result<PaymentOrder, PaymentProblem> {
         let (payment, date): (&HeldPayment, Option<Date>) = match &kind {
             PaymentOrderKind::StandingOrderSuspension { held, suspension } if suspension.is_valid() => {
+                if let StandingOrderSuspension::Until(date) = suspension {
+                    sepa::validate_execution_date(*date, today).map_err(PaymentProblem::ExecutionDate)?;
+                }
                 (&held.payment, None)
             }
             PaymentOrderKind::StandingOrderDeletion { held, effective } => {
@@ -723,6 +727,18 @@ impl Database {
         Ok(order.id)
     }
 
+    /// Whether `order` can't be stored for its end-to-end reference: it has
+    /// the form of a generated one, which must identify its booking, and a
+    /// stored order has it. A reference the user chose (e.g. an invoice
+    /// number) may repeat. A change, suspension or deletion of an order the
+    /// bank holds keeps the reference the bank has for it.
+    pub fn is_reference_taken(&self, order: &PaymentOrder) -> bool {
+        order.end_to_end_reference.starts_with(REFERENCE_PREFIX)
+            && self.payment_orders.iter().any(|stored| {
+                stored.end_to_end_reference == order.end_to_end_reference && !order.acts_on_same_held_order(stored)
+            })
+    }
+
     /// Stores a validated order as `Sending` (it is about to be sent) and
     /// returns its id: the one reserved for it, else a new one. The caller
     /// must save the database before sending.
@@ -736,15 +752,7 @@ impl Database {
         if order.id != 0 && self.payment_orders.iter().any(|stored| stored.id == order.id) {
             return Err(PaymentOrderError::IdTaken);
         }
-        if order.end_to_end_reference.starts_with(REFERENCE_PREFIX)
-            && self.payment_orders.iter().any(|stored| {
-                stored.end_to_end_reference == order.end_to_end_reference && !order.acts_on_same_held_order(stored)
-            })
-        {
-            // A generated reference must identify its booking; a reference
-            // the user chose (e.g. an invoice number) may repeat. A change,
-            // suspension or deletion of an order the bank holds keeps the
-            // reference the bank has for it.
+        if self.is_reference_taken(&order) {
             return Err(PaymentOrderError::DuplicateReference);
         }
         order.transition(PaymentOrderState::Sending, at)?;

@@ -28,7 +28,7 @@ between that sees your data.
 
 ## Status
 
-Kontofux is in early development; **0.0.8** is its current release. Online
+Kontofux is in early development; **0.0.9** is its current release. Online
 banking has been used with real banks, but banks differ: bank-specific
 behaviour, TAN devices and error handling may still need fixes. Reports
 about how your bank behaves are welcome (see
@@ -97,8 +97,7 @@ live service.
   and transactions. Off by default.
 - An optional plugin for [open-banking.io](https://open-banking.io), an
   account service (PSD2) for many European banks, with your own account
-  there. It isn't part of this release: it will be published separately,
-  after Kontofux 0.0.8.
+  there. It isn't part of this release: it will be published separately.
 - Website plugins sign in through a locked-down sign-in window, where you
   sign in yourself (second step and CAPTCHA included); the plugin gets the
   session, never your password.

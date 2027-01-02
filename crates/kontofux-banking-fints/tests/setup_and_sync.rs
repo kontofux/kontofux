@@ -147,6 +147,7 @@ fn fetch_of(account: &AccountRef, from: Date) -> AccountFetch {
         balances: true,
         transactions: Some(DateRange { from, to: None }),
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     }
 }

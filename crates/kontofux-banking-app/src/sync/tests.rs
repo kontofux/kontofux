@@ -13,7 +13,7 @@ use kontofux_core::{
 use super::*;
 use kontofux_banking::types::AccountData;
 use kontofux_core::extras::keys;
-use kontofux_core::BookingStatus;
+use kontofux_core::{BookingStatus, PendingReport};
 
 fn day(month: u32, day: u32) -> Date {
     Date::new(2026, month, day).unwrap()
@@ -112,6 +112,8 @@ fn sync_all_leaves_out_plugin_connections() {
     assert_eq!(alone, [(plugin, vec![f.cash])]);
     let account = planned_ids(&plan(&f.db, SyncScope::Account(f.cash), options(), everything()));
     assert_eq!(account, [(plugin, vec![f.cash])]);
+    let fetch = &plan(&f.db, SyncScope::Account(f.cash), options(), everything())[0].accounts[0].fetch;
+    assert_eq!(fetch.transactions.unwrap().to, Some(TODAY), "a plugin gets the end it always got");
 }
 
 fn planned_ids(plans: &[ConnectionPlan]) -> Vec<(u64, Vec<u64>)> {
@@ -241,7 +243,8 @@ fn the_request_identifies_login_and_accounts() {
     assert_eq!(giro.account.iban.as_deref(), Some("DE02120300000000202051"));
     assert_eq!(giro.account.bank_code.as_deref(), Some("12030000"));
     assert!(giro.balances);
-    assert_eq!(giro.transactions, Some(DateRange { from: day(2, 20), to: Some(TODAY) }));
+    let open = DateRange { from: day(2, 20), to: None };
+    assert_eq!(giro.transactions, Some(open), "until the bank's today, which may be the user's tomorrow");
     use kontofux_banking::Validate;
     assert!(plans[0].request().validate().is_ok());
 }
@@ -302,6 +305,33 @@ fn only_supported_data_is_requested() {
     assert!(plans.iter().flat_map(|p| &p.accounts).all(|a| !a.fetch.balances && a.fetch.transactions.is_some()));
 
     assert!(plan(&f.db, SyncScope::All, options(), SupportedOperations::default()).is_empty());
+}
+
+/// The app decides whether the bank is asked for its own list of pending
+/// transactions; what became of it decides the next days.
+#[test]
+fn a_list_that_failed_is_left_out_of_the_next_requests() {
+    use kontofux_core::PendingListFailure::{DialogEnded, LoginRefused, Refused};
+    let wanted = |f: &Fixture, today| -> Vec<bool> {
+        let plans = plan(&f.db, SyncScope::All, SyncOptions { today, history_from: None }, everything());
+        plans.iter().flat_map(|plan| &plan.accounts).map(|account| account.fetch.pending_list).collect()
+    };
+    let connection = [false, false, true];
+    for (failure, days, meanwhile) in
+        [(Refused, 1, [false, true, true]), (DialogEnded, 1, connection), (LoginRefused, 7, connection)]
+    {
+        let mut f = fixture();
+        assert_eq!(wanted(&f, TODAY), [true; 3]);
+        let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+        let failed =
+            AccountData { pending: PendingReport::Unknown, pending_list_failure: Some(failure), ..data(vec![]) };
+        let results = vec![result_for(&plans[0].accounts[0], Ok(failed))];
+        apply(&mut f.db, batches(&plans[0], results, Timestamp(1_000), TODAY).unwrap());
+
+        assert_eq!(wanted(&f, TODAY), meanwhile, "{failure:?}");
+        assert_eq!(wanted(&f, TODAY.add_days(days - 1)), meanwhile, "{failure:?}");
+        assert_eq!(wanted(&f, TODAY.add_days(days)), [true; 3], "{failure:?}");
+    }
 }
 
 fn link(synced_through: Option<Date>) -> AccountLink {
@@ -372,32 +402,42 @@ fn older_history_can_be_requested() {
     assert_eq!(transaction_range(&link(Some(day(5, 15))), None, None, newer).from, day(5, 5));
 }
 
-/// One source per account: a link that took its account over asks from
-/// its overlap on, and never for the days its syncs leave out.
+/// One source per account: every sync of a link that took its account over
+/// reads all the days it compares with the account's bookings, and never
+/// earlier ones; after that, never days before its first one.
 #[test]
-fn a_switched_link_asks_from_its_overlap_and_never_earlier() {
+fn a_switched_link_reads_all_the_days_it_compares_and_never_earlier() {
     let switched = |synced_through| AccountLink { source_start: Some(day(5, 10)), ..link(synced_through) };
-    let overlap = Some(day(4, 30));
-    let range = |link: &AccountLink, pending, keeps, options| transaction_range(link, pending, keeps, options).from;
-    assert_eq!(range(&switched(None), None, overlap, options()), day(4, 30), "ten days before");
-    assert_eq!(range(&switched(Some(day(5, 15))), None, overlap, options()), day(5, 5), "as ever");
+    let compared = Some(day(4, 24));
+    let range = |link: &AccountLink, pending, reads, options| transaction_range(link, pending, reads, options).from;
+    assert_eq!(range(&switched(None), None, compared, options()), day(4, 24));
+    assert_eq!(range(&switched(Some(day(5, 15))), None, compared, options()), day(4, 24), "not from the 5th on");
     let older = SyncOptions { history_from: Some(day(1, 1)), ..options() };
-    assert_eq!(range(&switched(None), Some(day(4, 1)), overlap, older), day(4, 30));
+    assert_eq!(range(&switched(None), Some(day(4, 1)), compared, older), day(4, 24));
     // Past the overlap: from its first day on.
     assert_eq!(range(&switched(Some(day(5, 20))), None, Some(day(5, 10)), older), day(5, 10));
+    assert_eq!(range(&switched(Some(day(5, 25))), None, Some(day(5, 10)), options()), day(5, 15), "as ever");
     let backfill = AccountLink { backfill_due: true, ..switched(Some(day(5, 20))) };
     assert_eq!(range(&backfill, None, Some(day(5, 10)), options()), day(5, 10));
     // A first day chosen long ago: from its overlap on, not just the last
     // ninety days.
-    let long_ago = AccountLink { source_start: Some(day(1, 15)), ..link(None) };
-    assert_eq!(range(&long_ago, None, Some(day(1, 5)), options()), day(1, 5));
+    let long_ago = |synced_through| AccountLink { source_start: Some(day(1, 15)), ..link(synced_through) };
+    let before_newyear = Date::new(2025, 12, 30).unwrap();
+    assert_eq!(range(&long_ago(None), None, Some(before_newyear), options()), before_newyear);
+    // Where an old pending entry keeps the comparison going, it asks for no
+    // more than a first sync, which needs no TAN.
+    assert_eq!(range(&long_ago(Some(day(5, 15))), None, Some(day(1, 1)), options()), day(2, 20));
+    // Compared days just beyond that don't make the sync need one either.
+    let ninety_days = AccountLink { source_start: Some(day(3, 5)), ..link(None) };
+    assert_eq!(range(&ninety_days, None, Some(day(2, 17)), options()), day(2, 20));
     // A first day chosen after today (a clock set back) still gives a range.
     let ahead = AccountLink { source_start: Some(day(12, 1)), ..link(None) };
     let today = DateRange { from: TODAY, to: Some(TODAY) };
-    assert_eq!(transaction_range(&ahead, None, Some(day(11, 21)), options()), today);
+    assert_eq!(transaction_range(&ahead, None, Some(day(11, 15)), options()), today);
 }
 
-/// The plan takes the days a switched link keeps from the database.
+/// The plan takes the days a switched link reads from the database: the
+/// ten it compares, and six before them.
 #[test]
 fn the_plan_asks_a_switched_account_from_its_overlap_on() {
     let mut f = fixture();
@@ -409,7 +449,7 @@ fn the_plan_asks_a_switched_account_from_its_overlap_on() {
     let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
 
     let fetch = &plans[0].accounts[0].fetch;
-    assert_eq!(fetch.transactions.map(|range| range.from), Some(day(4, 30)));
+    assert_eq!(fetch.transactions.map(|range| range.from), Some(day(4, 24)));
 }
 
 #[test]
@@ -455,6 +495,8 @@ fn data(transactions: Vec<RemoteTransaction>) -> AccountData {
         transactions: Some(transactions),
         read_range: None,
         incomplete: false,
+        pending: kontofux_core::PendingReport::WithBooked,
+        pending_list_failure: None,
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
@@ -590,6 +632,61 @@ fn a_shortened_range_is_what_counts_as_synced_and_is_noted() {
     assert_eq!(outcome.notes, SyncNotes { kept_since: Some(day(3, 1)), ..SyncNotes::default() });
     let transactions = outcome.result.as_ref().unwrap().transactions.as_ref().unwrap();
     assert_eq!((transactions.from, transactions.to, transactions.complete), (day(3, 1), TODAY, true));
+}
+
+/// West of Germany, or where a bank dates an entry on its next business day:
+/// it is stored, and the days synced end today all the same.
+#[test]
+fn an_entry_dated_after_today_is_kept_and_read_again() {
+    let mut f = fixture();
+    let tomorrow = TODAY.add_days(1);
+    let entries = || {
+        [BookingStatus::Booked, BookingStatus::Pending, BookingStatus::Future]
+            .map(|status| RemoteTransaction { booking_date: tomorrow, ..remote(&format!("{status:?}"), -1, status) })
+            .to_vec()
+    };
+    for (new, again) in [(3, 0), (0, 2)] {
+        let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+        assert!(plans[0].accounts[0].fetch.transactions.unwrap().from <= TODAY);
+        let results = vec![result_for(&plans[0].accounts[0], Ok(data(entries())))];
+        let reports = apply(&mut f.db, batches(&plans[0], results, Timestamp(1), TODAY).unwrap());
+        let summary = reports[0].result.as_ref().unwrap();
+        assert_eq!((summary.new_transactions, summary.updated_pending), (new, again), "{summary:?}");
+        assert_eq!(f.db.transactions.len(), 3);
+        assert_eq!(f.db.account_link(f.giro).unwrap().synced_through, Some(TODAY));
+    }
+}
+
+/// Entries the bank sent that couldn't be used: the read is complete, but
+/// what was read doesn't stand for all of it.
+#[test]
+fn unreadable_entries_are_told_to_the_database() {
+    let f = fixture();
+    let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+    for skipped_entries in [0, 2] {
+        let data = AccountData { skipped_entries, ..data(vec![]) };
+        let results = vec![result_for(&plans[0].accounts[0], Ok(data))];
+        let outcomes = batches(&plans[0], results, Timestamp(1_000), TODAY).unwrap();
+        let transactions = outcomes[0].result.as_ref().unwrap().transactions.as_ref().unwrap();
+        assert_eq!((transactions.unreadable, transactions.complete), (skipped_entries > 0, true));
+    }
+}
+
+#[test]
+fn what_is_known_of_pending_entries_reaches_the_database() {
+    let mut f = fixture();
+    let plans = plan(&f.db, SyncScope::Account(f.giro), options(), everything());
+    let mut synced = |pending, transactions| {
+        let data = AccountData { pending, ..data(transactions) };
+        let results = vec![result_for(&plans[0].accounts[0], Ok(data))];
+        let outcomes = batches(&plans[0], results, Timestamp(1_000), TODAY).unwrap();
+        apply(&mut f.db, outcomes).remove(0).result.unwrap()
+    };
+    assert_eq!(synced(PendingReport::Listed, vec![remote("A", -1, BookingStatus::Pending)]).new_transactions, 1);
+    assert_eq!(synced(PendingReport::WithBooked, vec![]).removed_pending, 0, "the list named it");
+    let without = synced(PendingReport::NeedsTan, vec![]);
+    assert_eq!((without.removed_pending, without.pending_list_needs_tan), (0, true));
+    assert_eq!(synced(PendingReport::Listed, vec![]).removed_pending, 1);
 }
 
 #[test]

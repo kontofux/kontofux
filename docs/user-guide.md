@@ -104,7 +104,38 @@ Deleting a transaction or an account, and importing a statement file, can be
 undone with **Undo** in the message that follows, as long as nothing else
 changed meanwhile. Deleting an account also deletes its transactions,
 stored statements, bank link and payment orders; Kontofux lists them before
-it asks.
+it asks. If it has statements, the question also offers to save them as files
+first (see [Exporting and importing statements](#exporting-and-importing-statements)).
+
+## Dates
+
+Dates in numbers look as your system writes them (in GNOME: Settings → System →
+Region & Language → **Formats**), whatever language the texts are in. To choose
+another format, open Preferences → Localization → **Date Format**; its list
+shows the last day of the year in each: 31.12.2026, 31/12/2026, 31-12-2026,
+12/31/2026 and 2026-12-31. It applies at once. Headings, charts and sentences
+name the month ("31 December 2026") in the language of the texts.
+
+Every field for a date can be typed in and has a calendar at its end. When you
+leave the field, the date is written out in your format, so you see which day
+Kontofux understood. You can type it
+
+- in your format, also without leading zeros (1.5.2026),
+- as 2026-12-31 or 31.12.2026, whatever format you use,
+- with slashes or dashes and the year at the end (03/04/2026) in the order of
+  your format. With 2026-12-31 as your format, such a date is refused: it could
+  be two different days, and Kontofux doesn't guess.
+
+The year needs four digits. A date that can't be read is marked, stays as you
+typed it, and nothing is saved or sent until it is corrected.
+
+Files are independent of this: a table file is read in the **Date Format** of
+its columns (see [Table files](#table-files-csv)), and the names of backups,
+copies and statements always have dates like 2026-12-31.
+
+The Flatpak may lack the data of a less common region; dates then look like
+2026-12-31 or as usual in the language of the texts. Choose your format in
+Preferences in that case.
 
 ## Accounts and groups
 
@@ -165,8 +196,10 @@ rate stay there.
   **Income** and **Spending** (the same figures as on the Reports tab), and
   for securities accounts **Securities**, what the securities gained or lost
   (green or red), with the day of their prices ("Prices of 16 December").
-  **Still Being Booked** names what is left: entries the bank dates after
-  the period, a purchase paid but not in the holdings yet, a transfer whose
+  **Still Being Booked** names what is left: pending transactions (Income
+  and Spending count them already, the balance doesn't), entries the bank
+  dates after the period, transactions you entered by hand in an account that is
+  synchronized, a purchase paid but not in the holdings yet, a transfer whose
   other side is booked in another period. Lines that are 0 are left out. A part Kontofux can't know
   is "—" with the reason below it, never an estimate (see
   [Groups with accounts and securities accounts](#groups-with-accounts-and-securities-accounts)).
@@ -181,7 +214,11 @@ rate stay there.
   securities, **Largest Positions** shows instead (**Holdings** opens the
   tab).
 - **Financial Development**: the balance over a day, week, month, quarter
-  or year, securities included.
+  or year, securities included. Pending transactions count once they are
+  booked. An account is in it from the day on its balance is known; before
+  that, the line is dashed and shows the other accounts, and a note below
+  names the account and why (see [Past balances](#past-balances)). Where an
+  account joins, the line is interrupted: the difference is no gain.
 
 A group of only securities accounts shows its value and change, a row per
 securities account with its value and gain, and the chart. One securities
@@ -189,6 +226,64 @@ account has cards of its own (see [Securities accounts](#securities-accounts)).
 What needs the analysis of your transactions (the change, its parts, Coming
 Up, the attention row) appears a moment after unlocking, in its place. In a
 narrow window everything stands in one column.
+
+### Past balances
+
+Banks and files give Kontofux today's balance and the transactions. A balance
+of the past is today's less what was booked since, so it is right only if all
+transactions since then are there, each once. Kontofux checks that with the
+balances your bank names in its statements and shows a past balance only where
+it can know it, never an estimate. Before that, the note below **Financial
+Development** gives the reason:
+
+- **No earlier transactions** (or statements of a securities account's
+  holdings): the history starts there. **Fetch Older Transactions…** or a file
+  from your bank reaches further back.
+- **Transactions may be there twice**: transactions from two sources (your
+  bank and a file, say) overlap, or are marked as possible duplicates. Delete
+  what is there twice, and mark one of two as reviewed if they really are two
+  (this doesn't help where most transactions of a time are there twice).
+  If much is there twice, start the account's transactions anew: delete them
+  all (what you added to them goes with them: categories you chose, notes, attached
+  documents), choose **Allow Deleted Transactions Again…** in the account's menu (else
+  they stay away), and synchronize, which reads the last 90 days again. For
+  what is older, use **Fetch Older Transactions…** as far as your bank goes, and
+  import a file only for the time before that.
+- **Transactions don't add up to your bank's balance**: some are missing, there
+  twice or were changed.
+- **Enter its balance and the balance date in Edit Account**: a file brought
+  transactions but no balance.
+- **A transaction is in another currency**: what it took from the account isn't
+  known.
+- **The next synchronization or import will tell**: whether an entry made by
+  hand, or one your bank dates ahead, is in the balance already.
+
+In the **Transactions** tab, the line with a day's date shows on its right the
+balance at the end of that day, after all its transactions. It is the balance
+of what is selected in the sidebar, whatever you search or filter. For a group
+or All Accounts it is there on the days on which all their accounts are known,
+if they share a currency; securities accounts don't count, as their value
+between two statements isn't known. Pending transactions aren't in it, and a
+day with nothing else has none. Where a day has no balance, the note below
+**Financial Development** usually says why; accounts in several currencies have
+none together.
+
+Accounts you keep by hand, such as cash, have a balance you typed in. Among
+several accounts they count with it also before their first entry (a loan, too), and the note
+names them with the amount. Selected alone, such an account starts at its first
+entry.
+
+The change of the balance on the Overview is "—" with the same reason if the
+balance from before the period isn't known.
+
+Kontofux can't notice everything. If your bank names no balances in its
+statements, or the transactions come from tables (CSV), nothing shows that one
+is missing, was deleted by mistake or got another amount: the balances before
+it are then off by its amount. An entry you make by hand for an earlier day in
+an account that is synchronized shifts the past until the next
+synchronization, which replaces the balance. If you correct the balance of an
+account you keep by hand in **Edit Account**, all its past balances shift by the
+difference. To keep them, add a transaction with the difference instead.
 
 ## Reports
 
@@ -311,8 +406,8 @@ in salary periods), with a likely range, and about how much you can spend
 per day until then. It starts from today's balance (pending transactions
 included), takes off the regular payments still due before the period ends
 (listed under **Still Due**: a payment already booked, also one your bank
-shows ahead of its date, isn't counted again), and the everyday spending of
-the periods that make what is usual: the usual amount gives the expected
+shows ahead of its date, isn't counted again, and a late one is waited for up
+to 15 days), and the everyday spending of the periods that make what is usual: the usual amount gives the expected
 balance, cheaper and more expensive periods the range. Entries your bank
 already dates after the end of the period are listed there too, but belong
 to the next period: "after this period, already in the balance" when booked,
@@ -369,8 +464,9 @@ after a recent price change the difference, "+1,00 € · was 9,99 €": red whe
 a fixed cost became dearer, green when it became cheaper) and about how much
 they add up to per month. Savings plans, money moved regularly to savings or
 into a securities account, are no fixed costs: they are listed under
-**Regular Savings**. Regular income, payments that may have ended (the next
-one is late) and ended ones are grouped below. A payment's menu shows its transactions,
+**Regular Savings**. A payment more than 15 days late is listed as "expected
+…, not booked" and no longer counts in the forecast. Regular income,
+payments that may have ended (the next one is late) and ended ones are grouped below. A payment's menu shows its transactions,
 changes it (**Change…**), or tells Kontofux that it **Has Ended** or is **Not
 Recurring** (both can be undone; an ended one can be marked **Still Active**
 again, and a new payment brings it back by itself). The forecast relies only
@@ -433,10 +529,29 @@ withheld, the dividends attributed to it, and its purchases and sales. A
 figure Kontofux can't know is shown as "—", never estimated; for example
 the gain of securities transferred in without a known cost. When your
 entries don't explain the quantity your bank reports, the detail says by
-how much, and a warning sign marks the position in the list. Gains are
-shown before taxes: Kontofux doesn't compute taxes, and its figures are no
-tax statement. Gains are shown in green and losses in red, each with its
-sign.
+how much, and a warning sign marks the position in the list.
+
+You don't have to enter anything for an account your bank keeps up to date.
+Its value is right, and so is the unrealised gain if your bank reports an
+average purchase price. What a sale earned is only known if all purchases
+before it are: most banks send the purchases of the last months only, so for
+a position you have had for longer, **Realised** shows "—" until you add the
+older ones (see "Purchases, sales and prices"). Enter them with the day they
+were made: the oldest are sold first, so older ones entered as of today
+don't tell what an earlier sale cost. A split your bank sends as a delivery
+makes the gain of later sales unknown too: switch off **Count This Entry**
+for it and add the split. The same goes for **Realised** of this year while
+your bank's data doesn't show whether there were sales; a line below the
+figures says how many positions are missing in it. In the year you set the
+account up, sales from before may be missing, which a line says as well. The
+detail of such a position says that purchases are missing, without a warning
+sign: nothing is wrong. The sign stays for real differences, for example
+when your own entries don't add up to what the bank reports, or a sale is
+missing.
+
+Gains are shown before taxes: Kontofux doesn't compute taxes, and its
+figures are no tax statement. Gains are shown in green and losses in red,
+each with its sign.
 
 ### Purchases, sales and prices
 
@@ -890,7 +1005,8 @@ Bank**, with the day it is of: the kind of account, transactions announced but
 not booked yet, the credit line and how much of it is used, limits for transfers,
 interest rates, and when a credit card is charged. Kontofux only shows these; some
 banks give the whole balance under **Pending Transactions**, so it is never added
-to yours.
+to yours. If Kontofux got none of the transactions that sum is for, the row
+says so.
 
 To fetch balances and transactions, press the **Synchronize** button in the
 header bar (Ctrl+R): all linked accounts are updated, the first time with the
@@ -917,7 +1033,8 @@ it back. Deleting or editing such a transaction doesn't change the account
 balance, which is the one your bank reported. Kontofux remembers up to 1000
 deleted transactions per account (the oldest are forgotten beyond that); the
 account's menu → **Allow Deleted Transactions Again…** forgets them, so that
-the next synchronization or import may bring them back.
+the next synchronization or import may bring them back. That synchronization
+reads the last 90 days again; for older ones use **Fetch Older Transactions…**.
 
 A securities account linked to your bank gets the securities it holds and
 their value, and the purchases, sales and transfers of the last 90 days
@@ -935,6 +1052,46 @@ synchronizing the account on its own gets them. An account linked earlier
 that has no transactions and that your bank reports as a securities
 account becomes one with its next synchronization, and Kontofux tells you
 so; an account with transactions is never changed.
+
+### Pending transactions are missing
+
+Banks decide whether they send pending transactions over FinTS, and some
+show them only in their own app: Kontofux can't show what it doesn't get. Some
+send them together with the booked ones, some only in a list of their own.
+Kontofux asks for that list with every synchronization if your bank offers it
+for the account, but never if your bank wants a TAN for it: then pending
+transactions may be missing, and the summary says so the first time.
+
+If the list can't be fetched one day, the pending transactions you have from
+it stay until the next one comes or they are booked. If none comes, they
+disappear 30 days after their date, unless you added a category, a comment or
+a document to them. Some banks list only the transactions of the day: then one
+from yesterday can disappear until it is booked. If your bank refuses the list,
+or the connection is lost while Kontofux asks for it, Kontofux asks again on
+the next day. If your bank ends the connection because of it more than once,
+or refuses the login after it, Kontofux waits a week, so that this doesn't cost
+you a second TAN with every synchronization.
+
+If your bank's app shows some and Kontofux doesn't, you can look at what the
+bank sent. Quit Kontofux, start it from a terminal with
+
+```sh
+flatpak run --env=G_MESSAGES_DEBUG=kontofux_banking_fints::read io.github.kontofux.Kontofux
+```
+
+or, if it is installed without Flatpak, with
+
+```sh
+G_MESSAGES_DEBUG=kontofux_banking_fints::read kontofux
+```
+
+and synchronize while your bank's app shows a pending transaction. For each
+account two lines appear that start with “account 1 of the synchronization”.
+They say how many booked and pending transactions the bank sent, in which
+format, what became of the bank's own list (HKVMK), and whether your bank
+offers it and a few other services for the account. They hold no names,
+amounts or account numbers, so you can include them when you report the
+problem.
 
 ## One source per account
 
@@ -956,7 +1113,10 @@ way. Bookings up to the switch stay as the earlier connection fetched them;
 the new one adds those from then on. Around the switch both may report the
 same booking: Kontofux leaves out what it recognises and marks the rest as
 **Possible duplicate** (see [Importing transactions from files](#importing-transactions-from-files)),
-and the synchronization's summary says how many. If the earlier connection
+and the synchronization's summary says how many. What both booked in the
+last three days before the first synchronization may be there twice and
+marked, as another payment of the same amount can still follow: delete one of
+the two then. If the earlier connection
 never fetched the account's transactions, you choose the first day the new
 one adds bookings for. Older history can't be fetched through the new
 connection later, so the earlier connection's days never come in twice. A
@@ -985,7 +1145,11 @@ document button in the sidebar, which, like **Statements** in the account's
 menu, selects the account and opens the tab. Choosing a statement opens it
 in your PDF viewer (from a temporary decrypted copy that is removed two
 minutes later, or when Kontofux quits); **Save As…** stores a decrypted copy
-where you choose. A statement your bank sends with information on the
+where you choose. The bin deletes the statement after asking, since your bank
+may not send it a second time; **Undo** in the message that follows brings it
+back, later only the backup made before does (one for all statements you delete
+within an hour). If your bank still offers it,
+**Fetch New** brings it again. A statement your bank sends with information on the
 closing of the account (with the time you have to object to it) or on its
 terms has a button that shows it.
 
@@ -1038,6 +1202,61 @@ for your PIN as usual (unless it is remembered): if you cancel that, the bank
 is skipped for the day, without counting as a failure, and asked again on
 the next day.
 
+### Exporting and importing statements
+
+Banks often offer a statement only once or for a limited time. You can keep
+yours as PDF files and add files to an account:
+
+- **Export All…** on the **Statements** tab saves all statements shown (of the
+  account, the group or all accounts selected in the sidebar) in a folder you
+  choose. **The files are not encrypted**: anyone who can open the folder can
+  read them. A file that is there already is never replaced: a statement the
+  folder has already is counted as "already there", and another file with the
+  same name makes Kontofux use a name with a number at its end. If something
+  can't be exported, the message names it and why. If a file may have stayed in
+  the folder incomplete, for example because you unplugged the disk, the message
+  names it, too: delete it, or an import would take it for a statement. The
+  same goes for the last file if the computer went off during an export. The
+  names of the files, for example
+  `statement-2026-005_from-2026-05-01_to-2026-05-31.pdf`, hold the number,
+  year and period; among several accounts, the account's name comes first.
+- **Import…** on the tab, with one account selected, adds PDF files to that
+  account, several at once (up to 4,096 files of at most 16 MB each, 1 GB
+  together). A list shows them before anything is imported. Kontofux doesn't
+  look into the PDF files: it recognises number, year and period only by the
+  name of a file it exported itself, so don't rename those. For any other
+  file you can set the date with the calendar button of its row, or leave it
+  empty: the statement is then listed by its file's name. A file the account
+  has already is left out, however it is named, and the list says so.
+  **Undo** in the message afterwards removes all of them again, and a backup
+  is made before.
+
+A statement you imported isn't added a second time when your bank sends
+exactly the same document later. If the bank makes a new document of it (some
+print the day of the download on it), both are listed, and you can delete one.
+
+**To remove an account and add it again** without losing its statements:
+
+1. Select the account in the sidebar, open the **Statements** tab and choose
+   **Export All…**. Or choose **Delete…** in the account's menu: the
+   question says how many statements it has, and **Export Statements…** saves
+   them. The question then comes back with the result; the account is deleted
+   only when you choose **Delete** there.
+2. Check that the folder has as many files as the message says.
+3. Delete the account. This deletes its transactions, too: they come again only
+   as far back as your bank sends them, or from files you import.
+4. Add the account again, by hand or from your bank connection.
+5. Select the new account, open its **Statements** tab, choose **Import…**, and
+   select all files in the folder (Ctrl+A).
+6. Look through the list and choose **Import**. The statements have their
+   numbers, periods and dates again, as far as your bank named them. What it
+   sent with a statement as text (the information on the closing of the account
+   or on its terms) isn't in the files, nor is the day a statement arrived: one
+   your bank sent with nothing but a file name has no date, and is listed by
+   that name under the year of the import. You can set its date in the list.
+7. The files stay in the folder, unencrypted. Delete them once you don't need
+   them any more.
+
 ## Importing transactions from files
 
 Main menu → **Import Transactions from File…** (Ctrl+I) reads statement
@@ -1063,8 +1282,9 @@ the bank, or **New Group…**) can be changed; **Taken from the File** shows
 what the account gets from the file: IBAN, BIC, bank code and account
 number, holder and currency. A file without a balance (MT942, some CAMT
 files, tables) offers **Current Balance (Optional)**: without it the new
-account starts at 0, and its balance and history are off by the difference
-until you enter it, also later in **Edit Account**. A file that names no
+account starts at 0, its balance is off by the difference, and no past balances
+are shown until you enter it, also later in **Edit Account** (together with the
+**Balance Date**). A file that names no
 currency (QIF, most tables) is read in the account's currency; a new
 account asks for it (**Currency**). Entries in another currency than the
 account's are left out and counted. Nothing is created before you press
@@ -1124,8 +1344,29 @@ same booking; on, it is imported. Those Kontofux is sure about start off.
 An entry imported without your choice is marked **Possible duplicate**: the
 mark is shown in the transaction list and its details, and goes once you
 mark the transaction reviewed or edit it. If it is the same booking, delete
-one of the two. A left-out entry is asked about again if you import the file
-once more.
+one of the two. The same happens the other way round, when you import a file
+first and synchronize the account with your bank later. A transaction from
+your bank is left out if there is just one of its amount in the file within
+three days, and either both are of the same day and don't name different
+people or shops, or they are a few days apart and name the same. The others
+that look like one of the file are added and marked: those of the first and
+last three days your bank sends, for example, and equal amounts every day or
+two. The synchronization's summary says how many were left out and names up
+to three, first those where one of the two names no person or shop (worth a
+look: only the amount and the day are the same). The details of a transaction
+show under **Also Reported by Your Bank** which one was left out for it.
+
+Kontofux can be wrong there, if the file has a payment your bank doesn't know
+and your bank one the file lacks. To get back what was left out: delete the
+transaction from the file, choose **Allow Deleted Transactions Again…** in the
+account's menu (others you deleted may come back too), and fetch the time with
+**Fetch Older Transactions…**. Import the file again then if its transaction
+should stay as well: Kontofux asks about it. After switching an account to
+another connection, this only works for days since the switch: enter the
+transaction yourself otherwise.
+
+An entry you left out of an import is asked about again if you import the
+file once more.
 
 ### Import History
 
@@ -1135,8 +1376,13 @@ there · …", and how many of its entries are still there). **Remove Import**
 removes the entries an import added, after a question that says how many go
 and what stays: entries you changed (edited, categorised, commented,
 reviewed, given an attachment, moved), entries your bank has reported since
-(the next synchronization would bring them back), and entries a later import
-holds too (they stay with that import). Details the import added to other
+(they stand for your bank's), entries a later import holds too (they stay
+with that import), and entries that may be a transaction from your bank you
+deleted (the same amount within two weeks): your bank's copy won't come
+back, so this may be the only one. If it is another one, delete it yourself.
+After **Allow Deleted Transactions Again…** Kontofux no longer knows which you
+deleted: fetch that time with **Fetch Older Transactions…** first, then remove
+the import, or the only copy may go. Details the import added to other
 entries and an account balance it took over stay; pending entries its
 bookings replaced don't come back. A backup is made first, and **Undo**
 takes the removal back. A removed file can be imported again.
@@ -1146,9 +1392,14 @@ takes the removal back. A removed file can be imported again.
 Main menu → **New Transfer…**, or an account's context menu → **New
 Transfer…** / **Standing Orders** / **Scheduled Transfers**. Where your bank
 offers them, a transfer can be an instant transfer or be executed on a
-chosen date; standing orders can be created, changed (also from a later
+chosen date (**Execute On**, typed or picked in the calendar); standing orders can be created, changed (also from a later
 execution on), suspended for a number of executions or until a date, and
 deleted; transfers scheduled for a later date can be changed or deleted.
+If a standing order wouldn't run on the day you enter, a first execution is
+changed to the next execution day, and a last one to the execution day before
+it (to a later one only if there is none before). Kontofux says so below the date, and
+**Continue** asks you to look at it once before it goes on. If you change the
+schedule afterwards, the day you entered counts again.
 
 To send money to one of your own accounts or to a contact of your address
 book, press **Choose…** next to **Recipient** and pick it: the list holds
@@ -1169,10 +1420,22 @@ refused.
 
 Quicker: **Transfer To** in a linked account's context menu lists your
 accounts and opens a new transfer from that account to the one you pick,
-filled in as with **Choose…**, ready for the amount. While the
-transactions of one linked account are shown, the **+** button above them
-has a menu with **New Transfer…** and **Transfer To** as well; the button
-itself still adds a transaction. Savings accounts can usually send money
+filled in as with **Choose…**, ready for the amount.
+
+The **+** button above the transactions starts a new transfer while an
+account you can send money from is shown: one linked to a FinTS bank
+connection whose bank offers transfers for it. Its menu has **Transfer To**
+and **Add Transaction…**, for one you enter by hand. For every other account
+the button adds a transaction. With a group or all accounts it starts a
+transfer if you can send money from one of them and all are linked to a bank;
+if one is kept by hand, it adds a transaction and **New Transfer…** is in its
+menu. The button's tooltip says which. The transfer starts from the account
+shown (of several, the first you can send money from), also with Ctrl+T; if
+you can't send money from the account shown, Kontofux says so and asks you to
+choose one under **From Account**, which lists the accounts you can send money
+from.
+
+Savings accounts can usually send money
 only to their reference account: a savings account that has one (**Edit
 Account** → **Reference Account**) offers only that account here (nothing
 if it has no IBAN, or the savings account's own); without one, and for
@@ -1194,12 +1457,34 @@ Differently**. Nothing is sent until you press **Send Transfer** (or the
 button of the order), and exactly what you reviewed is sent. If your bank's
 Verification of Payee reports that the name doesn't match the account, you
 decide whether to cancel or send anyway — "Send Anyway" moves the risk of a
-wrong payee to you.
+wrong payee to you. Some banks also ask you to confirm a name that matches:
+then the dialog says **Payee Name Matches**, and **Continue** goes on. If
+Kontofux can't read the result your bank sent, it says so before you
+authorize the payment and afterwards: the name may match or not, so check
+name and IBAN again.
+
+If you cancelled a new transfer, or your bank refused it or never got it,
+**Correct and Try Again** on the last page brings back the form with what you
+typed. The corrected transfer is a new one: you review it again, your bank
+checks the payee again and asks for a new TAN or approval. The first attempt
+stays in **Payment Orders**. Kontofux doesn't offer this when the bank may have
+executed the transfer.
 
 Log out or shut down only once the order is done: until its outcome is
 saved, also while it waits for your TAN or approval, your desktop names
 Kontofux as a reason to wait. If you go ahead anyway, the order's outcome is
 unknown the next time you start Kontofux.
+
+After an instant transfer Kontofux asks your bank for up to half a minute
+whether the money arrived. **Instant Transfer Status** below "Transfer Sent"
+says what the bank reported: **Received by Payee**, **Not Confirmed Yet** (the
+bank had no final answer), **Failed** (in red: the money should come back to
+your account) or **Not Reported by Bank**. Once the transfer is booked and
+Kontofux recognised the booking, the details of its transaction show the
+status as well, and so does **Payment Orders**. Kontofux doesn't ask again
+later: there, a transfer without a final answer says **Not Confirmed When Last
+Asked**; your account or the payee can tell. That the transfer is booked only
+means that the money left your account.
 
 Sent orders are listed under **Payment Orders**, the newest first; **Show
 Older Orders** at the end of the list adds older ones. An order you should
@@ -1255,8 +1540,10 @@ next to it (see [Where your data is](#where-your-data-is)):
   see below): the database as it was before that change, so the backup is
   how your data looked at the start of the day.
 - **Before risky changes**: an import, removing an import, switching an
-  account to another connection, deleting an account or a category, a
-  password change, and a restore. The five newest of these are kept.
+  account to another connection, deleting an account, a category or a
+  statement, importing statements, a password change, and a restore. The five
+  newest of these are kept. Deleting several statements one after the other
+  makes only one, before the first, so that it doesn't push out the others.
 - **Back Up Now** in Preferences → **Backups** makes one you keep until you
   delete it.
 

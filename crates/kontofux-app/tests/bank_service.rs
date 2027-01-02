@@ -932,11 +932,16 @@ impl Banking {
     /// stores it before sending: its id and the request that sends it.
     /// Everything changed so far is on disk.
     fn order_to_send(&self) -> (u64, Request) {
+        self.order_of_kind_to_send(PaymentOrderKind::Transfer)
+    }
+
+    /// As [`Self::order_to_send`], of the `kind` given.
+    fn order_of_kind_to_send(&self, kind: PaymentOrderKind) -> (u64, Request) {
         let app = &self.fixture.app;
         let account = self.read(|database| database.account_by_iban(offline_demo::ACCOUNTS[0].iban).unwrap().id);
         let draft = PaymentDraft {
             account_id: account,
-            kind: PaymentOrderKind::Transfer,
+            kind,
             payee_name: "Erika Mustermann".into(),
             payee_iban: "DE53123456780000004300".into(),
             payee_bic: None,
@@ -945,7 +950,7 @@ impl Banking {
             end_to_end_reference: None,
             requested_execution_date: None,
         };
-        let rules = PaymentRules { today: self.today, instant_transfers: false, dated_transfers: false };
+        let rules = PaymentRules { today: self.today, instant_transfers: true, dated_transfers: false };
         let mut order =
             kontofux_core::PaymentOrder::validate_draft(&draft, rules, generate_end_to_end_reference, Timestamp::now())
                 .unwrap();
@@ -1266,6 +1271,24 @@ fn an_order_leaves_only_once_its_state_is_saved() {
     assert_eq!(banking.shell.views.borrow().last().unwrap().0, CancelWarning::OrderOutcome);
     let asked = banking.shell.asked.borrow();
     assert!(asked.iter().any(|question| question.order.is_some()), "the TAN restates the order");
+}
+
+/// The backend asks for an instant transfer's status after sending it: the
+/// progress says what takes so long, for no other order.
+#[test]
+fn sending_an_instant_transfer_says_that_kontofux_waits_for_its_status() {
+    for (kind, waits) in [(PaymentOrderKind::InstantTransfer, true), (PaymentOrderKind::Transfer, false)] {
+        let banking = Banking::new("bank-instant", full_sandbox());
+        let (order_id, request) = banking.order_of_kind_to_send(kind);
+        banking.shell.answers([Scripted::Types(PIN, false), Scripted::Types(TAN, false)]);
+        let result = banking.send_order(order_id, request, &Rc::new(Cell::new(0)));
+        banking.fixture.host.run_until(|| result.borrow().is_some());
+
+        assert_eq!(banking.order_state(order_id), PaymentOrderState::Accepted);
+        let calls = banking.shell.views.borrow().last().unwrap().1.calls.borrow().join("\n");
+        assert_eq!(calls.contains("Sending Instant Transfer…"), waits, "{calls}");
+        assert_eq!(calls.contains("waits for your bank to confirm"), waits, "{calls}");
+    }
 }
 
 #[test]
@@ -2552,6 +2575,7 @@ fn the_consent_s_end_a_plugin_says_is_kept_on_its_connection() {
             balances: true,
             transactions: None,
             holdings: false,
+            pending_list: true,
             depot_movements: None,
         };
         Request::FetchAccountData {

@@ -146,9 +146,9 @@ pub(crate) struct PossibleCheck<'a> {
 /// What pairing looks at of a booking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BookingKey {
-    amount: Money,
-    booking_date: Date,
-    value_date: Option<Date>,
+    pub(crate) amount: Money,
+    pub(crate) booking_date: Date,
+    pub(crate) value_date: Option<Date>,
 }
 
 impl BookingKey {
@@ -379,6 +379,33 @@ fn similar_parties(a: &Transaction, b: &Transaction) -> bool {
     shorter.chars().count() >= 4 && longer.contains(&shorter)
 }
 
+/// Whether the counterparties of `a` and `b` are the same as far as names can
+/// say it, for leaving an entry out without asking (`crate::sync::overlap`):
+/// stricter than [`similar_parties`], which proposes. All that the shorter
+/// name says beyond [`GENERIC_WORDS`] and numbers is in the longer one, word
+/// by word or as its beginning (names are cut). One shared word isn't enough:
+/// "REWE Berlin" and "ALDI Berlin", "… sagt Danke". A short name ("dm", "OBI")
+/// says enough only where the two are equal in full, numbers included.
+/// Nothing but the names counts; without two of them, `None`.
+pub(crate) fn same_party(a: &Transaction, b: &Transaction) -> Option<bool> {
+    let (a, b) = (a.counterparty.trim().to_lowercase(), b.counterparty.trim().to_lowercase());
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    let equal = a.split_whitespace().eq(b.split_whitespace());
+    let words = |name: &str| -> Vec<String> {
+        let words = name.split(|c: char| !c.is_alphanumeric()).filter(|word| word.chars().any(char::is_alphabetic));
+        words.filter(|word| !GENERIC_WORDS.contains(word)).map(str::to_owned).collect()
+    };
+    let (a, b) = (words(&a), words(&b));
+    let length = |words: &[String]| words.iter().map(|word| word.chars().count()).sum::<usize>();
+    let (shorter, longer) = if length(&a) <= length(&b) { (a, b) } else { (b, a) };
+    let says_enough =
+        shorter.iter().any(|word| word.chars().count() >= 4) || length(&shorter) >= 4 || (equal && !shorter.is_empty());
+    let within = shorter.iter().all(|word| longer.contains(word)) || longer.concat().starts_with(&shorter.concat());
+    Some(says_enough && within)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +439,45 @@ mod tests {
             let found = paired(&stored, &[tx("Other", -1_999, booked)]);
             assert_eq!(found[0].is_some(), expected, "{booked:?}");
         }
+    }
+
+    #[test]
+    fn a_party_is_the_same_only_if_one_name_says_all_of_the_other() {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (tx(a, -1, day(1)), tx(b, -1, day(1)));
+            assert_eq!(same_party(&a, &b), same_party(&b, &a));
+            same_party(&a, &b)
+        };
+        for (a, b) in [
+            ("REWE Markt GmbH", "Rewe Markt"),
+            ("REWE", "KARTENZAHLUNG REWE BERLIN 1234"),
+            ("Max Mustermann", "MUSTERMANN, MAX"),
+            ("Stadtwerke Musterstadt GmbH", "Stadtwerke Musters"),
+            ("C&A Mode", "C A MODE 0815"),
+            ("dm", "DM"),
+            ("OBI  12 ", "obi 12"),
+            ("H M", "H M"),
+        ] {
+            assert_eq!(same(a, b), Some(true), "{a} / {b}");
+        }
+        for (a, b) in [
+            ("REWE Berlin", "ALDI Berlin"),
+            ("REWE sagt Danke", "LIDL sagt Danke"),
+            ("Kiosk 1234", "Tankstelle 1234"),
+            ("Shop", "Bookshop"),
+            ("Kartenzahlung", "KARTENZAHLUNG"),
+            ("1234", "1234"),
+            ("Aral", "Shell"),
+            ("dm", "dm 123"),
+            ("dm 123", "dm 456"),
+            ("H M", "H&M"),
+            ("GmbH", "GmbH"),
+        ] {
+            assert_eq!(same(a, b), Some(false), "{a} / {b}");
+        }
+        let mut unnamed = tx(" ", -1, day(1));
+        unnamed.purpose = "Shop".into();
+        assert_eq!(same_party(&unnamed, &tx("Shop", -1, day(1))), None, "the purpose is no name");
     }
 
     #[test]

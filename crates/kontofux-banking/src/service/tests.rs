@@ -972,6 +972,8 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         transactions: Some(range.map(busy_account_transaction).collect()),
         read_range: None,
         incomplete: false,
+        pending: kontofux_model::PendingReport::WithBooked,
+        pending_list_failure: None,
         skipped_entries: 0,
         holdings: None,
         depot_movements: None,
@@ -1004,6 +1006,7 @@ fn a_sync_larger_than_one_frame_arrives_complete() {
         balances: true,
         transactions: None,
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     };
     let request = Request::FetchAccountData {
@@ -1099,6 +1102,7 @@ fn depot_movements_larger_than_one_frame_arrive_complete() {
         balances: false,
         transactions: None,
         holdings: false,
+        pending_list: true,
         depot_movements: Some(read_range),
     };
     let request = Request::FetchAccountData {

@@ -45,25 +45,40 @@ pub(crate) fn close_alert(heading: &str, body: &str) -> adw::AlertDialog {
     dialog
 }
 
+/// The response of a [`question_dialog`] that confirms.
+pub(crate) const CONFIRM: &str = "confirm";
+
 /// Asks `question` on `parent`; `on_confirm` runs if the user confirms.
 pub(crate) fn ask(
     parent: &impl IsA<gtk::Widget>,
     question: &kontofux_app::message::Question,
     on_confirm: impl Fn() + 'static,
 ) {
+    asking(question, on_confirm).present(Some(parent));
+}
+
+/// [`ask`]'s dialog, not yet shown.
+fn asking(question: &kontofux_app::message::Question, on_confirm: impl Fn() + 'static) -> adw::AlertDialog {
+    let dialog = question_dialog(question);
+    dialog.connect_response(Some(CONFIRM), move |_, _| on_confirm());
+    dialog
+}
+
+/// The alert that asks `question`, with the responses [`CONFIRM`] and, by
+/// default, "cancel".
+pub(crate) fn question_dialog(question: &kontofux_app::message::Question) -> adw::AlertDialog {
     let message = &question.message;
     let dialog = adw::AlertDialog::new(message.heading.as_deref(), Some(&message.body));
     dialog.set_heading_use_markup(false);
     dialog.set_body_use_markup(false);
     dialog.add_response("cancel", &question.cancel);
-    dialog.add_response("confirm", &question.confirm);
+    dialog.add_response(CONFIRM, &question.confirm);
     let appearance =
         if question.destructive { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested };
-    dialog.set_response_appearance("confirm", appearance);
+    dialog.set_response_appearance(CONFIRM, appearance);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
-    dialog.connect_response(Some("confirm"), move |_, _| on_confirm());
-    dialog.present(Some(parent));
+    dialog
 }
 
 /// Shows a plain alert with a "Close" button on `parent`.
@@ -92,6 +107,42 @@ pub(crate) fn return_focus(holder: &impl IsA<gtk::Widget>, field: &impl IsA<gtk:
     if root.focus().is_none_or(|focus| &focus == holder.as_ref()) {
         field.as_ref().grab_focus();
     }
+}
+
+/// Shows the page `name` of `stack`, which is in `window`, and gives `field`,
+/// its first field, the keyboard focus. A dialog open in the window keeps
+/// the focus; `field` gets it once the dialogs are closed, if the page still
+/// shows then.
+pub(crate) fn show_page_with_focus(
+    window: &impl IsA<adw::ApplicationWindow>,
+    stack: &gtk::Stack,
+    name: &'static str,
+    field: &impl IsA<gtk::Widget>,
+) {
+    stack.set_visible_child_name(name);
+    focus_below_dialogs(window.upcast_ref(), stack, name, field.upcast_ref());
+}
+
+/// The second half of [`show_page_with_focus`].
+fn focus_below_dialogs(window: &adw::ApplicationWindow, stack: &gtk::Stack, name: &'static str, field: &gtk::Widget) {
+    let Some(dialog) = window.visible_dialog() else {
+        field.grab_focus();
+        return;
+    };
+    let (window, stack, field) = (window.downgrade(), stack.downgrade(), field.downgrade());
+    dialog.connect_closed(move |_| {
+        // After libadwaita gave the focus back to what had it before the
+        // dialog, which may be on a page that is hidden now.
+        let (window, stack, field) = (window.clone(), stack.clone(), field.clone());
+        glib::idle_add_local_once(move || {
+            let (Some(window), Some(stack), Some(field)) = (window.upgrade(), stack.upgrade(), field.upgrade()) else {
+                return;
+            };
+            if stack.visible_child_name().as_deref() == Some(name) {
+                focus_below_dialogs(&window, &stack, name, &field);
+            }
+        });
+    });
 }
 
 /// Takes the keyboard focus away from `widget` or the descendant holding
@@ -223,6 +274,29 @@ mod tests {
         gtk::prelude::GtkWindowExt::focus(window)
     }
 
+    /// Nothing asked about happens on Escape, Enter or Cancel, e.g. no
+    /// statement is deleted.
+    #[test]
+    fn what_is_asked_happens_only_if_the_user_confirms() {
+        crate::display_test::with_gtk(|| {
+            let confirmed = Rc::new(std::cell::Cell::new(0));
+            let counted = Rc::clone(&confirmed);
+            let question = kontofux_app::statements_view::delete_question("Statement 5/2026");
+            let dialog = asking(&question, move || counted.set(counted.get() + 1));
+            let unconfirmed = [dialog.default_response().unwrap(), dialog.close_response()];
+            assert_eq!(unconfirmed, ["cancel", "cancel"]);
+            let answer = |response: &'static str| {
+                let detail = glib::Quark::from_str(response);
+                dialog.emit_by_name_with_details::<()>("response", detail, &[&response]);
+            };
+            answer("cancel");
+            assert_eq!(confirmed.get(), 0);
+            answer(CONFIRM);
+            assert_eq!(confirmed.get(), 1);
+            assert_eq!(dialog.response_appearance(CONFIRM), adw::ResponseAppearance::Destructive);
+        });
+    }
+
     /// Made insensitive with the focus, a field would lose it without its
     /// focus handlers running; moved first, the button keeps it, and the
     /// field gets it back.
@@ -256,6 +330,91 @@ mod tests {
             return_focus(&button, &field);
 
             assert_eq!(focus(&window), Some(other.upcast()));
+            window.destroy();
+        });
+    }
+
+    /// A window with an empty first page and a page with a password field, as
+    /// the main window has; a menu button above them is its first widget.
+    fn paged_window() -> (adw::ApplicationWindow, gtk::Stack, gtk::PasswordEntry, gtk::Button) {
+        let (stack, field, button) = (gtk::Stack::new(), gtk::PasswordEntry::new(), gtk::Button::with_label("Menu"));
+        stack.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some("starting"));
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        page.append(&gtk::Button::with_label("Before"));
+        page.append(&field);
+        stack.add_named(&page, Some("login"));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&button);
+        content.append(&stack);
+        let window = adw::ApplicationWindow::builder().content(&content).build();
+        (window, stack, field, button)
+    }
+
+    fn has_focus(window: &adw::ApplicationWindow, field: &gtk::PasswordEntry) -> bool {
+        gtk::prelude::GtkWindowExt::focus(window).is_some_and(|focus| focus.is_ancestor(field))
+    }
+
+    /// Runs what is waiting in the main loop.
+    fn run_pending() {
+        let context = glib::MainContext::default();
+        while context.iteration(false) {}
+    }
+
+    #[test]
+    fn a_page_is_shown_with_the_focus_in_its_field() {
+        crate::display_test::with_gtk(|| {
+            let (window, stack, field, button) = paged_window();
+            // What GTK does when the window opens before the page is decided.
+            assert!(button.grab_focus());
+
+            show_page_with_focus(&window, &stack, "login", &field);
+
+            assert_eq!(stack.visible_child_name().as_deref(), Some("login"));
+            assert!(has_focus(&window, &field));
+            window.destroy();
+        });
+    }
+
+    /// The page of a failed restore is shown behind the message about it,
+    /// and "Start Over" is answered in a dialog opened from a button that
+    /// is hidden afterwards.
+    #[test]
+    fn a_page_shown_behind_a_dialog_gets_the_focus_when_it_closes() {
+        crate::display_test::with_gtk(|| {
+            let (window, stack, field, button) = paged_window();
+            assert!(button.grab_focus());
+            let (first, second) = (close_alert("First", ""), close_alert("Second", ""));
+            first.present(Some(&window));
+
+            show_page_with_focus(&window, &stack, "login", &field);
+            assert!(!has_focus(&window, &field), "the dialog keeps it");
+
+            // Another dialog opened meanwhile keeps it as well.
+            second.present(Some(&window));
+            first.force_close();
+            run_pending();
+            assert!(!has_focus(&window, &field), "the second dialog keeps it");
+            second.force_close();
+            run_pending();
+            assert!(has_focus(&window, &field));
+            window.destroy();
+        });
+    }
+
+    #[test]
+    fn a_page_left_meanwhile_does_not_take_the_focus() {
+        crate::display_test::with_gtk(|| {
+            let (window, stack, field, button) = paged_window();
+            assert!(button.grab_focus());
+            let dialog = close_alert("Message", "");
+            dialog.present(Some(&window));
+            show_page_with_focus(&window, &stack, "login", &field);
+
+            stack.set_visible_child_name("starting");
+            dialog.force_close();
+            run_pending();
+
+            assert!(!has_focus(&window, &field));
             window.destroy();
         });
     }

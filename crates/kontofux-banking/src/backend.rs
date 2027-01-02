@@ -279,6 +279,7 @@ mod tests {
             balances: true,
             transactions: (!balances_only).then_some(DateRange { from: Date::new(2026, 1, 1).unwrap(), to: None }),
             holdings: false,
+            pending_list: false,
             depot_movements: None,
         };
         Request::FetchAccountData {

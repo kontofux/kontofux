@@ -55,7 +55,7 @@ fn units_context() -> EntryContext {
 fn form(quantity: &str, price: &str, fees: &str) -> EntryForm {
     EntryForm {
         security_id: Some(7),
-        date: "01.06.2026".into(),
+        date: Entered::read("01.06.2026"),
         quantity: quantity.into(),
         price: price.into(),
         fees: fees.into(),
@@ -260,10 +260,18 @@ fn invalid_input_names_the_row_to_fix() {
     let buy = EntryChoice::Buy;
     let cases = [
         (buy, EntryForm { security_id: None, ..form("1", "", "") }, EntryField::Security),
-        (buy, EntryForm { date: "".into(), ..form("1", "", "") }, EntryField::Date),
-        (buy, EntryForm { date: "16.06.2026".into(), ..form("1", "", "") }, EntryField::Date),
-        (buy, EntryForm { settlement_date: "31.05.2026".into(), ..form("1", "", "") }, EntryField::SettlementDate),
-        (buy, EntryForm { settlement_date: "32.06.2026".into(), ..form("1", "", "") }, EntryField::SettlementDate),
+        (buy, EntryForm { date: Entered::read(""), ..form("1", "", "") }, EntryField::Date),
+        (buy, EntryForm { date: Entered::read("16.06.2026"), ..form("1", "", "") }, EntryField::Date),
+        (
+            buy,
+            EntryForm { settlement_date: Entered::read("31.05.2026"), ..form("1", "", "") },
+            EntryField::SettlementDate,
+        ),
+        (
+            buy,
+            EntryForm { settlement_date: Entered::read("32.06.2026"), ..form("1", "", "") },
+            EntryField::SettlementDate,
+        ),
         (buy, form("", "", ""), EntryField::Quantity),
         (buy, form("0", "", ""), EntryField::Quantity),
         (buy, form("-1", "", ""), EntryField::Quantity),
@@ -330,7 +338,7 @@ fn a_bank_entry_keeps_what_is_locked_whatever_the_form_says() {
     let mut form = form_of(&entry, &context, settings());
     assert_eq!((form.quantity.as_str(), form.settlement.as_str()), ("1,2345", "150,00"));
     form.security_id = Some(99);
-    form.date = "01.01.2026".into();
+    form.date = Entered::read("01.01.2026");
     form.quantity = "3".into();
     form.settlement = "1,00".into();
     form.price = "121,50".into();
@@ -415,14 +423,14 @@ fn a_prefilled_form_shows_what_the_mismatch_suggests() {
     };
     let form = prefilled_form(Some(7), &prefill, today(), settings());
     assert_eq!(
-        (form.date.as_str(), form.settlement_date.as_str(), form.quantity.as_str(), form.cost.as_str()),
-        ("2026-03-01", "2026-03-01", "10", "482,00")
+        (form.date, form.settlement_date, form.quantity.as_str(), form.cost.as_str()),
+        (Entered::Day(day(3, 1)), Entered::Day(day(3, 1)), "10", "482,00")
     );
     assert_eq!(form.settlement, "150,00");
     assert_eq!((form.split_old.as_str(), form.split_new.as_str(), form.note.as_str()), ("1", "4", "estimate"));
     let blank = prefilled_form(None, &EntryPrefill::default(), today(), settings());
     assert_eq!(blank, blank_form(None, today()));
-    assert_eq!(blank.date, "2026-06-15");
+    assert_eq!(blank.date, Entered::Day(today()));
 }
 
 #[test]
@@ -486,8 +494,10 @@ fn the_mismatch_banner_offers_what_may_explain_the_difference() {
         (Some(QuantityMatch::NotListed { entries: dec("5") }), true, vec![AddSale]),
     ];
     for (matched, can_estimate, expected) in cases {
-        assert_eq!(mismatch_actions(matched, can_estimate), expected, "{matched:?}");
+        assert_eq!(mismatch_actions(matched, true, can_estimate), expected, "{matched:?}");
     }
+    // Only the bank's older purchases are missing: a ratio is chance.
+    assert_eq!(mismatch_actions(fewer(Some((4, 1))), false, true), [AddPurchase, UseBankAverage]);
 }
 
 /// A manual depot (2) with a share bought on 1 June.

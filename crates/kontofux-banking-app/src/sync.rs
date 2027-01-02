@@ -61,7 +61,8 @@ pub const OVERLAP_DAYS: i64 = 10;
 /// (transactions, or a depot's movements). Many banks ask for a TAN for
 /// transactions older than 90 days (PSD2), so this stays within that;
 /// older ones can be requested explicitly ([`SyncOptions::history_from`]).
-pub const FIRST_SYNC_DAYS: i64 = 90;
+/// Kept in core: how far back a balance is known counts on it.
+pub const FIRST_SYNC_DAYS: i64 = kontofux_core::FIRST_SYNC_DAYS;
 
 /// Which accounts to sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,7 @@ fn account_fetch(
             balances: false,
             transactions: None,
             holdings,
+            pending_list: false,
             depot_movements: movements.then(|| depot_movement_range(link, options)),
         });
     }
@@ -214,9 +216,16 @@ fn account_fetch(
         balances,
         transactions: transactions.then(|| {
             let oldest_pending = database.oldest_synced_pending(link.account_id);
-            transaction_range(link, oldest_pending, database.keeps_bookings_from(link), options)
+            let range = transaction_range(link, oldest_pending, database.reads_bookings_from(link), options);
+            // A bank's today may be the user's tomorrow: an end the bank takes
+            // for past leaves out its latest entries, and what is pending. A
+            // plugin gets the end it always got.
+            let ends_open = connection.kind.plugin().is_none();
+            DateRange { to: range.to.filter(|_| !ends_open), ..range }
         }),
         holdings: false,
+        // Not for a while after the bank refused it or ended the dialog.
+        pending_list: transactions && database.asks_for_pending_list(link, options.today),
         depot_movements: None,
     })
 }
@@ -279,12 +288,14 @@ pub fn account_ref(connection: &BankConnection, link: &AccountLink) -> AccountRe
 /// ([`AccountLink::backfill_due`], until a read is complete). A link that
 /// took its account over from another source goes on as if it had synced
 /// the day before its first one, and never asks for the days before
-/// `keeps_from`, which its syncs leave out
-/// ([`kontofux_core::Database::keeps_bookings_from`]).
+/// `reads_from` ([`kontofux_core::Database::reads_bookings_from`]). As long
+/// as that is before its first day, its syncs compare the days since then
+/// with the account's bookings, so each reads all of them, but no more than
+/// the first sync's range for it alone.
 pub fn transaction_range(
     link: &AccountLink,
     oldest_pending: Option<Date>,
-    keeps_from: Option<Date>,
+    reads_from: Option<Date>,
     options: SyncOptions,
 ) -> DateRange {
     let first_sync_from = options.today.add_days(1 - FIRST_SYNC_DAYS);
@@ -294,10 +305,15 @@ pub fn transaction_range(
     };
     let synced_through = link.synced_through.or_else(|| link.source_start.map(|start| start.add_days(-1)));
     let range = sync_range(synced_through, reach_back, options);
-    match keeps_from {
-        Some(first) => DateRange { from: range.from.max(first).min(options.today), ..range },
-        None => range,
-    }
+    let Some(first) = reads_from else { return range };
+    let compares = link.source_start.is_some_and(|start| first < start);
+    let from = match compares {
+        // Older days are read anyway: these needn't be cut short.
+        true if range.from < first_sync_from => range.from.min(first),
+        true => range.from.min(first.max(first_sync_from)),
+        false => range.from,
+    };
+    DateRange { from: from.max(first).min(options.today), ..range }
 }
 
 /// The movements to fetch for a linked depot: from [`OVERLAP_DAYS`] before
@@ -421,6 +437,9 @@ pub fn batches(
                         to: range.to.unwrap_or(fetched_on),
                         entries: entries.into_iter().map(to_transaction).collect(),
                         complete: !data.incomplete,
+                        pending: data.pending,
+                        pending_list_failure: data.pending_list_failure,
+                        unreadable: data.skipped_entries > 0,
                     }),
                     holdings: data.holdings.map(sync_holdings),
                     security_movements: data.depot_movements.map(|movements| sync_movements(movements, fetched_on)),

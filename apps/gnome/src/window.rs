@@ -44,7 +44,7 @@ use adw::subclass::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::{gio, glib};
 use kontofux_banking_app::sync::SyncScope;
-use kontofux_core::{BackupReason, MoneyError};
+use kontofux_core::{AccountDeletion, BackupReason, MoneyError};
 
 use crate::account_dialog::KontofuxAccountDialog;
 use crate::accounts;
@@ -61,6 +61,7 @@ use crate::transfer_shortcut;
 use kontofux_app::account_dialog::{type_change_warning, AccountDraft, AccountFacts};
 use kontofux_app::account_groups::{group_name_error_text, GroupDraft};
 use kontofux_app::accounts::AccountFilter;
+use kontofux_app::add_button::{requested_sender, AddOptions};
 use kontofux_app::bank_facts::bank_facts;
 use kontofux_app::change::{Change, Changed, Touched, Views};
 use kontofux_app::depot_edit;
@@ -69,6 +70,7 @@ use kontofux_app::lifecycle::{close_after_save, close_decision, CloseAction, Clo
 use kontofux_app::row_list::Pending;
 use kontofux_app::saver::{keep_my_version_question, SaveFailure, SaveRemedy};
 use kontofux_app::sidebar_moves::{drop_at, step_move, Direction, Moved, SidebarItem, SidebarMove};
+use kontofux_app::statement_export::Exported;
 use kontofux_app::transaction_details::{transaction_details, DetailsContext, OtherSide, TransactionDetails};
 use kontofux_app::transaction_rows::transfer_of;
 use kontofux_app::window::{
@@ -195,6 +197,8 @@ mod imp {
         #[template_child]
         pub chart_empty_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub chart_notes_label: TemplateChild<gtk::Label>,
+        #[template_child]
         pub holdings_box: TemplateChild<gtk::Box>,
         #[template_child]
         pub balance_chart_axis: TemplateChild<gtk::DrawingArea>,
@@ -241,6 +245,9 @@ mod imp {
         /// Whether the Overview's figures must catch up before it is next
         /// shown.
         pub(crate) overview_dirty: Cell<bool>,
+        /// The balances per day of the Transactions tab are of an earlier
+        /// state or selection.
+        pub(crate) day_balances_dirty: Cell<bool>,
         /// Whether that update should scroll to the top (a different
         /// account selection).
         pub(crate) transactions_scroll_to_top: Cell<bool>,
@@ -309,6 +316,7 @@ mod imp {
             let obj = self.obj();
 
             obj.setup_gactions();
+            crate::unfocus::install(&*obj);
             if let Some(settings) = crate::window_state::settings() {
                 crate::window_state::restore(&settings, &*obj);
                 let _ = self.window_settings.set(settings);
@@ -327,6 +335,7 @@ mod imp {
             });
             obj.connect_current_breakpoint_notify(|win| win.update_adaptive_chrome());
             self.overview_dirty.set(true);
+            self.day_balances_dirty.set(true);
             let view = obj.build_transactions_view();
             self.transactions_box.append(view.widget());
             let _ = self.transactions_view.set(view);
@@ -522,7 +531,7 @@ impl KontofuxWindow {
             .activate(move |win: &Self, _, _| win.synchronize(SyncScope::All))
             .build();
         let new_transfer_action = gio::ActionEntry::builder("new-transfer")
-            .activate(move |win: &Self, _, _| crate::payment_dialog::present_transfer(win, None, None))
+            .activate(move |win: &Self, _, _| win.present_transfer_from_selection())
             .build();
         let new_transfer_from_action = gio::ActionEntry::builder(transfer_shortcut::NEW_TRANSFER_FROM_ACTION)
             .parameter_type(Some(&u64::static_variant_type()))
@@ -665,8 +674,10 @@ impl KontofuxWindow {
             if let Some(win) = weak.upgrade() {
                 // Also confirms a possible duplicate (see
                 // `Database::set_transactions_reviewed`).
-                win.app().core().mutate(Change::TransactionMarks.on([id]), |db| {
-                    db.set_transactions_reviewed(&std::iter::once(id).collect(), reviewed);
+                let ids = HashSet::from([id]);
+                let Some(change) = win.app().with_database(|db| Change::of_review(db, &ids, reviewed)) else { return };
+                win.app().core().mutate(change.on([id]), |db| {
+                    db.set_transactions_reviewed(&ids, reviewed);
                 });
             }
         });
@@ -815,6 +826,7 @@ impl KontofuxWindow {
             return;
         }
         if views.overview {
+            self.imp().day_balances_dirty.set(true);
             self.refresh_overview();
         }
         if views.transactions {
@@ -839,8 +851,9 @@ impl KontofuxWindow {
     /// show the new scope, the list from its top.
     fn refresh_selection(&self) {
         let imp = self.imp();
-        self.update_transfer_sender();
+        self.update_add_button();
         self.refresh_overview();
+        imp.day_balances_dirty.set(true);
         imp.transactions_pending.replace(Pending::reload());
         imp.transactions_scroll_to_top.set(true);
         self.apply_drill_down();
@@ -898,7 +911,7 @@ impl KontofuxWindow {
         imp.rebuilding_sidebar.set(false);
         imp.selected_filter.set(resolved);
         drop(session_ref);
-        self.update_transfer_sender();
+        self.update_add_button();
         self.update_adaptive_chrome();
         resolved != previous
     }
@@ -912,7 +925,7 @@ impl KontofuxWindow {
                 }
             })
         }
-        let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name));
+        let on_delete = on(self, |win, (id, name)| win.confirm_delete_account(id, name, None));
         let on_group_total = on(self, |win, (id, show)| win.app().core().set_group_show_total(id, show));
         let on_step = on(self, |win, (item, direction)| {
             win.step_sidebar_item(item, direction);
@@ -954,17 +967,20 @@ impl KontofuxWindow {
         })
     }
 
-    /// Offers transfers from the selected account on the transactions' "+"
-    /// button, if it sends any (see `transfer_shortcut::sender_of`).
-    fn update_transfer_sender(&self) {
-        let app = self.app();
-        let session = app.session();
-        let sender = session.as_ref().and_then(|session| {
-            transfer_shortcut::sender_of(self.imp().selected_filter.get(), |id| {
-                kontofux_core::recipients::sends_transfers(&session.database, id)
-            })
-        });
-        self.transactions_view().set_transfer_sender(sender);
+    /// Has the transactions' "+" button offer what fits the selection.
+    fn update_add_button(&self) {
+        let filter = self.imp().selected_filter.get();
+        let options = self.app().with_database(|database| AddOptions::of(database, filter)).unwrap_or_default();
+        self.transactions_view().set_add_options(options);
+    }
+
+    /// Opens "New Transfer" from the selected account, or the first of the
+    /// selection that sends transfers. The form says so if the selected account
+    /// doesn't.
+    fn present_transfer_from_selection(&self) {
+        let filter = self.imp().selected_filter.get();
+        let from = self.app().with_database(|database| requested_sender(database, filter)).flatten();
+        crate::payment_dialog::present_transfer(self, from, None);
     }
 
     /// Which account ids `imp.selected_filter`'s current scope covers, for
@@ -1020,6 +1036,10 @@ impl KontofuxWindow {
             analysis: analysis.as_ref(),
             settings: app.settings(),
         };
+        if imp.day_balances_dirty.take() {
+            let balances = database.balances_per_day(account_ids.as_deref(), kontofux_app::dates::today());
+            self.transactions_view().set_balances(balances);
+        }
         let catch_up = imp.transactions_pending.borrow_mut().take();
         self.transactions_view().catch_up(catch_up, &source, imp.transactions_scroll_to_top.replace(false));
     }
@@ -1044,11 +1064,10 @@ impl KontofuxWindow {
             let today = kontofux_app::dates::today();
             let detail = depot_rows::position_detail(database, account_id, security_id, today.year(), app.settings())?;
             let security = database.security(security_id)?;
-            let matched = database
-                .depot_position(account_id, security_id)
-                .and_then(Result::ok)
-                .and_then(|figures| figures.quantity_match);
+            let figures = database.depot_position(account_id, security_id).and_then(Result::ok);
+            let matched = figures.as_ref().and_then(|figures| figures.quantity_match);
             let can_estimate = database.bank_average_estimate(account_id, security_id).is_some();
+            let actions = depot_edit::mismatch_actions(matched, detail.mismatch_warning, can_estimate);
             Some(DetailData {
                 name: security.name.clone(),
                 detail,
@@ -1056,7 +1075,7 @@ impl KontofuxWindow {
                 history: database.depot_position_history(account_id, security_id, kontofux_core::BalancePeriod::Week),
                 kinds: depot_edit::kind_choices(&security.name),
                 kind_selected: depot_edit::kind_selection(security),
-                actions: depot_edit::mismatch_actions(matched, can_estimate),
+                actions,
                 duplicate: depot_edit::duplicate_hint(database, account_id, security_id),
             })
         });
@@ -1133,6 +1152,7 @@ impl KontofuxWindow {
         imp.selected_filter.set(AccountFilter::All);
         self.transactions_view().clear();
         imp.transactions_pending.replace(Pending::reload());
+        imp.day_balances_dirty.set(true);
         imp.overview_dirty.set(true);
         self.holdings_view().clear();
         imp.holdings_dirty.set(true);
@@ -1419,10 +1439,11 @@ impl KontofuxWindow {
                     });
                     return;
                 }
-                let result =
-                    self.app().core().mutate_with_undo(Change::TransactionMarks.on(ids.iter().copied()), |db| {
-                        Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
-                    });
+                let change = self.app().with_database(|db| Change::of_review(db, &ids, reviewed));
+                let change = change.unwrap_or(Change::TransactionMarks).on(ids.iter().copied());
+                let result = self.app().core().mutate_with_undo(change, |db| {
+                    Ok::<_, std::convert::Infallible>(db.set_transactions_reviewed(&ids, reviewed))
+                });
                 if let Some(Ok((changed, token))) = result {
                     let n = u32::try_from(changed).unwrap_or(u32::MAX);
                     let message = if reviewed {
@@ -1639,8 +1660,10 @@ impl KontofuxWindow {
     }
 
     /// Asks before deleting an account, naming everything that goes with
-    /// it; a toast then offers to undo it.
-    fn confirm_delete_account(&self, id: u64, name: String) {
+    /// it; a toast then offers to undo it. If it has statements, the question
+    /// offers to export them, and comes back afterwards with what became of
+    /// them (`exported`): only its own "Delete" ever deletes the account.
+    fn confirm_delete_account(&self, id: u64, name: String, exported: Option<Exported>) {
         let deletion = {
             let app = self.app();
             let session = app.session();
@@ -1649,13 +1672,18 @@ impl KontofuxWindow {
             };
             deletion
         };
-        let dialog =
-            adw::AlertDialog::new(Some(&gettext("Delete Account?")), Some(&account_deletion_text(&name, &deletion)));
-        dialog.add_response("cancel", &gettext("_Cancel"));
-        dialog.add_response("delete", &gettext("_Delete"));
-        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
+        let dialog = delete_account_dialog(&name, &deletion, exported.as_ref());
+        let (weak_win, account) = (self.downgrade(), name.clone());
+        dialog.connect_response(Some("export"), move |_, _| {
+            let Some(win) = weak_win.upgrade() else { return };
+            let (name, before) = (account.clone(), exported.clone());
+            glib::spawn_future_local(async move {
+                let exported = crate::statement_export::export(&win, AccountFilter::Account(id)).await;
+                // Asked again whatever the export brought, never deleted
+                // without that.
+                win.confirm_delete_account(id, name, exported.or(before));
+            });
+        });
 
         // Opened from the account's row (its menu): the focus would go back
         // to that row, which goes away, so the row now at its place gets it.
@@ -1700,13 +1728,14 @@ impl KontofuxWindow {
         }
         let n = u32::try_from(count).unwrap_or(u32::MAX);
         let body = ngettext(
-            "Kontofux keeps {n} transaction you deleted from “{name}” from being imported again from your bank or a statement file. If you allow it again, the next synchronization or import may bring it back.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
-            "Kontofux keeps {n} transactions you deleted from “{name}” from being imported again from your bank or a statement file. If you allow them again, the next synchronization or import may bring them back.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
+            "Kontofux keeps {n} transaction you deleted from “{name}” from being imported again from your bank or a statement file. If you allow it again, the next synchronization or import may bring it back; the next synchronization reads the last {days} days again for that.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
+            "Kontofux keeps {n} transactions you deleted from “{name}” from being imported again from your bank or a statement file. If you allow them again, the next synchronization or import may bring them back; the next synchronization reads the last {days} days again for that.\n\nKontofux remembers up to {max} deleted transactions per account; beyond that, the oldest are forgotten.",
             n,
         )
         .replace("{n}", &count.to_string())
         .replace("{name}", &name)
-        .replace("{max}", &kontofux_core::MAX_DISMISSED_PER_ACCOUNT.to_string());
+        .replace("{max}", &kontofux_core::MAX_DISMISSED_PER_ACCOUNT.to_string())
+        .replace("{days}", &kontofux_core::FIRST_SYNC_DAYS.to_string());
         let dialog = adw::AlertDialog::new(Some(&gettext("Allow Deleted Transactions Again?")), Some(&body));
         dialog.add_response("cancel", &gettext("_Cancel"));
         dialog.add_response("allow", &gettext("_Allow Again"));
@@ -1715,7 +1744,8 @@ impl KontofuxWindow {
         let weak_win = self.downgrade();
         dialog.connect_response(Some("allow"), move |_, _| {
             if let Some(win) = weak_win.upgrade() {
-                win.app().core().mutate(Change::Sidebar, |db| db.forget_dismissed_bookings(id));
+                // Also how far back the balance is known may change.
+                win.app().core().mutate(Change::Ledger, |db| db.forget_dismissed_bookings(id));
             }
         });
         dialog.present(Some(self));
@@ -1902,9 +1932,47 @@ impl KontofuxWindow {
     }
 }
 
+/// The question before an account is deleted, with what became of its
+/// statements if they were `exported` just before: "cancel" (the default),
+/// "delete" and, if the account has statements, "export".
+fn delete_account_dialog(name: &str, deletion: &AccountDeletion, exported: Option<&Exported>) -> adw::AlertDialog {
+    let text = account_deletion_text(name, deletion, exported);
+    let dialog = adw::AlertDialog::new(Some(&gettext("Delete Account?")), Some(&text));
+    // Names of accounts, folders and statements are plain text.
+    dialog.set_body_use_markup(false);
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    if deletion.statements > 0 {
+        dialog.add_response("export", &gettext("_Export Statements…"));
+    }
+    dialog.add_response("delete", &gettext("_Delete"));
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_an_account_with_statements_offers_their_export_and_comes_back_to_the_question() {
+        crate::display_test::with_gtk(|| {
+            let without = delete_account_dialog("Giro", &AccountDeletion::default(), None);
+            assert!(!without.has_response("export"));
+            let deletion = AccountDeletion { statements: 36, ..AccountDeletion::default() };
+            let exported = Exported { folder: "<b>".into(), written: 36, ..Exported::default() };
+            for exported in [None, Some(&exported)] {
+                let dialog = delete_account_dialog("Giro", &deletion, exported);
+                assert!(dialog.has_response("export") && dialog.has_response("delete"));
+                assert_eq!(dialog.response_appearance("delete"), adw::ResponseAppearance::Destructive);
+                assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+                assert_eq!(dialog.close_response(), "cancel");
+                assert!(dialog.body().contains("• 36 bank statements"));
+                assert_eq!(dialog.body().contains("36 statements were exported to “<b>”."), exported.is_some());
+            }
+        });
+    }
 
     /// The "+" menu above the account list: everything in it needs the
     /// unlocked database, so locking disables it.

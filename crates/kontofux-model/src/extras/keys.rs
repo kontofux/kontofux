@@ -498,6 +498,9 @@ keys! {
     PAYMENT_STATUS = 162: Number in [Order];
     /// What the bank said about the result of the payee check.
     PAYEE_CHECK_TEXT = 163: Text in [Order];
+    /// The bank answered the payee check, but Kontofux could read no result:
+    /// neither a match nor a problem the bank found.
+    PAYEE_CHECK_UNREADABLE = 164: Flag in [Order];
 
     // Further values of payments, rare ones.
 
@@ -642,7 +645,9 @@ keys! {
     BALANCE_NUMBER = 224: Number in [CreditLine];
     /// The balance includes the credit line.
     IN_BALANCE = 225: Flag in [CreditLine];
-    /// The day and time a balance is of, where the bank gives the time.
+    /// The day and time a balance is of, where the bank gives the time; or,
+    /// where it doesn't say when a statement was made, the day Kontofux read a
+    /// closing balance (from a file only one that isn't of an earlier day).
     AS_OF = 226: Moment in [Balance];
     /// What the bank says the entries of the statement add up to: all of
     /// them, or with a [`SIDE`] those.
@@ -700,4 +705,23 @@ keys! {
     /// an account has cards in several names (an import file's card holder
     /// column, a card service's data; no FinTS bank says it).
     CARD_HOLDER = 244: Text in [Transaction];
+    /// Of a transaction: how a bank connection reports the booking its
+    /// account has from another source, so that the entry is recognised
+    /// when it is read again (`sync/also_reported.rs` of `kontofux-core`,
+    /// which writes and reads it). Never shown. Added by the app only.
+    ALSO_REPORTED_AS = 245: Text(MAX_NOTE) in [];
+    /// Of a pending transaction: it comes from the bank's own list of pending
+    /// ones, so a statement that names none doesn't say it is gone
+    /// (`sync/pending.rs` of `kontofux-core`, which writes and reads it).
+    /// Never shown. Added by the app only.
+    FROM_PENDING_LIST = 246: Flag in [];
+    /// Of an account: its bank wants a TAN for its list of pending
+    /// transactions, so synchronizations go without it, and the user was told.
+    /// Added by the app only.
+    PENDING_LIST_NEEDS_TAN = 247: Flag in [];
+    /// Of an account or a connection: asking the bank for its list of pending
+    /// transactions failed, and it isn't asked again before this day
+    /// (`sync/pending.rs` of `kontofux-core`, which writes and reads it).
+    /// Added by the app only.
+    PENDING_LIST_PAUSED_UNTIL = 248: Date in [];
 }

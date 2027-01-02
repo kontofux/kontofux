@@ -41,7 +41,7 @@
 
 use kontofux_core::depot::change::Unknown;
 use kontofux_core::reports::{DuePayment, Forecast, Gap, GapReason, Period, PeriodChange};
-use kontofux_core::{AccountType, Database, Date, Money, Settings, Transaction};
+use kontofux_core::{AccountType, Database, Date, Money, Settings, Transaction, UnknownBalance};
 
 use crate::dates;
 use crate::depot_rows::{self, UNKNOWN};
@@ -204,16 +204,7 @@ pub fn balance_title(all: bool, single: bool, name: &str) -> String {
 pub fn period_heading(period: &Period) -> String {
     // Translators: the heading of what changed in the current period, e.g.
     // "Since 28 November".
-    gettext("Since {day}").replace("{day}", &day_and_month(period.start))
-}
-
-/// "28 November".
-fn day_and_month(date: Date) -> String {
-    // Translators: a day with its month's name, e.g. "28 November" (German:
-    // "{day}. {month}").
-    gettext("{day} {month}")
-        .replace("{day}", &date.day().to_string())
-        .replace("{month}", &crate::i18n::month_name(date.month()))
+    gettext("Since {day}").replace("{day}", &dates::format_day_and_month(period.start))
 }
 
 /// One line of the change under the balance.
@@ -349,7 +340,7 @@ pub fn period_lines(
     let securities = match since {
         // Translators: what the securities gained since a statement's day,
         // e.g. "Securities since 20 November".
-        Some(day) => gettext("Securities since {day}").replace("{day}", &day_and_month(day)),
+        Some(day) => gettext("Securities since {day}").replace("{day}", &dates::format_day_and_month(day)),
         None => gettext("Securities"),
     };
     match &change.securities {
@@ -451,7 +442,7 @@ pub fn securities_lines(change: &PeriodChange, names: &dyn Fn(u64) -> String, se
     let day_label = |day: Option<Date>, without: String| {
         // Translators: a securities account's value on a day, e.g. "Value
         // on 27 November".
-        day.map_or(without, |day| gettext("Value on {day}").replace("{day}", &day_and_month(day)))
+        day.map_or(without, |day| gettext("Value on {day}").replace("{day}", &dates::format_day_and_month(day)))
     };
     match &values {
         Ok(values) => {
@@ -536,7 +527,7 @@ pub fn prices_note(change: &PeriodChange) -> Option<String> {
     let day = change.oldest_prices()?;
     // Translators: the day of the securities' prices the Overview uses, e.g.
     // "Prices of 16 December".
-    Some(gettext("Prices of {day}").replace("{day}", &day_and_month(day)))
+    Some(gettext("Prices of {day}").replace("{day}", &dates::format_day_and_month(day)))
 }
 
 /// The note under the period's lines: the day of the securities' prices,
@@ -558,10 +549,11 @@ pub fn period_note(change: &PeriodChange) -> Option<String> {
 /// Why a part isn't known, e.g. "Broker: securities were transferred in."
 pub fn gap_text(gap: &Gap, names: &dyn Fn(u64) -> String) -> String {
     let reason = match gap.reason {
+        GapReason::Balance(reason) => unknown_balance_text(reason),
         GapReason::Depot(Unknown::NoEarlierValue) => gettext("no value from before this period."),
         GapReason::Depot(Unknown::NoNewPrices(Some(day))) => {
             // Translators: {day} e.g. "20 November".
-            gettext("no new prices since {day}.").replace("{day}", &day_and_month(day))
+            gettext("no new prices since {day}.").replace("{day}", &dates::format_day_and_month(day))
         }
         GapReason::Depot(Unknown::NoNewPrices(None)) => gettext("no prices yet."),
         GapReason::Depot(Unknown::Incomplete) => gettext("a statement of holdings arrived incomplete."),
@@ -586,6 +578,19 @@ pub fn gap_text(gap: &Gap, names: &dyn Fn(u64) -> String) -> String {
             gettext("{account}: {reason}").replace("{account}", &names(account)).replace("{reason}", &reason)
         }
         None => capitalised(&reason),
+    }
+}
+
+/// Why an account's balance isn't known before some day, after its name.
+pub fn unknown_balance_text(reason: UnknownBalance) -> String {
+    match reason {
+        UnknownBalance::Undated => gettext("enter its balance and the balance date in Edit Account."),
+        UnknownBalance::NoHistory => gettext("no earlier transactions."),
+        UnknownBalance::NoStatement => gettext("no earlier statement of its holdings."),
+        UnknownBalance::Duplicates => gettext("transactions may be there twice."),
+        UnknownBalance::Disagrees => gettext("transactions don’t add up to your bank’s balance."),
+        UnknownBalance::OtherCurrency => gettext("a transaction is in another currency."),
+        UnknownBalance::Undecided => gettext("the next synchronization or import will tell."),
     }
 }
 
@@ -795,7 +800,7 @@ pub fn depot_lines(database: &Database, depots: &[u64], today: Date, settings: S
         .filter_map(|&depot| {
             let account = database.account(depot)?;
             let rows = depot_rows::position_rows(database, depot, today.year());
-            let summary = depot_rows::depot_summary(database, depot, &rows);
+            let summary = depot_rows::depot_summary(database, depot, &rows, today.year());
             let value =
                 summary.value.map_or_else(|| UNKNOWN.to_string(), |value| depot_rows::money_text(value, settings));
             let gain = depot_rows::unrealised_text(&summary, settings);

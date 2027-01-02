@@ -416,7 +416,8 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
 - Values are the bank's, unchanged: only text too long for its key is cut.
   They are shown, as plain text; nothing recognises, categorises or computes
   with them. The `LEARNED_…` and `ORDER_PAYEE_…` keys are the app's own
-  additions and never come from a bank.
+  additions and never come from a bank, nor does its note
+  `ALSO_REPORTED_AS`, which isn't shown (§9, "One source per account").
 - `BankExtras` sits behind an `Arc`: copying an object copies none of it.
   `Debug` prints keys and shapes, never a value.
 - Costs, measured with 149,400 generated transactions (release build): one
@@ -434,9 +435,10 @@ most objects. `Transaction`, `Account`, `BankConnection`, `StatementRecord`,
 Every `Date` (`date.rs`) is a real day between 1900-01-01 and 9999-12-31:
 its fields are private, `Date::new` checks them, and decoding (database,
 IPC) checks again (`#[serde(try_from)]`, same encoding as a plain
-`{year, month, day}`). Statement files and bank data (in the helper) and
-typed dates
-(`Date::parse_input`: `YYYY-MM-DD` or `DD.MM.YYYY`) all go through it.
+`{year, month, day}`). Statement files, bank data (in the helper) and
+typed dates (kontofux-app's `dates::parse`) all go through it. Its `Display`
+and `parse_iso` are `YYYY-MM-DD`, for machines only; how people see and type
+dates is "Dates" in §8.
 
 `payment_orders` stays empty until milestone 7.
 
@@ -462,8 +464,8 @@ the only mutators; they validate everything and keep these invariants:
   balance and balance date are the valuation's. `total_balances` counts a
   depot with its valuation (else its balance); `balance_history` adds each
   depot's snapshot totals per period (the newest on or before the period's
-  end, carried forward) and nothing before its first one: the chart jumps
-  once rather than invent a history.
+  end, carried forward) and leaves it out before its first one (see "Past
+  balances").
 - **Manual depots.** A manual snapshot holds the prices the user entered;
   its quantities are what the depot's counted entries (by trade date) add up
   to on its day, re-derived whenever the entries change; a held security
@@ -480,7 +482,8 @@ the only mutators; they validate everything and keep these invariants:
 - **Retention.** One snapshot per day (a newer one replaces it); counted
   back from the newest: every day of 92 days, then the newest per ISO week
   for two years, then per calendar month; at most 1,000 per depot (ten years
-  of daily syncs keep about 280). Prices entered for a day retention would
+  of daily syncs keep about 280). A bank's first statement always stays: it
+  tells which purchases are missing (below). Prices entered for a day retention would
   drop right away are refused (`DepotError::SnapshotNotKept`). A manual
   snapshot keeps a price it carried even when the snapshot the price came
   from is thinned away.
@@ -513,6 +516,50 @@ the only mutators; they validate everything and keep these invariants:
   statement's value is that of the entries the statement counts (settled or
   traded by its day, as the quantity matched), so a purchase or sale after
   its day doesn't show as a gain or loss.
+- **What is known of the gains realised** (`depot/confirmed.rs`). A bank
+  sends the movements of about three months, so the lots of an older position
+  lack its first purchases and would give a sale the cost of later ones. A
+  sale keeps its cost and gain (`Disposal`) only if all of this holds:
+  - The first bank statement that counts it agrees with the entries (they add
+    up to its quantity), or a later one does and those before it only lack
+    trades of their last seven days (a statement may show a trade late). While
+    none counts it yet, the newest one agrees. Without a statement of the
+    bank the entries count unless all of them are the bank's.
+  - The last statement before the sale shows no more units than the entries.
+  - No purchase, transfer in or split of the user's stands for units from
+    before its day: the last statement before that day shows no more units
+    than the entries (or nothing else came in since one that didn't), or
+    without one, the user's entries begin the history, or a split replaces a
+    corporate action of the bank's that the user left out, at most seven days
+    away. An old stock entered as of today would be sold last instead of
+    first. Nor does a sale of the user's stand for units that were gone before
+    its day. Here a late trade is no excuse: units missing for long may equal
+    it by chance.
+  - No corporate action sent as a movement (`MOVEMENT_KIND` 2) moved units
+    while others were held: a split sent as a delivery changes what each unit
+    cost. Leaving the entry out and adding the split gives the gain. Units
+    delivered that way leave the cost of the rest unknown too.
+
+  `Database::missing_entry_date` proposes the day accordingly: before the
+  oldest entry if the entries never agreed with the bank, else after the last
+  statement they agreed with; the purchase day the bank reports counts only
+  within that. `Database::position_realised` gives the total and a year's:
+  `NoSales` for a year only if the entries explain the change since the last
+  statement before the year (in the year of the first statement: if they
+  agree with the newest and are not all the bank's) and the quantity never
+  fell without one; `Unknown` also where a sale is missing (the entries hold
+  more than the bank, or the quantity fell without an entry after they last
+  agreed). `Database::securities_gone` counts what the year's statements
+  listed and no entry or newer statement tells about;
+  `Database::depot_known_since` is the day of the first statement in the year
+  an account was set up: sales from before it may be missing, so the header
+  says so and never "0,00". The bank's average price gives the cost of what
+  is held; that of a sale only as an entry the user makes from it ("Use
+  Bank's Average Price", an estimate). The sums in the header add what is
+  known and say how many positions they lack.
+  `PositionFigures::needs_attention` decides about the warning sign: entries
+  that are all the bank's and explain less than it holds are how it should
+  be, unless they agreed before and a simple split would explain the rest.
 - **Bank data** (`depot/merge.rs`; see §9 "Sync and duplicate detection").
   `apply_sync_batch` turns a statement of holdings into a bank snapshot (the
   bank's total, else the sum of the position values if all are known and
@@ -564,6 +611,162 @@ the only mutators; they validate everything and keep these invariants:
   to no other entry, the reference account first). A pending entry's
   booked successor takes over its links and rejections; deleting a
   transaction drops them.
+
+### Past balances
+
+Only today's balance is stored. A past one is today's less what was booked
+since, which is right only if every booking since is there, once. So Kontofux
+shows a past balance only where it can know it, says in a few words why it
+doesn't elsewhere, and estimates nothing: a wrong number is worse than none.
+One rule decides it (`known_balance.rs`, `Database::balance_traces`: one
+`BalanceTrace` per account with `since`, `reason` and the balance at the end
+of any day), for everything that shows one: the balance history of the Overview
+and the balances per day of the transactions list (`balance_history.rs`), the
+change of a period (`reports/change.rs`) and the line so far of the forecast.
+
+**Kept by hand** (no booking and no dated balance came from a bank or a
+file): every change is an entry, so the balance is known from the first entry
+on, and before it, too, if it started at zero. An account with nothing but a
+balance is known today.
+
+**In a sum of several accounts** (All Accounts, a group) an account kept by
+hand counts with its opening balance before its first entry, too
+(`BalanceTrace::in_sum`): the user's own word, and named with the amount
+(`BalanceHistory::assumed`). Else some cash with a typed balance would leave
+every sum without a past. Selected alone, it starts at its first entry. The
+history, the balances per day and the forecast's line so far count it alike,
+and the change of a period is that of its entries either way. What a bank or
+files keep is never assumed.
+
+**Kept by a bank or by files:**
+
+1. The balance is the one the bank or a file named, of its day
+   (`balance_date`). Without a day nothing is known.
+2. Traced back from it are the booked bookings the bank or files brought in up
+   to that day, in the account's currency, on the account they came from (also
+   if the user moved them). Pending entries and bookings dated after the day
+   aren't in it. Entries made by hand aren't traced: the next balance from the
+   bank replaces what they changed.
+3. The trace is compared with the balances the bank stated in its statements
+   (`BALANCES` of the `StatementRecord`s: only opening and closing booked ones,
+   kinds 1 and 2, of their own `DAY`, in the account's currency), the newest
+   first. One that agrees proves everything since. The first one that
+   contradicts ends the walk: the balance is known since the last one that
+   agreed, else since the balance's own day. What agrees further back proves
+   nothing about the days between.
+4. A coincidence must not pass for a proof: with a rent of the same amount every
+   month, the balance before one rent equals the one after it once another rent
+   is there twice. So a balance agrees only if it can mean nothing else
+   (`Verdict`): a closing balance made after its day is the one at the end of
+   its day; an opening one, which banks date by the start or the end of a day,
+   one made during its day, and one nobody knows when it was made (at noon, it
+   can equal the end of the day by chance) count only if the trace has no
+   booking on that day. MT940 doesn't say when: a closing balance read from the
+   bank notes the day of the read (`AS_OF`, `sync/statements.rs`), and read
+   after its day it counts. One from a file doesn't, as the file may be of any
+   time, nor do those stored before that was noted. An opening balance that is the one at the
+   start or the end of a day with bookings, or such a closing one that is the
+   one at its end, `Fits`: it proves nothing alone, but helps to tell two
+   readings apart (below).
+5. Some balances that don't fit are no contradiction. One of a moment within a
+   day (at its start or after some of its bookings), if another closing balance
+   of that day agrees with its end. Without that last word a closing one is
+   `Unclear`, as MT940 doesn't say when it was made: it counts as a
+   contradiction unless an older balance agrees, as then all bookings since that
+   day add up to today's balance.
+   And one that a later statement overrules: banks book some payments days later with an earlier date, and the balances
+   made meanwhile lack them for good. It doesn't count if a balance of the same
+   or an older day, in a statement made on a later day, agrees with the trace
+   and the trace has no booking on its day: then all bookings since that day add
+   up to what the bank says now. A booking that is there twice or missing
+   changes the later statement's balance as well, so it doesn't pass; only two
+   mistakes that cancel each other out do, or a booking with another day than
+   the bank's, and then only the days between the two are off.
+6. Before the oldest one that agreed (or without any) nobody confirms the
+   trace. It counts as known back to the first booking, or to the first day the
+   first sync read (`FIRST_SYNC_DAYS` before the last one, less if the bank
+   says it keeps less; not for a credit card with bookings, as many banks send
+   only its last bill). That day proves nothing while booked entries since then
+   are remembered as deleted, or the bank is to send these days again
+   (`AccountLink::backfill_due`, also set by "Allow Deleted Transactions
+   Again"). Nor does a trace that starts at exactly zero say what was before: the
+   account may have been emptied then. And nothing is known beyond
+   - the days two sources both have bookings of, if two bookings there may be
+     one (the same amount, at most `POSSIBLE_DUPLICATE_DAYS` apart or one on
+     the other's value date). A pair the user reviewed doesn't count
+     (`Change::of_review` refreshes the balances with such a mark), unless one
+     source is there twice as a whole, as many mark all they see as reviewed:
+     of the days both have, at least 5 bookings of the source with fewer, and
+     more than half of them, are in the other, too, counted one to one. (In
+     three months of usual bookings a source that is there twice shares 98 to
+     100 % with the other, for any part of a week or more; two that share the
+     bookings between them none, or 43 % with daily habits of equal amounts.)
+   - an open mark of a possible duplicate,
+   - a booking in another currency, as nobody knows what it changed.
+
+Two kinds of entries may be in the balance or not, and nothing stored tells:
+bookings the bank dates after the day it was last read (on a Saturday it books
+on Monday's date and names Monday's balance), and entries made by hand on or
+after the balance's day (made after the last sync they changed the balance,
+made before it they were replaced). Each reading is traced back and compared
+with the stated balances (`choose`). Right is
+
+- the one a balance agrees with. That the balance is the bank's of Saturday
+  doesn't tell whether it has Monday's booking, only one of an earlier day does;
+- else the only one that the balances of earlier days support (the newest of
+  them that says anything agrees or `Fits`) while they refute all others;
+- else, without such entries made by hand, the one with the bookings dated
+  ahead if the bank dates its own balance (`BALANCE_AT`, not cut to the day of
+  the sync) on or after the last of them. An earlier date doesn't say that they
+  aren't in it: some banks date the balance today and include them.
+
+If nothing tells, the past isn't known until the next balance comes. Without a bank link only a new file replaces the balance, so entries
+made after its newest booking are in it.
+
+A securities account is known from its first statement with a total on
+(in today's currency), each until the next.
+
+Known limits: without stated balances nothing shows that a booking is missing
+(deleted, or a gap between two files) or was edited; the past before it is off
+by the difference. The same goes for an entry made by hand on a linked account
+with a day before the last sync's, until the next sync, and for a changed day
+between two stated balances that agree. Correcting the balance of an account
+kept by hand in Edit Account shifts its whole past by the difference, as
+nothing says when it arose: an entry for the difference keeps the past.
+
+Worked examples (each a test in `known_balance/tests.rs`; today is 27 December
+2026):
+
+| | Account | Known since | Why not before |
+|---|---|---|---|
+| 1 | Bookings since January 2024, the bank's balances agree | 5 January 2024, the first booking | no earlier transactions |
+| 2 | The same from a file and from the bank, every booking twice (traced back it would run far below zero) | the last booking there twice, 5 December; with a stated balance of the 17th that agrees and one of 28 September that doesn't: 17 December | possible duplicates |
+| | Imported again, each booking once | 5 January 2024 | no earlier transactions |
+| 3 | A file up to October, the bank from September on: twice only in between | the last day both have, 5 October | possible duplicates |
+| 4 | Linked, first booking on 10 October | 29 September, the first day read; with a stated opening balance of 1 August: that day | no earlier transactions |
+| 5 | A loan of −150,000.00 with 90 days; a credit card with bookings since 2 December | 29 September; 2 December | no earlier transactions |
+| 6 | From a file without a balance | never | no date of the balance |
+| | Its balance of 31 May, newer bookings from a later file | its first booking; the days with newer bookings have no balance per day | no earlier transactions |
+| 7 | By hand, 100.00 when created, first entry on 3 November | 3 November | no earlier transactions |
+| | By hand from 0.00 | always | |
+| | By hand, in a sum with others | counted from the start with its opening balance, and named | |
+| 8 | A card payment of 10 December that came on the 14th; closing balances of 12 December (without it) and 23 December | 23 December (on the safe side) | the bank's balance |
+| | The same with the opening balance of 11 December, a day without bookings, from a statement made on the 20th | the first booking | no earlier transactions |
+| 9 | A real booking of 5 April deleted or edited; closing balance of 30 April, opening one of 31 March | 30 April; without those balances: the first booking (a known limit) | the bank's balance |
+| 10 | A file's booking in USD on a EUR account on 5 April | 5 April | another currency |
+| 11 | An entry of −70.00 made by hand today on a linked account | today; with a stated balance of 17 December: as without it | the next sync tells |
+| 12 | Read on Saturday, a booking dated Monday | as without it, if a stated balance of an earlier day tells or the bank dates its balance Monday; else today | the next sync tells |
+| | Rent on the 1st of each month, December's twice; a stated opening balance of 25 November disagrees, one of 1 October equals the trace after that day's rent | today | the bank's balance |
+| 13 | A closing balance read at noon, more booked in the afternoon | not affected, if the bank says when it was made, the day's last word is there or an older balance agrees; else the balance's own day | the bank's balance |
+
+A history of several accounts (`BalanceHistory`) sums those known at a point,
+counts the others in `BalancePoint::missing` and names them with the reason
+in `left_out` (with those that count with their opening balance in
+`assumed`). An account is missing only before some day, so neighbouring
+points with the same count are of the same accounts; where the count changes,
+an account joins and the sum jumps by its balance, which is no gain: the chart
+doesn't connect these points. The balances per day need all accounts of the
+selection but the securities accounts, in one currency.
 
 ### Categorisation
 
@@ -802,8 +1005,9 @@ count on today), then:
   checking, credit card and cash accounts: booked balances plus pending
   entries (those dated after the period's end are only listed, `ahead`), the
   payments of reliable series (active, confidence ≥ 60) still
-  due by the period's end (a booked one moved its series' next date, so
-  nothing counts twice; the salary of salary periods and transfers among
+  due by the period's end, a late one for at most `MAX_LATE_DAYS` (15) after
+  its day, while its series' status keeps going by the cadence (a booked one
+  moved its series' next date, so nothing counts twice; the salary of salary periods and transfers among
   these accounts left out), and everyday money out (net, without reliable
   series, salaries and money moved to or from savings) of the periods
   `reports/usual.rs` picks, scaled to the days left: median expected,
@@ -812,8 +1016,9 @@ count on today), then:
   balance plus the payments due by then dropping below zero on any day
   (money coming in later isn't spendable before it arrives), never
   negative. Fewer than three complete periods: payments due
-  only; an overdue salary: no projection. Daily balances so far are traced
-  back from now, like `balance_history`.
+  only; an overdue salary: no projection. Daily balances so far are those of
+  "Past balances" plus the pending entries up to the day, from the first day
+  all of these accounts are known on.
 - **What changed in a period** (`reports/change.rs`,
   `Analysis::period_change(scope, index)`): the change of the selection's
   total from the day before the period to its last day (today for the
@@ -824,7 +1029,12 @@ count on today), then:
   up to its last day, less what the trades between the two statements cost,
   by the cut the statements show; splits applied) and the rest
   (`still_booking`: pending entries, trades paid but not in the holdings
-  yet). Income, spending and the money moved are the period's report,
+  yet). The change of an account is that of its balance history beside it
+  (`BalanceTrace::change`, booked transactions only); where that isn't known
+  before the period, neither is the change (`GapReason::Balance`), but for an
+  account kept by hand, whose entries are all its changes. The report counts
+  pending entries, too: what is pending is a part of the rest, with the
+  opposite sign, as are entries made by hand on an account of a bank. Income, spending and the money moved are the period's report,
   unchanged; the money moved includes what the selection's securities
   accounts got from outside it (`Analysis::depot_flows`, also counted by
   the report). Nothing is estimated and no partial sum is shown: a part that
@@ -1147,9 +1357,14 @@ Files next to `database.kfxdb` (`storage.rs`):
 - Kinds (the reason in the name): `daily` (automatic: the first save after
   the interval, a day or a week as set, links the file it replaces; checked
   at every save, the newest time read once per session), `before-import`,
-  `before-account-deletion`, `before-category-deletion` (the version before
+  `before-account-deletion`, `before-category-deletion`,
+  `before-statement-deletion` (since 0.0.9; earlier versions list such a
+  file as unknown and never delete it; one for the statements deleted within an
+  hour, as long as it holds them and nothing may have pushed it out:
+  `App::with_statement_backup`) (the version before
   the change, on a worker: `App::with_backup`; a link of the file if
-  everything was saved, else sealed from memory), `before-password-change`
+  everything was saved and no save has replaced it since
+  (`DatabaseFile::version`), else sealed from memory), `before-password-change`
   (a link, in the save that changes the key block), `before-restore` (the
   database a restore replaced, saved by the session the restore ended),
   `set-aside` (a database file a restore replaced that no session opened:
@@ -1327,8 +1542,8 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   backup's content (`kontofux_core::oldest_backup_time`: `.bak`,
   `.v<N>.bak`, legacy `.damaged*`, everything in `backups/`) may belong to
   that backup and is kept until the backup is gone; if the backups can't be
-  checked, nothing is collected. Removing an account or a transaction
-  removes its attachments; their blobs go a week later, or once the backups
+  checked, nothing is collected. Removing an account, a transaction or a
+  single statement removes its attachments; their blobs go a week later, or once the backups
   from before are gone. The cost: blobs retired after the oldest kept
   backup stay as long as that backup.
 - The retire time is the save's time, but at least a second after the
@@ -1351,6 +1566,29 @@ AAD = "KFXB" | version | nonce | 16-byte blob id
   quits and at the next start (not right after launching: the viewer opens
   the file asynchronously and may reload it), and only from a real private
   directory, never through a symlink. "Save As…" writes a plain copy where the user chooses.
+- Export (`kontofux_app::statement_export`): decrypts one statement after the
+  other on worker threads into the folder the user chose, with
+  `kontofux_platform::documents::write_new_copy`: created exclusively, so
+  nothing there is ever replaced. A file of that name with the same content
+  counts as already there, another one makes the next name be tried
+  (`…-2.pdf`). The account may be deleted right afterwards, so a copy counts,
+  also one that was there already, only once the closed file reads as it
+  should and the file and the folder are synced. A statement that fails is named and the others go on; what
+  concerns the folder or the disk stops the export and says how many are left.
+- File names (`kontofux_banking_app::statement_names`): `exported_name` writes
+  number, year, period and dates into the name (ISO dates, ASCII), and
+  `recognise` reads exactly such names, with a copy's number or an account's
+  name in front: whatever it reads must give the same name again, so nothing
+  is guessed from other names. An export so needs no index file.
+- Import (`kontofux_app::statement_import`): `review_statement_files` reads
+  each file once for its size, header and hash; the user looks through the
+  list; `import_statement_files` reads each again, refuses one whose hash
+  changed, writes the blobs and adds all of them with one change (one backup,
+  one undo). On a cancel, a lock or a storage failure nothing is imported and
+  the blobs written are removed. An imported statement is an ordinary one:
+  its date and original file name are the extras a bank's statements also
+  have (`CREATED_ON`, `FILE_NAME`), so the stored format is the same, and a
+  document the bank sends later with the same content is known.
 
 ## 6. Schema versioning and migration policy
 
@@ -1381,17 +1619,19 @@ beyond the fields"). The rules:
   currencies, decimals), not what a key may hold: a limit on the length of a
   text or a list is the helper protocol's (§9) and may change.
 - What identifies, categorises or sums up objects stays a field: it must
-  not be missing unnoticed because a build doesn't know a key. (The note
-  `READ_EARLIER_THROUGH` on an account is no exception: without it, bookings
-  stored by 0.0.1 and 0.0.2 could come in twice, none could get lost.)
+  not be missing unnoticed because a build doesn't know a key. (The notes
+  `READ_EARLIER_THROUGH` on an account and `ALSO_REPORTED_AS` on a
+  transaction are no exceptions: without them, bookings stored by 0.0.1 and
+  0.0.2, or left out after a switch of the account's source, could come in
+  twice, none could get lost. Nor is `FROM_PENDING_LIST`: without it, a
+  pending entry goes a sync earlier.)
 
 **Status.** Version 0.0.1, the first release, writes schema version 1, 0.0.2
 (securities accounts) version 2, 0.0.4 (the address book, `BankExtras`)
 version 3, 0.0.7 (totals of groups, automatic statements) version 4 and
 0.0.8 (imports of more formats, plugins) version 5, the current one; 0.0.3
 was never released. The fixtures of released versions (`db-v1-sample.kfxdb`
-to `db-v4-sample.kfxdb`, and `db-v5-sample.kfxdb` once 0.0.8 is released)
-are never changed.
+to `db-v5-sample.kfxdb`) are never changed.
 
 | Version | Written by | Frozen in | Migration |
 |---------|------------|-----------|-----------|
@@ -1682,7 +1922,13 @@ slot for the transfer icon), the amount with "Pending" under it, and the menu
 button, followed by the row's own arrow; payee and purpose take the rest.
 (A second suffix would go *before* the first, and one of its natural width
 would move everything on its left.) The headings' texts start where the
-payees do, and a month's chevron is in the arrows' column. Widths are given
+payees do, and a month's chevron is in the arrows' column. A day's heading
+ends with the balance at the end of that day, where the amounts end, in the
+date's style and never red. The balances are kept beside the rows
+(`State::balances`, from `Database::balances_per_day`): one new booking changes
+those of many days, but only the headings on screen are filled in again. They
+are computed once per change of the ledger or the selection
+(`day_balances_dirty`), not for a search, a filter, a mark or a category. Widths are given
 to the labels in characters, so they follow the font and text scaling; no
 row is measured for them and no `GtkSizeGroup` ties recycled rows together.
 The amount column fits the widest amount of the loaded accounts, which is
@@ -1965,6 +2211,63 @@ multi-threaded process is undefined behaviour. A language chosen in
 Preferences is saved and takes effect after a restart; the Preferences
 window says so.
 
+### Dates
+
+One module shows and reads every date: `kontofux_app::dates`. A test
+(`dates/guard.rs`) scans the sources of kontofux-app and the GNOME app for dates
+written, read or picked by hand.
+
+- **In numbers** (`format_date`, `format_timestamp`, `format_moment`): one of
+  five `DateStyle`s (`dates/numeric.rs`, pure functions of the style). Which
+  one: the user's (`Settings::date_style`, `date-style` in `settings.xml`,
+  absent for the system's; added in 0.0.9, older versions ignore it), else the
+  system's, else the language's (the msgid `{year}-{month}-{day}`).
+- **The system's** (`dates::system_style`, `dates/system.rs`): `i18n::init` has
+  GLib write a sample day with `%x` in `LC_TIME`'s locale; its order and
+  separator give the style. Without the locale's data the locale's name
+  decides, by a table that a test compares with the installed locales. A Flatpak
+  runtime only has the locales of the installed languages (`flatpak config`,
+  by default those the system's `LANG` and `LC_*` name): for others the C
+  library would write 12/28/26 as in its "C" locale, which is therefore never
+  asked, and set none of the categories, which is why `i18n::init` then sets
+  each by itself. German dates have dots in every country (the C library has
+  2026-12-28 for Austria, Belgium and Luxembourg).
+- **With the month's name** (`format_long_date`, `format_month`, …) in the
+  language of the texts, whatever the style. Accessible texts use it:
+  `dates::in_words` replaces the dates in a text, `IbanText::spoken` and
+  `plain_text::action_row` do it for labels.
+- **Typed** (`dates::parse`): the year first, or `31.12.2026`, in every style;
+  with `/` or `-` and the year last only in the style's order, else refused.
+- **Fields** are `date_row::DateRow` in the GNOME app (an `AdwEntryRow` with a
+  calendar and a note below), whose rules are `kontofux_app::date_row`. It keeps
+  the day it read while the text was typed (`Entered`), so another style shows
+  the same day (`restyle_all`) and never reads a date anew; only a text that was
+  none is read again. `read()` gives a date, none for an empty row, or the
+  problem: an unreadable date is never taken for none, which for a transfer
+  would mean "at once". Where the row adjusts what is entered (`set_adjust`, a
+  standing order's execution days), `read()` first says so once: the form never
+  goes on with another day than the user typed without a word. When the rule
+  changes (`readjust`), the day typed is adjusted anew, not the one it was
+  changed to, and another result is said again.
+
+The style is one value of the process, like the translator, set by `App::new`
+and `App::update_settings` before observers refresh their views: texts are made
+in some hundred places, also on worker threads. Nothing for machines uses it:
+the database, `settings.xml`, the helper's protocol, FinTS, import profiles,
+plugins, file names, fingerprints, logs. The crates that make those don't depend
+on kontofux-app, and `tests/date_style.rs` compares what they write with each
+style.
+
+### Leaving a text field
+
+GTK leaves the keyboard focus, with its frame and cursor, in a text field when
+an empty area is clicked. `unfocus::install`, one gesture on the window, takes
+it away then, for every page and every dialog in the window; no field does
+anything for it, and each learns of it as of any other loss of the focus. The
+gesture comes after everything else that takes a click and claims none, so no
+click does less than before. The focus goes to the navigation page or dialog the
+field is in (else to nothing), so that Escape and Tab work on from there.
+
 ## 9. Online banking
 
 Online banking runs on Kontofux's own FinTS library, kontofux-fints
@@ -2171,7 +2474,7 @@ protocol and that a challenge can't outlive its operation (see
 
 ### Protocol
 
-`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (36). App and helper
+`kontofux-banking::protocol`, version `PROTOCOL_VERSION` (44). App and helper
 come from the same build; any change to a message type bumps the version.
 The protocol has no compatibility paths (both are installed together);
 stored data has (§6).
@@ -2355,7 +2658,8 @@ kinds the backend presents.
   first bank call, its prompt always naming the login. `PinChecked {
   accepted: true }` follows the first answer to a signed message, `false` a
   wrong PIN or a locked login (also one reported later in the operation, or
-  inside an order in doubt; not for new login data, 3072). A refused PIN is
+  inside an order in doubt, or with the bank's list of pending transactions,
+  whose failure is no error of its call; not for new login data, 3072). A refused PIN is
   erased and never sent again; the operation fails (`BadCredentials`) and
   the user starts it again.
 - **`Prompt::Tan` with a `TanChallenge`** — the UI shows its own heading and
@@ -2412,9 +2716,9 @@ kinds the backend presents.
   instead of asking again.
 - **`Prompt::PayeeVerification`** (Verification of Payee before an order):
   the bank's result (match, close match with the account holder's name, no
-  match, not possible, no deviation reported) and its notice verbatim (a
-  structured notice turned into plain text in the adapter). A pending check
-  is polled, never shown. See "Payments".
+  match, not possible, no deviation reported, or none that could be read) and
+  its notice verbatim (a structured notice turned into plain text in the
+  adapter). A pending check is polled, never shown. See "Payments".
 - **Bank messages.** `Event::BankMessage { subject, text }` for every
   message the bank sends its user (HIKIM, untrusted plain text); the app
   keeps them (deduplicated, at most 8) and shows them in one dialog after
@@ -2791,7 +3095,9 @@ keep their data); a cancel stops the run but keeps what was already
 fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or
-synced without their movements, for a TAN are a sentence of the summary.
+synced without their movements, for a TAN are a sentence of the summary, and
+so are, once, the accounts whose bank wants a TAN for its list of pending
+transactions.
 `App::synchronize_connection` (kontofux-app, tested headlessly) does one
 connection's part; the GNOME app runs the series and shows the report. The
 electronic statements due by the accounts' schedules come along in the same
@@ -2807,12 +3113,61 @@ read_range, incomplete }`: the range the bank's retention allowed, and
 whether pages are missing; an incomplete answer applies booked entries
 only, replaces no provisional entry and doesn't advance `synced_through`.
 
+**The bank's own list of pending transactions** (`HKVMK`). Some banks name
+pending transactions with the booked ones, some only in a list of their own.
+The adapter reads both with the library's `transactions_with_pending`: the
+list is one request more per account, sent only where the answer with the
+booked ones names none and the bank offers the list for the account without a
+TAN. `AccountData::pending` (`PendingReport`) says what is known then:
+
+| `PendingReport` | When | Stored pending entries from the list that aren't named now |
+|---|---|---|
+| `WithBooked` | the statement names them, or says "none" and the bank gives no list; the bank has no list; plugins, files, the demo bank | stay unless the statement names some |
+| `Listed` | the list came, whole | gone |
+| `Unknown` | the list failed, was refused, has gaps, isn't permitted for the account, or isn't asked for: in this operation any more, or for now (below) | stay |
+| `NeedsTan` | the bank wants a TAN for it, so it wasn't asked | stay; said once |
+
+The list never costs anything else: whatever becomes of it, the account's
+balance and booked transactions count, and its range is synced. Where it ended the dialog
+(`LoginOperation::list_failed`), the next account is read in a new one
+(`resume_dialog`: one login more, only if something is left to read, and with
+a TAN if the bank wants one for every login), and no list is asked for again
+in this operation. A PIN refused with it is erased: the accounts not read yet
+fail with that. Where a statement says "none" and the list would need a TAN,
+the statement's word counts (`WithBooked`), and nothing is said.
+
+A list that failed isn't asked for again right away, or a bank that ends the
+dialog over it would cost a second login (perhaps a TAN, or the remembered PIN)
+with every sync. The adapter only reports what happened
+(`AccountData::pending_list_failure`: `Refused`, `ConnectionLost`,
+`DialogEnded`, `LoginRefused`), the app decides (`Database::asks_for_pending_list`) and says so
+in the next requests (`AccountFetch::pending_list`):
+
+| What happened | Not asked again | For |
+|---|---|---|
+| refused or unreadable, the dialog went on | until the next day: it costs one request, and may be over tomorrow | the account |
+| no answer, the connection was lost | until the next day: likely the network's fault | all accounts of the connection |
+| the answer ended the dialog | until the next day: it may have been a trouble of that day; 7 days if the try before failed too, for the account (its list never came since) or the connection (none did): a bank changes that with an update, not from day to day | all accounts of the connection: the next account's list would end the dialog again, one after the other on each day |
+| the bank refused the PIN with it, or the login after it | 7 days | all accounts of the connection |
+
+The day it is asked again from is a note in the `extras` of the account, the
+connection or both (`PENDING_LIST_PAUSED_UNTIL`); a list that comes removes the
+connection's and its own account's. A
+day further away than any pause was written with a wrong clock and doesn't
+count. A sync the user cancelled notes nothing. The user isn't told, as nothing
+they could do would help; the log line says it.
+
 Date range per account (`sync::transaction_range`): first sync = the last
 `FIRST_SYNC_DAYS` (90, incl. today — beyond that many banks want a TAN);
 later syncs start `OVERLAP_DAYS` (10) before the link's `synced_through`,
 and reach back to the oldest stored provisional entry (within the
 first-sync range) so it gets replaced; "Fetch Older Transactions…" lowers
-the start to a chosen day. Every range ends today (local date). Where
+the start to a chosen day. The end is left open for a bank, and the days count
+as synced until today (local date): west of Germany, today is the bank's
+yesterday in the evening, and an answer for a range that ends in its past lacks
+its latest entries and says nothing about pending ones. What a bank dates
+after today is stored like any entry and read again with the next sync. Plugins
+get today as the end. Where
 `AccountLink::backfill_due` is set (an update keeps more of what banks say),
 the range starts no later than a first sync's, so the stored transactions of
 those 90 days are completed without the user doing anything, and without a TAN
@@ -2967,6 +3322,30 @@ vanished meanwhile):
   silently. Other provisional entries of the account (outside the range,
   e.g. from a camt.052 or MT942 file) are replaced only by a *booking* of
   the batch that succeeds them by one of the first four criteria.
+- **Pending entries from the bank's own list** (`sync/pending.rs`) carry the
+  app's note `FROM_PENDING_LIST` in their `extras` (never shown, not handed
+  to the booking). They go with the next complete list, whatever their day (a
+  list knows no range), or with a statement that names pending entries
+  itself; not with one that names none, which banks with a list of their own
+  always send, and not where the list didn't come (`Unknown`, `NeedsTan`).
+  Every other pending entry goes with a complete statement that no longer
+  names it, whatever became of the list, as for a bank without one: a payment
+  booked with another amount would stay beside its booking otherwise. So that
+  none from the list stays for ever, one whose day is more than 30 days past
+  goes all the same while no list comes (`MAX_PENDING_DAYS`: transfers are
+  booked within days, what a card payment reserved within about a month),
+  unless the user added something to it. A list is read after the statement,
+  and FinTS has it name "sämtliche Vormerkposten des Tages": what the batch
+  has as booked too is left out of it (`leave_out_booked`: one to one, the same
+  amount and end-to-end reference up to 14 days later, or on the same day the
+  same content or counterparty). Known limits: of two equal payments of a day,
+  the pending one is missing until it is booked too; one listed on another day
+  than it is booked, without a reference, is there twice as long as the bank
+  lists it; and a bank that lists only today's items makes yesterday's
+  disappear until they are booked, except those the user edited. Whether a
+  bank wants a TAN for its list is noted on the account
+  (`PENDING_LIST_NEEDS_TAN`), so that it is said once
+  (`SyncSummary::pending_list_needs_tan`).
 - **Across sources** (camt file vs. FinTS sync, MT940 file vs. camt, …)
   references differ and texts may be wrapped differently (MT940's 27-char
   lines), so fp1 can miss. A booked entry not recognised otherwise is also a
@@ -2983,7 +3362,42 @@ vanished meanwhile):
   can delete is better than silently merging two real bookings. Known
   limit: the same booking from two sources with different references and
   texts, no common end-to-end reference and no unique counterparty
-  identifier still comes in twice.
+  identifier still comes in twice, but for the next point.
+- **A file first, the bank second** (`sync/overlap.rs`, `Others::Files`): in
+  every sync of an account that has booked transactions from statement files,
+  also "Fetch Older Transactions", the booked entries not recognised so far
+  are compared with those. Near is a booking of the same amount with a
+  booking date at most 3 days away, or one that is the other's value date (as
+  for an import). An entry is left out only if exactly one such booking is
+  near it, no other entry of the batch is near that one, the batch reported
+  the days around it completely and without entries that couldn't be read
+  (`SyncedTransactions::unreadable`), the booking is still in this account,
+  and the two agree: booked on the same day unless both name a counterparty
+  and not the same one, or at most 3 days apart with the same one.
+  `duplicates::same_party` is stricter there than what an import proposes, as
+  nobody is asked: all of the shorter name must be in the longer one, one
+  shared word ("REWE Berlin", "ALDI Berlin") isn't enough, a name under four
+  letters ("dm") must be equal in full, and the purpose doesn't count. Any other entry with such a booking near it is stored and marked
+  `POSSIBLE_DUPLICATE`: so are the copies of the first and last 3 days a first
+  sync reads, and equal amounts within 3 days of each other. One with none
+  near it is new and unmarked: a booking the file lacks is never marked. What
+  an entry was taken for is noted on the booking (`sync/also_reported.rs`,
+  "One source per account" below), which makes every later sync recognise it,
+  and it counts as reported by the bank, so "Remove Import" keeps it.
+  `SyncSummary::matched_elsewhere` (with three of them, first the ones where a side
+  names no counterparty) and
+  `possible_duplicates` say it once in the sync's report; a booking's details
+  show the bank's version of it for good ("Also Reported by Your Bank",
+  `kontofux_core::also_reported`). Where the source was just switched, the
+  rule of that wins. An account without bookings from files is synced as if
+  this didn't exist. In a generated quarter of an account
+  (`most_of_a_usual_table_is_left_out`) 93 to 100 % are left out, but only
+  40 % with purchases of one amount every day or two whose texts differ. Known
+  limits: a payment only the file has and another one only the bank has, of
+  one amount and day, at least one without a name, are taken for one;
+  bookings of a connection removed before aren't compared, so an account set
+  up again through another service has those from before twice where the texts
+  differ.
 - **Balances**: the bank's booked balance (in the account's currency, not
   older than the stored `balance_date`) becomes the balance with its date
   (fetch day if undated or dated after the fetch day; a stored date after
@@ -3023,7 +3437,11 @@ vanished meanwhile):
   replace the stored ones, and what it doesn't repeat stays: also the entries
   that are no bookings which a read of fewer days doesn't list (joined with
   what is nested in them, as far as the set's limits allow), and the count of
-  unreadable entries of the read that counted more; two statements of
+  unreadable entries of the read that counted more, and the balances of
+  other kinds and days (at most 100 per statement, the oldest first; their
+  credit lines are numbered on, and one of the day its statement was made
+  notes so in `AS_OF`): the first sync's opening balance proves far more of the
+  history than the second one's of the same day (`known_balance.rs`); two statements of
   one read that can't be told apart are one record, the first one's values
   first. What the account itself says (holder, IBAN, BIC, currency, …) isn't
   kept again. Imported files do the same, and so do a depot's statements of
@@ -3112,14 +3530,21 @@ Its syncs (`Database::apply_sync_batch`,
   `SOURCE_OVERLAP_DAYS` (10) before `source_start` while
   `Database::in_source_overlap` (until the link synced through
   `source_start + 10`, and as long as pending entries it brought in dated
-  before `source_start` wait for their bookings), `source_start` itself
+  before `source_start` wait for their bookings, at most until
+  `source_start + 30`), `source_start` itself
   after that, so an older range asked for later never brings the earlier
-  source's days in twice; `sync::transaction_range` never asks for them;
+  source's days in twice. `sync::transaction_range` asks for no more than
+  `Database::reads_bookings_from`: during the overlap six days more (twice the
+  3 days bookings are compared over), which only serve to compare and are
+  left out without a word. Every sync during the overlap reads all of these
+  days again (within the first sync's 90), so no booking in it is ever
+  at the lower edge of what was read;
 - in the overlap (`source_start − 10` to 3 days past `source_start` or the
   account's latest booking of other sources, whichever is later), take a booked
   entry the usual rules (with the cross-source keys) don't recognise as the
   account's booking from another source (not one entered by hand) of the
-  same amount at most 3 days away only if that is the only one, no other
+  same amount near it only if that is the only one, day and counterparty
+  agree (as for files, §9 "A file first, the bank second"), no other
   entry of the whole batch (also those left out, those after the overlap
   and pending ones) is that near to it, and the batch reported the days
   around it completely; such an entry is left out (counted as a duplicate)
@@ -3131,7 +3556,27 @@ Its syncs (`Database::apply_sync_batch`,
   (`SyncSummary::possible_duplicates`), unless no booking of another
   source is left over near the overlap (then none can be one), it is dated
   from `source_start` on with no such booking near it, or it succeeds a
-  pending entry of the earlier source (that one hadn't booked it);
+  pending entry of the earlier source (that one hadn't booked it). At the
+  upper edge, a copy of a booking of the last 3 days before a sync is stored
+  and marked for good: another payment of that amount may still come, and
+  what is stored is never taken away later;
+- note on the booking a left out entry was taken for how this connection
+  reports it (`sync/also_reported.rs`: connection, day, fingerprint, bank
+  reference, and the counterparty for showing it; `ALSO_REPORTED_AS` in its `extras`, one per booking), also where
+  a cross-source key recognised it. Every later sync recognises the entry by
+  that as it recognises its own bookings, before the cross-source keys and
+  the comparison above: whether an entry is the only one of its amount, or
+  its key is unique, changes with what else a sync reads, and once decided it
+  must not come back, nor may another entry be taken for that booking. The
+  booking learns nothing from it. A booking an import brought in counts as
+  reported by the bank from then on, so "Remove Import" keeps it: the new
+  source wouldn't bring it again. (It also keeps one of the amount of a
+  bank's booking the user deleted, at most 14 days from it:
+  `ImportRemoval::bank_copy_deleted`.) The connection's id in the note isn't
+  compared: one removed and set up again has another. A deleted booking keeps the note with its
+  cross-source keys, so the other source's copy stays away too. An account
+  0.0.8 left entries out of has no notes; during the overlap the next sync
+  judges those days anew and adds them, and marks set before stay;
 - from `source_start` on, take entries as for any link; pending entries of
   the earlier source in the range are replaced by the existing rules, and
   the user's edits move to their successor.
@@ -3296,7 +3741,9 @@ their module documentation):
 - Status: `BOOK` (or no status in a camt.053) → booked, `PDNG` (and every
   MT942 entry) → pending, `FUTR` → future; `INFO`, and no status in a
   camt.052/054, is information only: no transaction, but a record of its
-  statement (below).
+  statement (below). In a bank's answer the part a document came in counts
+  too: an entry of the pending part without a status, or with an unknown
+  one, is pending.
 - Date: the entry's booking date, else its statement's, else the value
   date; without any the entry is left out and counted.
 - Amounts exactly (`Money`), never via f64; an amount the app can't hold
@@ -3523,8 +3970,11 @@ as delivered that the app hasn't stored:
   newest first with a heading per year; a row names its account where there
   are several. One `GtkListView`, filled only while the tab is shown: there
   can be thousands. New ones are marked; a row opens its document, buttons
-  save a copy (see §5 "Attachment blobs") and show what the bank has to tell
-  with it. An account's context menu (for linked accounts and accounts with
+  save a copy (see §5 "Attachment blobs"), delete it (after a question, with
+  a backup before and an undo: `App::delete_statement`; the ones deleted within
+  an hour share the backup before the first, see "Backups") and show what the bank
+  has to tell with it. "Export All…" and, for a single account, "Import…" are
+  in §5, too; "Delete Account?" offers the export and asks again afterwards. An account's context menu (for linked accounts and accounts with
   stored statements) and the badge of new statements on its row select the
   account and open the tab. "Fetch New" fetches the selection
   (`StatementScope::{All, Group, Account}`), but asks no bank that said it
@@ -3676,12 +4126,13 @@ filled in, is "Save to Address Book…" on a transfer's result page
 and "Add Payee to Address Book…" in a transaction's menu (filled from the
 counterparty, completed by the transfer sent, `OtherSide::of`; offered when the menu opens); bank-supplied names are checked
 like typed ones when saved. "Transfer To" (`transfer_shortcut.rs`: a submenu of
-a linked account's context menu and of the transactions' "+" button, which
-is an `AdwSplitButton` while one such account is shown) opens New Transfer
+a linked account's context menu and of the transactions' "+" button's; what
+that button does and has in its menu for the accounts shown decides
+`kontofux_app::add_button::AddOptions`) opens New Transfer
 with sender and recipient filled in (`present_transfer(window, from,
 Some(recipient))` → `PayeeFields::choose`). Its items come from
-`recipients::transfer_targets` (`sends_transfers`: linked, euro, not a
-depot; only own accounts, never contacts; a savings account with a valid
+`recipients::transfer_targets` (`sends_transfers`: linked to a FinTS
+login whose bank doesn't rule transfers out, euro, not a depot; only own accounts, never contacts; a savings account with a valid
 reference account offers only that one, built from the account itself
 rather than picked from the picker's list, which lists an IBAN once under
 the first account that has it; any other account every own account the
@@ -3754,7 +4205,9 @@ bank's rules, unsettled orders, stale, cancelled, other).
    (`InstantStatus::{Executed, InProcess, Failed}`, kept on the order: an
    accepted instant transfer that failed moved no money, so "Payment
    Orders" shows it as such and the similar-order reminder doesn't count it
-   as paid). An error response, a lost helper or a killed operation →
+   as paid). `kontofux_app::instant_status` words it for the result page, the
+   details of the matched transaction and "Payment Orders"; a booking never
+   counts as received. An error response, a lost helper or a killed operation →
    `Unknown`; only a request that never reached a helper counts as not sent
    (`BankFailure::sent_nothing`: busy, locked, unavailable, demo bank only,
    no sandbox, cancelled before it was sent, a connection of another
@@ -3815,11 +4268,50 @@ of its orders are not settled yet.
 **Verification of Payee.** The adapter asks `Prompt::PayeeVerification`
 with the bank's result and its notice verbatim; a pending check is polled,
 never shown; a result that needs no confirmation is shown in the TAN or
-approval dialog. The dialog: heading by result, the bank's message, the
-account holder's name for a close match, a warning that the money may go to
-someone else and can't be recalled, "Cancel Payment" and a destructive
-"Send Anyway", no default response, Escape cancels. The result is stored on
-the order.
+approval dialog.
+
+Some banks give the result of a single transfer only in a payment status
+report (pain.002). `challenge/payee_report.rs` reads it, in the helper's
+sandbox and within the library's `Limits`. It is a match only if every status
+the report has (document, block, payment) is `RCVC`, it lists at most one
+payment, the end-to-end reference and payee IBAN it names are the order's, and
+it was read without any deviation. The library's reader keeps one of a repeated
+element without saying so; therefore the raw document is searched before a match
+counts, and one that repeats a status, its group or what names the payment, or
+has a status with any other text, is no result. What stays invisible: a result
+the bank sends inline *beside* a report is dropped by the library, so the report
+alone decides. The library's `PayeeReport` isn't used: it
+leaves out statuses that aren't results of a payee check ("pending",
+"rejected"), so a contradiction could become a match. No match, a close match
+and "not possible" count as soon as one status says so. Everything else
+(unreadable, several payments, another payment, `RVCM` without saying which
+mismatch) is no result: `PayeeCheck::result` is `None` and the helper logs why,
+naming nothing of the payment.
+
+No result is never left out: the payee, TAN and approval dialogs and the result
+page say that Kontofux couldn't read it, in warning style. As the stored
+`PayeeVerification` has no value for it, the order keeps none and the key
+`PAYEE_CHECK_UNREADABLE` in its `extras` (an order of 0.0.8 or older that was
+confirmed without a result had an unreadable one, too).
+
+The dialog (`bank_prompts::payee_dialog`): heading by result, the bank's
+message, the account holder's name for a close match, a warning that the money
+may go to someone else, "Cancel Payment" and a destructive "Send Anyway". Only
+a verified match the bank wants confirmed all the same
+(`PayeeVerificationPrompt::is_warning` is false) has no warning and a plain
+"Continue"; "no deviation reported" is no verified match. No default response
+in either, Escape cancels. Beside a TAN or an approval, everything but a match
+and "no deviation reported" is in warning style. The result is stored on the
+order, and that the user sent it anyway only if there was a warning
+(`ClientSession` records it from the user's own answer).
+
+**Correct and Try Again** on the result page of New Transfer
+(`payment_dialog::offers_correction`) goes back to the form as it was left:
+only where the order is recorded as cancelled, rejected or not sent, never
+where the bank may have executed it, nor while unsettled orders block new
+ones. The review with its prepared order is dropped, so the next attempt is
+an order of its own, with a new id, reference, review, payee check and TAN; the
+earlier one stays in "Payment Orders".
 
 ### Data mapping
 
@@ -3883,8 +4375,8 @@ the order.
   available, at a market price without a source. The messages of one statement
   (pages with the same number) are one.
 - An accepted order's identification, the bank's processing reference and the
-  exact state of an instant payment, and the bank's words about the payee check
-  (`orders/mod.rs`); of a document (`documents.rs`) its id, the day it was made,
+  exact state of an instant payment, the bank's words about the payee check, and
+  whether its result couldn't be read (`orders/mod.rs`); of a document (`documents.rs`) its id, the day it was made,
   the names, IBAN and BIC on it, its file name (only a text, never a path), the
   notes on the closing of the account, on terms, and the advertisement. The
   receipt code isn't kept: it is valid for one answer of the bank.

@@ -43,13 +43,14 @@ use crate::KontofuxWindow;
 use kontofux_app::change::Change;
 use kontofux_app::dates::{format_date, format_timestamp};
 use kontofux_app::detail_row::DetailTexts;
-use kontofux_app::payment_dialog::payee_result_text;
+use kontofux_app::instant_status::InstantTransferStatus;
+use kontofux_app::payment_dialog::PayeeResult;
 use kontofux_app::payment_form::format_amount;
 use kontofux_app::payment_form::schedule_text;
 use kontofux_app::payment_orders_view::kind_label;
 use kontofux_app::payment_orders_view::{
-    count_u32, executed_despite_text, instant_status_text, needs_attention, not_sent_text, reference_rows, state_label,
-    unrecognised_title, Listed, PAGE_SIZE,
+    count_u32, executed_despite_text, needs_attention, not_sent_text, reference_rows, state_label, unrecognised_title,
+    Listed, PAGE_SIZE,
 };
 
 fn state_icon(order: &PaymentOrder) -> &'static str {
@@ -339,12 +340,12 @@ impl View {
     fn row(self: &Rc<Self>, app: &KontofuxApplication, order: PaymentOrder, account: String) -> adw::ExpanderRow {
         let row = plain_text::expander_row(order.payee_name(), "");
         // Translators: "<amount> · <state> · <date>" of a payment order.
-        row.set_subtitle(
-            &gettext("{amount} · {state} · {date}")
-                .replace("{amount}", &format_amount(app.settings(), order.amount()))
-                .replace("{state}", &state_label(order.state()))
-                .replace("{date}", &format_timestamp(order.created_at())),
-        );
+        let subtitle = gettext("{amount} · {state} · {date}")
+            .replace("{amount}", &format_amount(app.settings(), order.amount()))
+            .replace("{state}", &state_label(order.state()))
+            .replace("{date}", &format_timestamp(order.created_at()));
+        row.set_subtitle(&subtitle);
+        crate::iban_text::say_dates(&row, order.payee_name(), &subtitle);
         let icon = gtk::Image::from_icon_name(state_icon(&order));
         icon.update_property(&[gtk::accessible::Property::Label(&state_label(order.state()))]);
         if *order.state() == PaymentOrderState::Unknown || order.executed_despite().is_some() {
@@ -398,15 +399,12 @@ impl View {
             detail.add_css_class("property");
             row.add_row(&detail);
         }
-        if let Some(status) = order.instant_status() {
-            let detail = plain_row(&gettext("Instant Transfer"), Some(&instant_status_text(status)));
+        if let Some(status) = InstantTransferStatus::of_order(order) {
+            let detail = detail_row(&status.recorded_row(), &[]);
             detail.add_css_class("property");
-            if status == InstantStatus::Failed {
-                detail.add_css_class("error");
-            }
             row.add_row(&detail);
         }
-        if let Some(text) = payee_result_text(order.payee_verification(), order.payee_warning_accepted()) {
+        if let Some(text) = PayeeResult::of_order(order).text() {
             let said = order.extras().text(keys::PAYEE_CHECK_TEXT).map(str::to_owned);
             row.add_row(&detail_row(&DetailTexts::new(gettext("Payee Check"), &text).with_note(said), &[]));
         }

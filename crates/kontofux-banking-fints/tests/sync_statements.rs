@@ -61,6 +61,7 @@ fn request() -> FetchRequest {
         balances: true,
         transactions: Some(range),
         holdings: false,
+        pending_list: true,
         depot_movements: None,
     };
     FetchRequest {

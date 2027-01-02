@@ -250,6 +250,8 @@ impl BankBackend for FakeBackend {
                         transactions: account.transactions.map(|_| Self::statement()),
                         read_range: account.transactions,
                         incomplete: false,
+                        pending: kontofux_core::PendingReport::WithBooked,
+                        pending_list_failure: None,
                         skipped_entries: 0,
                         holdings: None,
                         depot_movements: None,

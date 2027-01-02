@@ -123,6 +123,38 @@ fn what_the_user_worked_on_stays() {
     assert!(db.import_batch(batch).is_some(), "its kept transactions still name it");
 }
 
+/// Only a booking of the bank's that was deleted may be the last copy: not a
+/// pending entry, nor one of a file, which can be imported again.
+#[test]
+fn only_a_deleted_booking_of_the_bank_keeps_an_entry() {
+    let bank = TransactionSource::BankSync { connection_id: 1 };
+    let file = TransactionSource::FileImport(ImportFormat::Csv);
+    let cases = [(bank, true, 0, 1), (bank, true, 14, 1), (bank, true, 15, 0), (bank, false, 0, 0), (file, true, 0, 0)];
+    for (source, booked, days, kept) in cases {
+        let (mut db, account) = setup();
+        let batch = import(&mut db, account, &["Kiosk"]);
+        let kiosk = db.transaction(id_of(&db, "Kiosk")).unwrap();
+        let deleted = crate::DismissedBooking {
+            account_id: account,
+            booking_date: kiosk.booking_date.add_days(days),
+            amount: kiosk.amount,
+            booked,
+            bank_ref: None,
+            fingerprint: None,
+            source,
+            cross_keys: Vec::new(),
+        };
+        db.dismissed_bookings.push(deleted);
+
+        let removal = db.import_removal(batch).unwrap();
+
+        assert_eq!((removal.bank_copy_deleted.len(), removal.removed.len()), (kept, 1 - kept));
+        assert_eq!(removal.kept(), kept);
+        db.dismissed_bookings[0].account_id = account + 1;
+        assert_eq!(db.import_removal(batch).unwrap().removed.len(), 1, "another account's");
+    }
+}
+
 #[test]
 fn what_the_bank_reported_since_stays() {
     let (mut db, account) = setup();

@@ -30,6 +30,7 @@
 
 mod attachments;
 mod backups;
+mod balance_history;
 mod bank_link;
 pub mod consistency;
 pub mod contacts;
@@ -41,6 +42,7 @@ mod error;
 mod fingerprint;
 mod fs_atomic;
 mod import;
+mod known_balance;
 mod leftovers;
 mod login_pin;
 mod model;
@@ -75,9 +77,9 @@ use std::path::Path;
 // the app sees one crate.
 pub use kontofux_model::{
     exact_bytes, extras, fints, import_profile, offline_demo, plugin, sepa, text, BankAccount, BankExtras,
-    BookingStatus, Currency, CurrencyError, DateInputError, Decimal, DecimalError, InvalidDate, InvalidIdentifier,
-    Isin, Money, MoneyError, ParseMoneyError, PriceUnit, Quantity, QuantityKind, SecurityPrice, Wkn,
-    MAX_SUSPENDED_EXECUTIONS,
+    BookingStatus, Currency, CurrencyError, Decimal, DecimalError, InvalidDate, InvalidIdentifier, Isin, Money,
+    MoneyError, ParseMoneyError, PendingListFailure, PendingReport, PriceUnit, Quantity, QuantityKind, SecurityPrice,
+    Wkn, MAX_SUSPENDED_EXECUTIONS,
 };
 
 pub use attachments::{
@@ -85,11 +87,11 @@ pub use attachments::{
     MAX_ATTACHMENT_LEN, UNREFERENCED_BLOB_GRACE,
 };
 pub use backups::{BackupClass, BackupEntry, BackupId, BackupKind, BackupReason, PasswordEra, KEEP_BEFORE_CHANGE};
+pub use balance_history::{Assumed, BalanceHistory, LeftOut, OverviewFigures};
 pub use bank_link::{LinkDecision, LinkError, LinkProposal, LinkedAt, SwitchRefusal, SwitchStart, SOURCE_OVERLAP_DAYS};
 pub use crypto::{BlobKey, DatabaseKey};
 pub use database::{
-    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, OverviewFigures, ReferenceAccountError,
-    SameAsError,
+    AccountDeletion, ArrangeError, Database, GroupNameError, IdCounters, ReferenceAccountError, SameAsError,
 };
 pub use error::{Corruption, DatabaseError, FormatVersion, IoAction};
 pub use fingerprint::{FingerprintKey, FingerprintScheme, TransactionFingerprint};
@@ -100,6 +102,7 @@ pub use import::{
     PossibleDuplicate, ProfileUsed, SavedImportProfile, MAX_IMPORT_BATCHES, MAX_IMPORT_FILE_LEN,
     MAX_IMPORT_FILE_NAME_LEN, POSSIBLE_DUPLICATE_DAYS,
 };
+pub use known_balance::{BalanceTrace, KnownSince, UnknownBalance, FIRST_SYNC_DAYS};
 pub use leftovers::Leftovers;
 pub use login_pin::{LoginSecret, LoginSecretError, PinChange, PinStorage};
 pub use model::{
@@ -121,17 +124,18 @@ pub use plugins::{
 };
 pub use reports::Category;
 pub use settings::{
-    AutoLock, BackupInterval, BackupSettings, ColorPalette, DecimalSeparator, FlickerSettings, Language, Settings,
-    SettingsError,
+    AutoLock, BackupInterval, BackupSettings, ColorPalette, DateStyle, DecimalSeparator, FlickerSettings, Language,
+    Settings, SettingsError,
 };
 pub use statement_schedule::{Pause, StatementAttempt, StatementFetch, StatementOutcome, StatementSchedule, Weekday};
 pub use storage::{
     BackupCandidate, BackupError, BackupPolicy, BackupSource, BackupUnlock, Conversion, CopyError, DatabaseFile,
-    OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
+    FileVersion, OutsideVersion, ReplacedFile, Restored, SaveReport, UnlockedDatabase,
 };
 pub use sync::{
-    BalanceUpdate, BankStatement, SwitchLeftOut, SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions,
-    MAX_DISMISSED_PER_ACCOUNT, MAX_STATEMENTS_PER_ACCOUNT,
+    also_reported, AlsoReportedAs, BalanceUpdate, BankStatement, LeftOutEntry, MatchedElsewhere, SwitchLeftOut,
+    SyncBalance, SyncBatch, SyncError, SyncSummary, SyncedTransactions, MAX_DISMISSED_PER_ACCOUNT,
+    MAX_STATEMENTS_PER_ACCOUNT,
 };
 pub use transactions::Transactions;
 
@@ -163,6 +167,9 @@ pub struct BalancePoint {
     pub period_start: Date,
     /// The balance at the end of the period, in the series' currency.
     pub balance: Money,
+    /// How many of the accounts it is of are left out, as their balance
+    /// isn't known then.
+    pub missing: u32,
 }
 
 /// Opens the database file at `path` with `password`.

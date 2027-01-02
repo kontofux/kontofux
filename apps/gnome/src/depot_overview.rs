@@ -149,7 +149,7 @@ impl DepotOverview {
             return;
         };
         let rows = depot_rows::position_rows(database, account_id, today.year());
-        let summary = depot_rows::depot_summary(database, account_id, &rows);
+        let summary = depot_rows::depot_summary(database, account_id, &rows, today.year());
         self.value.set_label(
             &summary.value.map_or_else(|| depot_rows::UNKNOWN.to_string(), |v| depot_rows::money_text(v, settings)),
         );

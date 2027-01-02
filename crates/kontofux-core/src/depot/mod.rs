@@ -45,6 +45,7 @@
 pub mod calc;
 mod cash;
 pub mod change;
+mod confirmed;
 mod kind;
 mod ledger;
 pub mod merge;
@@ -64,6 +65,7 @@ pub use cash::{
     DepotPaymentSuggestion, PaymentDirection, MAX_PAYMENT_CANDIDATES, MAX_PAYMENT_SUGGESTIONS, MAX_REJECTED_PAYMENTS,
     PAYMENT_WINDOW_DAYS, PICKER_WINDOW_DAYS,
 };
+pub use confirmed::Realised;
 pub use kind::guess_kind;
 pub use model::{
     DepotSettings, DepotSnapshot, DividendLink, EntryKind, EntrySource, EntryState, KindSource, PaymentLink, Security,
@@ -318,7 +320,9 @@ pub enum TakenBy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionFigures {
     pub security_id: u64,
-    /// The FIFO bookkeeping of its entries: lots, sales, realised gains.
+    /// The FIFO bookkeeping of its entries: lots, sales, realised gains. A
+    /// sale whose purchases the entries may lack, going by the bank's
+    /// statements, has no cost and no gain (see `depot/confirmed.rs`).
     pub ledger: calc::PositionLedger,
     /// How the entries compare with the newest statement of the bank, if
     /// the newest snapshot is one.
@@ -328,6 +332,27 @@ pub struct PositionFigures {
     pub value: Option<Money>,
     /// Value minus cost basis, where both are known.
     pub unrealised: Option<calc::Gain>,
+    /// The user has neither made an entry for it nor left one of the bank's
+    /// out: only the bank keeps it up to date.
+    pub only_from_bank: bool,
+    /// The entries explained the bank's quantity once, but since then lack
+    /// what a simple split would explain.
+    pub lacks_split: bool,
+}
+
+impl PositionFigures {
+    /// Whether the difference between the entries and the bank's quantity
+    /// needs the user's attention. A bank sends the movements of the last
+    /// months only, so entries that are all from it explaining less than it
+    /// holds is how it should be; not where they explained it before and a
+    /// split seems to be missing, nor holding more than it does.
+    pub fn needs_attention(&self) -> bool {
+        match self.quantity_match {
+            None | Some(calc::QuantityMatch::Equal) => false,
+            Some(calc::QuantityMatch::Fewer { .. }) => !self.only_from_bank || self.lacks_split,
+            Some(calc::QuantityMatch::More { .. } | calc::QuantityMatch::NotListed { .. }) => true,
+        }
+    }
 }
 
 /// An entry as the user describes it, for [`Database::add_security_entry`]
@@ -795,7 +820,7 @@ impl Database {
     ) -> Result<PositionFigures, CalcError> {
         let entries: Vec<&SecurityEntry> =
             self.security_entries(account_id).filter(|entry| entry.security_id == security_id).collect();
-        let ledger = calc::fifo(entries.iter().copied(), security_id, currency)?;
+        let mut ledger = calc::fifo(entries.iter().copied(), security_id, currency)?;
         let quantity_kind = self.security(security_id).map_or(QuantityKind::Units, |security| security.quantity_kind);
         let snapshots = self.depot_snapshots(account_id);
         let statement = self.position_statement(account_id, security_id);
@@ -807,7 +832,12 @@ impl Database {
                 let matched = calc::quantity_match(quantities, bank_quantity);
                 let cut = calc::StatementCut::of(quantities, bank_quantity.unwrap_or(Decimal::ZERO));
                 let counted = entries.iter().copied().filter(|entry| cut.counts(entry, snapshot.as_of));
-                let entries_cost = calc::fifo(counted, security_id, currency)?.remaining_cost()?;
+                let entries_cost = calc::fifo(counted.clone(), security_id, currency)?.remaining_cost()?;
+                // Units a corporate action took out left their cost to the
+                // others; the lots took it along.
+                let delivered = |kind: &EntryKind| matches!(kind, EntryKind::TransferOut { .. });
+                let reshaped = confirmed::reshaped(ledger::counted_in_order(counted), delivered);
+                let entries_cost = entries_cost.filter(|_| !reshaped);
                 let bank = listed.map(|position| calc::BankPosition {
                     quantity: position.quantity,
                     cost_price: position.bank_cost_price,
@@ -840,7 +870,22 @@ impl Database {
             (Some(value), Some(cost)) => calc::unrealised_gain(value, cost)?,
             _ => None,
         };
-        Ok(PositionFigures { security_id, ledger, quantity_match, cost_basis, value, unrealised })
+        if ledger.disposals.iter().any(|disposal| disposal.sale) {
+            confirmed::Record::of(self, account_id, security_id).clear_unconfirmed(&mut ledger.disposals);
+        }
+        let only_from_bank = confirmed::only_from_bank(entries.iter().copied());
+        let lacks_split = matches!(quantity_match, Some(calc::QuantityMatch::Fewer { split: Some(_), .. }))
+            && confirmed::Record::of(self, account_id, security_id).agreed_once();
+        Ok(PositionFigures {
+            security_id,
+            ledger,
+            quantity_match,
+            cost_basis,
+            value,
+            unrealised,
+            only_from_bank,
+            lacks_split,
+        })
     }
 
     /// The account with `id` if it is a depot.
@@ -1081,15 +1126,23 @@ impl Database {
     }
 
     /// Applies [`retention`] to the snapshots of `account_id` (one per
-    /// day; should a file hold several, the last of a day is kept).
+    /// day; should a file hold several, the last of a day is kept). A bank's
+    /// first statement stays: what the depot held when it was set up tells
+    /// for good which purchases are missing ([`confirmed`]).
     fn thin_depot_snapshots(&mut self, account_id: u64) {
         let mut order: Vec<usize> = (0..self.depot_snapshots.len())
             .filter(|&index| self.depot_snapshots[index].account_id == account_id)
             .collect();
         order.sort_by_key(|&index| self.depot_snapshots[index].as_of);
         let dates: Vec<Date> = order.iter().map(|&index| self.depot_snapshots[index].as_of).collect();
-        let dropped: HashSet<usize> =
-            order.iter().zip(retention::kept(&dates)).filter(|(_, keep)| !keep).map(|(&index, _)| index).collect();
+        let first_of_bank =
+            order.iter().copied().find(|&index| self.depot_snapshots[index].source == SnapshotSource::Bank);
+        let dropped: HashSet<usize> = order
+            .iter()
+            .zip(retention::kept(&dates))
+            .filter(|(index, keep)| !keep && Some(**index) != first_of_bank)
+            .map(|(&index, _)| index)
+            .collect();
         if !dropped.is_empty() {
             let mut index = 0;
             self.depot_snapshots.retain(|_| {

@@ -390,6 +390,7 @@ fn work(work: Work, to_main: Sender<ToMain>, answers: Receiver<Answer>) {
                     balances: true,
                     transactions: Some(DateRange { from: work.from, to: None }),
                     holdings: false,
+                    pending_list: true,
                     depot_movements: None,
                 })
                 .collect(),

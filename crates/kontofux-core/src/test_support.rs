@@ -103,6 +103,8 @@ pub fn big_database(shape: BigDatabase) -> Database {
             database.add_account("Accounts", format!("Account {}", index + 1), AccountType::Checking, eur(0));
         if let Some(account) = database.account_mut(account_id) {
             account.iban = Some(format!("DE00100000000000{:06}", index + 1));
+            // The day of the last bookings.
+            account.balance_date = Date::new(2026, 12, 28);
         }
         for year in first_year..2027 {
             for month in 1..=12 {

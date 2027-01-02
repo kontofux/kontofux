@@ -297,10 +297,11 @@ impl AppObserver for WindowsObserver {
     }
 
     /// Re-renders already-built labels of every open window, since they'd
-    /// otherwise keep showing the old number formatting until some
-    /// unrelated action rebuilt them.
+    /// otherwise keep showing the old number and date formats until some
+    /// unrelated action rebuilt them, and the dates in open forms.
     fn settings_changed(&self, settings: kontofux_core::Settings) {
         crate::style::set_palette(settings.color_palette);
+        crate::date_row::restyle_all();
         for window in self.windows() {
             window.refresh_for_settings_change();
         }

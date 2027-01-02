@@ -188,6 +188,16 @@ pub fn removal_question(removal: &ImportRemoval) -> String {
             .replace("{n}", &removal.reported_by_bank.len().to_string()),
         );
     }
+    if !removal.bank_copy_deleted.is_empty() {
+        sentences.push(
+            ngettext(
+                "{n} entry stays because you deleted a booking of the same amount from your bank, which won’t come back.",
+                "{n} entries stay because you deleted bookings of the same amounts from your bank, which won’t come back.",
+                count(removal.bank_copy_deleted.len()),
+            )
+            .replace("{n}", &removal.bank_copy_deleted.len().to_string()),
+        );
+    }
     if !removal.also_imported.is_empty() {
         sentences.push(
             ngettext(
@@ -261,6 +271,7 @@ mod tests {
             changed: ids(changed, 100),
             reported_by_bank: ids(reported, 200),
             also_imported: Vec::new(),
+            bank_copy_deleted: Vec::new(),
         }
     }
 
@@ -275,6 +286,10 @@ mod tests {
         );
         let handed_over = ImportRemoval { also_imported: vec![7], ..removal(2, 0, 0) };
         assert!(removal_question(&handed_over).contains("1 entry a later import holds too stays with that import."));
+        let copy_deleted = ImportRemoval { bank_copy_deleted: vec![7], ..removal(2, 0, 0) };
+        assert!(removal_question(&copy_deleted).contains(
+            "1 entry stays because you deleted a booking of the same amount from your bank, which won’t come back."
+        ));
         assert_eq!(
             removal_question(&removal(1, 2, 2)),
             format!(

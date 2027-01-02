@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::duplicates::{DuplicateDecisions, FileEntries, PossibleCheck, PossibleDuplicate};
 use super::records::{ImportCounts, ProfileUsed};
-use crate::sync::{BankStatement, Merge};
+use crate::sync::{BankStatement, Merge, ReadFrom};
 use crate::{Database, Date, ImportFormat, ImportedIn, Money, Timestamp, Transaction};
 
 /// One account statement of an imported file, as the banking backend read
@@ -358,7 +358,7 @@ impl Database {
             }
         }
 
-        self.record_statements(account_id, vec![statement.record.clone()], today);
+        self.record_statements(account_id, vec![statement.record.clone()], ReadFrom::File, today);
 
         let reconciled = self.reconcile_payment_orders(account_id, now);
         self.match_depot_payments();

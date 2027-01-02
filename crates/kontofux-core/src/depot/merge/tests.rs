@@ -646,6 +646,9 @@ fn a_cash_balance_or_transactions_never_change_a_depot() {
             to: day(20),
             entries: vec![Transaction { amount: eur(5), booking_date: day(3), ..Transaction::default() }],
             complete: true,
+            pending: crate::PendingReport::WithBooked,
+            pending_list_failure: None,
+            unreadable: false,
         }),
         ..batch(depot)
     };

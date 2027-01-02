@@ -193,6 +193,13 @@ fn every_reason_has_words() {
         GapReason::AmountMissing,
         GapReason::TradeByText,
         GapReason::Overflow,
+        GapReason::Balance(UnknownBalance::Undated),
+        GapReason::Balance(UnknownBalance::NoHistory),
+        GapReason::Balance(UnknownBalance::NoStatement),
+        GapReason::Balance(UnknownBalance::Duplicates),
+        GapReason::Balance(UnknownBalance::Disagrees),
+        GapReason::Balance(UnknownBalance::OtherCurrency),
+        GapReason::Balance(UnknownBalance::Undecided),
     ];
     for reason in reasons {
         let text = gap_text(&Gap { account: None, reason }, &names);

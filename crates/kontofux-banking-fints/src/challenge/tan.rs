@@ -30,7 +30,7 @@
 //! The challenge data names the order: only its size is ever logged.
 
 use kontofux_banking::hhd::FlickerCode;
-use kontofux_banking::{image, Interrupted, TanChallenge, TanPrompt};
+use kontofux_banking::{image, Interrupted, PayeeCheck, TanChallenge, TanPrompt};
 use kontofux_fints_banking::blocking::{Stepped, Store, Transport};
 use kontofux_fints_banking::ops::Operation as Call;
 use kontofux_fints_banking::{EmbeddedChallenge, MatrixCode, Request, Tan, TanPresentation};
@@ -47,11 +47,9 @@ pub(super) fn answer<T: Transport, S: Store, O: Request + Call>(
     session: &mut Session<'_, '_, T, S>,
     challenge: kontofux_fints_banking::TanChallenge<O>,
 ) -> Result<Stepped<O::Value, O>, Failure> {
-    if let Some(check) = challenge.prompt().payee() {
-        session.note_payee(check);
-    }
+    let payee_check = challenge.prompt().payee().map(|check| payee::with_notice(session.note_payee(check), check));
     let chiptan = session.bank.selected_tan_method().is_some_and(|method| is_chiptan(method.presentation()));
-    let prompt = tan_prompt(challenge.prompt(), chiptan, session.skippable());
+    let prompt = tan_prompt(challenge.prompt(), chiptan, session.skippable(), payee_check);
     match session.op.ask_tan(prompt) {
         Ok(secret) => {
             // The copy moves into the TAN, which erases it when dropped.
@@ -63,14 +61,20 @@ pub(super) fn answer<T: Transport, S: Store, O: Request + Call>(
 }
 
 /// The app's prompt for the bank's TAN `prompt`; `chiptan` if the TAN
-/// method is chipTAN ([`is_chiptan`]), `skippable` if the user may skip it.
-pub(crate) fn tan_prompt(prompt: &kontofux_fints_banking::TanPrompt, chiptan: bool, skippable: bool) -> TanPrompt {
+/// method is chipTAN ([`is_chiptan`]), `skippable` if the user may skip it,
+/// `payee_check` what the bank found about the payee of the order.
+fn tan_prompt(
+    prompt: &kontofux_fints_banking::TanPrompt,
+    chiptan: bool,
+    skippable: bool,
+    payee_check: Option<PayeeCheck>,
+) -> TanPrompt {
     let (challenge, text) = presentation(prompt.hhd_uc(), prompt.text(), chiptan);
     TanPrompt {
         text: registration::scrub(text).into_owned(),
         challenge,
         medium: prompt.medium().map(str::to_owned),
-        payee_check: prompt.payee().and_then(payee::shown_check),
+        payee_check,
         min_len: 1,
         max_len: MAX_TAN_LEN,
         numeric: false,

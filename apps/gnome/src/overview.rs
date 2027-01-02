@@ -339,7 +339,7 @@ impl KontofuxWindow {
             let selection = selection_of(database, account_ids, matches!(filter, AccountFilter::Account(_)));
             let blocks = texts::blocks(selection);
             self.show_depot_cards(database, &content, settings);
-            let figures = database.overview_figures(account_ids, imp.selected_period.get());
+            let figures = database.overview_figures(account_ids, imp.selected_period.get(), today);
             let name = accounts::selection_name(database, filter);
             self.show_balance(&total_lines(figures.totals, settings), &name, filter);
             // The analysis' parts of the same selection stay until its new
@@ -347,7 +347,7 @@ impl KontofuxWindow {
             let scope = self.selected_report_scope();
             let same = imp.overview_gate.borrow().showing().is_some_and(|shown| shown.scope == scope);
             self.show_blocks(database, account_ids, &content, blocks, today, same);
-            self.show_chart(figures.history, settings);
+            self.show_chart(figures.history, database, settings);
             (scope, blocks.attention)
         };
         app.core().refresh_analysis_if_outdated(today);
@@ -712,6 +712,7 @@ impl KontofuxWindow {
         cards.latest_ids.take();
         cards.lower_note.set_label("");
         imp.overview_attention.set_visible(false);
+        self.show_chart_notes(&[]);
         if let Some(pan) = self.chart_pan() {
             chart::draw_balance_chart(
                 &imp.balance_chart_axis,
@@ -735,10 +736,9 @@ impl KontofuxWindow {
         self.draw_chart(&session.database, account_ids.as_deref(), app.settings());
     }
 
-    /// Empties the overview (the database locked): no figures stay on
     /// `balance_history` returns one series per currency; the chart itself
-    /// only draws a single line today, so this picks EUR (or, failing
-    /// that, whichever currency sorts first) as a stopgap until the chart
+    /// only draws a single line today, so it shows one of them
+    /// (`kontofux_app::chart::chart_currency`) as a stopgap until the chart
     /// gains proper per-currency rendering. Shows the newest data.
     fn draw_chart(
         &self,
@@ -746,38 +746,44 @@ impl KontofuxWindow {
         account_ids: Option<&[u64]>,
         settings: kontofux_core::Settings,
     ) {
-        let history = database.balance_history(account_ids, self.imp().selected_period.get());
-        self.show_chart(history, settings);
+        let today = kontofux_app::dates::today();
+        let history = database.balance_history(account_ids, self.imp().selected_period.get(), today);
+        self.show_chart(history, database, settings);
     }
 
-    /// Draws `balance_history` (of the selected period) in the chart; see
-    /// [`Self::draw_chart`].
+    /// Draws `balance_history` (of the selected period) in the chart, with
+    /// what to know about its accounts below; see [`Self::draw_chart`].
     fn show_chart(
         &self,
-        balance_history: Result<Vec<kontofux_core::BalancePoint>, kontofux_core::MoneyError>,
+        balance_history: Result<kontofux_core::BalanceHistory, kontofux_core::MoneyError>,
+        database: &Database,
         settings: kontofux_core::Settings,
     ) {
         let imp = self.imp();
         let period = imp.selected_period.get();
-        let balance_history = balance_history.unwrap_or_else(|e| {
+        let history = balance_history.unwrap_or_else(|e| {
             log::error!("Failed to compute the balance history: {e}");
-            Vec::new()
+            Default::default()
         });
-        let chart_currency = balance_history
-            .iter()
-            .map(|b| b.balance.currency())
-            .min_by_key(|currency| (*currency != kontofux_core::Currency::EUR, *currency))
-            .unwrap_or(kontofux_core::Currency::EUR);
-        let chart_series: Vec<_> =
-            balance_history.into_iter().filter(|b| b.balance.currency() == chart_currency).collect();
-        imp.chart_stack.set_visible_child_name(if kontofux_app::chart::has_development(&chart_series) {
+        let currency = kontofux_app::chart::chart_currency(&history);
+        let names = |id: u64| database.account(id).map(|account| account.name.clone()).unwrap_or_default();
+        self.show_chart_notes(&kontofux_app::chart::notes(&history, currency, &names, settings));
+        let series: Vec<_> = history.points.into_iter().filter(|b| b.balance.currency() == currency).collect();
+        imp.chart_stack.set_visible_child_name(if kontofux_app::chart::has_development(&series) {
             "chart"
         } else {
             "empty"
         });
         let Some(pan) = self.chart_pan() else { return };
-        chart::draw_balance_chart(&imp.balance_chart_axis, &imp.balance_chart, pan, chart_series, period, settings);
+        chart::draw_balance_chart(&imp.balance_chart_axis, &imp.balance_chart, pan, series, period, settings);
         pan.follow_end();
+    }
+
+    /// Says below the chart what it leaves out and what it counts with.
+    fn show_chart_notes(&self, notes: &[String]) {
+        let label = &self.imp().chart_notes_label;
+        label.set_label(&notes.join("\n"));
+        label.set_visible(!notes.is_empty());
     }
 }
 
