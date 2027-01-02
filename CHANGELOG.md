@@ -188,6 +188,8 @@ A release's section is also its release notes on GitHub.
   your password without clicking into it first. The first start and the page
   that offers a backup also begin at their first field.
 - **Category Trend** in the reports names no category while it shows none.
+- Importing a table could close Kontofux if a date with a time was followed
+  by a damaged time zone.
 
 ## [0.0.8] - 2026-12-27
 

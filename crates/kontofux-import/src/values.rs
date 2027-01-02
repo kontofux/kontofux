@@ -120,7 +120,8 @@ fn iso_timestamp(text: &str) -> Option<Date> {
     if let Some(offset) = offset {
         let (hours, minutes) = match offset.split_once(':') {
             Some(parts) => parts,
-            None if offset.len() == 4 => offset.split_at(2),
+            // Four bytes may be less than four characters.
+            None if offset.len() == 4 => offset.split_at_checked(2)?,
             None => (offset, "00"),
         };
         if !(in_range(&hours, &23) && in_range(&minutes, &59)) {
@@ -515,6 +516,10 @@ mod tests {
         for text in
             ["2026-12-31T24:00", "2026-12-31T10:60", "2026-12-31T10", "2026-12-31T10:15:00+25:00", "2026-12-31T1:15"]
         {
+            assert_eq!(date(text, iso), None, "{text}");
+        }
+        // Offsets of four bytes that aren't four digits.
+        for text in ["2026-12-31T10:15:00+\u{fffd}1", "2026-12-10 09:15-2€"] {
             assert_eq!(date(text, iso), None, "{text}");
         }
     }
