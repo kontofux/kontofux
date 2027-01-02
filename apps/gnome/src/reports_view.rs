@@ -1174,7 +1174,9 @@ impl KontofuxReportsView {
         }
 
         crate::widgets::remove_children(&imp.forecast_details);
-        for line in forecast_text::details(outlook, salary_periods, today, settings) {
+        let details = forecast_text::details(outlook, salary_periods, today, settings);
+        imp.forecast_details.set_visible(!details.is_empty());
+        for line in details {
             let label = gtk::Label::builder().label(&line.text).wrap(true).xalign(0.0).build();
             style::mark_negative(&label, line.negative);
             imp.forecast_details.append(&label);

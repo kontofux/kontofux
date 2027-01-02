@@ -6865,25 +6865,6 @@ msgstr "Ab {date} fehlen {amount}"
 msgid "Expected to be short by {amount} in the next period, from {date}"
 msgstr "Im nächsten Zeitraum fehlen voraussichtlich {amount}, ab {date}"
 
-#. Translators: {amount} e.g. "520,00 €".
-#: crates/kontofux-app/src/forecast_text.rs:174
-msgid "After your salary, the first week leaves at least {amount}."
-msgstr "In der ersten Woche nach Ihrem Gehalt bleiben mindestens {amount}."
-
-#. Translators: {amount} e.g. "120,00 €" the account is overdrawn by.
-#: crates/kontofux-app/src/forecast_text.rs:176
-msgid "After your salary, the first week is short by {amount}."
-msgstr "In der ersten Woche nach Ihrem Gehalt fehlen {amount}."
-
-#: crates/kontofux-app/src/forecast_text.rs:177
-msgid "The first week of the next period leaves at least {amount}."
-msgstr ""
-"In der ersten Woche des nächsten Zeitraums bleiben mindestens {amount}."
-
-#: crates/kontofux-app/src/forecast_text.rs:178
-msgid "The first week of the next period is short by {amount}."
-msgstr "In der ersten Woche des nächsten Zeitraums fehlen {amount}."
-
 #: crates/kontofux-app/src/forecast_text.rs:183
 msgid "Nothing is left to spend per day after the payments still due."
 msgstr ""

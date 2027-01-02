@@ -85,12 +85,7 @@ fn check(outlook: &Outlook, today: Date) {
     let lowest = |from: Date, to: Date| {
         outlook.days.iter().filter(|day| (from..=to).contains(&day.date)).map(|day| day.expected.minor()).min()
     };
-    let week = next.end.min(next.start.add_days(6));
-    for (point, from, to) in [
-        (current.lowest, current.start, current.end),
-        (next.lowest, next.start, next.end),
-        (outlook.start_of_next, next.start, week),
-    ] {
+    for (point, from, to) in [(current.lowest, current.start, current.end), (next.lowest, next.start, next.end)] {
         assert_eq!(Some(point.balance.minor()), lowest(from, to));
         assert_eq!(on(outlook, point.date), point.balance);
         let below = outlook.days.iter().find(|day| (from..=to).contains(&day.date) && day.expected.is_negative());
@@ -129,7 +124,6 @@ fn the_worked_example_to_the_cent() {
     let point = |date, minor, below_zero_from| LowPoint { date, balance: eur(minor), below_zero_from };
     assert_eq!(current.lowest, point(date(2026, 11, 29), 35_000, None));
     assert_eq!(next.lowest, point(date(2026, 12, 29), -27_000, Some(date(2026, 12, 23))));
-    assert_eq!(outlook.start_of_next, point(date(2026, 12, 6), 52_000, None));
     assert_eq!((current.expected_end, next.expected_end), (eur(35_000), eur(-27_000)));
     assert_eq!(outlook.late_salary, None);
     let salaries = outlook.payments.iter().filter(|payment| payment.source == ExpectedSource::Salary);
@@ -149,6 +143,48 @@ fn the_periods_payments_add_up() {
     assert_eq!(outlook.balance_now, eur(90_000));
     // 800 € are left after the bills, for 16 days with today.
     assert_eq!(outlook.per_day, Some(eur(80_000 / 16)));
+}
+
+#[test]
+fn a_payment_in_the_middle_of_the_next_period_counts_for_its_lowest_balance() {
+    // Salary of 2,000 € on the 30th, rent of 1,200 € on the 1st, insurance of
+    // 900 € on the 15th, and nothing else; as of 20 November.
+    let today = date(2026, 11, 20);
+    let mut database = world();
+    database.set_period_mode(PeriodMode::Salary).unwrap();
+    let pay_day = PayDay::DayOfMonth { day: 30, shift: Shift::Earlier };
+    for month in 4..=11 {
+        for bill in [
+            tx("Vermieter", Some(LANDLORD), -120_000, date(2026, month, 1)),
+            tx("Versicherung", None, -90_000, date(2026, month, 15)),
+            salary(200_000, pay_day.date_in(2026, month)),
+        ] {
+            if bill.booking_date <= today {
+                add(&mut database, bill);
+            }
+        }
+    }
+    let with_balance = |minor| {
+        let mut database = database.clone();
+        database.account_mut(GIRO).unwrap().balance = eur(minor);
+        let outlook = outlook(&database, today, ReportScope::Account(GIRO));
+        check(&outlook, today);
+        outlook
+    };
+    // 250 € + 2,000 € - 1,200 € = 1,050 €, and 150 € from the 15th on.
+    let enough = with_balance(25_000);
+    let next = enough.periods[1];
+    assert_eq!((next.start, next.end), (date(2026, 11, 30), date(2026, 12, 29)));
+    let fifteenth = date(2026, 12, 15);
+    assert_eq!(next.lowest, LowPoint { date: fifteenth, balance: eur(15_000), below_zero_from: None });
+    assert_eq!(enough.shortfall(), None);
+    // 50 € + 2,000 € - 1,200 € = 850 €, but 900 € are due on the 15th.
+    let short = with_balance(5_000);
+    assert_eq!(on(&short, date(2026, 12, 14)), eur(85_000));
+    let lowest = LowPoint { date: fifteenth, balance: eur(-5_000), below_zero_from: Some(fifteenth) };
+    assert_eq!(short.periods[1].lowest, lowest);
+    let warning = Attention::NextShortfall(Shortfall { amount: eur(5_000), date: fifteenth });
+    assert_eq!(short.shortfall(), Some(warning));
 }
 
 #[test]

@@ -10,12 +10,11 @@ A release's section is also its release notes on GitHub.
 ### Added
 
 - **The forecast looks over the next period, too.** In the Reports it now
-  answers whether your balance and your next salary cover the rent and other
-  bills at the start of the month: the lowest balance until your salary and
-  in the next period, each with its day, and what the first week after your
-  salary leaves. The chart shows both periods, every payment still due shows
-  the balance it leaves, and your salary is one of them. If the money runs
-  short only in the next period, an amber warning says so.
+  answers whether your balance and your next salary cover all you have to pay
+  until the salary after that: the lowest balance until your salary and in the
+  next period, each with its day. The chart shows both periods, every payment
+  still due shows the balance it leaves, and your salary is one of them. If the
+  money runs short only in the next period, an amber warning says so.
 - With **All Accounts** or a group, the forecast has a row for each checking
   account with its own lowest balance; choosing it shows that account's
   forecast.

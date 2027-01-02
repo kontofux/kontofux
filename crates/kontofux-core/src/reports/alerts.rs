@@ -184,12 +184,10 @@ mod tests {
                 going_out: eur(0),
             }
         };
-        let periods = [period(11, lowest[0]), period(12, lowest[1])];
         Outlook {
             balance_now: eur(0),
             actual: Vec::new(),
-            periods,
-            start_of_next: periods[1].lowest,
+            periods: [period(11, lowest[0]), period(12, lowest[1])],
             payments: Vec::new(),
             ahead: Vec::new(),
             days: Vec::new(),

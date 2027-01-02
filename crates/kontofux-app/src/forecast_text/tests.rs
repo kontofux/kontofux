@@ -61,7 +61,6 @@ pub(crate) fn outlook() -> Outlook {
             period(1, 15, lowest(15, 350, None), 350, (0, 40)),
             period(16, 17, lowest(17, -270, Some(17)), -270, (2_800, 3_390)),
         ],
-        start_of_next: lowest(17, -270, Some(17)),
         payments: vec![
             expected(10, -40, 860, "Telekom", ExpectedSource::Recurring { key, cadence: Cadence::Monthly }),
             expected(16, 2_800, 3_120, "ACME GmbH", ExpectedSource::Salary),
@@ -130,27 +129,32 @@ fn a_shortage_before_the_salary_is_the_worse_warning() {
 }
 
 #[test]
-fn the_details_answer_whether_the_money_lasts_over_the_start_of_the_month() {
+fn a_bill_in_the_middle_of_the_next_period_is_in_its_row_and_badge() {
+    // 50 € now, 2,000 € of salary on the 16th, 1,200 € of rent on the 17th,
+    // and an insurance of 900 € on the 30th.
+    let mut outlook = outlook();
+    let next = &mut outlook.periods[1];
+    next.end = nov(30);
+    next.lowest = LowPoint { date: nov(30), balance: eur(-50), below_zero_from: Some(nov(30)) };
+    let rows = period_rows(&outlook, true, TODAY, settings());
+    let row = (rows[2].title.as_str(), rows[2].subtitle.as_str(), rows[2].balance);
+    assert_eq!(row, ("Next Period", "Lowest on 30 Nov", eur(-50)));
+    let badge = forecast_badge(&outlook, true, TODAY, settings()).unwrap();
+    assert_eq!((badge.level, badge.text.as_str()), (AlertLevel::Approaching, "Short by 50,00 € from 30 Nov"));
+}
+
+#[test]
+fn the_details_say_what_is_left_per_day() {
     let mut outlook = outlook();
     let details = |outlook: &Outlook, salary_periods| -> Vec<String> {
         let lines = details(outlook, salary_periods, TODAY, settings()).into_iter();
         lines.inspect(|line| assert!(!line.negative)).map(|line| line.text).collect()
     };
-    assert_eq!(
-        details(&outlook, true),
-        ["After your salary, the first week is short by 270,00 €.", "About 23,00 € per day until your salary"]
-    );
-    outlook.start_of_next.balance = eur(520);
+    assert_eq!(details(&outlook, true), ["About 23,00 € per day until your salary"]);
     outlook.per_day = Some(eur(0));
-    assert_eq!(
-        details(&outlook, false),
-        [
-            "The first week of the next period leaves at least 520,00 €.",
-            "Nothing is left to spend per day after the payments still due."
-        ]
-    );
+    assert_eq!(details(&outlook, false), ["Nothing is left to spend per day after the payments still due."]);
     outlook.per_day = None;
-    assert_eq!(details(&outlook, true).len(), 1);
+    assert!(details(&outlook, true).is_empty());
 }
 
 #[test]
@@ -167,8 +171,7 @@ fn a_late_salary_is_named_with_the_balance_without_it() {
     assert!(!details(&outlook, true, TODAY, settings())[1].negative);
     outlook.late_salary = Some(LateSalary { expected: nov(13), assumed: nov(16), without: None });
     let lines = details(&outlook, true, TODAY, settings());
-    assert_eq!(lines[0], late);
-    assert!(lines[1].text.starts_with("After your salary"), "{lines:?}");
+    assert_eq!(lines, [late, line("About 23,00 € per day until your salary", false)]);
 }
 
 #[test]

@@ -48,10 +48,6 @@ use super::scope::ReportScope;
 use super::{Analysis, Period};
 use crate::{AccountType, Date, HeldKind, Money, MoneyError, StandingOrderPeriod, Timestamp};
 
-/// The first days of the next period looked at on their own: rent and other
-/// bills are due then.
-const START_DAYS: i64 = 7;
-
 /// What the current and the next period are expected to bring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outlook {
@@ -63,8 +59,6 @@ pub struct Outlook {
     pub actual: Vec<ForecastDay>,
     /// The current period from today on, and the next one.
     pub periods: [OutlookPeriod; 2],
-    /// The lowest balance of the next period's first week.
-    pub start_of_next: LowPoint,
     /// Every payment to come, by the day it counts on, money in before money
     /// out.
     pub payments: Vec<ExpectedPayment>,
@@ -356,7 +350,6 @@ impl Analysis {
         let lists = self.planned.lists.iter().filter(|list| accounts.spendable[list.account as usize]);
         Ok(Outlook {
             periods: [period(start, current_end)?, period(next.start, next.end)?],
-            start_of_next: low_point(next.start, next.end.min(next.start.add_days(START_DAYS - 1))),
             everyday_from: everyday.as_ref().map(|everyday| everyday.periods),
             per_day,
             late_salary,

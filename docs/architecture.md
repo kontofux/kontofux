@@ -1121,19 +1121,18 @@ count on today), then:
   savings) of the periods `reports/usual.rs` picks goes on per day: median
   expected, quartiles as the range; with fewer than three complete periods the
   figures are those of the payments alone. Each period has its lowest balance
-  with the day and the first day below zero, as does the first week of the next
-  one. `per_day` (checking accounts only) is the most that can be spent per day
-  until the current period ends, today included, without the balance plus the
-  payments due by then dropping below zero on any day (money coming in later
-  isn't spendable before it arrives), never negative. Booked entries dated
-  after the current period, and pending ones after the next, are only listed
-  (`ahead`). Daily balances so far are those of "Past balances" plus the
-  pending entries up to the day, from the first day all of these accounts are
-  known on. Of an account kept twice the copy its bank was asked for last
-  counts, in the balance and the everyday spending; what was ordered from any
-  copy, and a series found on any, counts once. `Analysis::account_outlooks`
-  gives the periods of each checking account of a selection with several, over
-  the selection's periods.
+  with the day and the first day below zero. `per_day` (checking accounts only)
+  is the most that can be spent per day until the current period ends, today
+  included, without the balance plus the payments due by then dropping below
+  zero on any day (money coming in later isn't spendable before it arrives),
+  never negative. Booked entries dated after the current period, and pending
+  ones after the next, are only listed (`ahead`). Daily balances so far are
+  those of "Past balances" plus the pending entries up to the day, from the
+  first day all of these accounts are known on. Of an account kept twice the
+  copy its bank was asked for last counts, in the balance and the everyday
+  spending; what was ordered from any copy, and a series found on any, counts
+  once. `Analysis::account_outlooks` gives the periods of each checking account
+  of a selection with several, over the selection's periods.
 - **What the user ordered** (`reports/planned.rs`, made with the `Analysis`):
   a payment to come has one source, the first of these that knows it: an
   entry, the bank's list of transfers on a later date, that of standing

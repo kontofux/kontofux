@@ -6,10 +6,9 @@
  */
 
 // The forecast in words (`kontofux_core::reports::Outlook`): one row per
-// period with its lowest balance first, what the start of the next period
-// leaves, the payments still due and one row per checking account of a
-// group. Everything is an expectation and says so; a warning is a badge,
-// never only a colour.
+// period with its lowest balance first, the payments still due and one row
+// per checking account of a group. Everything is an expectation and says so;
+// a warning is a badge, never only a colour.
 
 use kontofux_core::reports::{
     AccountOutlook, AheadPayment, AlertLevel, Attention, Certainty, ExpectedPayment, ExpectedSource, LateSalary,
@@ -160,24 +159,14 @@ pub struct Line {
     pub negative: bool,
 }
 
-/// The lines below the periods: a late salary, whether the money lasts over
-/// the start of the next period, and what is left per day until then.
+/// The lines below the periods: a late salary, what is left per day until the
+/// current period ends, and the card purchases left out.
 pub fn details(outlook: &Outlook, salary_periods: bool, today: Date, settings: Settings) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     if let Some(late) = &outlook.late_salary {
         lines.extend(late_salary_lines(late, today, settings));
     }
     let mut add = |text: String| lines.push(Line { text, negative: false });
-    let start = outlook.start_of_next.balance;
-    let text = match (salary_periods, start.is_negative()) {
-        // Translators: {amount} e.g. "520,00 €".
-        (true, false) => gettext("After your salary, the first week leaves at least {amount}."),
-        // Translators: {amount} e.g. "120,00 €" the account is overdrawn by.
-        (true, true) => gettext("After your salary, the first week is short by {amount}."),
-        (false, false) => gettext("The first week of the next period leaves at least {amount}."),
-        (false, true) => gettext("The first week of the next period is short by {amount}."),
-    };
-    add(text.replace("{amount}", &magnitude_text(start, settings)));
     if let Some(per_day) = outlook.per_day {
         add(if per_day.is_zero() {
             gettext("Nothing is left to spend per day after the payments still due.")

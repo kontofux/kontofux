@@ -450,13 +450,14 @@ payment to come, each once:
   likely range.
 
 The rows at the top name the **lowest balance** of each period, with its day,
-and the balance expected at its end. Below them stands what the first week
-after your salary leaves (rent and other bills are due then) and about how
-much you can spend per day until then. The per-day amount is never below
-zero, and money still to come in only counts from the day it arrives. The
-chart shows the balance so far, the expected balance as a dashed line in the
-shaded range, dots where payments are due, a ring at the lowest balance of
-each period and a line where the next period starts.
+and the balance expected at its end. That of the next period covers all its
+payments, from the day of your next salary to the day before the one after:
+the rent on the 1st as well as an insurance on the 15th. Below them stands
+about how much you can spend per day until your next salary. The per-day
+amount is never below zero, and money still to come in only counts from the
+day it arrives. The chart shows the balance so far, the expected balance as a
+dashed line in the shaded range, dots where payments are due, a ring at the
+lowest balance of each period and a line where the next period starts.
 
 If a balance drops below zero, a badge says so: red if it happens before the
 current period ends, amber if only in the next one, as an estimate that far
