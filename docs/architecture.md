@@ -1201,7 +1201,8 @@ count on today), then:
   - *Suspensions* the bank gives without a readable length leave out nothing
     and are marked (`Certainty::SuspensionUnclear`).
 - **Credit card bills** (`reports/card_bills.rs`, made for each outlook): a
-  card with both days in `Account.card_payment` that is paid in full from a
+  card with both days in `Account.card_payment` (of a card kept twice: on any
+  copy, and what is owed is that of the copy read last, `cards_once`) that is paid in full from a
   checking account in its currency has its bills foreseen
   (`ExpectedSource::CardBill`), if that account is in the selection. A bill is
   what is owed at the end of its statement day: until then what is owed on the
@@ -1224,17 +1225,24 @@ count on today), then:
     have been read there yet.
   - *Returned.* A bill whose money the bank gave back (`Analysis::returned_bills`:
     a booked return or reversal of its amount on the paying account that names
-    nothing else, `payments::may_give_back`) is owed again from that day on, like
-    a purchase, so it is on the next bill made up. A card that shows the return has
-    it in its balance; for one that doesn't yet, or never does, it is added,
-    unless the same amount was paid since. One returned after a statement day is
-    therefore not on that day's bill but on the one after it. The credit doesn't lower everyday
-    spending. An order to return a debit changes nothing before that credit.
+    nothing else, `payments::may_give_back`) is owed again from that day on. It
+    counts on the first bill debited after that day, also if that was made up
+    before; if that bill is then debited without it, on the next one. A payment
+    of the same amount since, booked or ordered, pays it again
+    (`Payments::again`, each payment for one), unless it is about the bill
+    itself. A card that shows the return has it in its balance, also with a
+    fee (up to 15 % or two units) where its bank marks the entry as a return. For
+    one that doesn't show it yet, or never does, it is added: for 10 days, or,
+    as long as nobody gave a balance 10 days later than the return (a sync, the
+    balance's date), for 72 days, in which an entry of exactly that amount on
+    any later day is the return. The credit doesn't lower everyday spending. An
+    order to return a debit changes nothing before that credit.
   - *Once.* Past bills on the paying account (`Analysis::pays_card`: transfers to
     the card, a text that can only mean it, and one that could mean several
     cards where `share_bills` finds this one: about the amount of its purchases
     first, then the nearest in time and in amount; only about the amount if one
-    of the cards isn't foreseen) are neither a recurring payment nor everyday
+    of the cards isn't foreseen; the bill of a day is paid once, and again if
+    that came back) are neither a recurring payment nor everyday
     spending of the forecast then. A card with a bill foreseen or paid lately leaves the money at
     hand, with its purchases; any other counts with its balance, so that no debt
     is in neither. `Outlook::later_bills` says from which day on purchases are

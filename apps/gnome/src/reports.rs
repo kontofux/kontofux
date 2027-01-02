@@ -272,6 +272,9 @@ impl KontofuxWindow {
         self.update_overview_if_needed();
         crate::categorise_dialog::analysis_changed(self);
         crate::transfers_dialog::analysis_changed(self);
+        if let Some(dialog) = imp.edited_account.upgrade() {
+            dialog.show_next_debit();
+        }
     }
 
     /// Brings the Reports tab up to date, if it is stale and visible.

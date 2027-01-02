@@ -490,7 +490,7 @@ impl KontofuxAccountDialog {
     }
 
     /// Says when and what the credit card debits next.
-    fn show_next_debit(&self) {
+    pub(crate) fn show_next_debit(&self) {
         let imp = self.imp();
         let payment = self.selected_card_payment();
         // Without a statement day there is no bill to debit.

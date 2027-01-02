@@ -279,6 +279,9 @@ mod imp {
         /// The open "Transfers Between Your Accounts" dialog, refreshed
         /// with each new analysis.
         pub(crate) transfers: RefCell<std::rc::Weak<crate::transfers_dialog::Transfers>>,
+        /// The open "Edit Account" dialog, whose next debit is told anew
+        /// with each new analysis.
+        pub(crate) edited_account: glib::WeakRef<KontofuxAccountDialog>,
         /// The open "Address Book" dialog, listed anew after every change
         /// to the database.
         pub(crate) address_book: RefCell<std::rc::Weak<crate::address_book::AddressBook>>,
@@ -1271,6 +1274,7 @@ impl KontofuxWindow {
         drop(session_ref);
 
         let weak_win = self.downgrade();
+        self.imp().edited_account.set(Some(&dialog));
         dialog.connect_card_days(move |payer, payment| {
             let app = weak_win.upgrade().map(|win| win.app());
             let known = app.and_then(|app| Some((app.analysis()?, app.settings())));

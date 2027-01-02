@@ -214,8 +214,7 @@ pub struct NextDebit {
 }
 
 /// What is said of the credit card `card`, paid from `payer` as `payment`
-/// says; nothing as long as a day isn't chosen or the analysis doesn't know
-/// the card yet.
+/// says; nothing as long as a day isn't chosen.
 pub fn next_debit(
     analysis: &Analysis,
     card: u64,
@@ -229,7 +228,10 @@ pub fn next_debit(
     let Some(payer) = payer else { return hint(gettext("Choose the account it is paid from.")) };
     let (next, earlier) = match analysis.card_bill_preview(card, payer, payment) {
         Ok(CardBillPreview::Bills { next, earlier }) => (next, earlier),
-        Ok(CardBillPreview::NotKnown) => return NextDebit::default(),
+        // Its type was only changed in the dialog, or it is that new.
+        Ok(CardBillPreview::NotKnown) => {
+            return hint(gettext("The next debit is shown here once the account is saved as a credit card."));
+        }
         Ok(CardBillPreview::Impossible) => {
             return hint(gettext(
                 "Only a bill paid in full from a checking account in the card’s currency can be foreseen.",
@@ -493,7 +495,12 @@ mod tests {
         assert_eq!(text(&database, None, days), hint("Choose the account it is paid from."));
         let impossible = "Only a bill paid in full from a checking account in the card’s currency can be foreseen.";
         assert_eq!(text(&database, Some(savings), days), hint(impossible));
-        assert_eq!(text(&database, Some(99), days), NextDebit::default(), "not in the analysis yet");
+        let unsaved = "The next debit is shown here once the account is saved as a credit card.";
+        assert_eq!(text(&database, Some(99), days), hint(unsaved), "not in the analysis yet");
+        let mut loan = database.clone();
+        loan.set_account_type(card, AccountType::Loan).unwrap();
+        assert_eq!(text(&loan, Some(giro), days), hint(unsaved), "its type was just changed");
+        assert_eq!(text(&loan, Some(giro), None), NextDebit::default());
 
         // Bought for the bill of 2 November, which the account doesn't show.
         let mut unpaid = database.clone();

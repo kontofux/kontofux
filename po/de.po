@@ -974,6 +974,13 @@ msgstr "Nicht festgelegt"
 msgid "Choose the account it is paid from."
 msgstr "Wählen Sie das Konto, von dem sie bezahlt wird."
 
+#: crates/kontofux-app/src/account_dialog.rs:234
+msgid ""
+"The next debit is shown here once the account is saved as a credit card."
+msgstr ""
+"Die nächste Abbuchung steht hier, sobald das Konto als Kreditkarte "
+"gespeichert ist."
+
 #: crates/kontofux-app/src/account_dialog.rs:235
 msgid ""
 "Only a bill paid in full from a checking account in the card’s currency can "

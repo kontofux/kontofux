@@ -191,6 +191,9 @@ pub struct Analysis {
     pub(super) bank_accounts: Vec<u32>,
     /// Per account index: when its bank was last asked, if ever.
     pub(super) last_read: Vec<Option<Timestamp>>,
+    /// Per account index: the day of the last balance its bank or the user gave
+    /// with one.
+    pub(super) balance_told: Vec<Option<Date>>,
     /// Per account index: the day its entries and balance are known up to.
     pub(super) known_to: Vec<Date>,
     /// Per account index: its group, if it is a known account.
@@ -228,6 +231,8 @@ pub struct Analysis {
     /// The bookings that gave the money of a card's bill back
     /// (`reports::card_bills`).
     pub(super) returned_bills: HashMap<u64, ReturnedBill>,
+    /// The entries of credit cards that took a payment to them back.
+    pub(super) card_returns: HashSet<u64>,
     /// Entries the bank dates after today, by
     /// transaction id: their counterparty.
     pub(super) ahead: HashMap<u64, String>,
@@ -440,6 +445,11 @@ impl Analysis {
         let links: HashMap<u64, Option<Timestamp>> =
             database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect();
         let last_read: Vec<Option<Timestamp>> = accounts.iter().map(|id| links.get(id).copied().flatten()).collect();
+        let balance_told = accounts
+            .iter()
+            .zip(&last_read)
+            .map(|(&id, read)| read.map(date_of).or_else(|| database.account(id)?.balance_date))
+            .collect();
         let known_to =
             accounts.iter().zip(&last_read).map(|(&id, read)| known_to(database, id, *read, today)).collect();
         let originals = database.originals_of_copies();
@@ -465,6 +475,7 @@ impl Analysis {
             traces,
             bank_accounts,
             last_read,
+            balance_told,
             known_to,
             account_groups,
             salary: SalaryAnalysis::default(),
@@ -482,6 +493,7 @@ impl Analysis {
             linked_cards,
             shared_bills: HashMap::new(),
             returned_bills: HashMap::new(),
+            card_returns: HashSet::new(),
             ahead,
             trade_depots,
             bill_cards,
@@ -526,8 +538,11 @@ impl Analysis {
         analysis.account_plans = account_plans;
         analysis.group_plans = group_plans;
         analysis.add_recurring(occurrences, database);
-        analysis.shared_bills = analysis.share_bills(&analysis.linked_cards);
+        let linked_cards = std::mem::take(&mut analysis.linked_cards);
+        analysis.linked_cards = analysis.cards_once(linked_cards);
         analysis.returned_bills = analysis.find_returned_bills(database);
+        analysis.card_returns = analysis.find_card_returns(database);
+        analysis.shared_bills = analysis.share_bills(&analysis.linked_cards);
         analysis.planned = Plans::new(&Source {
             database,
             today,
