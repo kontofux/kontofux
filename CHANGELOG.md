@@ -7,7 +7,7 @@ A release's section is also its release notes on GitHub.
 
 ## [Unreleased]
 
-## [0.0.9] - 2026-12-28
+## [0.0.9] - 2027-01-02
 
 ### Added
 
