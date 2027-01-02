@@ -214,10 +214,11 @@ pub struct NextDebit {
 }
 
 /// What is said of the credit card `card`, paid from `payer` as `payment`
-/// says; nothing as long as a day isn't chosen.
+/// says; nothing as long as a day isn't chosen, or the analysis doesn't know
+/// yet what was saved (`is_saved`: the account is a credit card already).
 pub fn next_debit(
     analysis: &Analysis,
-    card: u64,
+    (card, is_saved): (u64, bool),
     payer: Option<u64>,
     payment: Option<CardPayment>,
     today: Date,
@@ -228,7 +229,8 @@ pub fn next_debit(
     let Some(payer) = payer else { return hint(gettext("Choose the account it is paid from.")) };
     let (next, earlier) = match analysis.card_bill_preview(card, payer, payment) {
         Ok(CardBillPreview::Bills { next, earlier }) => (next, earlier),
-        // Its type was only changed in the dialog, or it is that new.
+        Ok(CardBillPreview::NotKnown) if is_saved => return NextDebit::default(),
+        // Its type was only changed in the dialog.
         Ok(CardBillPreview::NotKnown) => {
             return hint(gettext("The next debit is shown here once the account is saved as a credit card."));
         }
@@ -483,7 +485,8 @@ mod tests {
         let today = date(11, 25);
         let text = |database: &Database, payer, payment| {
             let analysis = Analysis::build(database, today);
-            next_debit(&analysis, card, payer, payment, today, Settings::default())
+            let is_saved = database.account(card).unwrap().account_type == AccountType::CreditCard;
+            next_debit(&analysis, (card, is_saved), payer, payment, today, Settings::default())
         };
         let days = card_payment(21, 2, None);
         let due = NextDebit { debit: Some("About 780,00 € on 2 Dec".into()), negative: true, hint: None };
@@ -496,7 +499,7 @@ mod tests {
         let impossible = "Only a bill paid in full from a checking account in the card’s currency can be foreseen.";
         assert_eq!(text(&database, Some(savings), days), hint(impossible));
         let unsaved = "The next debit is shown here once the account is saved as a credit card.";
-        assert_eq!(text(&database, Some(99), days), hint(unsaved), "not in the analysis yet");
+        assert_eq!(text(&database, Some(99), days), NextDebit::default(), "not in the analysis yet");
         let mut loan = database.clone();
         loan.set_account_type(card, AccountType::Loan).unwrap();
         assert_eq!(text(&loan, Some(giro), days), hint(unsaved), "its type was just changed");

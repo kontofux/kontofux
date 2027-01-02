@@ -1277,9 +1277,12 @@ impl KontofuxWindow {
         self.imp().edited_account.set(Some(&dialog));
         dialog.connect_card_days(move |payer, payment| {
             let app = weak_win.upgrade().map(|win| win.app());
-            let known = app.and_then(|app| Some((app.analysis()?, app.settings())));
-            known.map_or_else(NextDebit::default, |(analysis, settings)| {
-                next_debit(&analysis, id, payer, payment, kontofux_app::dates::today(), settings)
+            let known = app.and_then(|app| {
+                let stored = app.session().as_ref()?.database.account(id)?.account_type;
+                Some((app.analysis()?, app.settings(), stored == kontofux_core::AccountType::CreditCard))
+            });
+            known.map_or_else(NextDebit::default, |(analysis, settings, is_saved)| {
+                next_debit(&analysis, (id, is_saved), payer, payment, kontofux_app::dates::today(), settings)
             })
         });
         let weak_win = self.downgrade();

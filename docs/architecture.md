@@ -1239,16 +1239,16 @@ count on today), then:
     (`Payments::again`, each payment for one), unless it is about the bill
     itself. A card that shows the return has it in its balance, also with a
     fee (up to 15 % or two units) where its bank marks the entry as a return. For
-    one that doesn't show it yet, or never does, it is added: for 10 days, or,
-    as long as nobody gave a balance 10 days later than the return (a sync, the
-    balance's date), for 72 days, in which an entry of exactly that amount on
-    any later day is the return. The credit doesn't lower everyday spending. An
-    order to return a debit changes nothing before that credit.
+    one that doesn't show it yet it is added for 10 days; after that its balance
+    counts as it is. Never is more added than such a card owes now: the money may
+    have been paid again in a way that isn't recognised. The credit doesn't lower
+    everyday spending. An order to return a debit changes nothing before that
+    credit.
   - *Once.* Past bills on the paying account (`Analysis::pays_card`: transfers to
     the card, a text that can only mean it, and one that could mean several
     cards where `share_bills` finds this one: about the amount of its purchases
-    first, then the nearest in time and in amount; only about the amount if one
-    of the cards isn't foreseen; the bill of a day is paid once, and again if
+    first, also one paid again, then the nearest in time and in amount; only
+    about the amount if one of the cards isn't foreseen; the bill of a day is paid once, and again if
     that came back) are neither a recurring payment nor everyday
     spending of the forecast then. A card with a bill foreseen or paid lately leaves the money at
     hand, with its purchases; any other counts with its balance, so that no debt

@@ -195,10 +195,8 @@ payment is a recurring one then.
 
 If a bill's direct debit came back, you still owe the money: the forecast counts
 it with the next bill debited, unless you have paid it since or ordered a
-transfer of the same amount. If you enter the card's transactions by hand, enter the
-return there, too, or set the **Balance Date** when you correct the card's
-balance: until then Kontofux counts the money as owed beside the balance, for up
-to 72 days.
+transfer of the same amount to the card. If you enter the card's transactions by
+hand, enter the return there, too.
 
 If Kontofux finds no earlier bill on the account, it says so there: it would
 count your past bills as everyday spending or a recurring payment and the

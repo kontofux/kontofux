@@ -191,9 +191,6 @@ pub struct Analysis {
     pub(super) bank_accounts: Vec<u32>,
     /// Per account index: when its bank was last asked, if ever.
     pub(super) last_read: Vec<Option<Timestamp>>,
-    /// Per account index: the day of the last balance its bank or the user gave
-    /// with one.
-    pub(super) balance_told: Vec<Option<Date>>,
     /// Per account index: the day its entries and balance are known up to.
     pub(super) known_to: Vec<Date>,
     /// Per account index: its group, if it is a known account.
@@ -445,11 +442,6 @@ impl Analysis {
         let links: HashMap<u64, Option<Timestamp>> =
             database.account_links.iter().map(|link| (link.account_id, link.last_sync)).collect();
         let last_read: Vec<Option<Timestamp>> = accounts.iter().map(|id| links.get(id).copied().flatten()).collect();
-        let balance_told = accounts
-            .iter()
-            .zip(&last_read)
-            .map(|(&id, read)| read.map(date_of).or_else(|| database.account(id)?.balance_date))
-            .collect();
         let known_to =
             accounts.iter().zip(&last_read).map(|(&id, read)| known_to(database, id, *read, today)).collect();
         let originals = database.originals_of_copies();
@@ -475,7 +467,6 @@ impl Analysis {
             traces,
             bank_accounts,
             last_read,
-            balance_told,
             known_to,
             account_groups,
             salary: SalaryAnalysis::default(),

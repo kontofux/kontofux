@@ -935,13 +935,17 @@ fn a_bill_that_came_back_after_the_statement_day_is_on_the_first_one_debited_the
 
 #[test]
 fn a_bill_that_came_back_counts_once_where_the_debit_is_just_before_the_statement_day() {
-    for pay in [pay, on_giro] {
+    for shows in [true, false] {
         let mut database = world();
         add_card(&mut database, "Visa", 5, Some(4));
         buy(&mut database, CARD, 50_000, nov(1));
         buy(&mut database, CARD, 40_000, nov(20));
-        pay(&mut database, CARD, 50_000, dec(4));
+        let debit: fn(&mut Database, u64, i64, Date) = if shows { pay } else { on_giro };
+        debit(&mut database, CARD, 50_000, dec(4));
         add(&mut database, credit(50_000, dec(8)));
+        if shows {
+            on_card(&mut database, CARD, "Rücklastschrift", -50_000, dec(8));
+        }
         assert_eq!(only_bills(&database, dec(9)), [(date(2027, 1, 4), 90_000, 0)]);
         // Both bills are to come: it is on the first only.
         buy(&mut database, CARD, 7_000, dec(10));
@@ -996,43 +1000,101 @@ fn a_bill_that_came_back_on_its_own_day_is_not_paid() {
     }
 }
 
+/// A return entered on a card by nobody isn't missed for long: what its balance
+/// says counts then.
 #[test]
-fn a_return_a_card_never_shows_counts_until_its_balance_was_given_again() {
+fn a_return_a_card_never_shows_is_added_for_ten_days() {
     let mut database = history(nov(22));
     database.account_links.clear();
     pay(&mut database, CARD, 52_000, dec(2));
     add(&mut database, credit(52_000, dec(5)));
     let january = |so_far, usual| [(date(2027, 1, 4), so_far, usual)];
-    assert_eq!(only_bills(&database, dec(20)), january(52_000, 1_000), "15 days later");
-
-    // What was entered on the card since is the return.
-    let mut entered = database.clone();
-    on_card(&mut entered, CARD, "Rücklastschrift", -52_000, dec(18));
-    assert_eq!(only_bills(&entered, dec(20)), january(52_000, 1_000));
-
-    // Its bank or the user says what is owed.
-    let given = |day| {
-        let mut database = database.clone();
-        database.account_mut(CARD).unwrap().balance_date = Some(day);
-        only_bills(&database, dec(20))
-    };
-    assert_eq!(given(dec(15)), january(52_000, 1_000), "it may not have been booked yet");
-    assert_eq!(given(dec(16)), january(0, 1_000));
-    let mut read = database.clone();
-    link(&mut read, CARD, CLUB, at(dec(16), 6));
-    assert_eq!(only_bills(&read, dec(20)), january(0, 5_000));
-
+    assert_eq!(only_bills(&database, dec(15)), january(52_000, 6_000));
+    assert_eq!(only_bills(&database, dec(16)), january(0, 5_000));
+    // Paid again, it isn't owed again later; nor is it twice with its fee.
+    let mut again = database.clone();
+    pay(&mut again, CARD, 52_000, dec(8));
+    assert_eq!(only_bills(&again, dec(9)), january(0, 12_000));
+    assert_eq!(only_bills(&again, dec(20)), [], "its balance is a credit");
     // The card never showed the payment itself: its balance owes it anyway.
     let mut never = history(nov(22));
     on_giro(&mut never, CARD, 52_000, dec(2));
     add(&mut never, credit(52_000, dec(14)));
     assert_eq!(only_bills(&never, dec(20)), january(52_000, 1_000));
+    let mut with_fee = database.clone();
+    buy(&mut with_fee, CARD, 52_350, dec(6));
+    assert_eq!(only_bills(&with_fee, dec(20)), january(52_350, 1_000));
+}
 
-    // Nobody noticed in two statements.
-    let on_the_bill = |today| bills_in(&outlook(&database, today, ReportScope::Account(GIRO)))[0];
-    let february = |day| date(2027, 2, day);
-    assert_eq!(on_the_bill(february(15)).1, 52_000, "72 days later");
-    assert_eq!(on_the_bill(february(16)).1, 0);
+/// What was paid again from elsewhere, or to an IBAN that says nothing of the
+/// card, isn't owed any more, as the card shows.
+#[test]
+fn what_came_back_adds_no_more_than_the_card_owes() {
+    let january = date(2027, 1, 4);
+    for text in ["Zahlung", "Danke"] {
+        let mut database = history(nov(22));
+        pay(&mut database, CARD, 52_000, dec(2));
+        buy(&mut database, CARD, 30_000, dec(12));
+        add(&mut database, credit(52_000, dec(28)));
+        on_card(&mut database, CARD, "Rücklastschrift", -52_000, dec(28));
+        assert_eq!(only_bills(&database, dec(29)), [(january, 82_000, 0)]);
+        // A part of it only lowers what is owed.
+        let mut part = database.clone();
+        on_card(&mut part, CARD, text, 20_000, dec(30));
+        assert_eq!(bills_in(&outlook(&part, dec(30), ReportScope::Account(GIRO)))[0], (january, 62_000, 0), "{text}");
+        add(&mut database, tx("Inkasso", Some(LANDLORD), -52_000, dec(30)));
+        on_card(&mut database, CARD, text, 52_000, dec(30));
+        for day in [dec(30), date(2027, 1, 3)] {
+            let outlook = outlook(&database, day, ReportScope::Account(GIRO));
+            assert_eq!(bills_in(&outlook)[0], (january, 30_000, 0), "{text} on {day}");
+        }
+    }
+}
+
+/// The same with a purchase that is still pending, with an earlier bill that is
+/// still to come, and for a card whose balance says nothing of its payments.
+#[test]
+fn what_the_card_owes_has_its_pending_purchases_and_earlier_bills() {
+    let january = date(2027, 1, 4);
+    let mut database = history(nov(22));
+    pay(&mut database, CARD, 52_000, dec(2));
+    let bought = tx("Laden", None, -30_000, dec(12));
+    add(&mut database, Transaction { account_id: CARD, status: BookingStatus::Pending, ..bought });
+    add(&mut database, credit(52_000, dec(28)));
+    assert_eq!(only_bills(&database, dec(29))[0], (january, 82_000, 0));
+
+    let mut two = world();
+    add_card(&mut two, "Visa", 5, Some(4));
+    buy(&mut two, CARD, 30_000, date(2026, 10, 1));
+    pay(&mut two, CARD, 30_000, nov(4));
+    buy(&mut two, CARD, 50_000, nov(1));
+    buy(&mut two, CARD, 40_000, nov(20));
+    add(&mut two, credit(30_000, dec(8)));
+    on_card(&mut two, CARD, "Rücklastschrift", -30_000, dec(8));
+    assert_eq!(only_bills(&two, dec(9)), [(dec(4), 50_000, 0), (january, 70_000, 0)]);
+    on_card(&mut two, CARD, "Danke", 30_000, dec(9));
+    assert_eq!(only_bills(&two, dec(9)), [(dec(4), 50_000, 0), (january, 40_000, 0)]);
+
+    let mut silent = history_with(nov(22), on_giro);
+    on_giro(&mut silent, CARD, 52_000, dec(2));
+    buy(&mut silent, CARD, 30_000, dec(12));
+    add(&mut silent, credit(52_000, dec(28)));
+    silent.account_mut(CARD).unwrap().balance = eur(0);
+    assert_eq!(only_bills(&silent, dec(29)), [(january, 82_000, 0)]);
+}
+
+/// Debited and returned on one day, before the day of the debit: that payment
+/// doesn't pay itself again.
+#[test]
+fn a_part_that_came_back_on_its_own_day_is_not_paid_again() {
+    // The card that shows its payments still owes all of the bill; for the other
+    // one, the bill was debited, and only that is back.
+    for (pay, owed) in [(pay as fn(&mut Database, u64, i64, Date), 52_000), (on_giro, 30_000)] {
+        let mut database = history_with(nov(22), pay);
+        pay(&mut database, CARD, 30_000, dec(1));
+        add(&mut database, credit(30_000, dec(1)));
+        assert_eq!(only_bills(&database, dec(3)), [(date(2027, 1, 4), owed, 18_000)]);
+    }
 }
 
 #[test]
@@ -1082,6 +1144,10 @@ fn a_bill_debited_again_is_its_card_s_where_it_could_be_another_s() {
     let other = before.transactions.last().unwrap().id;
     let analysis = Analysis::build(&before, dec(7));
     assert_eq!((analysis.returned_bills.len(), analysis.shared_bills.get(&other)), (1, None));
+    // Also if nothing was bought with the other card.
+    let mut unused = with_two(52_000, 0);
+    on_giro(&mut unused, CARD, 52_000, dec(8));
+    assert_eq!(only_bills(&unused, dec(9)), []);
     // Of the same amount, one of them is still paid.
     assert_eq!(only_bills(&with_two(30_000, 30_000), dec(7)), [(january, 30_000, 0)]);
 }
