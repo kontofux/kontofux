@@ -596,6 +596,82 @@ fn after_a_refused_tan_nobody_is_asked_for_another_one() {
     }
 }
 
+/// Two TAN methods, and how the bank answers when its TAN or approval is
+/// refused.
+fn refusing(scenario: Scenario, decoupled: bool) -> App {
+    let method = match decoupled {
+        true => MockTanMethod::decoupled(fixtures::decoupled_method(), "pushTAN 2.0"),
+        false => MockTanMethod::two_step(fixtures::tan_method(), "chipTAN optisch"),
+    };
+    let scenario = scenario.tan_methods(vec![method.clone()]);
+    let scenario = if decoupled { scenario.reshape(At::StatusRequest, approval_refused()) } else { scenario };
+    App::with_method(scenario, method.id())
+}
+
+/// The sync `request` in which the first TAN or approval is refused, and how
+/// often one was asked for.
+fn sync_refused(app: &mut App, request: &FetchRequest, decoupled: bool) -> (FetchedData, usize) {
+    let data = app
+        .run(
+            |script| {
+                answers(script, &[fixtures::PIN]);
+                match decoupled {
+                    true => script.answer(Answer::CheckNow),
+                    false => answers(script, &["000000"]),
+                }
+            },
+            |backend, op| backend.fetch_account_data(op, &connection(), request),
+        )
+        .unwrap();
+    assert!(data.answers(request), "{data:?}");
+    (data, app.script.prompts().len() - 1)
+}
+
+/// The same for the account data themselves: the second account isn't asked a
+/// TAN for, and nothing optional after them is tried or blamed.
+#[test]
+fn after_a_refused_tan_for_account_data_nobody_is_asked_for_another_one() {
+    for decoupled in [false, true] {
+        let scenario = bank()
+            .standing_orders_per_page(50)
+            .sca(Transaction::StatementCamt, Sca::Required)
+            .sca(STANDING, Sca::Required)
+            .sca(SCHEDULED, Sca::Required)
+            .sca(Transaction::ElectronicStatementPdf, Sca::Required);
+        for held_orders in [asking_request().held_orders, request().held_orders] {
+            let mut app = refusing(scenario.clone(), decoupled);
+
+            let (data, asked) = sync_refused(&mut app, &FetchRequest { held_orders, ..asking_request() }, decoupled);
+
+            assert_eq!(asked, 1, "{decoupled}");
+            let kinds: Vec<_> = data.accounts.iter().map(|result| result.outcome.as_ref().unwrap_err().kind).collect();
+            assert_eq!(kinds, [BankErrorKind::TanRefused; 2]);
+            assert_eq!(lists(&data), [(Became::NotTried, Became::NotTried), (Became::NotTried, Became::NotTried)]);
+            assert!(data.statements.iter().all(|result| result.outcome == SyncStatements::NotTried), "{data:?}");
+            assert_eq!((sent(&app, "HKCDB"), sent(&app, "HKEKP")), (0, 0));
+        }
+    }
+}
+
+/// An account the bank gives without a TAN still comes, also after one that
+/// wanted one.
+#[test]
+fn after_a_refused_tan_an_account_without_one_is_still_read() {
+    for decoupled in [false, true] {
+        let mut app = refusing(bank().sca(Transaction::StatementCamt, Sca::Required), decoupled);
+        let mut wanted = FetchRequest { held_orders: vec![], statements: vec![], ..request() };
+        wanted.accounts.push(AccountFetch { transactions: None, ..wanted.accounts[1].clone() });
+
+        let (data, asked) = sync_refused(&mut app, &wanted, decoupled);
+
+        assert_eq!(asked, 1);
+        for result in &data.accounts[..2] {
+            assert_eq!(result.outcome.as_ref().unwrap_err().kind, BankErrorKind::TanRefused);
+        }
+        assert!(data.accounts[2].outcome.as_ref().is_ok_and(|data| data.booked_balance.is_some()), "{data:?}");
+    }
+}
+
 /// What may ask comes after everything that never does, whatever the order in
 /// the request.
 #[test]

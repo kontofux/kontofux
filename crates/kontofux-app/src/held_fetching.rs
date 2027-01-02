@@ -188,6 +188,9 @@ mod tests {
 
     fn attempt(db: &mut Database, account: u64, outcome: HeldOutcome) {
         let connection = db.account_link(account).unwrap().connection_id;
+        if matches!(outcome, HeldOutcome::NeedsTan | HeldOutcome::Declined) {
+            db.note_held_orders_want_tan(account, connection, STANDING, true);
+        }
         db.record_held_attempt(account, connection, STANDING, HeldAttempt { day: TODAY, outcome });
     }
 

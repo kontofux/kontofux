@@ -17,7 +17,7 @@ use std::time::Duration;
 use kontofux_banking::{
     Answer, BankError, BankErrorKind, Event, Interrupted, PayeeCheck, Prompt, Secret, TanChallenge, TanPrompt,
 };
-use kontofux_banking_fints::challenge::{Failure, PayeeNote, Session};
+use kontofux_banking_fints::challenge::{Asking, Failure, PayeeNote, Session};
 use kontofux_banking_fints::credentials::Pins;
 use kontofux_banking_fints::store::Checkpoints;
 use kontofux_fints_banking::{Speed, Transfer};
@@ -62,7 +62,8 @@ fn operation(mock: &MockBank, method: &MockTanMethod) -> Run {
 fn read_balance(run: &mut Run) -> Result<(), Failure> {
     let mut pins = Pins::new(&run.op, &login());
     let mut payee = PayeeNote::default();
-    let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee);
+    let mut asking = Asking::Required;
+    let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee, &mut asking);
     session.run(|bank, credentials| bank.login(credentials))?;
     let account = session.bank.known_accounts()[0].clone();
     session.run(|bank, credentials| bank.balance(credentials, &account)).map(drop)
@@ -111,7 +112,8 @@ fn a_wrong_pin_fails_the_operation_and_is_never_sent_again() {
     run.script.answer(pin("99999"));
     let mut pins = Pins::new(&run.op, &login());
     let mut payee = PayeeNote::default();
-    let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee);
+    let mut asking = Asking::Required;
+    let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee, &mut asking);
 
     let failure = BankError::from(session.run(|bank, credentials| bank.login(credentials)).unwrap_err());
 
@@ -372,7 +374,8 @@ fn cancelling_the_operation_stops_the_library_before_it_sends() {
     run.script.answer(pin(fixtures::PIN));
     let mut pins = Pins::new(&run.op, &login());
     let mut payee = PayeeNote::default();
-    let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee);
+    let mut asking = Asking::Required;
+    let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee, &mut asking);
     session.run(|bank, credentials| bank.login(credentials)).unwrap();
     let account = session.bank.known_accounts()[0].clone();
     let sent = mock.ledger().messages().len();
@@ -412,7 +415,8 @@ fn transfer(mock: &MockBank, script: impl FnOnce(&Run)) -> (Run, Result<(), Fail
     let result = {
         let mut pins = Pins::new(&run.op, &login());
         let mut payee = PayeeNote::default();
-        let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee);
+        let mut asking = Asking::Required;
+        let mut session = Session::new(&mut run.bank, &mut pins, &run.op, &mut payee, &mut asking);
         session.run(|bank, credentials| bank.login(credentials)).and_then(|_| {
             let account = session.bank.known_accounts()[0].clone();
             let transfer = Transfer::new(fixtures::PAYEE, fixtures::iban(fixtures::PAYEE_IBAN), fixtures::euros(1250))

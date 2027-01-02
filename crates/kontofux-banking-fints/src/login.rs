@@ -54,6 +54,9 @@ pub struct LoginOperation<'op, C: Connector> {
     payee: PayeeNote,
     /// Whether the user may skip the TANs of the calls from now on.
     asking: Asking,
+    /// What is asked for now comes along with something else
+    /// ([`Self::let_user_skip`]).
+    optional: bool,
     /// Whether the bank's own lists of pending transactions are asked for.
     asks_for_lists: bool,
     /// Such a list ended the dialog: the next call needs a new one.
@@ -122,6 +125,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             accounts: None,
             payee: PayeeNote::default(),
             asking: Asking::Required,
+            optional: false,
             asks_for_lists: true,
             dialog_lost: false,
             login_refused: false,
@@ -146,15 +150,26 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
 
     /// The access with what answering challenges needs.
     pub fn session(&mut self) -> Session<'_, 'op, C::Transport, OperationStore> {
-        let mut session = Session::new(&mut self.bank, &mut self.pins, self.op, &mut self.payee);
-        session.asking = self.asking;
-        session
+        Session::new(&mut self.bank, &mut self.pins, self.op, &mut self.payee, &mut self.asking)
     }
 
     /// From now on the user may skip a TAN or approval: the call fails
-    /// with [`Failure::Skipped`], and the dialog goes on.
+    /// with [`Failure::Skipped`], and the dialog goes on. After a refused one
+    /// nobody is asked any more, and nothing optional is tried.
     pub fn let_user_skip(&mut self) {
-        self.asking = Asking::Skippable;
+        self.optional = true;
+        if self.asking == Asking::Required {
+            self.asking = Asking::Skippable;
+        }
+    }
+
+    /// Ends the operation if the bank refused a TAN or an approval in it: no
+    /// account has its turn any more.
+    pub fn end_after_refused_tan(&mut self) {
+        if self.asking == Asking::Never && self.ended.is_none() {
+            log::info!("the bank refused a TAN; what may want another one is left out");
+            self.ended = Some(BankError::new(BankErrorKind::TanRefused, "the bank refused a TAN before"));
+        }
     }
 
     /// Whether the operation ended, so that no account has its turn any more.
@@ -312,8 +327,8 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
     /// connection, a cancelled challenge, a refusal with which the bank closes
     /// it), here or in an earlier call, or once the user cancelled, no further
     /// account has its turn. Nor does any after a refused TAN or approval for
-    /// something the user may skip: a TAN generator out of step would only give
-    /// more wrong ones, and some banks lock the TAN method after a few.
+    /// something the user may skip; elsewhere the others have theirs, but nobody
+    /// is asked for another TAN ([`Asking::Never`]).
     pub fn each_account<W, T>(
         &mut self,
         accounts: &[Account],
@@ -335,8 +350,7 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
             let result = identity::resolve_account(accounts, account_of(wanted)).and_then(|account| {
                 each(self, index, wanted, account).map_err(|failure| {
                     let closed = !self.bank.is_logged_in() && !self.dialog_lost;
-                    let tan_refused = matches!(failure, Failure::Bank(Error::WrongTan(_)));
-                    let ends = closed || ends_dialog(&failure) || tan_refused && self.asking == Asking::Skippable;
+                    let ends = closed || ends_dialog(&failure);
                     let error = BankError::from(failure);
                     if ends {
                         self.ended = Some(error.clone());
@@ -344,6 +358,10 @@ impl<'op, C: Connector> LoginOperation<'op, C> {
                     error
                 })
             });
+            if self.optional {
+                // Also if what was read before the refused TAN was kept.
+                self.end_after_refused_tan();
+            }
             turns.push(Turn::Taken(result));
         }
         turns
@@ -395,12 +413,13 @@ fn refuses_login(kind: BankErrorKind) -> bool {
 
 /// Whether `failure` ends the dialog, so that no other account can be
 /// served in it. The bank's refusal of one account, or of what it offers,
-/// doesn't, nor does a refused TAN or one the user skipped (the library keeps
-/// the dialog).
+/// doesn't, nor does a refused TAN, or one the user skipped or wasn't asked for
+/// (the library keeps the dialog).
 fn ends_dialog(failure: &Failure) -> bool {
     !matches!(
         failure,
         Failure::Skipped
+            | Failure::NotAsked
             | Failure::Bank(
                 Error::Rejected(_) | Error::NotOffered(_) | Error::Statement(_) | Error::Limit(_) | Error::WrongTan(_)
             )

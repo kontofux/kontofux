@@ -507,9 +507,6 @@ impl Database {
     /// the last list stays. Nothing for an account that isn't linked to that
     /// connection (any more).
     pub fn record_held_attempt(&mut self, account_id: u64, connection_id: u64, kind: HeldKind, attempt: HeldAttempt) {
-        if matches!(attempt.outcome, HeldOutcome::NeedsTan | HeldOutcome::Declined) {
-            self.note_held_orders_want_tan(account_id, connection_id, kind, true);
-        }
         let Some(held) = self.held_orders_mut(account_id, connection_id, kind) else { return };
         held.record(attempt);
     }

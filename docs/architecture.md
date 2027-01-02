@@ -488,7 +488,7 @@ link. An unknown number counts as no choice, which asks nobody for a TAN.
 
 Not every bank announces that it wants a TAN for a list. What one wanted is kept
 with the link, too (`HELD_ORDERS_WANT_TAN`, `held_orders_need_tan`): set when a
-list wasn't read for want of a TAN, or its TAN was skipped or refused, and
+list wasn't read for want of a TAN, or its own TAN was skipped or refused, and
 cleared when a sync read the list where nobody could be asked for one. A list
 read where a TAN may have been asked for changes nothing. Plugin connections have
 neither lists nor a choice.
@@ -3348,9 +3348,12 @@ on its own (`sync::apply` → `Database::apply_sync_batch`), then saves. One
 failing account (the bank refusing it, a service it doesn't offer, an
 unreadable document, a wrong TAN) doesn't stop the others; a failure of the
 whole dialog gives every account not read yet that failure (the ones read
-keep their data); a refused TAN or approval for something the user may skip (a
-list of held orders, statements; `BankErrorKind::TanRefused`) leaves everything
-after it untried, so that a TAN generator out of step can't lock the TAN method;
+keep their data); after a refused TAN or approval (`BankErrorKind::TanRefused`)
+nobody is asked for another one in the same operation (`Asking::Never` in the
+FinTS adapter), so that a TAN generator out of step can't lock the TAN method:
+the accounts after it are read if the bank wants none for them, else they fail
+with it, and the lists, the questions about instant transfers and the statements
+are left untried, which is no attempt. A fetch of statements by hand ends there;
 a cancel stops the run but keeps what was already fetched. Summary toast, or a dialog listing failures with the bank's own
 words, plus notes (`sync::SyncNotes`): entries left out, an incomplete
 answer, a range the bank's retention shortened; the depots left out, or

@@ -82,7 +82,9 @@ pub fn fetch_statements<C: Connector>(
         |account| account,
         |login, index, _, account| {
             login.op().emit(Event::Progress(Progress::Statements { account: index }));
-            fetch_account(login, index, account)
+            let statements = fetch_account(login, index, account);
+            login.end_after_refused_tan();
+            statements
         },
     );
     login.finish();

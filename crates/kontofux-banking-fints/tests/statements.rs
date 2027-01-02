@@ -14,7 +14,7 @@ mod support;
 use kontofux_banking::types::{AccountRef, AccountStatements, AccountStatementsResult, StatementsRequest};
 use kontofux_banking::{BankBackend, BankErrorKind, Interrupted};
 use kontofux_fints_banking::SegmentId;
-use kontofux_fints_testkit::bank::{At, MockElectronicStatement, Reshape, Scenario, Transaction};
+use kontofux_fints_testkit::bank::{At, MockAccount, MockElectronicStatement, Reshape, Sca, Scenario, Transaction};
 use kontofux_fints_testkit::fixtures;
 use kontofux_model::extras::{keys, Scope};
 use kontofux_model::Date;
@@ -95,6 +95,30 @@ fn a_refused_checkpoint_acknowledges_nothing_and_the_bank_delivers_again() {
     app.fetch_statements(pin);
     assert_eq!(app.stored(), [Some(1)], "the bank delivers it again");
     assert_eq!(app.acknowledgements(), 1);
+}
+
+/// The bank may lock the TAN method after a few wrong TANs: the next account
+/// isn't even asked for.
+#[test]
+fn after_a_wrong_tan_no_other_account_is_asked_for_one() {
+    let accounts = [fixtures::IBAN, fixtures::SECOND_IBAN];
+    let held = accounts.map(|iban| MockAccount::new(fixtures::iban(iban), fixtures::HOLDER));
+    let document = Transaction::ElectronicStatementPdf;
+    let mut app = App::new(bank([statement(1)]).accounts(held.into()).sca(document, Sca::Required));
+    let account = |iban: &str| AccountRef { iban: Some(iban.into()), ..AccountRef::default() };
+    let request = StatementsRequest { accounts: accounts.map(account).into() };
+
+    let results = app
+        .run(
+            |script| answers(script, &[fixtures::PIN, "000000"]),
+            |backend, op| backend.fetch_statements(op, &connection(), &request),
+        )
+        .unwrap();
+
+    let kinds: Vec<_> = results.iter().map(|result| result.outcome.as_ref().unwrap_err().kind).collect();
+    assert_eq!(kinds, [BankErrorKind::TanRefused; 2]);
+    assert_eq!(app.script.prompts().len(), 2, "the PIN and one TAN");
+    assert_eq!(app.mock.ledger().submissions(document), 1);
 }
 
 #[test]

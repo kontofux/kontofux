@@ -1513,9 +1513,12 @@ The list says which of these applies, and the dialog for which lists your bank
 asks for a TAN, as far as it said so or asked for one before.
 
 If a TAN is wrong or too late, or you refuse the approval in your bank's app, the
-synchronization asks for no further one: the other lists and the statements due
-wait for the next one, and the summary says so. Enter it with care then: banks
-may lock a TAN method after a few wrong TANs.
+synchronization asks for no further one, and the summary says so: statements due
+come with the next synchronization, the other lists with one on another day. The
+same goes for a TAN for transactions, e.g. with **Fetch Older Transactions…**, and
+for **Fetch New** statements: what your bank gives without a TAN still comes, for
+the rest try again. Enter the next TAN with care: banks may lock a TAN method
+after a few wrong ones.
 
 An older list stays when a new one can't be fetched, or when your bank sends
 only a part of it. A note above the list says when it may not be up to date: after you sent

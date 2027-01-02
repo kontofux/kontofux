@@ -84,9 +84,9 @@ A release's section is also its release notes on GitHub.
   **Automatic Fetching…** you choose for each account whether its lists come
   with each synchronization if no TAN is needed, also if your bank asks for
   one for each list (which you can skip), or only when you fetch them.
-- After a wrong TAN or a refused approval for a list or a statement, a
-  synchronization asks for no further one. Before, it went on with the next
-  account, which could lock your TAN method.
+- After a wrong TAN or a refused approval, a synchronization, **Fetch Older
+  Transactions…** and **Fetch New** statements ask for no further one. Before,
+  they went on with the next account, which could lock your TAN method.
 - If your bank wants a TAN for logging in before it takes an order, the dialog
   says so. Before, it showed the order, as if the TAN were for that.
 - The database format is now version 6, with room for the standing orders

@@ -345,11 +345,12 @@ fn is_refusal(outcome: &SyncStatements) -> bool {
 }
 
 /// [`outcome_with_sync`] for a fetch by hand. Its results don't tell an
-/// account it was cancelled at from those after it: neither counts.
+/// account it was cancelled at, or whose TAN the bank refused, from those after
+/// it: neither counts.
 pub fn outcome_by_hand(result: &Result<AccountStatements, BankError>) -> Option<StatementOutcome> {
     match result {
         Ok(_) => Some(StatementOutcome::Done),
-        Err(error) if error.kind == BankErrorKind::Cancelled => None,
+        Err(error) if matches!(error.kind, BankErrorKind::Cancelled | BankErrorKind::TanRefused) => None,
         Err(error) => outcome_of_failure(error),
     }
 }
@@ -632,6 +633,8 @@ mod tests {
         assert_eq!(outcome_by_hand(&Ok(AccountStatements::default())), Some(StatementOutcome::Done));
         assert_eq!(by_hand(BankErrorKind::Rejected), Some(StatementOutcome::Failed));
         assert_eq!(by_hand(BankErrorKind::Network), None);
-        assert_eq!(by_hand(BankErrorKind::Cancelled), None, "perhaps before the account's turn");
+        for kind in [BankErrorKind::Cancelled, BankErrorKind::TanRefused] {
+            assert_eq!(by_hand(kind), None, "{kind:?}: perhaps before the account's turn");
+        }
     }
 }
